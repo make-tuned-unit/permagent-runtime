@@ -268,7 +268,7 @@ pub fn test_config_root() -> PathBuf {
 /// loud and immediate, not silent corruption.
 #[doc(hidden)]
 pub fn pin_config_to_temp_root_for_tests() {
-    REAL_SIDE_EFFECTS_FORBIDDEN.store(true, Ordering::SeqCst);
+    forbid_real_side_effects();
     preserve_real_toolchain_homes();
     let root = test_config_root();
     // A pid can be reused; start from an empty directory so a previous run's
@@ -283,13 +283,28 @@ pub fn pin_config_to_temp_root_for_tests() {
 /// binary's config pin runs (their `cfg(test)` never reaches this crate).
 static REAL_SIDE_EFFECTS_FORBIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// True in a test binary: this crate's own `cfg(test)` build, or any binary
-/// that pinned its config for tests. Code that would act on real machine state
-/// outside the test root (launchd jobs, LaunchAgent plists, `pip` installs, the
-/// user's trading-bot checkout) checks this and refuses, whatever a test has
-/// configured.
+/// True in a test binary. Code that would act on real machine state outside
+/// the test root (launchd jobs, LaunchAgent plists, `pip` installs, the user's
+/// trading-bot checkout) checks this and refuses, whatever a test configured.
+/// Three ways in, so no kind of test binary is missed:
+/// - this crate's own `cfg(test)` build;
+/// - the `test-side-effect-gate` feature, which every dependent crate enables
+///   from its `[dev-dependencies]` (daemon, CLI, brain tests);
+/// - [`forbid_real_side_effects`], which every `tests/*.rs` and `examples/*.rs`
+///   of THIS crate calls from a `#[ctor]` (a test enforces it). A self
+///   dev-dependency enabling the feature would add an edge to `Cargo.lock`,
+///   and builds run `--locked`.
 pub fn real_side_effects_forbidden() -> bool {
-    cfg!(test) || REAL_SIDE_EFFECTS_FORBIDDEN.load(Ordering::SeqCst)
+    cfg!(test)
+        || cfg!(feature = "test-side-effect-gate")
+        || REAL_SIDE_EFFECTS_FORBIDDEN.load(Ordering::SeqCst)
+}
+
+/// Arm [`real_side_effects_forbidden`] for this process. For test binaries and
+/// examples; [`pin_config_to_temp_root_for_tests`] calls it too.
+#[doc(hidden)]
+pub fn forbid_real_side_effects() {
+    REAL_SIDE_EFFECTS_FORBIDDEN.store(true, Ordering::SeqCst);
 }
 
 /// Pin the toolchain managers to their real homes, before any test points
@@ -1897,6 +1912,41 @@ pub fn load_init_config_from_workspace() -> Result<Mapping, ConfigError> {
 
     let init_content = std::fs::read_to_string(&init_config_path)?;
     parse_yaml_content(&init_content)
+}
+
+#[cfg(test)]
+mod side_effect_gate_tests {
+    use std::path::Path;
+
+    /// Every integration-test binary and example of this crate arms the
+    /// side-effect gate at load time: their `cfg(test)` never reaches this lib.
+    #[test]
+    fn every_test_binary_and_example_forbids_real_side_effects() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for dir in ["tests", "examples"] {
+            for entry in std::fs::read_dir(crate_dir.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                checked += 1;
+                let source = std::fs::read_to_string(&path).unwrap();
+                if !(source.contains("#[ctor::ctor(unsafe)]")
+                    && source.contains("permagent::config::base::forbid_real_side_effects();"))
+                {
+                    missing.push(path.display().to_string());
+                }
+            }
+        }
+        assert!(checked > 30, "found only {checked} files; did the layout move?");
+        assert!(
+            missing.is_empty(),
+            "these test binaries or examples do not call forbid_real_side_effects from a \
+             #[ctor]: {missing:?}"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -533,3 +533,11 @@ async fn model_not_served_by_pool_stays_local() {
         .expect("local serves the model the pool lacks");
     assert_eq!(resp.served_by, ServedBy::Local);
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

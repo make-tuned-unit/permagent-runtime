@@ -102,6 +102,10 @@ native-tls = [
 
 [dev-dependencies]
 ctor = "1.0"
+# Arms the side-effect gate in every test binary of this crate, integration
+# tests included; resolver 2 keeps dev-dependency features out of the shipped
+# build. Same package as the [dependencies] entry, so Cargo.lock is unchanged.
+permagent = { path = "../goose", default-features = false, features = ["test-side-effect-gate"] }
 env-lock = { workspace = true }
 serial_test = { workspace = true }
 tempfile = { workspace = true }

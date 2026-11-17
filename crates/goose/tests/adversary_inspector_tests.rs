@@ -256,3 +256,11 @@ async fn test_adversary_provider_error_requires_approval() {
     assert!(results[0].reason.contains("fail-closed"));
     assert_eq!(results[0].confidence, 0.0);
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

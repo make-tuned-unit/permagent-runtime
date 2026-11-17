@@ -502,10 +502,14 @@ pub const KILL_SWITCH_OWNER_ONLY: &str = "Polybot's PAUSED kill switch is set. O
 /// all have moved since the request was filed.
 const START_REQUEST_TTL_HOURS: i64 = 24;
 
-/// Serialises approved starts. The effect outbox re-claims an effect whose
+/// One approved start at a time. The effect outbox re-claims an effect whose
 /// run lease ran out, and a slow first start (venv install, launchd) must not
-/// race a second one: the second waits, then finds the bot running.
+/// race a second one: the second is refused, never queued behind the lock.
 static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Upper bound on one approved start, long enough for a first-time `pip`
+/// install of the bot's requirements. The lock is never held longer.
+const START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Whether a start request filed at `created_at` is too old to act on. An
 /// unreadable stamp counts as expired.
@@ -559,12 +563,17 @@ async fn request_start_approval_at(
     if let Some(pid) = live_pid(root) {
         return Ok(StartRequest::AlreadyRunning(pid));
     }
+    // An open card older than its approval window is not reused: approving it
+    // would start nothing, so a fresh one is filed. Same timestamp format as
+    // `decisions.created_at`, so the comparison is lexical.
     let open = sqlx::query_scalar::<_, String>(
         "SELECT id FROM decisions WHERE kind = 'risk_gate' AND status = 'open' \
          AND json_extract(payload_json, '$.action_class') = ? \
+         AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) \
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(START_ACTION_CLASS)
+    .bind(format!("-{START_REQUEST_TTL_HOURS} hours"))
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -634,18 +643,29 @@ pub async fn start_approved() -> Result<String, String> {
         return Err("Polybot is off — turn it on from the Finance tab first".into());
     }
     let root = require_root()?;
-    start_approved_with(&root, |root| async move { ensure_running(&root).await }).await
+    start_approved_with(&root, START_TIMEOUT, |root| async move {
+        ensure_running(&root).await
+    })
+    .await
 }
 
 /// [`start_approved`] for a resolved checkout, with the step that brings the
 /// bot up injected, so the approval path is testable with a stub starter.
 /// Never clears `PAUSED`: while it is set, the starter is not called.
-pub async fn start_approved_with<F, Fut>(root: &Path, starter: F) -> Result<String, String>
+/// A start already running refuses the second one, and the starter is
+/// abandoned after `limit`, so the lock is never held indefinitely.
+pub async fn start_approved_with<F, Fut>(
+    root: &Path,
+    limit: Duration,
+    starter: F,
+) -> Result<String, String>
 where
     F: FnOnce(PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
-    let _one_start_at_a_time = START_LOCK.lock().await;
+    let Ok(_one_start_at_a_time) = START_LOCK.try_lock() else {
+        return Err("a Polybot start is already in progress".into());
+    };
     if root.join("PAUSED").is_file() {
         return Err(
             "the PAUSED kill switch is set and an approval never clears it; resume Polybot \
@@ -653,7 +673,14 @@ where
                 .into(),
         );
     }
-    starter(root.to_path_buf()).await
+    tokio::time::timeout(limit, starter(root.to_path_buf()))
+        .await
+        .map_err(|_| {
+            format!(
+                "the start did not finish within {}s; check Polybot's logs before asking again",
+                limit.as_secs()
+            )
+        })?
 }
 
 /// The agent's `polybot_scan`: a scan for a bot that is ALREADY running.
@@ -1384,6 +1411,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(polybot_start_lock)]
     async fn an_approved_start_never_clears_the_kill_switch() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1393,7 +1421,7 @@ mod tests {
 
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
-        let err = start_approved_with(dir.path(), move |_| async move {
+        let err = start_approved_with(dir.path(), START_TIMEOUT, move |_| async move {
             seen.fetch_add(1, Ordering::SeqCst);
             Ok("stub started".to_string())
         })
@@ -1407,7 +1435,7 @@ mod tests {
         fs::remove_file(dir.path().join("PAUSED")).unwrap();
         let seen = calls.clone();
         let root = dir.path().to_path_buf();
-        let started = start_approved_with(dir.path(), move |got| async move {
+        let started = start_approved_with(dir.path(), START_TIMEOUT, move |got| async move {
             assert_eq!(got, root);
             seen.fetch_add(1, Ordering::SeqCst);
             Ok("stub started".to_string())
@@ -1416,6 +1444,55 @@ mod tests {
         .unwrap();
         assert_eq!(started, "stub started");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(polybot_start_lock)]
+    async fn a_second_start_is_refused_and_a_hung_start_is_abandoned() {
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let held = START_LOCK.try_lock().unwrap();
+        let err = start_approved_with(dir.path(), START_TIMEOUT, |_| async {
+            Ok("must not run".to_string())
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("already in progress"), "{err}");
+        drop(held);
+
+        let err = start_approved_with(dir.path(), Duration::from_millis(20), |_| {
+            std::future::pending::<Result<String, String>>()
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(START_LOCK.try_lock().is_ok(), "released after a timeout");
+    }
+
+    #[tokio::test]
+    async fn an_open_card_past_its_approval_window_is_replaced() {
+        let pool = decisions_pool().await;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let first = match request_start_approval_at(&pool, dir.path()).await.unwrap() {
+            StartRequest::Filed { decision_id, .. } => decision_id,
+            other => panic!("expected a card, got {other:?}"),
+        };
+        sqlx::query("UPDATE decisions SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?")
+            .bind(&first)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        match request_start_approval_at(&pool, dir.path()).await.unwrap() {
+            StartRequest::Filed { decision_id, already_open } => {
+                assert!(!already_open, "a stale card is not reused");
+                assert_ne!(decision_id, first);
+            }
+            other => panic!("expected a fresh card, got {other:?}"),
+        }
     }
 
     #[tokio::test]

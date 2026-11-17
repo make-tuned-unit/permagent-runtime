@@ -119,3 +119,11 @@ async fn test_inspect_tools_aggregates_and_handles_errors() {
         .iter()
         .any(|r| matches!(r.action, InspectionAction::RequireApproval(_))));
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

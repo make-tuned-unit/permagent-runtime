@@ -156,6 +156,10 @@ path = "src/bin/chat_model_bench.rs"
 # Runs the config pin before any test body — see lib.rs. cfg(test) in the
 # permagent crate does not apply to this binary, so the pin has to be armed here.
 ctor = "1.0"
+# Arms the side-effect gate in every test binary of this crate, integration
+# tests included; resolver 2 keeps dev-dependency features out of the shipped
+# build. Same package as the [dependencies] entry, so Cargo.lock is unchanged.
+permagent = { path = "../goose", default-features = false, features = ["test-side-effect-gate"] }
 tower = "0.5.2"
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }

@@ -11,6 +11,11 @@ description.workspace = true
 [features]
 default = ["code-mode", "local-inference", "aws-providers", "telemetry", "otel", "rustls-tls"]
 telemetry = []
+# Makes `config::base::real_side_effects_forbidden()` true, so real Polybot,
+# scanner and launchd control refuse. Enabled ONLY from other crates'
+# [dev-dependencies]; resolver 2 keeps dev-dependency features out of their
+# normal builds. Never enable it in a build that ships.
+test-side-effect-gate = []
 # Spectral's recognition subsystem, consumer side. Gates the RecognitionSink
 # seam (recognize() alongside every recall), per-project wing rules, the v22
 # verdict-column migration, and tool-event feed writes. Requires NO Spectral

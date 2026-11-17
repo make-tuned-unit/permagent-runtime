@@ -364,3 +364,11 @@ async fn headless_provider_park_auto_denies_completes_and_files_nothing() {
         "headless agents must never file a tool_approval decision"
     );
 }
+
+/// Test binaries and examples never act on real machine state (launchd,
+/// LaunchAgent plists, the user's trading bot): see
+/// `permagent::config::base::real_side_effects_forbidden`.
+#[ctor::ctor(unsafe)]
+fn forbid_real_side_effects_in_this_binary() {
+    permagent::config::base::forbid_real_side_effects();
+}

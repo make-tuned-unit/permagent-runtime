@@ -2952,6 +2952,12 @@ pub async fn apply_decision_effect_with_auto_land(
                 .and_then(|v| v.as_str())
                 == Some(crate::polybot::START_ACTION_CLASS) =>
         {
+            if decision.tier < 2 {
+                return already_applied(
+                    "Polybot was not started: the request was filed below Tier 2, so it was \
+                     not an owner-only approval. Ask again.",
+                );
+            }
             if crate::polybot::start_request_expired(&decision.created_at, chrono::Utc::now()) {
                 return already_applied(
                     "Polybot was not started: the request is more than a day old. Ask again if \
@@ -7789,6 +7795,52 @@ mod tests {
             "a world-changed refusal is terminal — the outbox must NOT retry it"
         );
         let _ = repo;
+    }
+
+    #[tokio::test]
+    async fn a_polybot_start_card_below_tier_2_starts_nothing() {
+        let pool = test_pool().await;
+        sqlx::query(
+            "INSERT OR REPLACE INTO risk_policy (action_class, tier, rationale) VALUES (?, 1, 'x')",
+        )
+        .bind(crate::polybot::START_ACTION_CLASS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decision = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "risk_gate".to_string(),
+                headline: Some("Start Polybot?".to_string()),
+                detail: Some("test".to_string()),
+                payload: serde_json::json!({
+                    "action_class": crate::polybot::START_ACTION_CLASS,
+                    "description": "starting Polybot",
+                    "requested_by": "financier"
+                }),
+                action_class: Some(crate::polybot::START_ACTION_CLASS.to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision.tier, 1);
+        let (decision, proof) = decisions::answer_decision(
+            &pool,
+            &decision.id,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        let (effect, _) = apply_decision_effect(&pool, &decision, proof, "risk_gate")
+            .await
+            .unwrap();
+        let effect = effect.unwrap_or_default();
+        assert!(effect.contains("below Tier 2"), "{effect}");
     }
 
     #[tokio::test]
