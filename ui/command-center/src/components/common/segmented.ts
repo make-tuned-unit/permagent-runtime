@@ -41,10 +41,11 @@ export const SEGMENT_STRIP_PAD = space.xs / 2;
  *  strip carries the tab with it instead of pinching the corners apart. */
 export const segmentedTab = (colors: ThemeColors, selected: boolean): CSSProperties => ({
   '--pa-btn-bg': selected ? colors.cyanSoft : 'transparent',
-  '--pa-btn-fg': selected ? colors.cyan : colors.textMuted,
+  // B5: the label is text, so `accentText` (cyan is 2.17:1 on silver).
+  '--pa-btn-fg': selected ? colors.accentText : colors.textMuted,
   '--pa-btn-border': 'transparent',
   '--pa-btn-bg-hover': selected ? colors.cyanSoft : colors.surfaceHi,
-  '--pa-btn-fg-hover': selected ? colors.cyan : colors.text,
+  '--pa-btn-fg-hover': selected ? colors.accentText : colors.text,
   '--pa-btn-border-hover': 'transparent',
   '--pa-btn-bg-active': selected ? colors.cyanGlow : colors.surface,
   '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
@@ -52,5 +53,12 @@ export const segmentedTab = (colors: ThemeColors, selected: boolean): CSSPropert
   '--pa-btn-weight': selected ? 600 : 500,
   fontSize: textSize.caption,
   fontFamily: font.body,
-  outline: 'none',
+  // B5: no inline outline. It used to be suppressed here, and an inline
+  // declaration outranks the stylesheet's :focus-visible ring, so every
+  // segmented tab in the app (History, Grow x3, Calendar) had none.
 } as CSSProperties);
+
+// The component form — roving focus, arrow keys and a sliding indicator — is
+// `Segmented` in ./SegmentedControl.tsx (not ./Segmented — on a case-
+// insensitive disk that resolves to this file); new controls should use it.
+
