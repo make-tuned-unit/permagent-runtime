@@ -237,10 +237,29 @@ function legacyButtons(paths: string[]): Record<string, number> {
   for (const f of paths) {
     if (f.endsWith('common/Button.tsx')) continue;
     const s = readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    const n = (s.match(/<Button\s+size="legacy"/g) ?? []).length;
+    // M1 (review): the WHOLE opening tag is parsed, braces respected (as the
+    // old unsizedButton gate did), so size="legacy" counts wherever it sits
+    // among the props — not only as the first one.
+    const n = legacyInSource(s);
     if (n > 0) out[bucket(f)] = (out[bucket(f)] ?? 0) + n;
   }
   return out;
+}
+
+/** size="legacy" Buttons in one source, the whole opening tag parsed. */
+function legacyInSource(s: string): number {
+    let n = 0;
+    for (const m of s.matchAll(/<Button\b/g)) {
+      let j = m.index! + 7, depth = 0;
+      for (; j < s.length; j++) {
+        const ch = s[j];
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        else if (ch === '>' && depth === 0 && s[j - 1] !== '=') break;
+      }
+      if (/\bsize=(?:"legacy"|\{\s*['"]legacy['"]\s*\})/.test(s.slice(m.index!, j))) n++;
+    }
+    return n;
 }
 
 const LIVE = {
@@ -261,6 +280,15 @@ const LIVE = {
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),
   cssZ: count(CSS, CSS_Z, rel, stripCss),
 };
+
+describe('the legacy-Button count reads the whole tag (M1)', () => {
+  it('counts size="legacy" in any position, across lines and arrow props', () => {
+    expect(legacyInSource('<Button size="legacy" colors={c}>a</Button>')).toBe(1);
+    expect(legacyInSource('<Button\n  colors={c}\n  onClick={() => go()}\n  size="legacy"\n>a</Button>')).toBe(1);
+    expect(legacyInSource("<Button colors={c} size={'legacy'} />")).toBe(1);
+    expect(legacyInSource('<Button colors={c} size="small">a</Button>')).toBe(0);
+  });
+});
 
 describe('style bypass channels (frozen at their count)', () => {
   for (const channel of Object.keys(BUDGET) as (keyof typeof BUDGET)[]) {
