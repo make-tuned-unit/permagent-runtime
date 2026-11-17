@@ -12,7 +12,7 @@ type C = ReturnType<typeof useTheme>['colors'];
  *  same resting colours as the inline style it replaces, with hover/press/
  *  disabled coming from `.pa-btn`. R2-L: the box is the caller's
  *  size="medium" (24px) — the picker sat at 34px beside the Persona page's
- *  24px fields; its <select> is the Field primitive's Select. */
+ *  24px fields; its native select is the Field primitive's Select. */
 const btnVars = (colors: C): CSSProperties => ({
   '--pa-btn-bg': colors.inputBg,
   '--pa-btn-fg': colors.text,

@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronRight, FiX } from 'react-icons/fi';
 import { font, radius, space, textSize, alpha, shape, z, transition } from '../../styles/tokens';
-import { Button } from '../common/Button';
+import { Button, sizeVars } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { api } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
 import { useCommandCenter } from '../../lib/store';
@@ -191,6 +192,7 @@ export function InspectionPanel({ onClose }: Props) {
           // The label flips Pause↔Resume; that IS the confirmation, so a tick
           // on top of it would be saying the same thing twice.
           flashSuccess={false}
+          size="medium"
           style={{
             '--pa-btn-bg': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
             '--pa-btn-fg': paused ? colors.warning : colors.accentText,
@@ -198,8 +200,6 @@ export function InspectionPanel({ onClose }: Props) {
             '--pa-btn-bg-hover': paused ? alpha(colors.warning, 0.2) : colors.cyanGlow,
             '--pa-btn-border-hover': paused ? colors.warning : colors.borderHi,
             '--pa-btn-bg-active': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
-            '--pa-btn-pad': '4px 10px',
-            '--pa-btn-radius': `${radius.xs}px`,
           } as CSSProperties}
         >
           {paused ? 'Resume' : 'Pause'}
@@ -207,35 +207,32 @@ export function InspectionPanel({ onClose }: Props) {
         <Button
           colors={colors}
           onClick={openBrain}
+          size="medium"
           style={{
             '--pa-btn-bg': colors.surfaceHi,
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-border': colors.border,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-border-hover': colors.borderHi,
-            '--pa-btn-pad': '4px 10px',
-            '--pa-btn-radius': `${radius.xs}px`,
           } as CSSProperties}
         >
           Open Brain
         </Button>
-        <Button
+        {/* C8: IconButton medium (the 24px square it was), keeping its
+            framed look beside Pause / Open Brain. */}
+        <IconButton
           colors={colors}
+          size="medium"
           onClick={onClose}
-          aria-label="Close"
+          label="Close"
           style={{
             '--pa-btn-bg': colors.surfaceHi,
-            '--pa-btn-fg': colors.textMuted,
             '--pa-btn-border': colors.border,
-            '--pa-btn-fg-hover': colors.text,
             '--pa-btn-border-hover': colors.borderHi,
-            '--pa-btn-pad': '0',
-            '--pa-btn-radius': `${radius.xs}px`,
-            width: 24, height: 24,
           } as CSSProperties}
         >
           <FiX size={10} />
-        </Button>
+        </IconButton>
       </div>
 
       {/* Active project */}
@@ -263,6 +260,7 @@ export function InspectionPanel({ onClose }: Props) {
             key={key}
             colors={colors}
             onClick={() => toggleFilter(key)}
+            size="small"
             style={{
               '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
               '--pa-btn-fg': active ? colors.accentText : colors.textDim,
@@ -271,9 +269,6 @@ export function InspectionPanel({ onClose }: Props) {
               '--pa-btn-fg-hover': active ? colors.accentText : colors.textMuted,
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
-              '--pa-btn-pad': '2px 8px',
-              '--pa-btn-radius': `${radius.xs}px`,
-              fontSize: 10,
             } as CSSProperties}
           >
             {key}
@@ -333,7 +328,7 @@ export function InspectionPanel({ onClose }: Props) {
             it. It takes the shared `.pa-btn` interaction rules directly. */}
         <button
           type="button"
-          className="pa-btn"
+          className="pa-btn pa-btn--row"
           aria-expanded={memoriesOpen}
           aria-controls="inspection-memories"
           onClick={() => setMemoriesOpen(!memoriesOpen)}
@@ -342,11 +337,13 @@ export function InspectionPanel({ onClose }: Props) {
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': colors.surfaceHi,
-            '--pa-btn-pad': '8px 16px',
+            // C8: the large control box (an 8px pad), keeping its square
+            // full-bleed corner; no press scale on a full-width row.
+            ...sizeVars('large'),
             '--pa-btn-radius': '0',
             '--pa-btn-weight': 600,
             display: 'flex', width: '100%', justifyContent: 'flex-start', gap: space.sm,
-            borderWidth: 0, fontSize: textSize.micro,
+            borderWidth: 0,
           } as CSSProperties}
         >
           <FiChevronRight size={8}
@@ -395,7 +392,7 @@ export function InspectionPanel({ onClose }: Props) {
         {/* Disclosure toggle — same reasoning as the memories header above. */}
         <button
           type="button"
-          className="pa-btn"
+          className="pa-btn pa-btn--row"
           aria-expanded={digestOpen}
           aria-controls="inspection-digest"
           onClick={() => setDigestOpen(!digestOpen)}
@@ -404,11 +401,13 @@ export function InspectionPanel({ onClose }: Props) {
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': colors.surfaceHi,
-            '--pa-btn-pad': '8px 16px',
+            // C8: the large control box (an 8px pad), keeping its square
+            // full-bleed corner; no press scale on a full-width row.
+            ...sizeVars('large'),
             '--pa-btn-radius': '0',
             '--pa-btn-weight': 600,
             display: 'flex', width: '100%', justifyContent: 'flex-start', gap: space.sm,
-            borderWidth: 0, fontSize: textSize.micro,
+            borderWidth: 0,
           } as CSSProperties}
         >
           <FiChevronRight size={8}

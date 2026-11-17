@@ -28,8 +28,10 @@ export function JsonResult({ data }: JsonResultProps) {
         variant="bare"
         onClick={handleCopy}
         // Position and reveal-on-hover are this call site's, not the
-        // primitive's — `Button` merges className after `pa-btn`.
-        className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 z-10"
+        // primitive's — `Button` merges className after `pa-btn`. C8: it is
+        // revealed by keyboard focus too (a Tab used to land on an invisible
+        // control).
+        className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 z-10"
         style={{
           '--pa-btn-fg': colors.textMuted,
           '--pa-btn-fg-hover': colors.text,

@@ -4,6 +4,8 @@ import { useCommandCenter } from '../../lib/store';
 import { font, radius, space, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
+import { IconButton } from '../common/IconButton';
 import { SkillCard } from './SkillCard';
 import { SkillDetailPanel } from './SkillDetailPanel';
 
@@ -53,16 +55,9 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
     ? skills.find(s => s.id === selectedSkillId) ?? null
     : null;
 
-  // Both header affordances rest muted and come up to full on hover — what the
-  // pair of mouse handlers here used to do by hand, expressed so `:active` and
-  // the focus ring come with it. `p-1` / `rounded` become pad + radius.
-  const headerIconVars = {
-    '--pa-btn-fg': colors.textMuted,
-    '--pa-btn-fg-hover': colors.text,
-    '--pa-btn-bg-hover': 'rgba(255,255,255,0.05)',
-    '--pa-btn-pad': '4px',
-    '--pa-btn-radius': `${radius.xs}px`,
-  } as CSSProperties;
+  // Both header affordances rest muted and come up to full on hover: they are
+  // IconButton medium (C8) — the 24px box their '4px' pad round a 13–14px
+  // glyph drew, the neutral hover fill (a white 5% wash vanished on silver).
 
   return (
     <div className="flex h-full" style={{ backgroundColor: colors.bg }}>
@@ -90,29 +85,27 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               {filtered.length}
             </span>
             <Tooltip content={viewMode === 'list' ? 'Grid view' : 'List view'}>
-              <Button
+              <IconButton
                 colors={colors}
-                variant="bare"
+                size="medium"
                 type="button"
                 onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
-                aria-label={viewMode === 'list' ? 'Grid view' : 'List view'}
-                style={headerIconVars}
+                label={viewMode === 'list' ? 'Grid view' : 'List view'}
               >
                 {viewMode === 'list' ? <FiGrid size={13} /> : <FiList size={13} />}
-              </Button>
+              </IconButton>
             </Tooltip>
             {onClose && (
               <Tooltip content="Close (Esc)">
-                <Button
+                <IconButton
                   colors={colors}
-                  variant="bare"
+                  size="medium"
                   type="button"
                   onClick={onClose}
-                  aria-label="Close skills library"
-                  style={headerIconVars}
+                  label="Close skills library"
                 >
                   <FiX size={14} />
-                </Button>
+                </IconButton>
               </Tooltip>
             )}
           </div>
@@ -120,21 +113,21 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
 
         {/* Search */}
         <div className="px-4 py-2" style={{ borderBottom: `1px solid ${colors.border}` }}>
-          <div className="relative">
-            <FiSearch size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: colors.textMuted, opacity: 0.5 }} />
-            <input
-              type="text"
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              aria-label="Search skills"
-              placeholder="Search skills..."
-              className="skills-search-input w-full rounded-md pl-7 pr-3 py-1.5 text-pa-micro focus:outline-none transition"
-              style={{ fontFamily: font.mono, border: `1px solid ${colors.border}`, backgroundColor: alpha(colors.surface, 0.502), color: colors.text }}
-              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
-              onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
-            />
-            <style>{`.skills-search-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
-          </div>
+          {/* C8: the Field primitive — a TextField with the search glyph inside
+              (kept type=text: type=search would add WebKit's Escape-clears on
+              top of this panel's own Escape-closes). Rim, hover rim, and the
+              ring on the group; it suppressed its ring with a Tailwind
+              focus-outline utility and tinted its border from JS focus
+              handlers. */}
+          <TextField
+            type="text"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            aria-label="Search skills"
+            placeholder="Search skills..."
+            prefix={<FiSearch size={12} />}
+            style={{ width: '100%', fontFamily: font.mono }}
+          />
         </div>
 
         {/* Skills list */}

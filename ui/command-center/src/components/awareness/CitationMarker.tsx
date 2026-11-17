@@ -4,8 +4,9 @@ import type { ProbedMemoryRef, RecalledMemoryRef } from '../../lib/store';
 import { useCommandCenter } from '../../lib/store';
 import type { BrainMemoryTarget } from '../brain/brainMemoryFocus';
 import { probedFocusTarget, recalledFocusTarget } from './citationFocus';
-import { font, radius, space, type ThemeColors, textSize, alpha, transition } from '../../styles/tokens';
+import { font, radius, space, type ThemeColors, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
 
@@ -55,10 +56,12 @@ export function CitationMarker({ probed, recalled }: Props) {
           '--pa-btn-fg-hover': colors.purple,
           '--pa-btn-border-hover': colors.purpleGlow,
           '--pa-btn-bg-active': colors.purpleSoft,
-          '--pa-btn-pad': '2px 8px',
+          // C8: the small control box (a '2px 8px' pad, 10px label -> 20px,
+          // 11px), keeping the capsule a chip has.
+          ...sizeVars('small'),
           '--pa-btn-radius': `${radius.pill}px`,
           gap: space.xs,
-          fontSize: 10, fontFamily: font.body,
+          fontFamily: font.body,
         } as CSSProperties}
       >
         <FiInfo size={10} />
@@ -89,8 +92,8 @@ export function CitationMarker({ probed, recalled }: Props) {
               <button
                 type="button"
                 onClick={() => open(probedFocusTarget(m))}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = colors.purpleSoft; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                className="pa-row"
+                data-interactive="true"
                 style={memoryRowStyle(colors)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
@@ -121,8 +124,8 @@ export function CitationMarker({ probed, recalled }: Props) {
               <button
                 type="button"
                 onClick={() => open(recalledFocusTarget(m))}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = colors.purpleSoft; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                className="pa-row"
+                data-interactive="true"
                 style={memoryRowStyle(colors)}
               >
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
@@ -149,13 +152,20 @@ export function CitationMarker({ probed, recalled }: Props) {
  *  a meta line and a summary line laid out by the button itself, and
  *  `.pa-btn`'s inline-flex + centring would collapse that into one centred
  *  row. */
+/** C8: a citation row takes the row recipe (`.pa-row` + data-interactive,
+ *  index.css): the purple wash is its instant hover / press fill — it was two
+ *  mouse handlers writing the row's background (no keyboard path) — and the
+ *  focus ring is drawn inside the row. Square, full-bleed rows as before. */
 function memoryRowStyle(colors: ThemeColors): React.CSSProperties {
   return {
     display: 'block', width: '100%', textAlign: 'left',
-    background: 'transparent', border: 'none', borderBottom: `1px solid ${colors.border}`,
+    '--pa-row-bg': 'transparent',
+    '--pa-row-hover': colors.purpleSoft,
+    '--pa-row-active': colors.purpleSoft,
+    '--pa-row-radius': '0px',
+    border: 'none', borderBottom: `1px solid ${colors.border}`,
     padding: `${space.xs}px ${space.xl}px`, cursor: 'pointer', color: 'inherit', fontFamily: font.body,
-    transition: transition('hover', 'background-color'),
-  };
+  } as React.CSSProperties;
 }
 
 /** "Open ↗" affordance — signals the row deep-links into the Brain. */

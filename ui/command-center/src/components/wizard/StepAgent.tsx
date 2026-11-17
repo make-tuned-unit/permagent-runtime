@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { font, radius, space, textSize, duration, ease } from '../../styles/tokens';
+import { font, focusRing, radius, space, textSize, duration, ease } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { FieldLabel, Input, Panel } from './atoms';
 import { StepFrame } from './StepFrame';
@@ -50,7 +50,12 @@ export function StepAgent({ name, toneId, defaultName, onChange, onNext }: Props
                 padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.md,
                 background: on ? colors.cyanSoft : colors.inputBg,
                 border: `1px solid ${on ? colors.cyan : colors.border}`,
-                boxShadow: focused === t.id ? `0 0 0 3px ${colors.cyanGlow}` : 'none',
+                // C8: the radio is invisible, so the card carries its focus
+                // ring — drawn from the focus tokens (1px gap, 3px ring),
+                // not a `0 0 0 3px cyanGlow` halo (A7/D13).
+                boxShadow: focused === t.id
+                  ? `0 0 0 ${focusRing.offset}px ${colors.bg}, 0 0 0 ${focusRing.offset + focusRing.width}px ${colors.focusRing}`
+                  : 'none',
                 transition: `background ${duration.fast}ms ${ease.out}, border-color ${duration.fast}ms ${ease.out}`,
                 position: 'relative',
               }}>

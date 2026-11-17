@@ -172,8 +172,9 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -360,8 +361,9 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -548,8 +550,9 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -736,8 +739,9 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -910,8 +914,9 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1084,8 +1089,9 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1258,8 +1264,9 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1432,8 +1439,9 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1596,8 +1604,9 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1760,8 +1769,9 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1924,8 +1934,9 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2088,8 +2099,9 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
+          data-size="xl"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2282,17 +2294,18 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":ra:"
+              for=":rk:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":ra:"
+              class="pa-field"
+              id=":rk:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -2310,7 +2323,8 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(141,68,174,0.45); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2503,17 +2517,18 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":rd:"
+              for=":rq:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":rd:"
+              class="pa-field"
+              id=":rq:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -2531,7 +2546,8 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(139,92,255,0.25); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2724,17 +2740,18 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r4:"
+              for=":r8:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r4:"
+              class="pa-field"
+              id=":r8:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -2752,7 +2769,8 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(141,68,174,0.45); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2945,17 +2963,18 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":r7:"
+              for=":re:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r7:"
+              class="pa-field"
+              id=":re:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -2973,7 +2992,8 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(139,92,255,0.25); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -3166,17 +3186,18 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r8:"
+              for=":rg:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r8:"
+              class="pa-field"
+              id=":rg:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -3194,7 +3215,8 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(141,68,174,0.45); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -3387,17 +3409,18 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":rb:"
+              for=":rm:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":rb:"
+              class="pa-field"
+              id=":rm:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -3415,7 +3438,8 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(139,92,255,0.25); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -3608,17 +3632,18 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r2:"
+              for=":r4:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r2:"
+              class="pa-field"
+              id=":r4:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -3636,7 +3661,8 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(141,68,174,0.45); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -3829,17 +3855,18 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":r5:"
+              for=":ra:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r5:"
+              class="pa-field"
+              id=":ra:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -3857,7 +3884,8 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(139,92,255,0.25); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -4050,17 +4078,18 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r9:"
+              for=":ri:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r9:"
+              class="pa-field"
+              id=":ri:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -4078,7 +4107,8 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(141,68,174,0.45); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -4271,17 +4301,18 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":rc:"
+              for=":ro:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":rc:"
+              class="pa-field"
+              id=":ro:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -4299,7 +4330,8 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(139,92,255,0.25); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -4492,17 +4524,18 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r3:"
+              for=":r6:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r3:"
+              class="pa-field"
+              id=":r6:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -4520,7 +4553,8 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(141,68,174,0.45); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -4713,17 +4747,18 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":r6:"
+              for=":rc:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
-              id=":r6:"
+              class="pa-field"
+              id=":rc:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; resize: none; line-height: 1.55;"
             />
           </div>
         </div>
@@ -4741,7 +4776,8 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: 0 4px 14px rgba(139,92,255,0.25); flex-shrink: 0;"
+          data-size="xl"
+          style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
           <span

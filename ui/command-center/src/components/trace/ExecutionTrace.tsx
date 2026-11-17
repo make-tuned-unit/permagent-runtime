@@ -2,9 +2,10 @@ import { humanizeId } from '../../lib/humanLabel';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { summarizeTraceEvent } from '../../lib/traceEvents';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 
 import { Tooltip } from '../common/Tooltip';
 /**
@@ -47,22 +48,23 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
           <Button
             colors={colors}
             onClick={onClose}
+            // C8: the medium control box (was '0 10px' at 26px, 12px label).
+            size="medium"
             style={{
               '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-pad': '0 10px',
-              '--pa-btn-radius': `${radius.md}px`,
-              height: 26,
               fontFamily: font.body,
-              fontSize: textSize.caption,
             } as CSSProperties}
           >Close</Button>
         )}
       </div>
       {activity && <div className="flex flex-wrap gap-2 px-4 py-2" style={{ color: colors.text, fontSize: textSize.caption }}>
-        <label>View <select aria-label="Activity view" value={scope} onChange={e => setScope(e.target.value as 'work' | 'trace')} style={{ background: colors.inputBg }}><option value="work">Work outcomes</option><option value="trace">All diagnostic events</option></select></label>
-        <label>Source <select aria-label="Activity source" value={source} onChange={e => setSource(e.target.value)} style={{ background: colors.inputBg }}><option value="all">All sources</option>{[...new Set(events.map(ev => ev.source))].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label>Status <select aria-label="Activity status" value={status} onChange={e => setStatus(e.target.value)} style={{ background: colors.inputBg }}><option value="all">All statuses</option><option value="errors">Errors</option></select></label>
+        {/* C8: the filters are the Field primitive's Select (24px, rim, hover
+            rim, the ring, the token chevron) — they were native selects with
+            only a background set. */}
+        <label>View <Select aria-label="Activity view" value={scope} onChange={e => setScope(e.target.value as 'work' | 'trace')}><option value="work">Work outcomes</option><option value="trace">All diagnostic events</option></Select></label>
+        <label>Source <Select aria-label="Activity source" value={source} onChange={e => setSource(e.target.value)}><option value="all">All sources</option>{[...new Set(events.map(ev => ev.source))].map(value => <option key={value} value={value}>{value}</option>)}</Select></label>
+        <label>Status <Select aria-label="Activity status" value={status} onChange={e => setStatus(e.target.value)}><option value="all">All statuses</option><option value="errors">Errors</option></Select></label>
         <span style={{ color: colors.textMuted }}>Latest {recentEvents.length} matching events from this session’s buffer</span>
       </div>}
       <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1">
@@ -82,12 +84,12 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
                   {new Date(ev.timestamp).toLocaleString()}
                 </span>
                 <Tooltip content={ev.event_type}>
-                  <span tabIndex={0} className="text-pa-micro shrink-0" style={{ fontFamily: font.body, outline: 'none', color: ev.severity === 'error' ? colors.danger : colors.accentText }}>{humanizeId(ev.event_type)}</span>
+                  <span tabIndex={0} className="text-pa-micro shrink-0" style={{ fontFamily: font.body, color: ev.severity === 'error' ? colors.danger : colors.accentText }}>{humanizeId(ev.event_type)}</span>
                 </Tooltip>
                 {activity && context && <Tooltip content={context}><span tabIndex={0} style={{ color: colors.textDim, fontSize: textSize.micro }}>Run / task {context.slice(0, 12)}</span></Tooltip>}
                 {summary && (
                   <Tooltip content={summary}>
-                    <span tabIndex={0} style={{ outline: 'none' }}>
+                    <span tabIndex={0}>
                       <span className="text-[10px] truncate min-w-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
                         {summary}
                       </span>

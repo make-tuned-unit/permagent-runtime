@@ -27,11 +27,17 @@ export function WorkspaceSaveErrorChip() {
 
   return (
     <Tooltip content={failure.message}>
-      <span tabIndex={0} style={{ outline: 'none' }}>
+      {/* C8: the tab stop that reaches the message shows the ring (its inline
+          suppression is gone). It carries the chip's fixed placement, so the
+          ring has the chip's box to draw round — an inline span round a fixed
+          child has none. The chip's look is unchanged. */}
+      <span tabIndex={0} style={{
+        position: 'fixed', bottom: 18, left: '50%', transform: 'translateX(-50%)',
+        zIndex: z.toast, display: 'block', borderRadius: radius.md,
+      }}>
         <div
           style={{
-            position: 'fixed', bottom: 18, left: '50%', transform: 'translateX(-50%)',
-            zIndex: z.toast, display: 'flex', alignItems: 'center', gap: space.lg,
+            display: 'flex', alignItems: 'center', gap: space.lg,
             padding: `${space.sm}px ${space.xl}px`, borderRadius: radius.md,
             background: colors.surface, border: `1px solid ${colors.border}`,
             boxShadow: colors.elevationRaised, fontFamily: font.body, fontSize: textSize.micro,

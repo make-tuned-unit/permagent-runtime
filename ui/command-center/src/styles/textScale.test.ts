@@ -64,7 +64,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // never forced the number down); A3 itself moved six 26/22/15px literals
   // onto the re-seated display/title/heading roles.
   'components/automate': 23,
-  'components/awareness': 8,
+  'components/awareness': 7,
   'components/brain': 25,
   'components/browser': 1,
   // 5, up from 4, and voice 8, up from 6: drift that landed BEFORE the
@@ -81,11 +81,10 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // components/grow: 52 → 0 in R9; components/inbox: 4 → 0 in R17 (fontSize
   // 18/10 migrated to type.title / type.label / textSize.micro). Both entries
   // deleted per the stale-budget gate.
-  'components/inspection': 10,
+  'components/inspection': 9,
   'components/notifications': 1,
   'components/people': 4,
   'components/projects': 42,
-  'components/sessions': 1,
   // components/settings is GONE from this table, not lowered to zero: lane R8
   // took its 18 off-ramp sizes to zero while rebuilding the pane language on
   // the grouped inset list. The uppercase 10px micro-labels became `type.label`
