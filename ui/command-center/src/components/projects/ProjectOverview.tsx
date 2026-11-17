@@ -3,6 +3,8 @@ import { FiLink, FiTerminal, FiTrendingUp } from 'react-icons/fi';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { ListRow } from '../common/ListRow';
+import { TextArea, TextField } from '../common/Field';
 import { apiFetch } from '../../lib/api';
 import { useGoalEvents } from '../../lib/useGoalEvents';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
@@ -102,6 +104,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
           {/* Build → Grow bridge: take the finished work to market. */}
           <Button
             colors={colors}
+            size="xl"
             onClick={() => growProject(project.id)}
             style={{
               '--pa-btn-bg': `linear-gradient(90deg, ${alpha(colors.cyan, 0.133)}, ${alpha(colors.purple, 0.133)})`,
@@ -109,10 +112,8 @@ export function ProjectOverview({ project, onProjectUpdated }: {
               '--pa-btn-bg-active': `linear-gradient(90deg, ${alpha(colors.cyan, 0.239)}, ${alpha(colors.purple, 0.239)})`,
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
-              '--pa-btn-pad': '11px 14px',
-              '--pa-btn-radius': `${radius.lg}px`,
               '--pa-btn-weight': 600,
-              fontFamily: font.body, fontSize: textSize.small,
+              fontFamily: font.body,
               gap: space.md,
             } as CSSProperties}
           >
@@ -195,23 +196,23 @@ function SummaryPanel({ project, onProjectUpdated }: {
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginTop: space.md }}>
           <label style={fieldLabel(colors)}>
             Description
-            <input
+            <TextField
               value={draftDescription}
               onChange={e => setDraftDescription(e.target.value)}
               placeholder="One-line description"
               disabled={saving}
-              style={fieldInput(colors)}
+              style={fieldReset}
             />
           </label>
           <label style={fieldLabel(colors)}>
             Brief
-            <textarea
+            <TextArea
               value={draftBrief}
               onChange={e => setDraftBrief(e.target.value)}
               placeholder="Longer brief — what is this project, the thesis, current direction…"
               disabled={saving}
               rows={5}
-              style={{ ...fieldInput(colors), resize: 'vertical', lineHeight: 1.5 }}
+              style={{ ...fieldReset, lineHeight: 1.5 }}
             />
           </label>
           <EditControls saving={saving} error={saveError} onSave={save} onCancel={() => setEditing(false)} />
@@ -325,7 +326,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
                           exceed a narrow panel), starts its content at the left
                           edge, and the title sits in its own truncating span.
                           The full title stays on the tooltip and the aria-label. */}
-                      <Button
+                      <Button size="small"
                         colors={colors}
                         variant="bare"
                         onClick={() => openCardOnBoard(project.id, c.id)}
@@ -337,9 +338,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
                           '--pa-btn-bg-hover': colors.cyanSoft,
                           '--pa-btn-bg-active': colors.cyanSoft,
                           '--pa-btn-border-hover': colors.cyan,
-                          '--pa-btn-pad': '2px 7px',
-                          '--pa-btn-radius': `${radius.xs}px`,
-                          fontSize: 10, fontFamily: font.body,
+                          fontFamily: font.body,
                           maxWidth: '100%', minWidth: 0, flexShrink: 1,
                           justifyContent: 'flex-start',
                           overflow: 'hidden', whiteSpace: 'nowrap',
@@ -455,7 +454,7 @@ function RootPathRow({ project }: { project: Project }) {
           </span>
         </Mono>
         <div style={{ display: 'flex', gap: space.sm }}>
-          <Button
+          <Button size="small"
             colors={colors}
             variant="ghostOn"
             onClick={openInBuild}
@@ -464,10 +463,8 @@ function RootPathRow({ project }: { project: Project }) {
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
-              '--pa-btn-pad': '3px 9px',
-              '--pa-btn-radius': `${radius.sm}px`,
               '--pa-btn-weight': 600,
-              fontSize: textSize.micro, fontFamily: font.body,
+              fontFamily: font.body,
               transition: reduceMotion ? 'none' : undefined,
             } as CSSProperties}
           >
@@ -476,7 +473,7 @@ function RootPathRow({ project }: { project: Project }) {
           </Button>
           {/* This one confirms itself — the label flips to "Copied" for 1.5s —
               so the primitive's tick would say the same thing twice. */}
-          <Button
+          <Button size="small"
             colors={colors}
             onClick={copy}
             aria-label="Copy root path"
@@ -487,9 +484,7 @@ function RootPathRow({ project }: { project: Project }) {
               '--pa-btn-fg': copied ? colors.success : colors.textMuted,
               '--pa-btn-border': colors.border,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': '3px 9px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              fontSize: textSize.micro, fontFamily: font.body,
+              fontFamily: font.body,
               transition: reduceMotion ? 'none' : undefined,
             } as CSSProperties}
           >
@@ -562,24 +557,24 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           <label style={fieldLabel(colors)}>
             Website
-            <input value={draftSite} onChange={e => setDraftSite(e.target.value)}
-              placeholder="example.com" disabled={saving} style={fieldInput(colors)} />
+            <TextField value={draftSite} onChange={e => setDraftSite(e.target.value)}
+              placeholder="example.com" disabled={saving} style={fieldReset} />
           </label>
           <label style={fieldLabel(colors)}>
             Repository
-            <input value={draftRepo} onChange={e => setDraftRepo(e.target.value)}
-              placeholder="github.com/you/repo" disabled={saving} style={fieldInput(colors)} />
+            <TextField value={draftRepo} onChange={e => setDraftRepo(e.target.value)}
+              placeholder="github.com/you/repo" disabled={saving} style={fieldReset} />
           </label>
           <div style={{ ...fieldLabel(colors), display: 'flex', flexDirection: 'column', gap: space.sm }}>
             Other links
             {draftLinks.map((l, i) => (
               <div key={i} style={{ display: 'flex', gap: space.sm }}>
-                <input value={l.label} placeholder="Label" disabled={saving} aria-label={`Link ${i + 1} label`}
+                <TextField value={l.label} placeholder="Label" disabled={saving} aria-label={`Link ${i + 1} label`}
                   onChange={e => setDraftLinks(ls => ls.map((x, xi) => xi === i ? { ...x, label: e.target.value } : x))}
-                  style={{ ...fieldInput(colors), width: 90, flexShrink: 0 }} />
-                <input value={l.url} placeholder="URL" disabled={saving} aria-label={`Link ${i + 1} URL`}
+                  style={{ ...fieldReset, width: 90, flexShrink: 0 }} />
+                <TextField value={l.url} placeholder="URL" disabled={saving} aria-label={`Link ${i + 1} URL`}
                   onChange={e => setDraftLinks(ls => ls.map((x, xi) => xi === i ? { ...x, url: e.target.value } : x))}
-                  style={{ ...fieldInput(colors), flex: 1, minWidth: 0 }} />
+                  style={{ ...fieldReset, flex: 1, minWidth: 0 }} />
                 <Button colors={colors} variant="bare"
                   onClick={() => setDraftLinks(ls => ls.filter((_, xi) => xi !== i))}
                   disabled={saving} aria-label={`Remove link ${i + 1}`}
@@ -621,7 +616,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
           {links.map((link, li) => (
-            <Button
+            <Button size="large"
               key={`${link.label}-${li}`}
               colors={colors}
               onClick={() => navigate(link.url)}
@@ -631,10 +626,8 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
                 '--pa-btn-border': colors.border,
                 '--pa-btn-border-hover': colors.borderHi,
                 '--pa-btn-fg': colors.text,
-                '--pa-btn-pad': '7px 9px',
-                '--pa-btn-radius': `${radius.sm}px`,
                 gap: space.md, textAlign: 'left', justifyContent: 'flex-start',
-                fontFamily: font.body, fontSize: textSize.caption, width: '100%',
+                fontFamily: font.body, width: '100%',
               } as CSSProperties}
             >
               <FiLink size={12} color={colors.cyan} style={{ flexShrink: 0 }} />
@@ -744,25 +737,23 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
                     const isGoal = card.cardType === 'goal';
                     const open = () => (isGoal ? onOpenGoal(card.id) : onOpenCard(card.id));
                     return (
-                      <div
+                      // C4: a plain ListRow with its own body — the row recipe's
+                      // neutral instant fill over rowVeil and its inset ring
+                      // (was four JS handlers swapping in a cyanSoft wash per
+                      // row — D8: one tinted action per view, not every row).
+                      <ListRow
                         key={card.id}
-                        data-testid="overview-task-row"
-                        role="button"
-                        tabIndex={0}
-                        aria-label={isGoal ? `Open goal ${card.title}` : `Open task ${card.title}`}
-                        onClick={open}
-                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}
+                        testId="overview-task-row"
+                        variant="plain"
+                        onOpen={open}
+                        label={isGoal ? `Open goal ${card.title}` : `Open task ${card.title}`}
                         style={{
-                          fontSize: textSize.caption, padding: `${space.xs}px ${space.md}px`, borderRadius: radius.sm,
-                          background: rowVeil,
-                          color: colors.text, cursor: 'pointer',
+                          '--pa-row-bg': rowVeil,
+                          fontSize: textSize.caption, padding: `${space.xs}px ${space.md}px`,
+                          color: colors.text,
                           display: 'flex', alignItems: 'center', gap: space.sm,
                           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                        }}
-                        onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = colors.cyanSoft; }}
-                        onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = rowVeil; }}
-                        onFocus={e => { (e.currentTarget as HTMLElement).style.background = colors.cyanSoft; }}
-                        onBlur={e => { (e.currentTarget as HTMLElement).style.background = rowVeil; }}
+                        } as CSSProperties}
                       >
                         {isGoal && (
                           <span style={{ width: 5, height: 5, borderRadius: '50%', background: colors.purpleBright, flexShrink: 0 }} />
@@ -804,7 +795,7 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
                             </span>
                           );
                         })()}
-                      </div>
+                      </ListRow>
                     );
                   })}
                 </div>
@@ -843,14 +834,12 @@ function fieldLabel(colors: ThemeColors): React.CSSProperties {
   };
 }
 
-function fieldInput(colors: ThemeColors): React.CSSProperties {
-  return {
-    fontSize: textSize.caption, fontFamily: font.body, color: colors.text,
-    background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-    borderRadius: radius.sm, padding: `${space.sm}px ${space.md}px`, outline: 'none',
-    textTransform: 'none', letterSpacing: 'normal', fontWeight: 400,
-  };
-}
+/** What a field inside an uppercase field label must undo; the field itself
+ *  is the Field primitive (C4: was a hand-rolled box with its ring
+ *  suppressed inline). */
+const fieldReset: React.CSSProperties = {
+  fontFamily: font.body, textTransform: 'none', letterSpacing: 'normal', fontWeight: 400,
+};
 
 /** Save/Cancel row + inline error. Errors keep the editor open — a failed
  *  save must read as a failure, never as a silent success. */

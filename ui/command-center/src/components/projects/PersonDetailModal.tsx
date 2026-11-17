@@ -51,6 +51,8 @@ import { duration, ease, font, radius, space, textSize, alpha, z } from '../../s
 import { useTheme } from '../../styles/useTheme';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { Select, TextArea, TextField } from '../common/Field';
 import { Chip } from '../common/Chip';
 import { DetailModal } from '../common/DetailModal';
 import type { DeleteReport, MergeReport, Person, PersonActivity, PersonAssociation, PersonMeeting, PersonProject, PersonRelationship, UndoReport } from './types';
@@ -625,10 +627,10 @@ export function PersonDetailModal({
       <span style={{ flex: 1, fontSize: textSize.caption, color: colors.textMuted }}>
         Remove {view.display_name} from this project?
       </span>
-      <Button colors={colors} onClick={() => setConfirming(false)} disabled={removing} style={ghostVars(colors)}>
+      <Button size="medium" colors={colors} onClick={() => setConfirming(false)} disabled={removing} style={ghostVars(colors)}>
         Keep
       </Button>
-      <Button colors={colors} onClick={doDisassociate} pending={removing} disabled={removing} style={dangerVars(colors)}>
+      <Button size="medium" colors={colors} onClick={doDisassociate} pending={removing} disabled={removing} style={dangerVars(colors)}>
         {removing ? 'Removing…' : 'Confirm remove'}
       </Button>
     </>
@@ -638,25 +640,25 @@ export function PersonDetailModal({
     </span>
   ) : (
     <>
-      <Button colors={colors} onClick={requestEnrichment} pending={enriching} disabled={enriching} style={ghostVars(colors)}>
+      <Button size="medium" colors={colors} onClick={requestEnrichment} pending={enriching} disabled={enriching} style={ghostVars(colors)}>
         {enriching ? 'Running enrichment…' : 'Run enrichment'}
       </Button>
-      {editing && <Button colors={colors} onClick={() => void saveEdit()} pending={saving} disabled={saving || !dirty} style={primaryVars(colors)}>
+      {editing && <Button size="medium" colors={colors} onClick={() => void saveEdit()} pending={saving} disabled={saving || !dirty} style={primaryVars(colors)}>
         {saving ? 'Saving…' : 'Save'}
       </Button>}
       <span style={{ flex: 1 }} />
       {view.entity_uuid && (
-        <Button colors={colors} onClick={() => setMerging(true)} style={ghostVars(colors)}>
+        <Button size="medium" colors={colors} onClick={() => setMerging(true)} style={ghostVars(colors)}>
           Merge into…
         </Button>
       )}
       {projectId && (
-        <Button colors={colors} onClick={() => setConfirming(true)} style={dangerVars(colors)}>
+        <Button size="medium" colors={colors} onClick={() => setConfirming(true)} style={dangerVars(colors)}>
           Remove from project
         </Button>
       )}
       {view.entity_uuid && (
-        <Button colors={colors} onClick={() => { setDeleteStep(1); setDeleteError(null); }} style={dangerVars(colors)}>
+        <Button size="medium" colors={colors} onClick={() => { setDeleteStep(1); setDeleteError(null); }} style={dangerVars(colors)}>
           Delete person
         </Button>
       )}
@@ -828,7 +830,7 @@ function MergeResultCard({ colors, report, undoing, undoReport, undoError, onUnd
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-          <Button colors={colors} onClick={onUndo} pending={undoing} disabled={undoing} style={miniVars(colors)}>
+          <Button size="medium" colors={colors} onClick={onUndo} pending={undoing} disabled={undoing} style={miniVars(colors)}>
             {undoing ? 'Undoing…' : 'Undo merge'}
           </Button>
           {undoError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</span>}
@@ -871,8 +873,8 @@ function DeleteWarningCard({ colors, name, meetingsCount, projectsCount, deletin
       </div>
       {error && <div style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</div>}
       <div style={{ display: 'flex', gap: space.md }}>
-        <Button colors={colors} onClick={onCancel} disabled={deleting} style={ghostVars(colors)}>Keep</Button>
-        <Button colors={colors} onClick={onConfirm} pending={deleting} disabled={deleting} style={dangerVars(colors)}>
+        <Button size="medium" colors={colors} onClick={onCancel} disabled={deleting} style={ghostVars(colors)}>Keep</Button>
+        <Button size="medium" colors={colors} onClick={onConfirm} pending={deleting} disabled={deleting} style={dangerVars(colors)}>
           {deleting ? 'Deleting…' : `Confirm delete ${name}`}
         </Button>
       </div>
@@ -908,7 +910,7 @@ function DeletedCard({ colors, report, onClose }: {
         </div>
       )}
       <div>
-        <Button colors={colors} onClick={onClose} style={primaryVars(colors)}>Close</Button>
+        <Button size="medium" colors={colors} onClick={onClose} style={primaryVars(colors)}>Close</Button>
       </div>
     </div>
   );
@@ -944,7 +946,7 @@ function PersonProjects({ colors, rows, status, onRetry, onOpen }: {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
           <Small colors={colors}>Couldn't load this person's projects.</Small>
-          <Button colors={colors} onClick={onRetry} style={miniVars(colors)}>Try again</Button>
+          <Button size="medium" colors={colors} onClick={onRetry} style={miniVars(colors)}>Try again</Button>
         </div>
       )}
       {status === 'ready' && rows.length === 0 && (
@@ -994,7 +996,7 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
   return <section>
     <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.sm }}>
       <SectionLabel colors={colors}>Related people</SectionLabel><span style={{ flex: 1 }} />
-      {!adding && <Button colors={colors} aria-label="Add related person" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
+      {!adding && <Button size="medium" colors={colors} aria-label="Add related person" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
     </div>
     {status === 'loading' && <Small colors={colors}>Loading relationships…</Small>}
     {status === 'error' && <Small colors={colors}>Couldn't load relationships.</Small>}
@@ -1002,27 +1004,27 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
     {rows.map(row => <div key={`${row.from_entity_uuid}-${row.to_entity_uuid}-${row.predicate}`} style={{ display: 'flex', gap: space.md, alignItems: 'center', padding: '6px 0', borderBottom: `1px solid ${colors.border}` }}>
       <span style={{ color: colors.text, fontSize: textSize.caption, fontWeight: 600 }}>{row.other_person.display_name}</span>
       <span style={{ color: colors.textDim, fontSize: textSize.micro }}>{row.predicate.replace(/_/g, ' ')}</span><span style={{ flex: 1 }} />
-      <Button colors={colors} variant="bare" aria-label={`Remove ${row.other_person.display_name} relationship`} onClick={() => onRemove(row)} style={iconVars(colors)}><FiTrash2 size={12} /></Button>
+      <IconButton colors={colors} size="small" label={`Remove ${row.other_person.display_name} relationship`} onClick={() => onRemove(row)}><FiTrash2 size={12} /></IconButton>
     </div>)}
     {adding && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: space.sm, marginTop: space.md }}>
-      <select aria-label="Related person" value={targetId} onChange={e => onTarget(e.target.value)} style={control(colors)}><option value="">Choose person…</option>{people.map(p => <option key={p.entity_uuid} value={p.entity_uuid}>{p.display_name}</option>)}</select>
+      <Select aria-label="Related person" value={targetId} onChange={e => onTarget(e.target.value)} style={fieldFill}><option value="">Choose person…</option>{people.map(p => <option key={p.entity_uuid} value={p.entity_uuid}>{p.display_name}</option>)}</Select>
       {/* The field used to be an empty box whose only hint was the raw graph
           predicate, `related_to` — a schema token asked of the user as though
           it were English. The common relationships are offered by name; the
           box stays for anything else, because the graph accepts any predicate
           and a fixed list would quietly stop being true. */}
-      <input
+      <TextField
         aria-label="Relationship type"
         list="person-relationship-predicates"
         value={predicate}
         onChange={e => onPredicate(e.target.value)}
         placeholder="How are they connected?"
-        style={control(colors)}
+        style={fieldFill}
       />
       <datalist id="person-relationship-predicates">
         {RELATIONSHIP_PREDICATES.map(p => <option key={p.value} value={p.value} label={p.label} />)}
       </datalist>
-      <div style={{ display: 'flex', gap: space.xs }}><Button colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button><Button colors={colors} onClick={onAdd} disabled={!targetId || !predicate.trim()} style={miniVars(colors)}>Add</Button></div>
+      <div style={{ display: 'flex', gap: space.xs }}><Button size="medium" colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button><Button size="medium" colors={colors} onClick={onAdd} disabled={!targetId || !predicate.trim()} style={miniVars(colors)}>Add</Button></div>
     </div>}
   </section>;
 }
@@ -1041,7 +1043,7 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
   return <section>
     <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.sm }}>
       <SectionLabel colors={colors}>Meetings</SectionLabel><span style={{ flex: 1 }} />
-      {!adding && <Button colors={colors} aria-label="Log a meeting" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
+      {!adding && <Button size="medium" colors={colors} aria-label="Log a meeting" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
     </div>
     {status === 'loading' && <Small colors={colors}>Loading meetings…</Small>}
     {status === 'error' && <Small colors={colors}>Couldn't load meetings. <Button colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
@@ -1055,21 +1057,21 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
         {row.follow_up_at && !row.follow_up_done && (
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginTop: space.xs }}>
             <span style={{ fontSize: textSize.micro, color: colors.accentText }}>Follow up {fmtTime(row.follow_up_at)}{row.follow_up_note ? ` · ${row.follow_up_note}` : ''}</span>
-            <Button colors={colors} aria-label="Mark follow-up done" onClick={() => onFollowUpDone(row)} style={miniVars(colors)}><FiCheck size={12} />Done</Button>
+            <Button size="medium" colors={colors} aria-label="Mark follow-up done" onClick={() => onFollowUpDone(row)} style={miniVars(colors)}><FiCheck size={12} />Done</Button>
           </div>
         )}
       </div>
     </div>)}
     {adding && <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginTop: space.md }}>
-      <input aria-label="Meeting title" value={title} onChange={e => onTitle(e.target.value)} placeholder={`Meeting with ${personName}`} style={control(colors)} />
-      <input aria-label="Meeting time" type="datetime-local" value={starts} onChange={e => onStarts(e.target.value)} style={control(colors)} />
+      <TextField aria-label="Meeting title" value={title} onChange={e => onTitle(e.target.value)} placeholder={`Meeting with ${personName}`} style={fieldFill} />
+      <TextField aria-label="Meeting time" type="datetime-local" value={starts} onChange={e => onStarts(e.target.value)} style={fieldFill} />
       {projects.length > 0 && (
-        <select aria-label="Meeting project" value={projectId} onChange={e => onProject(e.target.value)} style={control(colors)}>
+        <Select aria-label="Meeting project" value={projectId} onChange={e => onProject(e.target.value)} style={fieldFill}>
           <option value="">No project</option>
           {projects.map(p => <option key={p.project_id} value={p.project_id}>{p.project_name}</option>)}
-        </select>
+        </Select>
       )}
-      <textarea aria-label="Meeting notes" value={notes} onChange={e => onNotes(e.target.value)} placeholder="What you covered" rows={3} style={{ ...control(colors), resize: 'vertical' }} />
+      <TextArea aria-label="Meeting notes" value={notes} onChange={e => onNotes(e.target.value)} placeholder="What you covered" rows={3} style={fieldFill} />
       <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
         <input aria-label="Also add to Apple Calendar" type="checkbox" checked={syncCalendar} onChange={e => onSyncCalendar(e.target.checked)} />
         Also add this meeting to Apple Calendar
@@ -1080,13 +1082,13 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
       </label>
       {followUp && (
         <>
-          <input aria-label="Follow-up time" type="datetime-local" value={followUpAt} onChange={e => onFollowUpAt(e.target.value)} style={control(colors)} />
-          <input aria-label="Follow-up note" value={followUpNote} onChange={e => onFollowUpNote(e.target.value)} placeholder="Send recap, check in…" style={control(colors)} />
+          <TextField aria-label="Follow-up time" type="datetime-local" value={followUpAt} onChange={e => onFollowUpAt(e.target.value)} style={fieldFill} />
+          <TextField aria-label="Follow-up note" value={followUpNote} onChange={e => onFollowUpNote(e.target.value)} placeholder="Send recap, check in…" style={fieldFill} />
         </>
       )}
       <div style={{ display: 'flex', gap: space.xs }}>
-        <Button colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button>
-        <Button colors={colors} onClick={onAdd} pending={saving} disabled={saving || !starts} style={miniVars(colors)}>{saving ? 'Saving…' : 'Log meeting'}</Button>
+        <Button size="medium" colors={colors} onClick={onCancel} style={miniVars(colors)}>Cancel</Button>
+        <Button size="medium" colors={colors} onClick={onAdd} pending={saving} disabled={saving || !starts} style={miniVars(colors)}>{saving ? 'Saving…' : 'Log meeting'}</Button>
       </div>
     </div>}
   </section>;
@@ -1170,19 +1172,19 @@ function EditForm({ colors, personName, draft, onChange, onOpenUrl }: {
               <PersonFace name={personName} photoUrl={draft.photo_url || null} size={56} accent={colors.cyan} />
             )}
             {multiline ? (
-              <textarea
+              <TextArea
                 value={draft[key]}
                 onChange={e => onChange(key, e.target.value)}
                 rows={3}
                 placeholder={placeholder}
-                style={{ ...inputStyle(colors), resize: 'vertical', lineHeight: 1.5 }}
+                style={{ ...fieldFill, lineHeight: 1.5 }}
               />
             ) : (
-              <input
+              <TextField
                 value={draft[key]}
                 onChange={e => onChange(key, e.target.value)}
                 placeholder={placeholder}
-                style={inputStyle(colors)}
+                style={fieldFill}
               />
             )}
           </label>
@@ -1247,25 +1249,18 @@ function PersonDetailDock({ variant, children }: {
   );
 }
 
-function inputStyle(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return {
-    fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-    background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, outline: 'none', width: '100%',
-    boxSizing: 'border-box',
-  };
-}
-
-function control(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return { ...inputStyle(colors), padding: `${space.xs}px ${space.sm}px` };
-}
+/** The panel's fields are the Field primitive (C4) at full width — the
+ *  hand-rolled inputStyle/control boxes suppressed their rings inline. */
+const fieldFill: React.CSSProperties = { width: '100%', fontFamily: font.body };
 
 /**
- * The panel's five button shapes, as `Button` custom properties rather than as
+ * The panel's button looks, as `Button` custom properties rather than as
  * inline `color`/`background`/`border`. An inline declaration outranks
  * `.pa-btn:hover` in the cascade, so writing the look directly on the element
  * is exactly what leaves a button with no hover, no press and no focus ring —
- * which is what these five used to do.
+ * which is what these five used to do. Colours only (C4): the box is the
+ * callers' size="medium" — the helpers wrote '4px 7px' / '6px 14px' pads,
+ * an 8px corner and 11/12px labels.
  */
 type Vars = ReturnType<typeof useTheme>['colors'];
 
@@ -1279,19 +1274,7 @@ function miniVars(colors: Vars): CSSProperties {
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-pad': '4px 7px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.micro,
-  } as CSSProperties;
-}
-
-function iconVars(colors: Vars): CSSProperties {
-  return {
-    '--pa-btn-fg': colors.textDim,
-    '--pa-btn-fg-hover': colors.text,
-    '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-bg-active': 'transparent',
-    '--pa-btn-pad': '2px',
+    fontFamily: font.body,
   } as CSSProperties;
 }
 
@@ -1312,9 +1295,7 @@ function ghostVars(colors: Vars): CSSProperties {
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    fontFamily: font.body,
   } as CSSProperties;
 }
 
@@ -1327,9 +1308,7 @@ function primaryVars(colors: Vars): CSSProperties {
     '--pa-btn-bg-active': colors.cyanGlow,
     '--pa-btn-border': colors.cyan,
     '--pa-btn-border-hover': colors.cyan,
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    fontFamily: font.body,
   } as CSSProperties;
 }
 
@@ -1342,9 +1321,7 @@ function dangerVars(colors: Vars): CSSProperties {
     '--pa-btn-bg-active': alpha(colors.danger, 0.2),
     '--pa-btn-border': colors.danger,
     '--pa-btn-border-hover': colors.danger,
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    fontFamily: font.body,
   } as CSSProperties;
 }
 

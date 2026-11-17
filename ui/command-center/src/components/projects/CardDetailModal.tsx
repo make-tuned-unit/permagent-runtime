@@ -28,6 +28,7 @@ import { apiFetch } from '../../lib/api';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextArea, TextField } from '../common/Field';
 import { DetailModal } from '../common/DetailModal';
 import type { BoardColumn, Card } from './types';
 import { MeetingCardSource } from './MeetingCardSource';
@@ -167,11 +168,12 @@ export function CardDetailModal({
   const footer = card && !loading ? (
     editing ? (
       <>
-        <Button colors={colors} onClick={() => { setSaveError(null); setEditing(false); }} disabled={saving} style={ghostVars(colors)}>
+        <Button colors={colors} size="medium" onClick={() => { setSaveError(null); setEditing(false); }} disabled={saving} style={ghostVars(colors)}>
           Discard
         </Button>
         <Button
           colors={colors}
+          size="medium"
           onClick={save}
           disabled={saving}
           style={{
@@ -188,7 +190,7 @@ export function CardDetailModal({
         </Button>
       </>
     ) : (
-      <Button colors={colors} onClick={startEdit} style={ghostVars(colors)}>Edit card</Button>
+      <Button colors={colors} size="medium" onClick={startEdit} style={ghostVars(colors)}>Edit card</Button>
     )
   ) : null;
 
@@ -211,29 +213,29 @@ export function CardDetailModal({
           {editing ? (
             <>
               <Field label="Title">
-                <input
+                <TextField
                   aria-label="Card title"
                   value={draftTitle}
                   onChange={e => setDraftTitle(e.target.value)}
-                  style={inputStyle(colors)}
+                  style={{ width: '100%' }}
                 />
               </Field>
               <Field label="Description">
-                <textarea
+                <TextArea
                   aria-label="Card description"
                   value={draftDescription}
                   onChange={e => setDraftDescription(e.target.value)}
                   rows={5}
-                  style={{ ...inputStyle(colors), resize: 'vertical' }}
+                  style={{ width: '100%' }}
                 />
               </Field>
               <Field label="Due date">
-                <input
+                <TextField
                   type="date"
                   aria-label="Card due date"
                   value={draftDueDate}
                   onChange={e => setDraftDueDate(e.target.value)}
-                  style={{ ...inputStyle(colors), width: 200 }}
+                  style={{ width: 200 }}
                 />
                 <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>
                   A to-do only reaches the Home tab&apos;s list once it has a due date. Clear the
@@ -325,15 +327,6 @@ function MetaGrid({ colors, rows }: {
   );
 }
 
-function inputStyle(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return {
-    width: '100%', boxSizing: 'border-box', padding: `${space.sm}px ${space.md}px`,
-    borderRadius: radius.md, border: `1px solid ${colors.border}`,
-    background: colors.inputBg, color: colors.text,
-    fontFamily: font.body, fontSize: textSize.caption, outline: 'none',
-  };
-}
-
 /** The footer's hairline button, expressed as `Button`'s custom properties —
  *  an inline `color`/`border` would beat `.pa-btn:hover` and silently kill the
  *  states this migration exists to add. */
@@ -344,8 +337,7 @@ function ghostVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
-    fontFamily: font.body, fontSize: textSize.caption,
+    // Colours only: the box is the callers' size="medium" (C4).
+    fontFamily: font.body,
   } as CSSProperties;
 }
