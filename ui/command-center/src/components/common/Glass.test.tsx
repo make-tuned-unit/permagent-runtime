@@ -15,9 +15,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-import { Glass, glassSurface } from './Glass';
+import { Glass, glassSurface, useConcentricRadius } from './Glass';
 import { NotificationHost } from '../notifications/NotificationHost';
-import { THEME_GLASS, setTheme, setNativeReduceTransparency } from '../../styles/tokens';
+import { THEME_GLASS, setTheme, setNativeReduceTransparency, shape, space } from '../../styles/tokens';
 import { setTrayOpen, toast } from '../../lib/notifications';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -128,13 +128,33 @@ describe('<Glass>', () => {
     expect(box.style.background).toBe('rgb(30, 36, 51)');
   });
 
-  it('keeps the wizard inherited geometry as its defaults', () => {
-    // Promoting this out of `wizard/atoms.tsx` changes the material and
-    // nothing else; the six Moments importing it are untouched by this lane.
+  it('defaults to the spec popover geometry, from tokens (B2)', () => {
+    // Was the wizard's inherited 14 / 18 — both off the scale, kept only
+    // while the wizard imported it; it had no callers left. Now the spec's
+    // popover recipe (§6.10): radius 16, padding 8.
     draw(<Glass><span id="g">inner</span></Glass>);
     const box = container.querySelector<HTMLElement>('#g')!.parentElement!;
-    expect(box.style.borderRadius).toBe('14px');
-    expect(box.style.padding).toBe('18px');
+    expect(box.style.borderRadius).toBe(`${shape.popover}px`);
+    expect(box.style.padding).toBe(`${space.md}px`);
+    // The tier's rim is the edge; no cyan border on top of it.
+    expect(box.style.border).toBe('');
+  });
+
+  it('takes any tier', () => {
+    draw(<Glass variant="control"><span id="c">inner</span></Glass>);
+    const box = container.querySelector<HTMLElement>('#c')!.parentElement!;
+    expect(box.style.backdropFilter).toBe('blur(12px) saturate(180%)');
+  });
+
+  it('tells a child in its corner the concentric radius', () => {
+    function Child() {
+      return <span id="k" data-r={useConcentricRadius()} />;
+    }
+    draw(<Glass r={16} padding={8}><Child /></Glass>);
+    expect(container.querySelector<HTMLElement>('#k')!.dataset.r).toBe('8');
+    draw(<Glass r={12} padding={12}><Child /></Glass>);
+    // r − padding = 0 floors at the spec's r_min of 4 (spec §2.3).
+    expect(container.querySelector<HTMLElement>('#k')!.dataset.r).toBe('4');
   });
 });
 
