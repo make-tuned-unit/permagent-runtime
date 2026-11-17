@@ -197,7 +197,7 @@ const BUDGET = {
     'components/brain': 8,
     'components/browser': 18,
     'components/build': 6,
-    'components/chat': 18,
+    'components/chat': 14,
     'components/common': 5,
     'components/dashboard': 27,
     'components/finance': 5,

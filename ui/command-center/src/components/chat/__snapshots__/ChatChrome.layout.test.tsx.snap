@@ -1218,7 +1218,8 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 >
                   <button
                     class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 7px 12px; --pa-btn-weight: 600;"
+                    data-size="medium"
+                    style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 0 12px; --pa-btn-weight: 600; height: 24px; font-size: 13px;"
                     type="button"
                   >
                     <span
@@ -2640,7 +2641,8 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                 >
                   <button
                     class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 7px 12px; --pa-btn-weight: 600;"
+                    data-size="medium"
+                    style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 0 12px; --pa-btn-weight: 600; height: 24px; font-size: 13px;"
                     type="button"
                   >
                     <span
@@ -4083,7 +4085,8 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 >
                   <button
                     class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 7px 12px; --pa-btn-weight: 600;"
+                    data-size="medium"
+                    style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 0 12px; --pa-btn-weight: 600; height: 24px; font-size: 13px;"
                     type="button"
                   >
                     <span
@@ -5526,7 +5529,8 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                 >
                   <button
                     class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 7px 12px; --pa-btn-weight: 600;"
+                    data-size="medium"
+                    style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 0 12px; --pa-btn-weight: 600; height: 24px; font-size: 13px;"
                     type="button"
                   >
                     <span
