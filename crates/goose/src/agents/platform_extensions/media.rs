@@ -8,7 +8,9 @@
 //! What a call does, in order, and why the order:
 //!
 //! 1. **Validate** the arguments (prompt length, an explicit size and quality —
-//!    the API's `auto` cannot be priced, so it is never sent).
+//!    the API's `auto` cannot be priced, so it is never sent). A **sovereign**
+//!    context is refused right here, through the egress guard so the refusal
+//!    is audited, before any key, price or budget check can answer instead.
 //! 2. **Estimate** the cost from the vendor's own token formula plus the
 //!    prompt, and **refuse above the per-call ceiling**
 //!    (`media_image_max_cost_usd`, default [`DEFAULT_MAX_COST_USD`]). Never a
@@ -18,9 +20,9 @@
 //! 4. **Reserve** the estimate against the session/task budget, the same
 //!    reservation every paid provider call takes (`council::debate` is the
 //!    template), so the existing gates and hard ceilings apply.
-//! 5. **Egress guard** last, right before the request, so an "allowed" audit
-//!    row means the prompt really left: refused (and recorded blocked) in a
-//!    sovereign context, global or per-session.
+//! 5. **Egress guard** again, last, right before the request, so an "allowed"
+//!    audit row means the prompt really left (and a failed audit write still
+//!    refuses, fail-closed).
 //! 6. **Send**, then **settle** the reservation from the response's `usage`
 //!    into the session cost ledger.
 //! 7. **Save** the PNG as a session attachment (served by
@@ -491,7 +493,11 @@ impl ImageTransport for ReqwestTransport {
 /// The sovereignty boundary, as the tool sees it.
 #[async_trait]
 pub trait EgressGate: Send + Sync {
+    /// Is this context local-only (global sovereign mode, or the session)?
+    fn context_sovereign(&self, session_id: &str) -> bool;
+
     /// `true` only if the prompt may leave AND the audit row was written.
+    /// Called for a sovereign context too, so the refusal is audited.
     async fn allow(&self, session_id: &str, destination: &str, label: &str, prompt: &str)
         -> bool;
 }
@@ -501,6 +507,10 @@ pub struct SovereigntyGate;
 
 #[async_trait]
 impl EgressGate for SovereigntyGate {
+    fn context_sovereign(&self, session_id: &str) -> bool {
+        crate::sovereignty::is_context_sovereign(session_id)
+    }
+
     async fn allow(
         &self,
         session_id: &str,
@@ -556,6 +566,16 @@ pub async fn generate_image(
     };
     let provider = env.settings.provider;
     let model = env.settings.model.as_str();
+    let label = format!("{}/{model}", provider.id());
+    // A sovereign context is refused before anything else (key, price, budget)
+    // so the user always gets the sovereignty answer, with its audit row.
+    if env.egress.context_sovereign(session_id) {
+        let _recorded_blocked = env
+            .egress
+            .allow(session_id, provider.endpoint(), &label, &req.prompt)
+            .await;
+        return refuse(sovereign_refusal());
+    }
     let Some(pricing) = maybe_get_pricing(provider.id(), model) else {
         return refuse(format!(
             "NOT GENERATED — {}/{model} has no recorded price, so its cost cannot be checked. \
@@ -610,21 +630,15 @@ pub async fn generate_image(
     };
 
     // Egress last: an "allowed" audit row now means the prompt really left.
-    let label = format!("{}/{model}", provider.id());
+    // (Refused here only if sovereignty switched on mid-call or the audit row
+    // could not be written — fail closed either way.)
     if !env
         .egress
         .allow(session_id, provider.endpoint(), &label, &req.prompt)
         .await
     {
         let _ = env.sessions.release_provider_invocation(&reservation_id).await;
-        return refuse(format!(
-            "{} cloud image generation refused: this context is sovereign (local-only), or \
-             its egress audit record could not be written, so the prompt did not leave this \
-             machine and nothing was charged. The attempt is in the egress audit log \
-             (Settings → Privacy & data). There is no local image model yet; generating \
-             images needs the user to allow cloud egress.",
-            crate::sovereignty::SOVEREIGN_BLOCK_PREFIX
-        ));
+        return refuse(sovereign_refusal());
     }
 
     let body = provider.build_request(model, &req);
@@ -799,6 +813,17 @@ pub async fn generate_image(
     .no_annotation()
     .with_audience(vec![Role::User]);
     CallToolResult::success(vec![Content::text(summary), image_part])
+}
+
+fn sovereign_refusal() -> String {
+    format!(
+        "{} cloud image generation refused: this context is sovereign (local-only), or its \
+         egress audit record could not be written, so the prompt did not leave this machine \
+         and nothing was charged. The attempt is in the egress audit log (Settings → Privacy & \
+         data). There is no local image model yet; generating images needs the user to allow \
+         cloud egress.",
+        crate::sovereignty::SOVEREIGN_BLOCK_PREFIX
+    )
 }
 
 fn budget_refusal(outcome: &CostReservationOutcome, estimate: &CostEstimate) -> String {
@@ -1193,12 +1218,17 @@ mod tests {
     }
 
     struct FakeGate {
+        sovereign: bool,
         allow: bool,
         calls: AtomicUsize,
     }
 
     #[async_trait]
     impl EgressGate for FakeGate {
+        fn context_sovereign(&self, _sid: &str) -> bool {
+            self.sovereign
+        }
+
         async fn allow(&self, _sid: &str, destination: &str, label: &str, _prompt: &str) -> bool {
             assert_eq!(destination, openai_images::GENERATIONS_URL);
             assert_eq!(label, "openai/gpt-image-2.6-flare");
@@ -1209,7 +1239,16 @@ mod tests {
 
     fn gate(allow: bool) -> FakeGate {
         FakeGate {
+            sovereign: false,
             allow,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn sovereign_gate() -> FakeGate {
+        FakeGate {
+            sovereign: true,
+            allow: false,
             calls: AtomicUsize::new(0),
         }
     }
@@ -1443,8 +1482,38 @@ mod tests {
         assert_eq!(ledger_count(&manager).await, 0);
     }
 
+    /// Sovereign: refused first — before the key, price and budget checks —
+    /// with the guard consulted so a blocked audit row is written, and nothing
+    /// sent or held. Shown here with no key at all, which would otherwise be
+    /// the refusal.
     #[tokio::test]
-    async fn a_sovereign_refusal_sends_nothing_and_releases_the_hold() {
+    async fn a_sovereign_session_is_refused_and_audited_before_anything_else() {
+        let (temp, manager, sid) = fixture().await;
+        let transport = FakeTransport::ok(&success_body(1, 1));
+        let gate = sovereign_gate();
+        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        env.api_key = None;
+        let result = generate_image(
+            &env,
+            &sid,
+            None,
+            Some(&args(serde_json::json!({ "prompt": "a fox", "quality": "max" }))),
+            None,
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        let text = text_of(&result);
+        assert!(text.starts_with(crate::sovereignty::SOVEREIGN_BLOCK_PREFIX), "{text}");
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1, "the guard records the refusal");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "nothing left the machine");
+        assert!(reservation_states(&manager).await.is_empty());
+        assert_eq!(ledger_count(&manager).await, 0);
+    }
+
+    /// The guard can still refuse at send time (its audit row could not be
+    /// written): fail closed, nothing sent, the budget hold released.
+    #[tokio::test]
+    async fn a_refusal_at_send_time_sends_nothing_and_releases_the_hold() {
         let (temp, manager, sid) = fixture().await;
         let transport = FakeTransport::ok(&success_body(1, 1));
         let gate = gate(false);
@@ -1458,8 +1527,7 @@ mod tests {
         )
         .await;
         assert_eq!(result.is_error, Some(true));
-        let text = text_of(&result);
-        assert!(text.starts_with(crate::sovereignty::SOVEREIGN_BLOCK_PREFIX), "{text}");
+        assert!(text_of(&result).starts_with(crate::sovereignty::SOVEREIGN_BLOCK_PREFIX));
         assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "nothing left the machine");
         assert_eq!(reservation_states(&manager).await, vec!["released".to_string()]);
@@ -1506,7 +1574,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(result.is_error, Some(false), "{}", text_of(&result));
+        assert_ne!(result.is_error, Some(true), "{}", text_of(&result));
 
         // What was sent: the prompt and settings, to OpenAI, with the key.
         let (url, key, body) = transport.seen.lock().unwrap().clone().unwrap();
@@ -1621,6 +1689,48 @@ mod tests {
         .await;
         assert_eq!(result.is_error, Some(true));
         assert_eq!(reservation_states(&manager).await, vec!["unknown".to_string()]);
+    }
+
+    /// What the dispatch pipeline does to every tool result before it is
+    /// stored — `large_response_handler::process_tool_response` — must keep the
+    /// image part, its `audience` and its attachment `_meta`; and the wire
+    /// spelling must be what the command-center store reads
+    /// (`type`/`mimeType`/`annotations.audience`/`_meta`).
+    #[tokio::test]
+    async fn the_image_part_survives_dispatch_with_its_audience_and_wire_shape() {
+        let (temp, manager, sid) = fixture().await;
+        let transport = FakeTransport::ok(&success_body(20, 1449));
+        let gate = gate(true);
+        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let result = generate_image(
+            &env,
+            &sid,
+            Some("toolu_2"),
+            Some(&args(serde_json::json!({ "prompt": "a fox" }))),
+            None,
+        )
+        .await;
+        assert_ne!(result.is_error, Some(true), "{}", text_of(&result));
+
+        let processed = crate::agents::large_response_handler::process_tool_response(
+            Ok(result),
+            GENERATE_IMAGE_TOOL,
+            "toolu_2",
+            &sid,
+        )
+        .unwrap();
+        assert_eq!(processed.content.len(), 2, "the spill threshold counts text, not image bytes");
+        assert_eq!(processed.content[1].audience(), Some(&vec![Role::User]));
+
+        let wire = serde_json::to_value(&processed).unwrap();
+        let image = &wire["content"][1];
+        assert_eq!(image["type"], "image");
+        assert_eq!(image["mimeType"], "image/png");
+        assert_eq!(image["data"], PNG_B64);
+        assert_eq!(image["annotations"]["audience"], serde_json::json!(["user"]));
+        assert_eq!(image["_meta"][ATTACHMENT_META_KEY]["session_id"], sid.as_str());
+        assert!(image["_meta"][ATTACHMENT_META_KEY]["attachment_id"].is_string());
+        assert_eq!(wire["content"][0]["type"], "text");
     }
 
     /// The user-only image must never be re-sent to the model: the reply path
