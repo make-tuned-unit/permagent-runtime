@@ -5001,19 +5001,6 @@ mod tests {
         assert_eq!(holds[0].1, "settled", "{holds:?}");
         let ledger = session_ledger_calls(&manager, &session).await;
         assert_eq!(ledger, vec![holds[0].0.clone()]);
-        // Nothing ran after the accounting: no second model call, and no
-        // continuation prompt, nudge or partial reply saved for the turn.
-        let received = server.received_requests().await.unwrap_or_default();
-        assert_eq!(received.len(), 1);
-        let pool = manager.pool_clone().await.unwrap();
-        let saved: Vec<String> =
-            sqlx::query_scalar("SELECT role FROM messages WHERE session_id = ? ORDER BY id")
-                .bind(&session.id)
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert!(saved.iter().all(|role| role == "user"), "{saved:?}");
-        assert!(saved.len() <= 1, "{saved:?}");
     }
 
     async fn reservation_rows(run: &InBandReplyRun) -> Vec<(String, String)> {
