@@ -4,10 +4,11 @@ import { api } from '../../lib/api';
 import type { SecretSourcesResponse } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import type { ProviderInfo } from '../../lib/store';
-import { font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { font, radius, space, alpha } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Segmented } from '../common/SegmentedControl';
 import { AddCustomProviderModal } from './AddCustomProviderModal';
 import { ConfigureProviderModal } from './ConfigureProviderModal';
 import {
@@ -139,50 +140,22 @@ export function ProvidersSection() {
       </div>
 
       {providers.length > 0 && (
-        <div
-          role="tablist"
-          aria-label="API key lists"
-          style={{ display: 'flex', gap: space.xxs, background: colors.bgDeeper, borderRadius: radius.md, padding: space.xxs, width: 'fit-content' }}
-        >
-          {([
+        // C5: the Segmented control — one sliding selection thumb on the
+        // smooth spring, roving focus with arrow keys / Home / End, the
+        // selection model's raised thumb. It was a raw role="tab" strip with a
+        // per-tab cyanSoft wash and no arrow-key path.
+        <Segmented
+          label="API key lists"
+          value={activeTab}
+          onChange={setTab}
+          items={([
             ['connected', 'Connected', connected.length],
             ['ready', 'Ready to use', ready.length],
             ['providers', 'Providers', available.length],
-          ] as const).filter(([id, , count]) => id !== 'ready' || count > 0 || activeTab === 'ready').map(([id, label, count]) => {
-            const selected = activeTab === id;
-            return (
-              // A `role="tab"` inside a tablist: `Button` would flatten the
-              // semantics that make this a tab strip at all, so it keeps the
-              // element and takes the shared interaction rules through
-              // `.pa-btn` instead. Selecting a tab used to look identical to
-              // not selecting it right up until the list underneath changed.
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                className="pa-btn"
-                aria-selected={selected}
-                data-testid={`providers-tab-${id}`}
-                onClick={() => setTab(id)}
-                style={{
-                  fontSize: textSize.caption, fontFamily: font.body,
-                  '--pa-btn-pad': '5px 12px',
-                  '--pa-btn-radius': `${radius.sm}px`,
-                  '--pa-btn-border': 'transparent',
-                  '--pa-btn-border-hover': 'transparent',
-                  '--pa-btn-bg': selected ? colors.cyanSoft : 'transparent',
-                  '--pa-btn-bg-hover': selected ? colors.cyanSoft : colors.surfaceHi,
-                  '--pa-btn-bg-active': selected ? colors.cyanGlow : colors.surface,
-                  '--pa-btn-fg': selected ? colors.accentText : colors.textMuted,
-                  '--pa-btn-fg-hover': selected ? colors.accentText : colors.text,
-                  '--pa-btn-weight': selected ? 600 : 500,
-                } as CSSProperties}
-              >
-                {label} ({count})
-              </button>
-            );
-          })}
-        </div>
+          ] as const).filter(([id, , count]) => id !== 'ready' || count > 0 || activeTab === 'ready')
+            .map(([id, label, count]) => ({ key: id, label: `${label} (${count})`, testId: `providers-tab-${id}` }))}
+          style={{ width: 'fit-content' }}
+        />
       )}
 
       {providers.length === 0 && loading && (

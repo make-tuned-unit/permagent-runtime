@@ -9,9 +9,10 @@
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api, apiFetch, type ProjectSpend, type SpendSnapshot } from '../../lib/api';
-import { font, radius, space, tabularNums, textSize, type } from '../../styles/tokens';
+import { font, space, tabularNums, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { Card, SectionLabel, StatRow } from '../common/Card';
 import { bandColor, bandLabel, formatTokens, formatUsd, timeAgo } from '../settings/format';
@@ -131,15 +132,16 @@ export function SpendPanel() {
   const numInput = (v: string, on: (s: string) => void, label: string, scope = 'Session') => (
     <label style={{ display: 'flex', flexDirection: 'column', gap: space.xs, flex: '0 0 auto', width: CAP_FIELD_WIDTH }}>
       <span style={{ ...type.label, color: colors.textDim }}>{label}</span>
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.xs, height: 30, padding: '0 8px', borderRadius: radius.md, background: colors.inputBg, border: `1px solid ${colors.border}` }}>
-        <span style={{ color: colors.textDim, fontSize: textSize.small }}>$</span>
-        <input
-          type="number" min="0" step="0.5" value={v}
-          onChange={e => on(e.target.value)}
-          aria-label={`${scope} ${label} ceiling in USD`}
-          style={{ flex: 1, minWidth: 0, background: 'transparent', border: 'none', outline: 'none', color: colors.text, fontFamily: font.mono, fontSize: textSize.small, ...tabularNums }}
-        />
-      </div>
+      {/* C5: a TextField with a '$' prefix — the group draws the field's rim,
+          hover rim and focus ring; the bare input inside had its ring
+          suppressed inline and the 30px box was hand-drawn. */}
+      <TextField
+        type="number" min="0" step="0.5" value={v}
+        onChange={e => on(e.target.value)}
+        aria-label={`${scope} ${label} ceiling in USD`}
+        prefix="$"
+        style={{ fontFamily: font.mono, ...tabularNums }}
+      />
     </label>
   );
 
@@ -194,13 +196,8 @@ export function SpendPanel() {
             variant="primary"
             onClick={saveBudget}
             disabled={saving}
-            style={{
-              '--pa-btn-pad': '0 16px',
-              '--pa-btn-radius': `${radius.md}px`,
-              height: 30,
-              fontFamily: font.body,
-              fontSize: textSize.caption,
-            } as CSSProperties}
+            size="large"
+            style={{ fontFamily: font.body } as CSSProperties}
           >
             {saving ? 'Saving…' : 'Save caps'}
           </Button>
