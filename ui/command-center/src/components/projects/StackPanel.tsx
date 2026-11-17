@@ -24,6 +24,7 @@ import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
+import { Select, TextField } from '../common/Field';
 import { Panel } from './Panel';
 import { DetectedStack } from './DetectedStack';
 import { normalizeUrl } from './workspaceMeta';
@@ -164,12 +165,6 @@ export function StackPanel({ project }: { project: Project }) {
     });
   };
 
-  const inputStyle: React.CSSProperties = {
-    fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-    background: colors.inputBg, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, outline: 'none',
-  };
-
   const groups = groupByCategory(entries);
 
   return (
@@ -226,41 +221,40 @@ export function StackPanel({ project }: { project: Project }) {
           border: `1px solid ${colors.borderHi}`,
         }}>
           <div style={{ display: 'flex', gap: space.sm }}>
-            <input
+            {/* C4: the form is the Field primitive (rim, hover rim, the
+                global ring) — a shared inline style suppressed every ring. */}
+            <TextField
               value={form.serviceName}
               onChange={e => setForm({ ...form, serviceName: e.target.value })}
               placeholder="Service — e.g. Vercel, Neon, Railway"
               autoFocus
-              style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+              style={{ flex: 1, minWidth: 0 }}
             />
-            <select
+            <Select
               value={form.category}
               onChange={e => setForm({ ...form, category: e.target.value as StackCategory })}
-              style={{ ...inputStyle, width: 110, flexShrink: 0 }}
+              style={{ width: 110 }}
             >
               {STACK_CATEGORIES.map(c => (
                 <option key={c} value={c}>{STACK_CATEGORY_LABELS[c]}</option>
               ))}
-            </select>
+            </Select>
           </div>
-          <input
+          <TextField
             value={form.identity}
             onChange={e => setForm({ ...form, identity: e.target.value })}
             placeholder="Login identity — the email/handle you sign in with (never a password)"
-            style={inputStyle}
           />
-          <input
+          <TextField
             value={form.dashboardUrl}
             onChange={e => setForm({ ...form, dashboardUrl: e.target.value })}
             placeholder="Dashboard URL (optional)"
-            style={inputStyle}
           />
-          <input
+          <TextField
             value={form.notes}
             onChange={e => setForm({ ...form, notes: e.target.value })}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save(); } }}
             placeholder='Notes — e.g. "free tier, 2 projects max"'
-            style={inputStyle}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
             <Button size="large"
@@ -271,10 +265,8 @@ export function StackPanel({ project }: { project: Project }) {
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
                 '--pa-btn-border': colors.borderHi,
-                '--pa-btn-radius': `${radius.md}px`,
                 '--pa-btn-weight': 600,
                 fontFamily: font.body,
-                fontSize: textSize.caption,
               } as CSSProperties}
             >
               {saving ? 'Saving…' : form.id ? 'Save changes' : 'Add to stack'}

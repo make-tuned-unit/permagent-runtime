@@ -2,6 +2,8 @@ import { useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { TextField } from '../common/Field';
 import { Panel } from './Panel';
 import { readPublishSequence, savePublishSequence, type PublishStep } from './publishSequence';
 import type { Project } from './types';
@@ -119,12 +121,11 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
     '--pa-btn-bg-hover': primary ? colors.cyanSoft : colors.surfaceHi,
     '--pa-btn-fg-hover': primary ? colors.accentText : colors.text,
     '--pa-btn-border-hover': primary ? colors.cyan : colors.borderHi,
-    '--pa-btn-pad': '4px 12px',
-    '--pa-btn-radius': `${radius.sm}px`,
     '--pa-btn-weight': 600,
     fontFamily: font.body,
-    fontSize: textSize.micro,
   } as CSSProperties);
+  // Colours only: callers pass size="medium" (C4 — was a '4px 12px' pad,
+  // a 6px corner and an 11px label written here).
   const tinyBtn: CSSProperties = {
     '--pa-btn-bg': colors.fillSubtle,
     '--pa-btn-fg': colors.textMuted,
@@ -132,13 +133,9 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
     '--pa-btn-bg-hover': colors.surfaceHi,
     '--pa-btn-fg-hover': colors.text,
     '--pa-btn-border-hover': colors.borderHi,
-    '--pa-btn-pad': '2px 6px',
-    // These three sit inside a 24px row, so the corner has to stay the
-    // smallest one on the ladder. It was a hand-written 5px held there
-    // deliberately through the `.pa-btn` migration; `radius.xs` (4) is the
-    // token that now says the same thing, and the 1px it gives up is the
-    // price of the shape being named rather than guessed.
-    '--pa-btn-radius': `${radius.xs}px`,
+    // These three sit inside a 24px row: they are IconButton small (20x20,
+    // the small control's own 6px corner — C4; were a '2px 6px' pad with a
+    // hand-held 4px corner).
     fontFamily: font.body,
     fontSize: textSize.micro,
     lineHeight: 1,
@@ -148,7 +145,7 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
     <Panel
       title="Publish sequence"
       action={!editing ? (
-        <Button colors={colors} onClick={startEditing} style={btn(false)}>
+        <Button colors={colors} size="medium" onClick={startEditing} style={btn(false)}>
           {steps.length > 0 ? 'Edit' : 'Add'}
         </Button>
       ) : undefined}
@@ -165,38 +162,35 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
               <span style={{ fontSize: textSize.micro, color: colors.textDim, width: 14, flexShrink: 0, textAlign: 'right' }}>
                 {i + 1}.
               </span>
-              <input
+              {/* C4: small fields (22px, 11px) in the 24px row — the Field
+                  primitive's rim and ring; they suppressed their rings. */}
+              <TextField
+                size="small"
                 value={row.command}
                 onChange={e => updateRow(i, { command: e.target.value })}
                 placeholder="e.g. npx tsx scripts/reseed-threads.ts"
                 disabled={saving}
                 aria-label={`Step ${i + 1} command`}
-                style={{
-                  flex: 1, minWidth: 0, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
-                  background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-                  color: colors.text, fontFamily: font.mono, fontSize: textSize.micro, outline: 'none',
-                }}
+                style={{ flex: 1, minWidth: 0, fontFamily: font.mono }}
               />
-              <input
+              <TextField
+                size="small"
                 value={row.timeout}
                 onChange={e => updateRow(i, { timeout: e.target.value })}
                 placeholder="timeout s"
                 disabled={saving}
                 aria-label={`Step ${i + 1} timeout in seconds`}
-                style={{
-                  width: 62, flexShrink: 0, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
-                  background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-                  color: colors.text, fontFamily: font.mono, fontSize: textSize.micro, outline: 'none',
-                }}
+                style={{ width: 62, flexShrink: 0, fontFamily: font.mono }}
               />
-              <Button colors={colors} onClick={() => moveRow(i, -1)} disabled={saving || i === 0} aria-label={`Move step ${i + 1} up`} style={tinyBtn}>↑</Button>
-              <Button colors={colors} onClick={() => moveRow(i, 1)} disabled={saving || i === draft.length - 1} aria-label={`Move step ${i + 1} down`} style={tinyBtn}>↓</Button>
-              <Button colors={colors} onClick={() => removeRow(i)} disabled={saving} aria-label={`Remove step ${i + 1}`} style={{ ...tinyBtn, '--pa-btn-fg': colors.warning, '--pa-btn-fg-hover': colors.warning } as CSSProperties}>✕</Button>
+              <IconButton colors={colors} size="small" onClick={() => moveRow(i, -1)} disabled={saving || i === 0} label={`Move step ${i + 1} up`} style={tinyBtn}>↑</IconButton>
+              <IconButton colors={colors} size="small" onClick={() => moveRow(i, 1)} disabled={saving || i === draft.length - 1} label={`Move step ${i + 1} down`} style={tinyBtn}>↓</IconButton>
+              <IconButton colors={colors} size="small" onClick={() => removeRow(i)} disabled={saving} label={`Remove step ${i + 1}`} style={{ ...tinyBtn, '--pa-btn-fg': colors.warning, '--pa-btn-fg-hover': colors.warning } as CSSProperties}>✕</IconButton>
             </div>
           ))}
           <div style={{ display: 'flex', gap: space.sm, alignItems: 'center' }}>
             <Button
               colors={colors}
+              size="medium"
               onClick={() => setDraft(d => [...d, { command: '', timeout: '' }])}
               disabled={saving}
               style={btn(false)}
@@ -204,8 +198,8 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
               + Add step
             </Button>
             <div style={{ flex: 1 }} />
-            <Button colors={colors} onClick={() => setEditing(false)} disabled={saving} style={btn(false)}>Cancel</Button>
-            <Button colors={colors} onClick={save} disabled={saving} style={btn(true)}>
+            <Button colors={colors} size="medium" onClick={() => setEditing(false)} disabled={saving} style={btn(false)}>Cancel</Button>
+            <Button colors={colors} size="medium" onClick={save} disabled={saving} style={btn(true)}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
           </div>

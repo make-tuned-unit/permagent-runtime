@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Panel } from './Panel';
@@ -158,7 +158,7 @@ export function PeoplePanel({ project }: { project: Project }) {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
           {people.map(p => (
-            <Button
+            <Button size="medium"
               key={p.entity_uuid}
               colors={colors}
               variant="ghost"
@@ -176,8 +176,6 @@ export function PeoplePanel({ project }: { project: Project }) {
                 '--pa-btn-border': colors.border,
                 '--pa-btn-bg-hover': rowVeil,
                 '--pa-btn-border-hover': colors.borderHi,
-                '--pa-btn-pad': '6px 9px',
-                '--pa-btn-radius': `${radius.md}px`,
                 '--pa-btn-weight': 'inherit',
                 alignItems: 'baseline',
                 justifyContent: 'flex-start',

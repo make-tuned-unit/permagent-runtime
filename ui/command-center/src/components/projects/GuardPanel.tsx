@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Select, TextField } from '../common/Field';
 import {
   api,
   type GuardFinding,
@@ -209,9 +210,9 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     setBusy(null);
   };
 
-  const small: CSSProperties = {
-    fontSize: textSize.micro, fontFamily: font.body, padding: `${space.xs}px ${space.md}px`,
-  };
+  // The panel's controls are the small size (20px, 11px label) — C4: was an
+  // inline 4x8 padding and an 11px font on every Button and the select.
+  const small: CSSProperties = { fontFamily: font.body };
   const severityColor = (s: string) =>
     s === 'high' || s === 'critical' ? colors.danger : s === 'medium' ? colors.warning : colors.textDim;
 
@@ -223,7 +224,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
         </div>
         {loadFailed && (
           <div style={{ marginTop: space.md }}>
-            <Button colors={colors} onClick={() => void load()} style={small}>Try again</Button>
+            <Button colors={colors} size="small" onClick={() => void load()} style={small}>Try again</Button>
           </div>
         )}
       </Panel>
@@ -237,7 +238,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
 
   const rescanLabel = busy === 'rescan' ? 'Queuing…' : 'Rescan now';
   const rescanButton = (
-    <Button colors={colors} onClick={() => void rescan()} disabled={busy === 'rescan' || !guard.enabled} style={small}
+    <Button colors={colors} size="small" onClick={() => void rescan()} disabled={busy === 'rescan' || !guard.enabled} style={small}
       title={guard.enabled ? 'Ask the Guard to scan this project now' : 'The Guard is off'}>
       {rescanLabel}
     </Button>
@@ -344,7 +345,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
             {!closedItem && (
               <>
                 {f.status !== 'fix_committed' && (
-                <Button colors={colors} style={small}
+                <Button colors={colors} size="small" style={small}
                   disabled={!project.rootPath || busy === `fix:${f.id}`}
                   title={project.rootPath
                     ? `Open ${codingAgentById(agentId)?.label ?? 'the agent'} in Build with this finding`
@@ -353,43 +354,41 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
                   Fix with agent
                 </Button>
                 )}
-                <Button colors={colors} style={small} disabled={busy === `verify:${f.id}`}
+                <Button colors={colors} size="small" style={small} disabled={busy === `verify:${f.id}`}
                   onClick={() => void verify(f)}>
                   {busy === `verify:${f.id}` ? 'Checking…' : 'Verify fix'}
                 </Button>
-                <Button colors={colors} style={small} onClick={() => { setDismissing(f.id); setReason(''); }}>
+                <Button colors={colors} size="small" style={small} onClick={() => { setDismissing(f.id); setReason(''); }}>
                   Dismiss
                 </Button>
               </>
             )}
             {closedItem && (
-              <Button colors={colors} style={small} disabled={busy === `reopen:${f.id}`} onClick={() => void reopen(f)}>
+              <Button colors={colors} size="small" style={small} disabled={busy === `reopen:${f.id}`} onClick={() => void reopen(f)}>
                 Reopen
               </Button>
             )}
           </div>
           {dismissing === f.id && (
             <div style={{ marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
-              <input
+              <TextField
+                size="small"
                 aria-label="Reason for dismissing"
                 value={reason}
                 onChange={e => setReason(e.target.value)}
                 placeholder="Why is this not a problem? (1–280 characters)"
-                style={{
-                  fontSize: textSize.micro, fontFamily: font.body, padding: `${space.xs}px ${space.md}px`,
-                  background: colors.fillSubtle, color: colors.text,
-                  border: `1px solid ${colors.border}`, borderRadius: radius.xs,
-                }}
+                invalid={reason.length > 0 && Boolean(reasonError)}
+                style={{ fontFamily: font.body }}
               />
               {reason.length > 0 && reasonError && (
                 <div role="alert" style={{ fontSize: textSize.micro, color: colors.warning }}>{reasonError}</div>
               )}
               <div style={{ display: 'flex', gap: space.sm }}>
-                <Button colors={colors} style={small} disabled={Boolean(reasonError) || busy === `dismiss:${f.id}`}
+                <Button colors={colors} size="small" style={small} disabled={Boolean(reasonError) || busy === `dismiss:${f.id}`}
                   onClick={() => void dismiss(f)}>
                   Confirm dismiss
                 </Button>
-                <Button colors={colors} style={small} onClick={() => { setDismissing(null); setReason(''); }}>
+                <Button colors={colors} size="small" style={small} onClick={() => { setDismissing(null); setReason(''); }}>
                   Cancel
                 </Button>
               </div>
@@ -409,7 +408,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
         {dependencyCheck.error ? ` ${dependencyCheck.error}` : ''}
         {' This checks Docker and the scanner; it does not run a scan.'}
       </div> : <div>Dependencies have not been checked since the daemon started.</div>}
-      <Button colors={colors} style={small} disabled={probing} onClick={() => void probeDependencies()}>
+      <Button colors={colors} size="small" style={small} disabled={probing} onClick={() => void probeDependencies()}>
         {probing ? 'Checking dependencies…' : 'Check dependencies'}
       </Button>
       {probeError && <div role="alert">{probeError}</div>}
@@ -439,27 +438,28 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
         {active.length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
             <span style={{ fontSize: textSize.micro, color: colors.textDim }}>Send to</span>
-            <select
+            <Select
+              size="small"
               aria-label="Coding agent"
               value={agentId}
               onChange={e => setAgentId(e.target.value)}
-              style={{ ...small, cursor: 'pointer', opacity: project.rootPath ? 1 : 0.5 }}
+              style={{ ...small, opacity: project.rootPath ? 1 : 0.5 }}
             >
               {CODING_AGENTS.map(a => (
                 <option key={a.id} value={a.id} title={a.tooltip}>{codingAgentSelectLabel(a)}</option>
               ))}
-            </select>
+            </Select>
           </div>
         )}
         {shown.map(renderFinding)}
         {active.length > SHOWN && (
-          <Button colors={colors} style={small} onClick={() => setShowAll(v => !v)}>
+          <Button colors={colors} size="small" style={small} onClick={() => setShowAll(v => !v)}>
             {showAll ? 'Show fewer' : `Show ${active.length - SHOWN} more`}
           </Button>
         )}
         {closed.length > 0 && (
           <div>
-            <Button colors={colors} style={small} aria-expanded={showClosed} onClick={() => setShowClosed(v => !v)}>
+            <Button colors={colors} size="small" style={small} aria-expanded={showClosed} onClick={() => setShowClosed(v => !v)}>
               {showClosed ? 'Hide' : 'Show'} closed ({counts.fixed} fixed, {counts.dismissed} dismissed)
             </Button>
             {showClosed && (
