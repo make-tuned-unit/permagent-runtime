@@ -41,14 +41,20 @@ export function SessionPicker() {
 
   // R2-M3: the first focus is the CURRENT session's row (data-autofocus),
   // never "+ New session" — that switches the current chat on every device.
-  // The rows usually arrive after the panel opened (they load on open), so
-  // while focus still rests on the bare panel, hand it to the row once it
-  // renders.
+  // On a first open the rows arrive after the panel opened (they load on
+  // open): focus rests on the bare panel until the row renders. R3-N1: focus
+  // can also have fallen OUT of the panel — to <body>, when the focused row
+  // unmounts (a refresh that failed) — so hand it back whenever the panel no
+  // longer holds it, or holds it only as the bare panel: to the current row,
+  // else the panel itself. Focus on another control inside it is the user's
+  // and is left alone.
   useEffect(() => {
     const panel = panelRef.current;
-    if (!open || loading || !panel || document.activeElement !== panel) return;
-    panel.querySelector<HTMLElement>('[data-autofocus]')?.focus();
-  }, [open, loading, sessions, chatSessionId]);
+    if (!open || loading || !panel) return;
+    const active = document.activeElement;
+    if (panel.contains(active) && active !== panel) return;
+    (panel.querySelector<HTMLElement>('[data-autofocus]') ?? panel).focus();
+  }, [open, loading, sessions, chatSessionId, sessionsError]);
 
   const handleSelectSession = async (sessionId: string) => {
     setOpen(false);
@@ -67,6 +73,12 @@ export function SessionPicker() {
     }
     return false;
   };
+
+  // R3-N1: the rows stay mounted while the list refreshes. Unmounting them
+  // for the load (as the list did) dropped the focused current row — the
+  // Popover focuses it at once from the cache on every open after the first —
+  // and focus fell to <body>.
+  const showRows = !sessionsError && sessions.length > 0;
 
   // Status lines sit on the popover's panel glass: the on-glass inks.
   const note: CSSProperties = { padding: `${space.lg}px ${space.xl}px`, fontSize: textSize.caption, fontFamily: font.body };
@@ -146,9 +158,12 @@ export function SessionPicker() {
             </div>
           )}
 
+          {/* R3-N1: a refresh keeps the cached rows on screen (and the
+              focused one focused) and says so above them; only an empty
+              cache shows the loading line in their place. */}
           {loading ? (
             <div style={{ ...note, color: colors.textMutedOnGlass }}>
-              Loading sessions…
+              {showRows ? 'Refreshing…' : 'Loading sessions…'}
             </div>
           ) : sessionsError ? (
             <div style={{ ...note, color: colors.dangerOnGlass }}>
@@ -175,7 +190,7 @@ export function SessionPicker() {
             </div>
           ) : null}
 
-          {!loading && !sessionsError && sessions.map(session => {
+          {showRows && sessions.map(session => {
             const isCurrent = session.id === chatSessionId;
             // A session row: the row recipe (instant hover, inset ring); the
             // current session is the macOS selection — accentFill, white text.

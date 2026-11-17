@@ -123,3 +123,73 @@ describe('SessionPicker states', () => {
     expect(document.activeElement?.getAttribute('aria-current')).toBe('true');
   });
 });
+
+/**
+ * R3-N1: every open after the first starts with the sessions CACHED in the
+ * store, so the Popover focuses the current row at once — and the refresh the
+ * open starts used to unmount every row while it loaded, dropping focus to
+ * <body>, where the refocus effect (it only acted while the bare panel held
+ * focus) never picked it up again. The tests above seed `sessions: []` and so
+ * could not see it.
+ */
+describe('SessionPicker focus with cached sessions (R3-N1)', () => {
+  type Sessions = ReturnType<typeof useCommandCenter.getState>['sessions'];
+  const now = new Date().toISOString();
+  const cached = [
+    { id: 's2', name: 'Other', message_count: 3, updated_at: now },
+    { id: 'sess-1', name: 'Current one', message_count: 5, updated_at: now },
+  ];
+  const trigger = () => container.querySelector('[aria-label="Choose chat session"]') as HTMLButtonElement;
+  const key = (el: Element, k: string) => act(() => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  });
+  async function openAndRefresh() {
+    let resolve!: (v: unknown) => void;
+    getSessions.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    openPicker();
+    // On open, while the list refreshes: the cached rows stay, and focus is
+    // on the current session's row.
+    expect(document.activeElement?.getAttribute('aria-current')).toBe('true');
+    expect(document.activeElement?.textContent).toContain('Current one');
+    expect(document.body.textContent).toContain('Refreshing');
+    await act(async () => { resolve(cached); await flush(); });
+    expect(document.body.textContent).not.toContain('Refreshing');
+    // ... and after the load resolves, still there.
+    expect(document.activeElement?.getAttribute('aria-current')).toBe('true');
+    expect(document.activeElement?.textContent).toContain('Current one');
+  }
+
+  it('keeps focus on the current row through the refresh; Enter selects it', async () => {
+    const switchToSession = vi.fn(async () => {});
+    useCommandCenter.setState({ sessions: cached as unknown as Sessions, switchToSession });
+    act(() => { root.render(<SessionPicker />); });
+    await openAndRefresh();
+
+    key(document.activeElement!, 'Enter');
+    expect(switchToSession).toHaveBeenCalledWith('sess-1');
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('on a second open too; Tab from the current (last) row returns focus to the trigger', async () => {
+    useCommandCenter.setState({ sessions: cached as unknown as Sessions });
+    act(() => { root.render(<SessionPicker />); });
+    await openAndRefresh();
+    act(() => { trigger().click(); }); // close
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+    await openAndRefresh();
+
+    key(document.activeElement!, 'Tab');
+    expect(document.activeElement).toBe(trigger());
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('falls back to the panel, not <body>, when a refresh of cached rows fails', async () => {
+    useCommandCenter.setState({ sessions: cached as unknown as Sessions });
+    getSessions.mockRejectedValueOnce(new Error('network'));
+    act(() => { root.render(<SessionPicker />); });
+    openPicker();
+    await flush();
+    expect(document.body.textContent).toContain("Couldn't reach the daemon");
+    expect(document.activeElement?.hasAttribute('data-popover')).toBe(true);
+  });
+});
