@@ -11,6 +11,9 @@ export interface MenuItem {
   icon: React.ReactNode;
   onClick: () => void;
   danger?: boolean;
+  /** Acts at once with no confirm (not destructive): never the menu's first
+   *  focus (R2-M3). */
+  mutating?: boolean;
 }
 
 interface Props {
@@ -56,7 +59,7 @@ export function DashboardOverflowMenu({ items }: Props) {
 
       <Menu open={open} onClose={close} anchorRef={trigger} placement="bottom-end" label="More actions">
         {items.map((item, i) => (
-          <MenuItem key={i} icon={item.icon} destructive={item.danger} onSelect={item.onClick}>
+          <MenuItem key={i} icon={item.icon} destructive={item.danger} noAutofocus={item.mutating} onSelect={item.onClick}>
             {item.label}
           </MenuItem>
         ))}

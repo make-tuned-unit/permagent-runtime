@@ -270,3 +270,21 @@ it('skips destructive menu items and data-no-autofocus controls for the first fo
   act(() => { root.render(<D />); });
   expect(document.activeElement?.id).toBe('row');
 });
+
+it('never opens a menu on a mutating item marked noAutofocus (R2-M3)', () => {
+  function P() {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={ref}>a</button>
+        <Menu open onClose={() => {}} anchorRef={ref} label="m">
+          <MenuItem noAutofocus onSelect={() => {}}>Revert</MenuItem>
+          <MenuItem onSelect={() => {}}>Rename</MenuItem>
+        </Menu>
+      </>
+    );
+  }
+  act(() => { root.render(<P />); });
+  expect(document.activeElement?.textContent).toBe('Rename');
+  expect(items()[0].getAttribute('data-no-autofocus')).toBe('true');
+});

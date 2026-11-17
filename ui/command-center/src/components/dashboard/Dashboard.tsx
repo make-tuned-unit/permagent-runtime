@@ -408,6 +408,8 @@ export function Dashboard() {
           {
             label: 'Revert to previous layout',
             icon: <FiRotateCcw size={14} />,
+            // Reverts at once (no confirm): not the menu's first focus.
+            mutating: true,
             onClick: () => {
               setSaveState('saving');
               revertLayout()

@@ -191,6 +191,17 @@ describe('R7: the roster row is the running job\'s one entry point (no more dupl
     expect(row).toBeNull();
   });
 
+  it('does not open the schedule when Enter is pressed on Resume inside the row — the key belongs to the button (R2-H1)', async () => {
+    const onOpenSchedule = vi.fn();
+    await act(async () => { root.render(<RunRoster schedules={SCHEDULES} onOpenSchedule={onOpenSchedule} />); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const resume = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Resume')!;
+    const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    act(() => { resume.dispatchEvent(e); });
+    expect(onOpenSchedule).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
+  });
+
   it('does not open the schedule when Resume/Stop/Settings inside the row is clicked', async () => {
     const onOpenSchedule = vi.fn();
     await act(async () => { root.render(<RunRoster schedules={SCHEDULES} onOpenSchedule={onOpenSchedule} />); });

@@ -307,12 +307,15 @@ export interface MenuItemProps {
    *  `checked` is reported as aria-checked (R2-L). */
   role?: 'menuitem' | 'menuitemradio';
   checked?: boolean;
+  /** A mutating item that is not destructive (no confirm follows): never the
+   *  menu's first focus either (R2-M3) — rendered as data-no-autofocus. */
+  noAutofocus?: boolean;
   'data-testid'?: string;
 }
 
 /** One menu row: 24px (spec §6.10), concentric with the menu, the instant
  *  accent highlight on hover and on keyboard focus alike. Selecting closes. */
-export function MenuItem({ children, onSelect, icon, shortcut, destructive, disabled, role = 'menuitem', checked, ...rest }: MenuItemProps) {
+export function MenuItem({ children, onSelect, icon, shortcut, destructive, disabled, role = 'menuitem', checked, noAutofocus, ...rest }: MenuItemProps) {
   const { colors } = useTheme();
   const { close, anchorRef, chosen } = useContext(MenuContext);
   const id = useId();
@@ -335,6 +338,7 @@ export function MenuItem({ children, onSelect, icon, shortcut, destructive, disa
       tabIndex={-1}
       aria-disabled={disabled || undefined}
       data-destructive={destructive ? 'true' : undefined}
+      data-no-autofocus={noAutofocus ? 'true' : undefined}
       data-testid={rest['data-testid']}
       className="pa-menuitem"
       onClick={run}

@@ -1293,7 +1293,10 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       tabIndex={0}
       aria-pressed={selected}
       aria-label={unacknowledged ? `${name} failed — open the failing run` : `Open details for ${name}`}
-      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } }}
+      // R2-H1: only keys aimed at the card itself — Enter/Space on a nested
+      // Stop / Run Now / Pause (or a chip) bubbled here, was swallowed by the
+      // preventDefault and opened the card instead of pressing the button.
+      onKeyDown={e => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } }}
       // D10: hover/press get a real fill — `selected`'s own cyan tint takes
       // priority and is never overwritten by the pointer state. C6: those
       // states are the row recipe's (.pa-row, index.css) instead of six JS

@@ -203,7 +203,9 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
               tabIndex={openable ? 0 : undefined}
               aria-label={openable ? `Open details for ${r.name}` : undefined}
               onClick={openable ? () => onOpenSchedule!(r.id) : undefined}
-              onKeyDown={openable ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpenSchedule!(r.id); } } : undefined}
+              // R2-H1: only keys aimed at the row itself — Enter/Space on its
+              // Settings / Resume / Stop bubbled here and opened the row.
+              onKeyDown={openable ? e => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpenSchedule!(r.id); } } : undefined}
               // C6: the row recipe's states (.pa-row, index.css) instead of
               // four JS handlers writing the row's style — an instant fill on
               // hover/press of an openable row, and the global focus ring
