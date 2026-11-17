@@ -48,6 +48,7 @@ import { useGlass } from '../common/Glass';
 import type { Project } from '../projects/types';
 
 import { isPopoverOpen } from '../common/Popover';
+import { listenOutsideClick } from '../../lib/outsideClick';
 /** Above this many projects the picker gets a filter field — scrolling a long
  *  list to start a recording is friction at exactly the wrong moment. */
 const FILTER_THRESHOLD = 6;
@@ -207,6 +208,32 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   // this, focus stayed on the rail behind the scrim and keyboard/assistive
   // users were operating a page they could not see.
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  // H2 (review): dismiss on a click OUTSIDE THE DIALOG that both went down
+  // and came up outside it (lib/outsideClick.ts) — a text drag that starts
+  // in the filter field and is released over the scrim no longer closes the
+  // picker (or navigates). The scrim covers the rail too, so a click on a nav
+  // row used to only dismiss the modal and leave the nav highlighting a view
+  // the content never switched to (QA 2026-10-07 Q16): close, then hand the
+  // click to the rail control under the pointer.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    return listenOutsideClick(
+      t => Boolean(dialogRef.current?.contains(t)),
+      e => {
+        setPickerOpen(false);
+        setFilter('');
+        if (e.type !== 'click') return;
+        const scrim = scrimRef.current;
+        const under = document.elementsFromPoint?.(e.clientX, e.clientY)?.find(el => el !== scrim && !scrim?.contains(el));
+        const target = under?.closest('button, a, [role="button"]') as HTMLElement | null;
+        if (target && target.closest('[data-pa-rail]')) {
+          // After the portal unmounts, so the nav sees a clean page.
+          setTimeout(() => target.click(), 0);
+        }
+      },
+    );
+  }, [pickerOpen]);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!pickerOpen) return;
@@ -510,24 +537,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
       {/* Confirm-first project picker. */}
       {pickerOpen && createPortal(
         <div
-          // C6 (WCAG 2.5.2): on the click, not the press.
-          onClick={e => {
-            if (e.target !== e.currentTarget) return;
-            // The scrim covers the rail too, so a click on a nav row used to
-            // only dismiss the modal and leave the nav highlighting a view the
-            // content never switched to (QA 2026-10-07 Q16). Close, then hand
-            // the click to whatever is under the pointer.
-            const { clientX, clientY } = e;
-            const scrim = e.currentTarget;
-            setPickerOpen(false);
-            setFilter('');
-            const under = document.elementsFromPoint(clientX, clientY).find(el => el !== scrim && !scrim.contains(el));
-            const target = under?.closest('button, a, [role="button"]') as HTMLElement | null;
-            if (target && target.closest('[data-pa-rail]')) {
-              // After the portal unmounts, so the nav sees a clean page.
-              setTimeout(() => target.click(), 0);
-            }
-          }}
+          ref={scrimRef}
+          data-testid="record-picker-scrim"
           style={{
             position: 'fixed', inset: 0, zIndex: z.recorderPicker,
             // The theme's own scrim. `rgba(0,0,0,0.45)` is a blackout on the

@@ -1,0 +1,59 @@
+/** @vitest-environment jsdom */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listenOutsideClick } from './outsideClick';
+
+let inside: HTMLElement;
+let outside: HTMLElement;
+let stop: () => void;
+const onOutside = vi.fn();
+beforeEach(() => {
+  inside = document.createElement('div');
+  outside = document.createElement('div');
+  document.body.append(inside, outside);
+  onOutside.mockReset();
+  stop = listenOutsideClick(t => inside.contains(t), onOutside);
+});
+afterEach(() => { stop(); inside.remove(); outside.remove(); });
+
+const fire = (el: Element, type: string) => el.dispatchEvent(
+  type === 'click' || type === 'contextmenu' ? new MouseEvent(type, { bubbles: true }) : new Event(type, { bubbles: true }),
+);
+/** A press: down on one element, up (and the click) on another. */
+const press = (down: Element, up: Element, click: Element = up) => { fire(down, 'pointerdown'); fire(up, 'pointerup'); fire(click, 'click'); };
+
+describe('listenOutsideClick (C6/H2/M5)', () => {
+  it('dismisses a click that went down AND came up outside', () => {
+    press(outside, outside);
+    expect(onOutside).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not dismiss on the press alone', () => {
+    fire(outside, 'pointerdown');
+    expect(onOutside).not.toHaveBeenCalled();
+  });
+
+  it('does not dismiss a drag that started inside and was released outside (text selection)', () => {
+    // the click of a drag lands on the common ancestor, outside the layer
+    press(inside, outside, document.body);
+    expect(onOutside).not.toHaveBeenCalled();
+  });
+
+  it('does not dismiss a press that started outside and was released inside (abandoned)', () => {
+    press(outside, inside, document.body);
+    expect(onOutside).not.toHaveBeenCalled();
+  });
+
+  it('dismisses on a right-click outside, not inside', () => {
+    fire(inside, 'contextmenu');
+    expect(onOutside).not.toHaveBeenCalled();
+    fire(outside, 'contextmenu');
+    expect(onOutside).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops listening when stopped', () => {
+    stop();
+    press(outside, outside);
+    expect(onOutside).not.toHaveBeenCalled();
+    stop = () => {};
+  });
+});

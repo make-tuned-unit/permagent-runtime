@@ -183,6 +183,7 @@ describe('notification acknowledgement is scoped to intent', () => {
     // C6: click-away closes on the click, not the press.
     await act(async () => {
       document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
       document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(container.querySelector('output')!.getAttribute('data-count')).toBe('2');

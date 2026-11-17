@@ -99,6 +99,7 @@ it('closes on an outside click but not on a press inside', () => {
   act(() => { root.render(<P />); });
   const press = (el: Element) => act(() => {
     el.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    el.dispatchEvent(new Event('pointerup', { bubbles: true }));
     el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   press(document.getElementById('in')!);
@@ -106,7 +107,10 @@ it('closes on an outside click but not on a press inside', () => {
   // C6 (WCAG 2.5.2): the outside PRESS alone does nothing — it closes on the click.
   act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
   expect(onClose).not.toHaveBeenCalled();
-  act(() => { document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  act(() => {
+    document.body.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
   expect(onClose).toHaveBeenCalled();
 });
 
@@ -119,6 +123,7 @@ it('stays open when a press that began inside is released outside (a drag out of
   act(() => { root.render(<P />); });
   act(() => {
     document.getElementById('in')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    document.body.dispatchEvent(new Event('pointerup', { bubbles: true }));
     document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   expect(onClose).not.toHaveBeenCalled();
