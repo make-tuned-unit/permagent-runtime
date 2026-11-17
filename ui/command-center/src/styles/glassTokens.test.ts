@@ -330,8 +330,9 @@ describe('motion tokens', () => {
   it('pairs each interaction with its curve and duration', () => {
     expect(transition('hover', 'background-color', 'color'))
       .toBe(`background-color 120ms ${ease.out}, color 120ms ${ease.out}`);
-    // C6: back out of a press in ~100ms with no bounce, and arrive in 250ms.
-    expect(transition('release', 'transform')).toBe(`transform 100ms ${ease.out}`);
+    // M3: the release is the owner's snappy spring at its settle time; C6:
+    // entrances arrive in 250ms.
+    expect(transition('release', 'transform')).toBe(`transform 462ms ${ease.snappy}`);
     expect(transition('enter', 'opacity')).toBe(`opacity 250ms ${ease.out}`);
     expect(transition('selection', 'transform')).toBe(`transform 400ms ${ease.smooth}`);
     expect(transition('exit', 'opacity')).toBe(`opacity 150ms ${ease.in}`);

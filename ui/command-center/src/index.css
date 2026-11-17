@@ -228,7 +228,7 @@ select:focus-visible {
 .pa-btn.pa-btn--primary {
   /* Same list as .pa-btn (background, border, colour, box-shadow, opacity,
      transform), box-shadow at 0s: the halo appears and goes with the ring. */
-  transition-duration: var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), 0s, var(--pa-dur-fast, 120ms), var(--pa-dur-press, 100ms);
+  transition-duration: var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), 0s, var(--pa-dur-fast, 120ms), var(--pa-dur-snappy, 462ms);
 }
 /* A8 (Liquid Glass spec §6.2, §2.6): one ring for everything — 3px, offset
    1px, in `colors.focusRing` (the accent at 50% on the dark themes, the
@@ -444,10 +444,11 @@ select:focus-visible {
     color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-    /* Governs the RELEASE, back to rest. C6 (validation report T9): press
-       feedback is ~100ms both ways and routine UI has no bounce, so the
-       release is the press duration on an ease-out, not a 462ms spring. */
-    transform var(--pa-dur-press, 100ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+    /* Governs the RELEASE: the owner's springy release (R8, Sam
+       2026-09-25), on the snappy spring at its own settle time. The press-IN
+       overrides this to --pa-dur-press (100ms, C6) on `:active` below.
+       Under Reduce Motion the dip itself is removed, so nothing springs. */
+    transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
 }
 /* Text color is part of hover, not just fill: the commonest resting pattern in
    this app is a muted icon that comes up to full on hover, and expressing that
@@ -462,11 +463,10 @@ select:focus-visible {
   filter: brightness(1.08);
 }
 /* Pressed (R8, Sam 2026-09-25: "feedback on buttons when I click them"). A
-   visible dip, not the old imperceptible 3% nudge: 0.96 goes in over
-   --pa-dur-press (100ms, the `transition-duration` override below) and comes
-   back over the same 100ms on an ease-out (the base rule) — C6, research T9:
-   press feedback ~100ms, no bounce on routine UI. (It released on a 462ms
-   snappy spring before C6.) `filter` stacks with
+   springy dip, not the old imperceptible 3% nudge: 0.96 goes in over
+   --pa-dur-press (100ms, C6/T9, the `transition-duration` override below)
+   and releases on the base rule's snappy spring — the press reads as
+   immediate and the release as alive (the owner's request, kept by M3). `filter` stacks with
    `background`/`border-color` rather than replacing them, so a ghost button
    still gets a felt press even though it has no fill to darken. */
 .pa-btn:active:not(:disabled) {
@@ -474,7 +474,7 @@ select:focus-visible {
   filter: brightness(0.96);
   background: var(--pa-btn-bg-active, var(--pa-btn-bg-hover, var(--pa-btn-bg, transparent)));
   /* In over --pa-dur-press (100ms, C6). Removing `:active` reverts to the
-     base rule, which releases over the same 100ms on an ease-out. */
+     base rule, whose snappy spring governs the release (M3). */
   transition-duration: var(--pa-dur-press, 100ms);
   transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
@@ -665,7 +665,7 @@ button,
 summary,
 a[href],
 .pa-pressable {
-  transition: transform var(--pa-dur-press, 100ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
 }
 button:active:not(:disabled),
 [role='button']:active,

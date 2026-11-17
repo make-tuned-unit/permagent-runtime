@@ -287,9 +287,9 @@ export const ease = {
  *                was 160). Row and menu hover should be instant — no motion.
  *   base    200  element state changes.
  *   slow    320  view crossfades, the failure shake.
- *   press   100  press feedback, in AND back out (C6, validation report T9:
- *                NN/g puts small feedback at "roughly 100 ms"; was a 60ms
- *                press-in with a 462ms spring release).
+ *   press   100  the press-in (C6, validation report T9: NN/g puts small
+ *                feedback at "roughly 100 ms"; was 60ms). The RELEASE stays
+ *                the owner's snappy spring (R8; M3 restored it).
  *   enter   250  a menu, popover, sheet or toast arriving (T9: NN/g 200-300ms
  *                for these; was the 462ms snappy / 400ms smooth settle).
  *   exit    150  ... and leaving, faster than it arrived.
@@ -309,7 +309,7 @@ export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' |
 const MOTION: Record<MotionKind, readonly [ms: number, curve: string]> = {
   hover: [duration.fast, ease.out],          // background / colour on hover
   press: [duration.press, ease.press],       // the press-in
-  release: [duration.press, ease.out],       // back out of a press (C6: ~100ms, no bounce)
+  release: [duration.snappy, ease.snappy],   // the spring back after a press (owner R8; kept by M3)
   selection: [duration.smooth, ease.smooth], // a selection indicator moving
   enter: [duration.enter, ease.out],         // a menu/popover/sheet/toast arriving (C6: 250ms)
   exit: [duration.exit, ease.in],            // ... and leaving

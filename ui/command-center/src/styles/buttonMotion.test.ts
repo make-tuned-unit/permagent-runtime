@@ -280,9 +280,16 @@ describe('C6 motion: durations and a Reduce Motion that reduces', () => {
     return css.slice(at, css.indexOf('}', at));
   };
 
-  it('releases a press in --pa-dur-press on an ease-out, never on a spring', () => {
-    expect(pabtnTransitionBlock(css)).toMatch(/transform\s+var\(--pa-dur-press[^)]*\)\s+var\(--pa-ease-out/);
-    expect(pabtnTransitionBlock(css)).not.toMatch(/--pa-ease-(?:snappy|bouncy)/);
+  it('presses in over --pa-dur-press and releases on the owner\'s snappy spring (M3)', () => {
+    expect(pabtnTransitionBlock(css)).toMatch(/transform\s+var\(--pa-dur-snappy[^)]*\)\s+var\(--pa-ease-snappy\)/);
+    const active = css.slice(css.indexOf('.pa-btn:active:not(:disabled) {'), css.indexOf('}', css.indexOf('.pa-btn:active:not(:disabled) {')));
+    expect(active).toMatch(/transition-duration:\s*var\(--pa-dur-press/);
+    expect(duration.press).toBe(100);
+  });
+
+  it('under Reduce Motion the press has no transform left to spring (both scopes)', () => {
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.pa-btn:active,[\s\S]*?transform:\s*none !important/);
+    expect(css).toMatch(/:root\[data-reduce-motion='true'\] \.pa-btn:active,[\s\S]*?transform:\s*none !important/);
   });
 
   it.each(['.pa-modal-in', '.pa-popover-in', '.pa-toast-in', '.pa-scrim-in', '.pa-enter'])('%s arrives in 200-300ms', sel => {
