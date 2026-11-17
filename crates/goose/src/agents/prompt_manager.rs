@@ -1030,7 +1030,7 @@ mod tests {
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
         assert!(turn1.volatile_suffix().trim_end().ends_with(PRIMARY_REPLY_GUIDANCE));
         assert!(turn1.volatile_suffix().contains("for a blocker, state the cause and next useful step"));
-        assert!(turn1.volatile_suffix().contains("follow the user's requested length and detail"));
+        assert!(turn1.volatile_suffix().contains("When the user sets a length, meet it"));
         assert!(turn1.volatile_suffix().find("branch delete proposed").unwrap()
             < turn1.volatile_suffix().find("Answer the user's request first.").unwrap());
         let assembled = format!("{}{}", turn1.stable_prefix(), turn1.volatile_suffix());

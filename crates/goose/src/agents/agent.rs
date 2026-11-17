@@ -9535,7 +9535,10 @@ mod tests {
         if let Some(goal) = goal {
             // A dispatched goal worker's session carries its goal id
             // (`goal_engine::inherit_worker_metadata`).
-            let mut data = manager.get_session(&session.id, false).await?.extension_data;
+            let mut data = manager
+                .get_session(&session.id, false)
+                .await?
+                .extension_data;
             data.set_extension_state(
                 crate::session::GOAL_ID_EXTENSION_NAME,
                 crate::session::GOAL_ID_EXTENSION_VERSION,
