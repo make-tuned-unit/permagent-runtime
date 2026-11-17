@@ -2791,29 +2791,79 @@ pub(crate) struct ProviderInvocationContext {
     pub provenance: CallProvenance,
 }
 
-#[expect(dead_code, reason = "dispatch marker with no caller on this tip")]
+/// What [`mark_provider_dispatch_possible`] found, immediately before
+/// transport. Only [`DispatchMark::Marked`] may be followed by a send.
+#[derive(Debug)]
+pub(crate) enum DispatchMark {
+    /// Every journal that must say "this call may have left" now says so:
+    /// the native worker route (when the session is a native goal worker)
+    /// and the paid reservation (when the call holds one).
+    Marked,
+    /// The paid reservation is no longer pending. Nothing was sent, and a
+    /// native route marked a moment earlier was set back to `not_sent`.
+    ReservationInactive,
+    /// The native worker route could not be marked (the attempt is no longer
+    /// active, or the journal write failed). Nothing was marked and nothing
+    /// may be sent; the paid reservation is still `not_started`, so the
+    /// caller's release path concludes it as `released`.
+    NativeRefused(anyhow::Error),
+}
+
+/// Mark one provider invocation as possibly dispatched. Call it after the
+/// pacer has admitted the call and immediately before transport, never
+/// earlier: a call marked here may have reached the provider.
+///
+/// Order: the native route journal (`goal_attempt_provider_calls`) first,
+/// then the paid reservation. A call that never leaves therefore carries
+/// neither mark (a native mark is undone when the reservation turns out to
+/// be inactive), and a call that may leave carries both. The native mark is
+/// what lets `goal_candidates::contributor_evidence` count the worker's
+/// model family; before 2026-11-17 no worker path made it, so every native
+/// candidate's contributor evidence was `Unknown`.
+///
+/// An `Err` is a storage failure marking the reservation (the native route,
+/// if any, was set back to `not_sent`); nothing may be sent.
 pub(crate) async fn mark_provider_dispatch_possible(
     manager: &SessionManager,
     invocation: &ProviderInvocationContext,
-) -> Result<()> {
+) -> Result<DispatchMark> {
     if let Some(binding) = &invocation.worker_binding {
-        let pool = manager.pool_clone().await?;
-        crate::native_provider_calls::mark_dispatch_possible(
-            &pool,
-            &invocation.invocation_id,
-            binding,
-        )
-        .await?;
+        let marked = async {
+            let pool = manager.pool_clone().await?;
+            crate::native_provider_calls::mark_dispatch_possible(
+                &pool,
+                &invocation.invocation_id,
+                binding,
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = marked {
+            return Ok(DispatchMark::NativeRefused(error));
+        }
     }
-    if let Some(reservation_id) = invocation.reservation_id.as_deref() {
-        anyhow::ensure!(
-            manager
-                .mark_provider_invocation_dispatch_possible(reservation_id)
-                .await?,
-            "paid provider reservation disappeared before dispatch"
-        );
+    let Some(reservation_id) = invocation.reservation_id.as_deref() else {
+        return Ok(DispatchMark::Marked);
+    };
+    let reserved = manager
+        .mark_provider_invocation_dispatch_possible(reservation_id)
+        .await;
+    if !matches!(reserved, Ok(true)) {
+        // The call is not sent: take back the native mark made above.
+        if let Err(error) = mark_provider_dispatch_not_sent(manager, invocation).await {
+            tracing::warn!(
+                target: "permagent::accounting",
+                invocation_id = %invocation.invocation_id,
+                %error,
+                "could not record an unsent native worker call as not sent"
+            );
+        }
     }
-    Ok(())
+    match reserved {
+        Ok(true) => Ok(DispatchMark::Marked),
+        Ok(false) => Ok(DispatchMark::ReservationInactive),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn mark_provider_dispatch_not_sent(
@@ -3595,13 +3645,19 @@ impl AccountedFastCompletion {
         let model_config =
             apply_reserved_output_cap(model_config, invocation.reserved_output_tokens);
 
-        if let Some(reservation_id) = invocation.reservation_id.as_deref() {
-            anyhow::ensure!(
-                self.manager
-                    .mark_provider_invocation_dispatch_possible(reservation_id)
-                    .await?,
-                "paid provider reservation disappeared before dispatch"
-            );
+        match mark_provider_dispatch_possible(&self.manager, &invocation).await? {
+            DispatchMark::Marked => {}
+            DispatchMark::ReservationInactive => {
+                anyhow::bail!("paid provider reservation disappeared before dispatch");
+            }
+            DispatchMark::NativeRefused(error) => {
+                // Nothing was marked, so nothing was sent: release the hold.
+                unknown_guard.release_not_sent().await?;
+                return Err(error.context(
+                    "native worker provider route could not be marked before dispatch; \
+                     the request was not sent",
+                ));
+            }
         }
 
         // Physical retries beyond the hold's count require a one-attempt

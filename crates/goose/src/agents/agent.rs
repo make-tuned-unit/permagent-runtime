@@ -4539,40 +4539,61 @@ impl Agent {
                 // instead of a fresh window — see the retry arm below and
                 // `stream_budget::FIRST_BYTE_WINDOW_OVERRIDE`'s doc comment.
                 let first_byte_wait_started = std::time::Instant::now();
-                if let Some(reservation_id) = invocation.reservation_id.as_deref() {
-                    match session_manager
-                        .mark_provider_invocation_dispatch_possible(reservation_id)
-                        .await
-                    {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            let message = Message::assistant().with_text(
-                                "I did not send this request because its provider reservation was no longer active.",
-                            );
-                            persist_turn_ending_message(
-                                &session_manager,
-                                &session_config.id,
-                                &message,
-                            )
-                            .await;
-                            yield AgentEvent::Message(message);
-                            state_guard.mark_error();
-                            break;
-                        }
-                        Err(error) => {
-                            let message = Message::assistant().with_text(format!(
-                                "I did not send this request because its provider dispatch could not be recorded: {error}.",
-                            ));
-                            persist_turn_ending_message(
-                                &session_manager,
-                                &session_config.id,
-                                &message,
-                            )
-                            .await;
-                            yield AgentEvent::Message(message);
-                            state_guard.mark_error();
-                            break;
-                        }
+                // Both journals that say "this call may have left" are
+                // written here, after pacing and immediately before
+                // transport: the native worker route (so a goal worker's
+                // model family counts as contributor evidence) and the paid
+                // hold. On any refusal nothing is sent; an unmarked hold is
+                // still `not_started`, and the stream reservation guard
+                // dropped by `break` concludes it as released.
+                match crate::agents::reply_parts::mark_provider_dispatch_possible(
+                    &session_manager,
+                    &invocation,
+                )
+                .await
+                {
+                    Ok(crate::agents::reply_parts::DispatchMark::Marked) => {}
+                    Ok(crate::agents::reply_parts::DispatchMark::ReservationInactive) => {
+                        let message = Message::assistant().with_text(
+                            "I did not send this request because its provider reservation was no longer active.",
+                        );
+                        persist_turn_ending_message(
+                            &session_manager,
+                            &session_config.id,
+                            &message,
+                        )
+                        .await;
+                        yield AgentEvent::Message(message);
+                        state_guard.mark_error();
+                        break;
+                    }
+                    Ok(crate::agents::reply_parts::DispatchMark::NativeRefused(error)) => {
+                        let message = Message::assistant().with_text(format!(
+                            "I did not send this request because this goal attempt's provider route could not be recorded: {error}.",
+                        ));
+                        persist_turn_ending_message(
+                            &session_manager,
+                            &session_config.id,
+                            &message,
+                        )
+                        .await;
+                        yield AgentEvent::Message(message);
+                        state_guard.mark_error();
+                        break;
+                    }
+                    Err(error) => {
+                        let message = Message::assistant().with_text(format!(
+                            "I did not send this request because its provider dispatch could not be recorded: {error}.",
+                        ));
+                        persist_turn_ending_message(
+                            &session_manager,
+                            &session_config.id,
+                            &message,
+                        )
+                        .await;
+                        yield AgentEvent::Message(message);
+                        state_guard.mark_error();
+                        break;
                     }
                 }
                 // 2026-09-29 (b1 forensics, sympy-14711): no provider call may

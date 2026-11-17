@@ -11627,6 +11627,175 @@ mod tests {
         ));
     }
 
+    /// P1 fixture: a granted paid hold and a recorded native route for one
+    /// invocation of a started native worker, plus its dispatch context.
+    async fn p1_paid_native_invocation(
+        sm: &SessionManager,
+        session: &Session,
+        task_id: &str,
+        binding: &crate::goal_attempts::WorkerBinding,
+        invocation_id: &str,
+    ) -> (String, crate::agents::reply_parts::ProviderInvocationContext) {
+        let config = reservation_config(5.0, 10.0, 25.0, 50.0);
+        let reservation_id = match sm
+            .reserve_provider_invocation_with_identity(
+                invocation_id,
+                &session.id,
+                Some(task_id),
+                0.25,
+                "2099-01-01T00:00:00Z",
+                &config,
+                &ProviderReservationIdentity {
+                    goal_attempt_id: Some(binding.attempt_id.clone()),
+                    provider: "anthropic".to_string(),
+                    model: "claude-test".to_string(),
+                },
+            )
+            .await
+            .unwrap()
+        {
+            CostReservationOutcome::Granted { reservation_id } => reservation_id,
+            other => panic!("paid native route was not granted: {other:?}"),
+        };
+        let pool = sm.pool_clone().await.unwrap();
+        crate::native_provider_calls::record(
+            &pool,
+            invocation_id,
+            binding,
+            "anthropic",
+            "claude-test",
+        )
+        .await
+        .unwrap();
+        let invocation = crate::agents::reply_parts::ProviderInvocationContext {
+            invocation_id: invocation_id.to_string(),
+            provider: "anthropic".to_string(),
+            model: "claude-test".to_string(),
+            cost_tier: CostTier::PaidApi,
+            worker_binding: Some(binding.clone()),
+            reservation_id: Some(reservation_id.clone()),
+            attempts_reserved: Some(1),
+            reserved_output_tokens: Some(4_096),
+            provenance: CallProvenance::default(),
+        };
+        (reservation_id, invocation)
+    }
+
+    async fn p1_native_dispatch_state(pool: &sqlx::SqlitePool, invocation_id: &str) -> String {
+        sqlx::query_scalar(
+            "SELECT dispatch_state FROM goal_attempt_provider_calls WHERE invocation_id = ?",
+        )
+        .bind(invocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn p1_hold_dispatch_state(pool: &sqlx::SqlitePool, reservation_id: &str) -> String {
+        sqlx::query_scalar("SELECT dispatch_state FROM cost_reservations WHERE reservation_id = ?")
+            .bind(reservation_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// P1: a native worker call about to be sent is marked on BOTH journals,
+    /// so the candidate's contributor evidence can count its model family.
+    #[tokio::test]
+    async fn p1_a_worker_call_about_to_be_sent_is_marked_on_both_journals() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let (session, task_id, binding) = native_started_worker(&sm, temp_dir.path()).await;
+        let (reservation_id, invocation) =
+            p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-sent").await;
+        let pool = sm.pool_clone().await.unwrap();
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-sent").await, "not_started");
+
+        let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
+            .await
+            .unwrap();
+        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::Marked));
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-sent").await, "started_possible");
+        assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "started_possible");
+    }
+
+    /// P1: a call whose hold is no longer pending is never sent, and its
+    /// native route must not be left claiming it may have been.
+    #[tokio::test]
+    async fn p1_a_call_whose_hold_lapsed_is_not_left_marked_dispatched() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let (session, task_id, binding) = native_started_worker(&sm, temp_dir.path()).await;
+        let (reservation_id, invocation) =
+            p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-lapsed").await;
+        assert!(sm.release_provider_invocation(&reservation_id).await.unwrap());
+
+        let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
+            .await
+            .unwrap();
+        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::ReservationInactive));
+        let pool = sm.pool_clone().await.unwrap();
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-lapsed").await, "not_sent");
+    }
+
+    /// P1: a worker whose attempt is no longer active marks nothing, and its
+    /// hold, still `not_started`, concludes as released (never `unknown`).
+    #[tokio::test]
+    async fn p1_an_inactive_attempt_marks_nothing_and_its_hold_is_released() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let (session, task_id, binding) = native_started_worker(&sm, temp_dir.path()).await;
+        let (reservation_id, invocation) =
+            p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-inactive").await;
+        let pool = sm.pool_clone().await.unwrap();
+        sqlx::query("UPDATE goal_attempts SET execution_state = 'failed' WHERE attempt_id = ?")
+            .bind(&binding.attempt_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
+            .await
+            .unwrap();
+        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::NativeRefused(_)));
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-inactive").await, "not_started");
+        assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "not_started");
+        let concluded = sm
+            .conclude_abandoned_provider_invocation(&reservation_id)
+            .await
+            .unwrap();
+        assert_eq!(concluded.as_deref(), Some("released"));
+    }
+
+    /// P1: an unpaid (local or subscription) worker call holds no money but
+    /// is still route evidence, so it is marked too.
+    #[tokio::test]
+    async fn p1_an_unpaid_worker_call_is_marked_without_a_hold() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let (_session, _task_id, binding) = native_started_worker(&sm, temp_dir.path()).await;
+        let pool = sm.pool_clone().await.unwrap();
+        crate::native_provider_calls::record(&pool, "p1-local", &binding, "ollama", "qwen2.5:7b")
+            .await
+            .unwrap();
+        let invocation = crate::agents::reply_parts::ProviderInvocationContext {
+            invocation_id: "p1-local".to_string(),
+            provider: "ollama".to_string(),
+            model: "qwen2.5:7b".to_string(),
+            cost_tier: CostTier::LocalFree,
+            worker_binding: Some(binding.clone()),
+            reservation_id: None,
+            attempts_reserved: None,
+            reserved_output_tokens: None,
+            provenance: CallProvenance::default(),
+        };
+        let mark = crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &invocation)
+            .await
+            .unwrap();
+        assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::Marked));
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-local").await, "started_possible");
+    }
+
     #[tokio::test]
     async fn native_local_and_paid_routes_survive_crash_before_usage_settlement() {
         let temp_dir = TempDir::new().unwrap();
