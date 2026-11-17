@@ -34,6 +34,7 @@ import { onRepaintRegain, forceCompositorRepaint } from './lib/repaintOnRegain';
 import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
+import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 
 // Re-exported: the startup classifier lives with the connect loop's helpers.
 export { classifyStartupConfig } from './lib/startupConfig';
@@ -181,6 +182,9 @@ function App() {
   useEffect(() => { initReduceTransparencyBridge(); }, []);
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
+  // ⌘+ / ⌘− / ⌘0: text size (C7). The browser pane keeps the keys for its
+  // own page zoom while it is on screen (it publishes its rect only then).
+  useTextSizeShortcuts(() => useCommandCenter.getState().browserPaneRect !== null);
 
   // Colour only — the part that genuinely tracks the theme.
   useEffect(() => {

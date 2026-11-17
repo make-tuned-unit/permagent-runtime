@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import {
   getTheme, getThemePref, getThemeGradient, getThemedColors, getThemedGlass, onThemeChange,
   getMobiusGlow, getIdleAnim,
-  getDensity, getReduceMotion, getReduceTransparency, getIncreaseContrast,
+  getDensity, getReduceMotion, getReduceTransparency, getIncreaseContrast, getTextScale,
 } from './tokens';
 import type { ThemeId, ThemeColors, ThemeGlass, GlassSurface, IdleAnim, UIDensity } from './tokens';
 
@@ -39,6 +39,8 @@ export function useTheme() {
     mobiusGlow: getMobiusGlow(),
     idleAnim: getIdleAnim(),
     density: getDensity(),
+    /** Text size, 1 (100%) to 2 (200%) — C7. */
+    textScale: getTextScale(),
     reduceMotion,
   };
 }

@@ -9,6 +9,7 @@ import { font, radius, space } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
+import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 import { Button } from './components/common/Button';
 import { Tooltip } from './components/common/Tooltip';
 import { Mobius } from './components/mobius/Mobius';
@@ -83,6 +84,9 @@ export default function ChatApp() {
   useEffect(() => { initReduceTransparencyBridge(); }, []);
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
+  // ⌘+ / ⌘− / ⌘0: text size (C7), shared with the main window through the
+  // stored preference.
+  useTextSizeShortcuts();
 
   // Sync native window titlebar appearance with theme. `null` under the
   // System preference hands the decision back to macOS, exactly as App.tsx

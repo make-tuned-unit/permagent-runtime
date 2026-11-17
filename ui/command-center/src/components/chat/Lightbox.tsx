@@ -22,11 +22,11 @@ const overlayBtn: CSSProperties = {
 
 /** R2-L: previous / next are the viewer's main targets — the xl control box
  *  (36px round), not the 28px large one. */
-const navBtn: CSSProperties = {
+const navBtn = (): CSSProperties => ({
   ...overlayBtn,
   width: control.extraLarge.height,
   height: control.extraLarge.height,
-} as CSSProperties;
+} as CSSProperties);
 
 /** C3: the media scrim from tokens — the dark palette's deepest ground at
  *  80%, the same in every theme because the controls on it are white (see
@@ -84,7 +84,7 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
             onClick={(e) => { e.stopPropagation(); prev(); }}
             label="Previous image"
             className="absolute left-4"
-            style={navBtn}
+            style={navBtn()}
           >
             <FiChevronLeft size={icon.lg} />
           </IconButton>
@@ -93,7 +93,7 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
             onClick={(e) => { e.stopPropagation(); next(); }}
             label="Next image"
             className="absolute right-4"
-            style={navBtn}
+            style={navBtn()}
           >
             <FiChevronRight size={icon.lg} />
           </IconButton>

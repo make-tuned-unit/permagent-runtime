@@ -7,7 +7,7 @@ import {
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
-import { concentric, font, radius, shape, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { concentric, font, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -1638,6 +1638,20 @@ function AppearancePanel() {
         </Row>
       </Section>
       </Details>
+      {/* C7: text enlargement to 200% through the app's own UI (HIG
+          Accessibility; WCAG 1.4.4) — macOS has no Dynamic Type for apps. */}
+      <Section title="Text Size" sub="Makes text larger everywhere in Permagent — and the controls and rows that hold it — up to 200%.">
+        <Row label="Text size" hint="⌘+ and ⌘− change it from anywhere in the app, ⌘0 sets it back to 100%. While the browser pane is on screen those keys zoom the page instead.">
+          <Select
+            aria-label="Text size"
+            value={String(prefs.textScale)}
+            onChange={e => setTextScaleFn(Number(e.target.value))}
+            wrapperStyle={SELECT_LAYOUT}
+          >
+            {TEXT_SCALES.map(s => <option key={s} value={String(s)}>{`${Math.round(s * 100)}%${s === 1 ? ' (default)' : ''}`}</option>)}
+          </Select>
+        </Row>
+      </Section>
       <Section title="Density">
         <Row label="UI density"><div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>{densityOptions.map((d, i) => <Chip key={d} on={prefs.density === d} onClick={() => setDensityFn(d)}>{densityLabels[i]}</Chip>)}</div></Row>
         <Row label="Reduce motion" hint="Honors system preference by default."><Toggle on={prefs.reduceMotion} onChange={v => setReduceMotionFn(v)} /></Row>
@@ -1655,6 +1669,8 @@ export const SHORTCUT_GROUPS: Array<{ g: string; items: Array<[string, string[]]
     ['Open or close Settings', ['⌘', ',']],
     ['Close Settings', ['Esc']],
     ['Switch workspace 1–9', ['⌘', '1–9']],
+    ['Make text larger / smaller', ['⌘', '+ / −']],
+    ['Actual text size', ['⌘', '0']],
   ]},
   { g: 'Chat', items: [
     ['Send message', ['↵']],

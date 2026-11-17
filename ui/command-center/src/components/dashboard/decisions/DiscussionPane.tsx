@@ -20,7 +20,8 @@ import { Button } from '../../common/Button';
 import { FieldGroup } from '../../common/Field';
 
 /** Grow to fit, up to about six lines, then scroll. */
-const MAX_COMPOSER_PX = type.body.fontSize * 1.5 * 6;
+/** Read at use, so it follows the text scale (C7). */
+const maxComposerPx = () => type.body.fontSize * 1.5 * 6;
 
 export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
   decisionId: string;
@@ -44,7 +45,7 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
     const el = textarea.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight || 0, MAX_COMPOSER_PX) || ''}px`;
+    el.style.height = `${Math.min(el.scrollHeight || 0, maxComposerPx()) || ''}px`;
   }, [discussion.draft, textarea]);
   const containNavigation = (event: KeyboardEvent<HTMLElement>) => {
     const target = event.target;
@@ -120,7 +121,7 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
           className="pa-field__input"
           style={{
             boxSizing: 'border-box', fontFamily: font.body, ...type.body,
-            padding: `${space.xs}px 0`, maxHeight: MAX_COMPOSER_PX, overflowY: 'auto',
+            padding: `${space.xs}px 0`, maxHeight: maxComposerPx(), overflowY: 'auto',
           }}
         />
         <Button size="regular"

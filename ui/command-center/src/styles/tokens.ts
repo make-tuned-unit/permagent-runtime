@@ -73,6 +73,28 @@ export const font = {
 } as const;
 
 /**
+ * Text size (C7; validation report T5). macOS gives apps no Dynamic Type, and
+ * Tauri ships its zoom hotkeys off, yet the HIG asks for text enlargement to
+ * at least 200% "through custom UI" (HIG Accessibility; WCAG 1.4.4). This is
+ * that UI's state: one multiplier on the type ramp — and on the controls,
+ * fields and rows that hold text, so a label never outgrows its box. Every
+ * size below reads it through a getter, so it is EXACTLY the measured value
+ * at 100%, and a change re-renders through `onThemeChange` and re-writes the
+ * CSS bridge (`--pa-text-*`, `--pa-control-*`, `--pa-type-scale`).
+ *
+ * Deliberately not a page zoom: zoom would also scale the geometry the
+ * renderer hands to native code (the browser pane's bounds, the window's
+ * traffic-light inset), and those must stay in points.
+ */
+export const TEXT_SCALES = [1, 1.1, 1.25, 1.5, 1.75, 2] as const;
+export const MAX_TEXT_SCALE = 2;
+let _textScale = 1;
+/** A text size (px) at the current text scale. */
+function _txt(px: number): number { return _textScale === 1 ? px : Math.round(px * _textScale * 100) / 100; }
+/** A box dimension (px) that holds text, at the current text scale. */
+function _box(px: number): number { return _textScale === 1 ? px : Math.round(px * _textScale); }
+
+/**
  * Apple's macOS built-in text styles — the HIG Typography table, verbatim
  * (validation report T1, CONFIRMED; the same sizes, line heights and weights
  * come back from `NSFont.preferredFont(forTextStyle:)` on 26.2, and from
@@ -99,10 +121,15 @@ export const textStyle = {
 } as const;
 export type TextStyleName = keyof typeof textStyle;
 
-/** A role: one Apple style at one weight, as the CSS properties it sets. */
+/** A role: one Apple style at one weight, as the CSS properties it sets —
+ *  its size and leading at the current text scale (C7). */
 function role<S extends TextStyleName, W extends number>(style: S, weight: W) {
   const t = textStyle[style];
-  return { fontSize: t.fontSize as (typeof textStyle)[S]['fontSize'], lineHeight: `${t.lineHeight}px`, fontWeight: weight } as const;
+  return {
+    get fontSize(): number { return _txt(t.fontSize); },
+    get lineHeight(): string { return `${_txt(t.lineHeight)}px`; },
+    fontWeight: weight,
+  };
 }
 
 /**
@@ -177,19 +204,19 @@ export const type = {
  * and the half-pixels) are NOT here; `textScale.test.ts` freezes them.
  */
 export const textSize = {
-  display: type.display.fontSize,
-  title: type.title.fontSize,
-  title2: type.title2.fontSize,
-  heading: type.heading.fontSize,
-  headline: type.headline.fontSize,
-  body: type.body.fontSize,
-  small: type.small.fontSize,
-  caption: type.caption.fontSize,
-  micro: type.micro.fontSize,
-  footnote: type.footnote.fontSize,
-  caption1: type.caption1.fontSize,
-  caption2: type.caption2.fontSize,
-} as const;
+  get display() { return type.display.fontSize; },
+  get title() { return type.title.fontSize; },
+  get title2() { return type.title2.fontSize; },
+  get heading() { return type.heading.fontSize; },
+  get headline() { return type.headline.fontSize; },
+  get body() { return type.body.fontSize; },
+  get small() { return type.small.fontSize; },
+  get caption() { return type.caption.fontSize; },
+  get micro() { return type.micro.fontSize; },
+  get footnote() { return type.footnote.fontSize; },
+  get caption1() { return type.caption1.fontSize; },
+  get caption2() { return type.caption2.fontSize; },
+};
 
 /** Tabular figures — aligned numerals for metrics/counts/timers (never prose),
  *  so digits don't reflow as values change. Spread onto any numeric display. */
@@ -448,13 +475,22 @@ export const shape = {
  * area: `.pa-btn[data-size=small|mini]` extends its hit area to 24px
  * (index.css), so the box can stay the measured size.
  */
+/** One control size; height, padding and label follow the text scale (C7). */
+function controlSize(height: number, padX: number, radius: number, label: 'micro' | 'small' | null) {
+  return {
+    get height(): number { return _box(height); },
+    get padX(): number { return _box(padX); },
+    radius,
+    get fontSize(): number | null { return label === null ? null : textSize[label]; },
+  };
+}
 export const control = {
-  mini:       { height: 16, padX: 6, radius: shape.controlSmall, fontSize: null },
-  small:      { height: 20, padX: 10, radius: shape.controlSmall, fontSize: textSize.micro },
-  regular:    { height: 24, padX: 12, radius: shape.control, fontSize: textSize.small },
-  large:      { height: 28, padX: 14, radius: shape.capsule, fontSize: textSize.small },
-  extraLarge: { height: 36, padX: 18, radius: shape.capsule, fontSize: textSize.small },
-} as const;
+  mini:       controlSize(16, 6, shape.controlSmall, null),
+  small:      controlSize(20, 10, shape.controlSmall, 'micro'),
+  regular:    controlSize(24, 12, shape.control, 'small'),
+  large:      controlSize(28, 14, shape.capsule, 'small'),
+  extraLarge: controlSize(36, 18, shape.capsule, 'small'),
+};
 export type ControlSize = keyof typeof control;
 /** The sizes that carry a text label (all but mini). */
 export type LabelledControlSize = Exclude<ControlSize, 'mini'>;
@@ -465,10 +501,15 @@ export const MIN_TARGET = 24;
 
 /** Field, row and hit-target metrics (spec §2.2; (M) except where noted). */
 export const metrics = {
-  /** Text field heights: small 22, regular 24. Search field: 24. */
-  field: { small: 22, regular: 24 },
-  /** Sidebar (source list) rows by the user's icon-size setting; inset table rows. */
-  row: { sidebarSmall: 24, sidebar: 32, sidebarLarge: 40, table: 24 },
+  /** Text field heights: small 22, regular 24. Search field: 24. They hold
+   *  text, so they follow the text scale (C7). */
+  field: { get small() { return _box(22); }, get regular() { return _box(24); } },
+  /** Sidebar (source list) rows by the user's icon-size setting; inset table
+   *  rows. Text rows, so they follow the text scale too. */
+  row: {
+    get sidebarSmall() { return _box(24); }, get sidebar() { return _box(32); },
+    get sidebarLarge() { return _box(40); }, get table() { return _box(24); },
+  },
   /** Minimum hit target 20x20, default 28x28 (HIG Accessibility). */
   hit: { min: 20, default: 28 },
   /** Toolbar button: 32 x 28 (spec §6.4). */
@@ -1458,6 +1499,7 @@ export function cssScaleVars(): Record<string, string> {
     // mini carries no label, so it has no label size to bridge.
     if (c.fontSize !== null) out[`--pa-control-${k}-font`] = `${c.fontSize}px`;
   }
+  out['--pa-type-scale'] = String(_textScale);
   out['--pa-focus-width'] = `${focusRing.width}px`;
   out['--pa-focus-offset'] = `${focusRing.offset}px`;
   out['--pa-ease-out'] = ease.out;
@@ -1544,6 +1586,10 @@ if (typeof window !== 'undefined') {
       _activeTheme = _resolve(_themePref);
       _notify();
     }
+    if (e.key === 'permagent-text-scale') {
+      _textScale = clampTextScale(parseFloat(e.newValue ?? '1'));
+      _notify();
+    }
   });
 }
 
@@ -1560,6 +1606,29 @@ export function setIdleAnim(v: IdleAnim) { _set('permagent-idle-anim', v); }
 export type UIDensity = 'comfortable' | 'default' | 'compact';
 export function getDensity(): UIDensity { return _get('permagent-density', 'default') as UIDensity; }
 export function setDensity(v: UIDensity) { _set('permagent-density', v); }
+
+// Text size (C7). Persisted like every other appearance preference, applied
+// by the getters above, and followed across windows (the storage listener
+// below). 100% is the measured macOS size; up to 200%.
+export function clampTextScale(v: number): number {
+  if (!Number.isFinite(v)) return 1;
+  return Math.min(MAX_TEXT_SCALE, Math.max(1, Math.round(v * 100) / 100));
+}
+export function getTextScale(): number { return _textScale; }
+export function setTextScale(v: number) {
+  _textScale = clampTextScale(v);
+  _set('permagent-text-scale', String(_textScale));
+}
+/** One step along TEXT_SCALES (⌘+ / ⌘−), from wherever the scale is now. */
+export function stepTextScale(direction: 1 | -1): number {
+  const steps = TEXT_SCALES as readonly number[];
+  const next = direction > 0
+    ? steps.find(s => s > _textScale + 1e-9) ?? MAX_TEXT_SCALE
+    : [...steps].reverse().find(s => s < _textScale - 1e-9) ?? 1;
+  setTextScale(next);
+  return _textScale;
+}
+_textScale = clampTextScale(parseFloat(_get('permagent-text-scale', '1')));
 
 // Reduce motion
 // Three states, not two. An explicit choice in settings always wins — that is

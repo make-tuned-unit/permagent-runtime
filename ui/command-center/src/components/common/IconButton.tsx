@@ -31,11 +31,15 @@ import { Button, type ButtonProps } from './Button';
 export type IconButtonSize = 'mini' | 'small' | 'regular' | 'large' | 'toolbar';
 
 /** Box (width x height), corner, glyph size and the control size it is. */
+/** A square box that follows its control size — and so the text scale (C7). */
+function square(size: ControlSize, radius: number, glyph: number) {
+  return { get width() { return control[size].height; }, get height() { return control[size].height; }, radius, glyph, control: size };
+}
 export const ICON_BUTTON: Record<IconButtonSize, { width: number; height: number; radius: number; glyph: number; control: ControlSize }> = {
-  mini: { width: control.mini.height, height: control.mini.height, radius: shape.controlSmall, glyph: icon.sm - 2, control: 'mini' },
-  small: { width: control.small.height, height: control.small.height, radius: shape.controlSmall, glyph: icon.sm, control: 'small' },
-  regular: { width: control.regular.height, height: control.regular.height, radius: shape.control, glyph: icon.sm, control: 'regular' },
-  large: { width: control.large.height, height: control.large.height, radius: shape.capsule, glyph: icon.md, control: 'large' },
+  mini: square('mini', shape.controlSmall, icon.sm - 2),
+  small: square('small', shape.controlSmall, icon.sm),
+  regular: square('regular', shape.control, icon.sm),
+  large: square('large', shape.capsule, icon.md),
   toolbar: { ...metrics.toolbarButton, radius: shape.capsule, glyph: icon.md, control: 'large' },
 };
 

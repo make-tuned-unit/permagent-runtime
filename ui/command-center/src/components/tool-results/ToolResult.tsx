@@ -1,7 +1,7 @@
 import { useState, useCallback, useId, type CSSProperties } from 'react';
 import { FiChevronRight, FiChevronDown, FiCheck, FiX, FiCopy } from 'react-icons/fi';
 import type { ToolCall } from '../../lib/store';
-import { control, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { SectionLabel } from '../common/Card';
@@ -170,7 +170,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
                 gap: space.xs,
               } as CSSProperties}
             >
-              {copied ? <><FiCheck size={control.small.fontSize} style={{ color: colors.successText }} /> Copied</> : <><FiCopy size={control.small.fontSize} /> Raw JSON</>}
+              {copied ? <><FiCheck size={textSize.micro} style={{ color: colors.successText }} /> Copied</> : <><FiCopy size={textSize.micro} /> Raw JSON</>}
             </Button>
           </div>
 
