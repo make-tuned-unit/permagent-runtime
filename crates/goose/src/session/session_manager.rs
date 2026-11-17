@@ -2706,6 +2706,10 @@ pub struct SessionSummary {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
+    /// The session that spawned this one (a sub-agent's chat), as the
+    /// single-session GET reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// Scalar activity data for dashboards that do not render History metadata.
@@ -2795,6 +2799,7 @@ impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for SessionSummary {
             goal_project_id: opt_text(row, "goal_project_id"),
             project_id: opt_text(row, "project_id"),
             project_name: opt_text(row, "project_name"),
+            parent_session_id: opt_text(row, "parent_session_id"),
         })
     }
 }
@@ -5582,6 +5587,7 @@ impl SessionStorage {
             r#"
             SELECT s.id, s.name, s.description, s.user_set_name, s.session_type,
                    s.created_at, s.updated_at, s.working_dir, s.schedule_id,
+                   s.parent_session_id,
                    CASE WHEN json_valid(s.recipe_json)
                         THEN json_extract(s.recipe_json, '$.title') END AS recipe_title,
                    {goal} AS goal_id,
@@ -6614,6 +6620,31 @@ mod tests {
 
         let again = sm.delete_session_with_uploads_root(&chat, &uploads).await;
         assert!(again.unwrap_err().to_string().contains("not found"));
+    }
+
+    /// Live E2E 2026-11-17: the session list omitted `parent_session_id`,
+    /// which GET of the same session returns.
+    #[tokio::test]
+    async fn session_list_carries_the_parent_session_id() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let sm = SessionManager::new(dir.to_path_buf());
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        let child = fixture_session(&sm, dir, Some(chat.as_str()), SessionType::SubAgent).await;
+
+        let summaries = sm
+            .list_session_summaries_of_types(&[SessionType::User, SessionType::SubAgent])
+            .await
+            .unwrap();
+        let parent_of = |id: &str| {
+            summaries
+                .iter()
+                .find(|summary| summary.id == id)
+                .map(|summary| summary.parent_session_id.clone())
+                .expect("the session is listed")
+        };
+        assert_eq!(parent_of(child.as_str()), Some(chat.clone()));
+        assert_eq!(parent_of(chat.as_str()), None);
     }
 
     /// The delete is one transaction: if any step fails, nothing of the
