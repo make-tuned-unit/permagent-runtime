@@ -122,7 +122,6 @@ const BUDGET = {
   hexAlpha: {} as Record<string, number>,
   inlineOutlineNone: {
     'components/automate': 13,
-    'components/brain': 11,
     'components/browser': 6,
     'components/build': 3,
     'components/chat': 1,
@@ -143,7 +142,7 @@ const BUDGET = {
   btnPadLiteral: {
     'components/automate': 25,
     'components/awareness': 1,
-    'components/brain': 7,
+    'components/brain': 1,
     'components/browser': 3,
     'components/build': 9,
     'components/chat': 1,
@@ -168,7 +167,7 @@ const BUDGET = {
   jsHover: {
     'components/automate': 18,
     'components/awareness': 2,
-    'components/brain': 3,
+    'components/brain': 1,
     'components/browser': 2,
     'components/build': 1,
     'components/chat': 1,
@@ -206,7 +205,7 @@ const BUDGET = {
     'App.tsx': 2,
     'ChatApp.tsx': 3,
     'components/automate': 54,
-    'components/brain': 15,
+    'components/brain': 8,
     'components/browser': 18,
     'components/build': 13,
     'components/chat': 18,

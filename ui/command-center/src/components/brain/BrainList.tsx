@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties }
 import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { api } from '../../lib/api';
 import { Button } from '../common/Button';
+import { ListRow } from '../common/ListRow';
 import type { GraphMemory, GraphEntity } from './useBrainData';
 import type { TypeFilters } from './BrainScene';
 import { useTheme } from '../../styles/useTheme';
@@ -404,7 +405,7 @@ export function BrainList({
               {isSearch ? `Could not search your Brain: ${displayError}` : "Couldn't load memories."}
             </div>
             {!isSearch && (
-              <Button
+              <Button size="medium"
                 colors={colors}
                 variant="ghostOn"
                 type="button"
@@ -415,10 +416,8 @@ export function BrainList({
                   '--pa-btn-border': colors.borderHi,
                   '--pa-btn-bg-hover': colors.cyanSoft,
                   '--pa-btn-border-hover': colors.cyan,
-                  '--pa-btn-pad': '5px 14px',
-                  '--pa-btn-radius': `${radius.md}px`,
                   '--pa-btn-weight': 600,
-                  fontSize: textSize.caption, lineHeight: 1.5, fontFamily: font.body,
+                  lineHeight: 1.5, fontFamily: font.body,
                 } as CSSProperties}
               >
                 Retry
@@ -467,14 +466,11 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
   onClick: () => void;
   onForget: (memory: GraphMemory) => void;
 }) {
-  const { colors, reduceMotion } = useTheme();
+  const { colors } = useTheme();
   // Rows are content (D1): a solid theme fill, never a translucent wash
   // pretending to be elevation. Resting/hover are both fully opaque —
   // `surface` then `surfaceHi`, the app's own "one step up" pair — and
   // selection is the same accent tint every chip in this app uses.
-  const rowBg = selected ? colors.cyanSoft : colors.surface;
-  const rowHoverBg = colors.surfaceHi;
-  const rowTransition = reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}, border-color ${duration.fast}ms ${ease.out}, transform ${duration.fast}ms ${ease.out}, filter ${duration.fast}ms ${ease.out}`;
   const title = deriveMemoryTitle(memory);
   const preview = memory.text.slice(0, 100) + (memory.text.length > 100 ? '...' : '');
   const descPreview = memory.description
@@ -484,29 +480,23 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
   const forgettable = isForgettableMemoryKey(memory.key);
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label={`Memory: ${title}`}
-      onClick={onClick}
-      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } }}
+    // C6: a ListRow with its own body — hover is the row recipe's instant
+    // fill over the solid `surface` (D1: rows are content), press its fill
+    // (no scale on a full-width row), focus its inset ring; it was eight
+    // handlers writing the element's style, the ring suppressed inline and a
+    // 2px cyan outline written on focus in JS. Selection keeps the accent
+    // tint + hairline it had (its body inks are not switched to white).
+    <ListRow
+      variant="plain"
+      onOpen={onClick}
+      label={`Memory: ${title}`}
+      selected={selected}
       style={{
-        padding: `${space.lg}px 14px`, marginBottom: space.xxs, cursor: 'pointer',
-        borderRadius: radius.md,
-        background: rowBg,
+        '--pa-row-bg': colors.surface,
+        '--pa-row-selected': colors.cyanSoft,
+        padding: `${space.lg}px 14px`, marginBottom: space.xxs,
         border: selected ? `1px solid ${colors.borderHi}` : '1px solid transparent',
-        outline: 'none',
-        transition: rowTransition,
-      }}
-      onMouseEnter={e => { if (!selected) (e.currentTarget as HTMLDivElement).style.background = rowHoverBg; }}
-      onMouseLeave={e => {
-        const el = e.currentTarget as HTMLDivElement;
-        el.style.background = rowBg; el.style.filter = 'none'; el.style.transform = 'none';
-      }}
-      onPointerDown={e => { (e.currentTarget as HTMLDivElement).style.filter = 'brightness(0.95)'; (e.currentTarget as HTMLDivElement).style.transform = 'scale(0.995)'; }}
-      onPointerUp={e => { (e.currentTarget as HTMLDivElement).style.filter = 'none'; (e.currentTarget as HTMLDivElement).style.transform = 'none'; }}
-      onFocus={e => { (e.currentTarget as HTMLDivElement).style.outline = `2px solid ${colors.cyan}`; }}
-      onBlur={e => { (e.currentTarget as HTMLDivElement).style.outline = 'none'; }}
+      } as CSSProperties}
     >
       {/* Title row */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: space.xs }}>
@@ -554,7 +544,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
         {/* The same field the graph panel shows. It used to say "signal" here
             and "reinforcement" there — one number, one tab, two words. */}
         <Tooltip content={MEMORY_STRENGTH.gloss}>
-          <span tabIndex={0} style={{ outline: 'none' }}>
+          <span tabIndex={0}>
             <span style={{ cursor: 'help' }}>
               {MEMORY_STRENGTH.one} {Math.round(memory.weight * 100)}%
             </span>
@@ -577,7 +567,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
           {sourceInfo.phrase}
         </Chip>
         {forgettable && (
-          <Button
+          <Button size="small"
             colors={colors}
             variant="ghost"
             type="button"
@@ -590,16 +580,14 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
               '--pa-btn-border': 'transparent',
               '--pa-btn-border-hover': colors.danger,
               '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
-              '--pa-btn-pad': '2px 8px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              fontFamily: font.body, fontSize: textSize.micro,
+              fontFamily: font.body,
             } as CSSProperties}
           >
             Forget
           </Button>
         )}
       </div>
-    </div>
+    </ListRow>
   );
 }
 
@@ -630,12 +618,9 @@ function EntityRow({ entity, stats, selected, onClick }: {
   selected: boolean;
   onClick: () => void;
 }) {
-  const { colors, reduceMotion } = useTheme();
+  const { colors } = useTheme();
   // Same opaque-content pair as `MemoryRow` (D1): `surface` resting, the
   // theme's own "one step up" for hover, the shared accent tint for selected.
-  const rowBg = selected ? colors.cyanSoft : colors.surface;
-  const rowHoverBg = colors.surfaceHi;
-  const rowTransition = reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}, border-color ${duration.fast}ms ${ease.out}, transform ${duration.fast}ms ${ease.out}, filter ${duration.fast}ms ${ease.out}`;
   const typeColor = typeAccent(entity.type, colors);
   const meta = [
     stats && stats.memories > 0 ? `${stats.memories} ${stats.memories === 1 ? 'memory' : 'memories'}` : null,
@@ -643,35 +628,25 @@ function EntityRow({ entity, stats, selected, onClick }: {
   ].filter(Boolean).join(' · ');
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-label={`${entity.type}: ${entity.name}`}
-      data-testid="brain-entity-row"
-      onClick={onClick}
-      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } }}
+    // C6: a ListRow with its own body (see MemoryRow).
+    <ListRow
+      variant="plain"
+      onOpen={onClick}
+      label={`${entity.type}: ${entity.name}`}
+      testId="brain-entity-row"
+      selected={selected}
       style={{
-        padding: `${space.md}px 14px`, marginBottom: space.xxs, cursor: 'pointer',
-        borderRadius: radius.md, background: rowBg,
+        '--pa-row-bg': colors.surface,
+        '--pa-row-selected': colors.cyanSoft,
+        padding: `${space.md}px 14px`, marginBottom: space.xxs,
         border: selected ? `1px solid ${colors.borderHi}` : '1px solid transparent',
-        outline: 'none',
-        transition: rowTransition,
         // name | kind | description | meta (QA 2026-09-24: the description was
         // a 200px sliver pinned to the far right with ~1,200px of nothing
         // between it and the name). The description column takes the rest.
         display: 'grid',
         gridTemplateColumns: 'minmax(140px, 22%) 112px minmax(0, 1fr) auto',
         alignItems: 'center', columnGap: space.xl,
-      }}
-      onMouseEnter={e => { if (!selected) (e.currentTarget as HTMLDivElement).style.background = rowHoverBg; }}
-      onMouseLeave={e => {
-        const el = e.currentTarget as HTMLDivElement;
-        el.style.background = rowBg; el.style.filter = 'none'; el.style.transform = 'none';
-      }}
-      onPointerDown={e => { (e.currentTarget as HTMLDivElement).style.filter = 'brightness(0.95)'; (e.currentTarget as HTMLDivElement).style.transform = 'scale(0.995)'; }}
-      onPointerUp={e => { (e.currentTarget as HTMLDivElement).style.filter = 'none'; (e.currentTarget as HTMLDivElement).style.transform = 'none'; }}
-      onFocus={e => { (e.currentTarget as HTMLDivElement).style.outline = `2px solid ${colors.cyan}`; }}
-      onBlur={e => { (e.currentTarget as HTMLDivElement).style.outline = 'none'; }}
+      } as CSSProperties}
     >
       <span data-testid="brain-entity-name" style={{
         fontFamily: font.body, fontSize: textSize.small, fontWeight: 600, color: colors.text,
@@ -704,6 +679,6 @@ function EntityRow({ entity, stats, selected, onClick }: {
       }}>
         {meta}
       </span>
-    </div>
+    </ListRow>
   );
 }
