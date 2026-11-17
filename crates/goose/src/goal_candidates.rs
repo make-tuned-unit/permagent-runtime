@@ -489,6 +489,22 @@ fn candidate_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<NativeCandidate> 
     })
 }
 
+/// Whether `goal` has a native execution binding (`authority='native'`).
+/// The same predicate as `orchestrator::finish_headless_auto_land`,
+/// `acceptance_wiring::require_native_acceptance_binding` and the
+/// `approve_review` effect's legacy-replay refusal: a goal with no such row
+/// (no binding row, or `unverified`/`legacy_unverified` authority) is not a
+/// native goal and is not subject to the native candidate fences.
+pub(crate) async fn has_native_binding(pool: &Pool<Sqlite>, goal: &str) -> Result<bool> {
+    let native: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    Ok(native != 0)
+}
+
 /// Shared durable resolver for live and later boot recovery. It never consults
 /// worker/session/baseline projections, and cannot promote historical metadata.
 pub(crate) async fn resolve_candidate(

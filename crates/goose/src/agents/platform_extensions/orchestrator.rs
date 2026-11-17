@@ -22310,7 +22310,18 @@ async fn handle_goal_completion_for_attempt(
         .await?
         .ok_or_else(|| format!("Card '{}' not found during completion handling", card_id))?;
 
-    if expected_attempt.is_some() {
+    // The native provenance fence is for goals with a native execution
+    // binding only, the rule `finish_headless_auto_land` and
+    // `require_native_acceptance_binding` already apply. A goal with none
+    // (legacy or unverified authority) goes on as it did before the fence: to
+    // Review, where its open approve_review is decided like any untracked
+    // legacy completion's. A native goal keeps the fence; so does a failed
+    // lookup.
+    if expected_attempt.is_some()
+        && crate::goal_candidates::has_native_binding(pool, card_id)
+            .await
+            .unwrap_or(true)
+    {
         let unverifiable = match crate::goal_candidates::resolve_candidate(pool, card_id)
             .await
             .map_err(|e| e.to_string())?
@@ -26469,7 +26480,17 @@ async fn handle_goal_timeout_for_attempt_stopping_worker(
         .await?
         .ok_or_else(|| format!("Card '{}' not found during timeout handling", card_id))?;
 
-    if expected_attempt.is_some() {
+    // The native provenance fence is for goals with a native execution
+    // binding only, the rule `finish_headless_auto_land` and
+    // `require_native_acceptance_binding` already apply. A goal with none
+    // (legacy or unverified authority) goes on to the timeout handling below
+    // (checkpoint, salvage or park) as it did before the fence. A native goal
+    // keeps the fence; so does a failed lookup.
+    if expected_attempt.is_some()
+        && crate::goal_candidates::has_native_binding(pool, card_id)
+            .await
+            .unwrap_or(true)
+    {
         let unverifiable = match crate::goal_candidates::resolve_candidate(pool, card_id)
             .await
             .map_err(|e| e.to_string())?
@@ -56418,6 +56439,212 @@ mod tests {
             Some("review")
         );
         assert!(updated.metadata_json.get("completed_at").is_some());
+    }
+
+    /// G1: a tracked attempt of a goal whose execution binding carries
+    /// `authority`, terminally sealed with unverifiable provenance; returns
+    /// the attempt's completion fence. The goal must already name its worker
+    /// session (`stamp_successful_verify`).
+    async fn g1_tracked_attempt(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        card_id: &str,
+        project_id: &str,
+        authority: &str,
+    ) -> crate::goal_candidates::ExpectedAttempt {
+        let card = cards::get_card(pool, card_id).await.unwrap().unwrap();
+        let session = card.metadata_json["worker_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        persist_card_meta(pool, card_id, |m| {
+            m.insert(
+                "dispatch_claim_id".to_string(),
+                serde_json::json!("g1-claim"),
+            );
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,task_id,contract_json,\
+             authority) VALUES(?,?,'task','{}',?)",
+        )
+        .bind(card_id)
+        .bind(project_id)
+        .bind(authority)
+        .execute(pool)
+        .await
+        .unwrap();
+        let attempt = format!("g1-attempt-{card_id}");
+        sqlx::query(
+            "INSERT INTO goal_attempts(attempt_id,goal_id,ordinal,claim_id,lifecycle_id,\
+             worker_key,worker_session_id,execution_state) \
+             VALUES(?,?,1,'g1-claim','test','test-worker',?,'succeeded')",
+        )
+        .bind(&attempt)
+        .bind(card_id)
+        .bind(&session)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_candidate_observations(attempt_id,goal_id,substantive,\
+             provenance_state,reason) VALUES(?,?,0,'unverifiable','fixture')",
+        )
+        .bind(&attempt)
+        .bind(card_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        crate::goal_candidates::terminal_fence(pool, card_id, "g1-claim", &session)
+            .await
+            .unwrap()
+    }
+
+    /// The column state and `last_error` of a goal.
+    async fn g1_state_and_error(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        card_id: &str,
+    ) -> (Option<String>, String) {
+        let card = cards::get_card(pool, card_id).await.unwrap().unwrap();
+        let state = cards::get_column(pool, &card.column_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_binding;
+        let error = card.metadata_json["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        (state, error)
+    }
+
+    /// G1: a goal with no native execution binding (legacy or unverified
+    /// authority) is not subject to the native provenance fence. Its tracked
+    /// completion reaches Review with an open approve_review for a human, as
+    /// it did before the fence (82c3def64).
+    #[tokio::test]
+    async fn g1_a_tracked_goal_without_a_native_binding_reaches_review() {
+        for authority in ["legacy_unverified", "unverified"] {
+            let pool = test_pool().await;
+            let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+            stamp_successful_verify(&pool, &card.id).await;
+            let expected = g1_tracked_attempt(&pool, &card.id, &card.project_id, authority).await;
+            assert!(
+                !crate::goal_candidates::has_native_binding(&pool, &card.id)
+                    .await
+                    .unwrap()
+            );
+
+            handle_goal_completion_for_attempt(
+                &pool,
+                &card.id,
+                &card.project_id,
+                Ok(()),
+                false,
+                Some(&expected),
+            )
+            .await
+            .unwrap();
+
+            let (state, error) = g1_state_and_error(&pool, &card.id).await;
+            assert_eq!(state.as_deref(), Some("review"), "{authority}: {error}");
+            assert!(!error.contains("Native candidate provenance"), "{error}");
+            assert!(
+                decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{authority}: the human decides"
+            );
+        }
+    }
+
+    /// G1: a goal WITH a native execution binding keeps the fence exactly: an
+    /// unverifiable candidate is parked at completion and at timeout, and
+    /// never reaches Review.
+    #[tokio::test]
+    async fn g1_a_tracked_native_goal_with_unverifiable_provenance_is_still_parked() {
+        for timeout in [false, true] {
+            let pool = test_pool().await;
+            let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+            stamp_successful_verify(&pool, &card.id).await;
+            let expected = g1_tracked_attempt(&pool, &card.id, &card.project_id, "native").await;
+            assert!(
+                crate::goal_candidates::has_native_binding(&pool, &card.id)
+                    .await
+                    .unwrap()
+            );
+
+            if timeout {
+                handle_goal_timeout_for_attempt(
+                    &pool,
+                    &card.id,
+                    &card.project_id,
+                    0,
+                    None,
+                    None,
+                    goal_transition::TimeoutPark::AttemptBound,
+                    Some(&expected),
+                )
+                .await
+                .unwrap();
+            } else {
+                handle_goal_completion_for_attempt(
+                    &pool,
+                    &card.id,
+                    &card.project_id,
+                    Ok(()),
+                    false,
+                    Some(&expected),
+                )
+                .await
+                .unwrap();
+            }
+
+            let (state, error) = g1_state_and_error(&pool, &card.id).await;
+            assert_eq!(
+                state.as_deref(),
+                Some("failed"),
+                "timeout={timeout}: {error}"
+            );
+            assert!(
+                error.starts_with("Native candidate provenance is unverifiable"),
+                "timeout={timeout}: {error}"
+            );
+            assert!(
+                decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    /// G1, timeout twin: a goal with no native execution binding is not
+    /// parked for its provenance when its attempt times out.
+    #[tokio::test]
+    async fn g1_a_timed_out_goal_without_a_native_binding_is_not_parked_for_provenance() {
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        stamp_successful_verify(&pool, &card.id).await;
+        let expected =
+            g1_tracked_attempt(&pool, &card.id, &card.project_id, "legacy_unverified").await;
+
+        handle_goal_timeout_for_attempt(
+            &pool,
+            &card.id,
+            &card.project_id,
+            0,
+            None,
+            None,
+            goal_transition::TimeoutPark::AttemptBound,
+            Some(&expected),
+        )
+        .await
+        .unwrap();
+
+        let (_state, error) = g1_state_and_error(&pool, &card.id).await;
+        assert!(!error.contains("Native candidate provenance"), "{error}");
     }
 
     #[tokio::test]
