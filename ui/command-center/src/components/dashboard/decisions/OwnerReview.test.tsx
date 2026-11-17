@@ -158,6 +158,42 @@ describe('the card', () => {
   });
 });
 
+describe('a held Approve & Land is discarded when the page or inbox closes', () => {
+  const stored = () => JSON.parse(localStorage.getItem(HELD_STORE_KEY) ?? '[]') as { id: string }[];
+
+  it('closing the inbox sends nothing and stores nothing', async () => {
+    render([goal()]);
+    await click('Approve & Land');
+    expect(stored().map(h => h.id)).toEqual(['dec-001']);
+    act(() => root.unmount());
+    await elapse(UNDO_MS + 1000);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(stored()).toEqual([]);
+    root = createRoot(container);
+  });
+
+  it('pagehide sends nothing, and the decision is back and answerable', async () => {
+    render([goal()]);
+    await click('Approve & Land');
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    await elapse(UNDO_MS + 1000);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(stored()).toEqual([]);
+    expect(find('Approve & Land')).toBeTruthy();
+  });
+
+  it('any other held answer still flushes on close', async () => {
+    render([goal()]);
+    await click('Send back');
+    const field = document.body.querySelector('textarea[id^="field-"]') as HTMLTextAreaElement;
+    act(() => Simulate.change(field, { target: { value: 'No' } } as never));
+    enter();
+    act(() => root.unmount());
+    expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'reject', note: 'No' });
+    root = createRoot(container);
+  });
+});
+
 describe('planForReview is an allow-list', () => {
   const plan = () => decisionPlan(goal(), 'Henry');
   const offers = (r: OwnerReviewView | null) => planForReview(plan(), r).actions.some(a => a.label === 'Approve & Land');

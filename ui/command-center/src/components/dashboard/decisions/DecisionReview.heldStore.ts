@@ -38,6 +38,9 @@ export interface StoredHold {
   title: string;
   /** The page holding it. */
   owner: string;
+  /** Approve & Land: sending it starts a paid review. Never sent late; an
+   *  entry left behind is dropped, because the user never saw the hold expire. */
+  startsReview?: boolean;
   heldAt: number;
 }
 
@@ -75,8 +78,8 @@ function onStorage(event: StorageEvent): void {
 /** Ids this page is sending on behalf of a gone page. */
 const recovering = new Set<string>();
 
-export function rememberHold(id: string, body: AnswerBody, label: string, title: string): void {
-  write([...read().filter(h => h.id !== id), { id, body, label, title, owner: PAGE, heldAt: Date.now() }]);
+export function rememberHold(id: string, body: AnswerBody, label: string, title: string, startsReview = false): void {
+  write([...read().filter(h => h.id !== id), { id, body, label, title, owner: PAGE, heldAt: Date.now(), ...(startsReview ? { startsReview: true } : {}) }]);
 }
 
 export function forgetHold(id: string): void {
@@ -121,6 +124,8 @@ export type OrphanOutcome =
   /** Approve-then-review (202): the answer started an independent review;
    *  the decision is still open and nothing has landed. */
   | { hold: StoredHold; kind: 'reviewing' }
+  /** A held Approve & Land a gone page left: dropped, never sent. */
+  | { hold: StoredHold; kind: 'discarded' }
   | { hold: StoredHold; kind: 'failed'; error: unknown; stillOpen: boolean };
 
 /** What the user is told about an answer a gone page left held. */
@@ -138,6 +143,9 @@ export function reportOrphan(outcome: OrphanOutcome): void {
       return;
     case 'refused':
       toast("Your earlier answer wasn't accepted", `${hold.title}: ${outcome.reason ?? hold.label}. It is back in your queue.`, undefined, { force: true });
+      return;
+    case 'discarded':
+      toast('Approval not sent', `${hold.title}: your earlier Approve & Land was never sent, so no review started. It is still in your queue.`, undefined, { force: true });
       return;
     case 'reviewing':
       toast('Independent review started', `${hold.title}: your earlier approval started a review. The decision stays open until it finishes.`, undefined, { force: true });
@@ -165,6 +173,12 @@ export async function sendOrphanedHolds(
   const due = waiting(now).filter(h => now - h.heldAt >= ORPHAN_AFTER_MS);
   await Promise.all(due.map(async hold => {
     const stillOpen = queue.open.has(hold.id);
+    // A held Approve & Land is never sent late: drop it, the decision stays open.
+    if (hold.startsReview) {
+      forgetHold(hold.id);
+      report({ hold, kind: 'discarded' });
+      return;
+    }
     if (queue.complete && !stillOpen) {
       forgetHold(hold.id);
       report({ hold, kind: 'landed' });

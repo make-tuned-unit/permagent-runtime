@@ -212,7 +212,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   const hold = (target: Decision, action: VerdictAction, body: AnswerBody) => {
     if (refusal?.id === target.id) setRefusal(null);
-    held.hold(target.id, body, action.doneLabel, decisionTitle(target));
+    held.hold(target.id, body, action.doneLabel, decisionTitle(target), target.kind === 'approve_review' && body.answer === 'approve');
     setField(null);
     setShortcutsOpen(false);
     setAnnouncement((target.kind === 'approve_review' && body.answer === 'approve') ? `Starting independent review in ${UNDO_MS / 1000} seconds. Press Z to undo.` : `${action.doneLabel}. Press Z to undo.`);

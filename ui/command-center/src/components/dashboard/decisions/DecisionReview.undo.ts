@@ -36,6 +36,8 @@ interface Held {
   id: string;
   body: AnswerBody;
   label: string;
+  /** Approve & Land: discarded, never flushed, when the page or inbox closes. */
+  startsReview: boolean;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -100,12 +102,12 @@ export function useHeldAnswers(callbacks: HeldAnswerCallbacks) {
   }, [unhide]);
 
   /** `title` names the decision if a later page has to send this for us. */
-  const hold = useCallback((id: string, body: AnswerBody, label: string, title = label) => {
+  const hold = useCallback((id: string, body: AnswerBody, label: string, title = label, startsReview = false) => {
     const existing = held.current.get(id);
     if (existing) clearTimeout(existing.timer);
     const timer = setTimeout(() => { void commit(id); }, UNDO_MS);
-    held.current.set(id, { id, body, label, timer });
-    rememberHold(id, body, label, title);
+    held.current.set(id, { id, body, label, startsReview, timer });
+    rememberHold(id, body, label, title, startsReview);
     order.current = [...order.current.filter(x => x !== id), id];
     setHidden(prev => new Set(prev).add(id));
   }, [commit]);
@@ -136,11 +138,23 @@ export function useHeldAnswers(callbacks: HeldAnswerCallbacks) {
     });
   }, []);
 
+  /** Drop a hold without sending it: the decision stays open, nothing is sent. */
+  const discard = useCallback((id: string) => {
+    const entry = held.current.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    held.current.delete(id);
+    order.current = order.current.filter(x => x !== id);
+    forgetHold(id);
+    unhide(id);
+  }, [unhide]);
+
   useEffect(() => {
     // Leaving the page: send what is still held, as requests that outlive it.
     const flush = () => {
       let budget = KEEPALIVE_BUDGET;
       for (const [id, entry] of [...held.current]) {
+        if (entry.startsReview) { discard(id); continue; }
         const size = new TextEncoder().encode(JSON.stringify(entry.body)).length;
         if (size > budget) continue;
         budget -= size;
@@ -149,12 +163,14 @@ export function useHeldAnswers(callbacks: HeldAnswerCallbacks) {
     };
     window.addEventListener('pagehide', flush);
     return () => window.removeEventListener('pagehide', flush);
-  }, [commit]);
+  }, [commit, discard]);
 
   useEffect(() => () => {
     // Unmount = the inbox closed: send what is still held, now.
-    for (const id of [...held.current.keys()]) void commit(id);
-  }, [commit]);
+    for (const [id, entry] of [...held.current]) {
+      if (entry.startsReview) discard(id); else void commit(id);
+    }
+  }, [commit, discard]);
 
   /** The body of the answer still held for `id`, if any. */
   const heldBody = useCallback((id: string): AnswerBody | null => held.current.get(id)?.body ?? null, []);
