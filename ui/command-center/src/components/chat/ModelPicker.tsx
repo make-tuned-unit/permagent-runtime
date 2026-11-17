@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
+import { isChatSelectableModel } from '../../lib/chatModelFilter';
 
 export type PickerModel = {
   providerName: string;
@@ -13,7 +14,7 @@ export function filterConfiguredModels(providers: ProviderInfo[], query: string)
   const configured = providers.filter(p => p.isConfigured);
   const out: PickerModel[] = [];
   for (const p of configured) {
-    for (const model of p.knownModels) {
+    for (const model of p.knownModels.filter(isChatSelectableModel)) {
       if (
         !q
         || p.name.toLowerCase().includes(q)

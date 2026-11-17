@@ -8,6 +8,7 @@ import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
+import { isChatSelectableModel } from '../../lib/chatModelFilter';
 
 export type ProviderModelValue = { provider: string | null; model: string | null };
 
@@ -116,7 +117,8 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
   const modelsFor = useMemo(() => {
     const out: Record<string, ModelEntry[]> = {};
     for (const p of configured) {
-      out[p.name] = catalogue(mergeModelLists(models[p.name] ?? [], p.knownModels));
+      // Image, speech and embedding models cannot run the chat; hide them.
+      out[p.name] = catalogue(mergeModelLists(models[p.name] ?? [], p.knownModels).filter(isChatSelectableModel));
     }
     return out;
   }, [configured, models]);

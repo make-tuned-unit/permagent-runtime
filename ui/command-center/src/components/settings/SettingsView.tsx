@@ -46,6 +46,7 @@ import { EgressAuditSection } from './EgressAuditSection';
 import { AuthLogSection } from './AuthLogSection';
 import { BackupsSection } from './BackupsSection';
 import { LocalModelsSection } from './LocalModelsSection';
+import { ExtensionEnableToggle } from './ExtensionEnableToggle';
 import { MessagingGatewaysSection } from './MessagingGatewaysSection';
 import { GmailConnectSection } from './GmailConnectSection';
 import { ProviderModelPicker } from './ProviderModelPicker';
@@ -896,6 +897,7 @@ export function ToolsPanel({ goto }: PanelProps) {
                 <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: ext.enabled ? colors.success : colors.textDim }} />
                 {ext.enabled ? 'Enabled' : 'Off'}
               </span>
+              <ExtensionEnableToggle ext={ext} onChanged={() => setRetry(n => n + 1)} />
             </div>
           ))}
         </div>
