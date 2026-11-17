@@ -249,7 +249,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                     </span>
                   )}
                   <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, flexShrink: 0 }}>
-                    {KIND_LABEL[r.kind]}
+                    {(KIND_LABEL[r.kind] ?? r.kind)}
                   </span>
                 </div>
                 {(() => {

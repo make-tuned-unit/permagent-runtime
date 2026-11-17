@@ -24,7 +24,7 @@ import { act } from 'react-dom/test-utils';
 
 import { control, DEFAULT_CONTROL_SIZE, getThemedColors, MIN_TARGET, textSize, type ControlSize } from './tokens';
 import { Button, needsHitArea } from '../components/common/Button';
-import { Segmented } from '../components/common/SegmentedControl';
+import { Segmented, SEGMENT_INSET } from '../components/common/SegmentedControl';
 import { fieldVars } from '../components/common/Field';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -147,13 +147,19 @@ describe('hit areas that must not overlap or overflow (M6)', () => {
   });
 
   it('extends each segment to the strip edges (vertical only), so segments are 24px+ targets, small included', () => {
-    expect(css).toMatch(/\.pa-seg::after\s*\{[^}]*left:\s*0;\s*right:\s*0;\s*top:\s*-3px;\s*bottom:\s*-3px/);
+    expect(css).toMatch(/\.pa-seg::after\s*\{[^}]*left:\s*0;\s*right:\s*0;\s*top:\s*calc\(-1 \* var\(--pa-seg-reach, 3px\)\);\s*bottom:\s*calc\(-1 \* var\(--pa-seg-reach, 3px\)\)/);
     for (const size of ['regular', 'small'] as const) {
       act(() => { root.render(<Segmented size={size} label="View" value="a" onChange={() => {}} items={[{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }]} />); });
       const seg = container.querySelector('button.pa-seg') as HTMLButtonElement;
       const h = parseFloat(seg.style.height);
       expect(h, size).toBeGreaterThanOrEqual(20);
       expect(h + 6, size).toBeGreaterThanOrEqual(MIN_TARGET);
+      // A5: the reach is set from the strip's inset and ends inside the strip:
+      // from the segment's padding edge, the strip's outer edge is inset + 2 borders away.
+      const strip = container.querySelector('[data-segmented]') as HTMLElement;
+      const reach = parseFloat(strip.style.getPropertyValue('--pa-seg-reach'));
+      expect(reach, size).toBe(SEGMENT_INSET + 1);
+      expect(reach, size).toBeLessThan(SEGMENT_INSET + 2);
     }
   });
 });

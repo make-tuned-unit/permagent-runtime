@@ -106,6 +106,9 @@ export function Segmented<K extends string>({
         gridTemplateColumns: `repeat(${n}, 1fr)`,
         height: stripH,
         padding: SEGMENT_INSET,
+        // A5: segments' hit areas reach exactly this far (the strip's own inset
+        // plus the segment's 1px border) and no further.
+        ...({ '--pa-seg-reach': `${SEGMENT_INSET + 1}px` } as CSSProperties),
         borderRadius: c.radius,
         background: colors.bgDeeper,
         border: `1px solid ${colors.border}`,

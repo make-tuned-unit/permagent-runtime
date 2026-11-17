@@ -541,7 +541,7 @@ export function AgentCharacterV2({
               whiteSpace: 'nowrap',
             }}
           >
-            {identity.name.toUpperCase()}
+            {identity.name}
           </div>
         </Html>
       )}

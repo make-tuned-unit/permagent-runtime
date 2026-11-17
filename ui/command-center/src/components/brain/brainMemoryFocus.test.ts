@@ -195,10 +195,10 @@ describe('deriveMemoryTitle', () => {
   );
   it('does not change title precedence for other memory kinds', () => {
     expect(deriveMemoryTitle(graphMem({ key: 'code:project:map', description: null, text: 'Human first line' })))
-      .toBe('Code Project Map');
+      .toBe('code project map');
   });
   it('humanizes the key when there is no description', () => {
-    expect(deriveMemoryTitle(graphMem({ description: null, key: 'daily-standup' }))).toBe('Daily Standup');
+    expect(deriveMemoryTitle(graphMem({ description: null, key: 'daily-standup' }))).toBe('daily standup');
   });
   it('falls back to a content preview with neither', () => {
     expect(deriveMemoryTitle(graphMem({ description: null, key: null, text: 'hello world' }))).toBe('hello world');
@@ -206,8 +206,8 @@ describe('deriveMemoryTitle', () => {
 });
 
 describe('humanizeMemoryKey', () => {
-  it('drops long digit runs and title-cases the rest', () => {
-    expect(humanizeMemoryKey('daily_standup_1700000000')).toBe('Daily Standup');
+  it('drops long digit runs and leaves the words as written', () => {
+    expect(humanizeMemoryKey('daily_standup_1700000000')).toBe('daily standup');
   });
   it('returns the raw key when every part is a dropped hash', () => {
     expect(humanizeMemoryKey('deadbeefcafe')).toBe('deadbeefcafe');

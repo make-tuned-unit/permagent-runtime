@@ -789,7 +789,7 @@
 .habitat-agent-status { display:flex; align-items:center; gap:6px; margin:6px 0 8px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); line-height:var(--pa-leading-micro, 14px); }
 .habitat-agent-status > span:first-child { width:5px; height:5px; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
 .habitat-agent-status .is-working { background:var(--forum-success)!important; }
-.habitat-agent-status b { font-weight:400; text-transform:capitalize; }
+.habitat-agent-status b { font-weight:400; }
 .habitat-station { margin-left:auto; color:var(--identity, var(--forum-accent)); }
 .habitat-agent-actions { display:flex; gap:6px; }
 .habitat-agent-actions > button { flex:1; }

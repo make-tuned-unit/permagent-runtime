@@ -235,7 +235,7 @@ describe('Brain search guards', () => {
     const row = container.querySelector('[role="button"][aria-label^="Memory:"]') as HTMLDivElement;
     expect(row.textContent).toContain('date unknown');
     await act(async () => { row.click(); });
-    expect(container.textContent).toContain('recencydate unknown');
+    expect(container.textContent).toContain('Recencydate unknown');
     expect(searchResultToGraphMemory(searchHit).age).toBe(0.5);
   });
 

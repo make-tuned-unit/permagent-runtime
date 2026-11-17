@@ -905,17 +905,19 @@ function EditControls({ saving, error, onSave, onCancel }: {
 
 // ── Small helpers ───────────────────────────────────────────────────────────
 
+const PROJECT_STATUS_LABEL: Record<string, string> = { active: 'Active', paused: 'Paused', archived: 'Archived' };
+
 function StatusPill({ status }: { status: string }) {
   const { colors } = useTheme();
   const map: Record<string, string> = { active: colors.cyan, paused: colors.warning, archived: colors.textDim };
   const color = map[status] ?? colors.textMuted;
   return (
     <span style={{
-      fontSize: textSize.micro, fontWeight: 600, textTransform: 'capitalize',
+      fontSize: textSize.micro, fontWeight: 600,
       padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.xs, color,
       background: colors.fillHover, border: `1px solid ${alpha(color, 0.2)}`,
     }}>
-      {status}
+      {PROJECT_STATUS_LABEL[status] ?? status}
     </span>
   );
 }

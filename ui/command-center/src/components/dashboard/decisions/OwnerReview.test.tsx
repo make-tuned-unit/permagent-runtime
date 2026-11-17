@@ -25,6 +25,7 @@ vi.mock('./client', () => ({ decisionsClient: { dispatchEvidence: async () => nu
 
 import { DecisionInbox } from './DecisionInbox';
 import { HELD_STORE_KEY, UNDO_MS } from './DecisionReview.heldStore';
+import { findHitAreaConflicts } from '../../common/hitAreaGuard';
 import { planForReview, decisionPlan } from './decisionEffects';
 import { MOCK_PENDING_DECISIONS } from './mockDecisions';
 import type { Decision, OwnerReviewView } from './types';
@@ -147,6 +148,13 @@ describe('Approve & Land', () => {
     await elapse(UNDO_MS);
     expect(mocks.refresh).toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("That answer wasn't accepted", expect.any(String), undefined, { force: true });
+  });
+});
+
+describe('the card', () => {
+  it('has no extended hit area beside a destructive control', () => {
+    render([goal()], { 'dec-001': review() });
+    expect(findHitAreaConflicts(document.body)).toEqual([]);
   });
 });
 

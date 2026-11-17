@@ -52,7 +52,7 @@ function TunnelStatusRow() {
       }
     >
       <span style={{ fontSize: textSize.caption, color: unreadable ? colors.danger : info?.state === 'Running' ? colors.accentText : colors.textMuted }}>
-        {unreadable ? 'Unavailable' : info ? TUNNEL_LABEL[info.state] : 'Checking…'}
+        {unreadable ? 'Unavailable' : info ? (TUNNEL_LABEL[info.state] ?? info.state) : 'Checking…'}
       </span>
     </Row>
   );

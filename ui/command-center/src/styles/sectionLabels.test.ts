@@ -12,6 +12,7 @@
  * The gate reads every non-test .ts/.tsx/.css under src and fails on:
  *   1. a CSS uppercase transform in any form: `textTransform: 'uppercase'`,
  *      Tailwind `uppercase`, `text-transform: uppercase`;
+ *      and `capitalize` / `lowercase` in either form (they re-case data);
  *   2. positive letter-spacing in any form: `letterSpacing: '0.08em'` / `0.6`,
  *      Tailwind `tracking-wide|wider|widest`, CSS `letter-spacing: .08em`
  *      (negative tracking on large display numerals and headings is not a
@@ -68,12 +69,16 @@ const blankComments = (s: string) => s
 const POSITIVE = String.raw`(?:0?\.\d*[1-9]\d*|[1-9][\d.]*)`;
 const TS_RULES: [string, RegExp][] = [
   ['uppercase transform', /textTransform:\s*['"]uppercase['"]/g],
+  // Data (names, statuses, memory keys) renders as written: a CSS re-casing
+  // cannot tell a label from data, so it is not used at all.
+  ['capitalize/lowercase transform', /textTransform:\s*['"](?:capitalize|lowercase)['"]/g],
   ['Tailwind uppercase', /className=(?:"[^"]*\buppercase\b[^"]*"|\{`[^`]*\buppercase\b[^`]*`\})/g],
   ['positive letter-spacing', new RegExp(String.raw`letterSpacing:\s*(?:['"]${POSITIVE}(?:em|px)?['"]|${POSITIVE}\b)`, 'g')],
   ['Tailwind tracking', /\btracking-(?:wide|wider|widest)\b/g],
 ];
 const CSS_RULES: [string, RegExp][] = [
   ['uppercase transform', /text-transform:\s*uppercase/g],
+  ['capitalize/lowercase transform', /text-transform:\s*(?:capitalize|lowercase)/g],
   ['positive letter-spacing', new RegExp(String.raw`letter-spacing:\s*${POSITIVE}(?:em|px)`, 'g')],
 ];
 
@@ -135,7 +140,10 @@ describe('section labels: no caps, no tracking (C4)', () => {
     expect(capsLabel(`<label>API URL</label>`)).toBeNull();
     expect(capsLabel(`placeholder="YYYY-MM-DD"`)).toBeNull();
     expect(capsLabel(`if (state === 'RUNNING') {`)).toBeNull();
-    const [, re] = TS_RULES[2];
+    const [, re] = TS_RULES.find(([name]) => name === 'positive letter-spacing')!;
+    const [, recase] = TS_RULES.find(([name]) => name === 'capitalize/lowercase transform')!;
+    expect(`textTransform: 'capitalize'`.match(new RegExp(recase.source))).not.toBeNull();
+    expect(`textTransform: 'none'`.match(new RegExp(recase.source))).toBeNull();
     expect(`letterSpacing: '0.08em'`.match(new RegExp(re.source))).not.toBeNull();
     expect(`letterSpacing: '-0.01em'`.match(new RegExp(re.source))).toBeNull();
     expect(`letterSpacing: 0`.match(new RegExp(re.source))).toBeNull();

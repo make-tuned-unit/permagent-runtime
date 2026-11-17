@@ -169,7 +169,7 @@ export function GrowAnalytics({
   }, [project.id, loadFpStats]);
 
   const connected = conn?.connected ?? false;
-  const providerLabel = conn?.provider ? PROVIDER_LABELS[conn.provider] : null;
+  const providerLabel = conn?.provider ? (PROVIDER_LABELS[conn.provider] ?? conn.provider) : null;
   const fpLive = !!fpStats?.receiving;
   // First-party numbers win when the collector is receiving; the third-party
   // provider fills in otherwise.
