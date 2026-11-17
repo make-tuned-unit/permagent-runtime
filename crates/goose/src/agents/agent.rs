@@ -3957,6 +3957,7 @@ impl Agent {
             session_config.max_turns,
             session.session_type,
             &working_dir,
+            crate::session::goal_id(&session.extension_data).is_some(),
         );
         // A soft budget with a progress-gated extension, for a dispatched
         // goal worker only (see `after_turn::WorkerTurnBudget`); every other
@@ -6797,11 +6798,23 @@ impl Agent {
                         yield AgentEvent::Message(nudge);
                     }
                     if !turn_budget_nudged {
-                        if let Some(nudge_text) = crate::after_turn::turn_budget_nudge_text(
-                            turns_taken,
-                            turn_budget.hard_limit(),
-                            commit_nudge_eligible,
-                        ) {
+                        // A goal worker is told to commit; any other capped
+                        // SubAgent only to finish with its answer.
+                        let countdown = if commit_nudge_eligible {
+                            crate::after_turn::turn_budget_nudge_text(
+                                turns_taken,
+                                turn_budget.hard_limit(),
+                                true,
+                            )
+                        } else if turn_budget_nudge_eligible {
+                            crate::after_turn::turn_budget_answer_nudge_text(
+                                turns_taken,
+                                turn_budget.hard_limit(),
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(nudge_text) = countdown {
                             turn_budget_nudged = true;
                             let nudge = Message::user().with_text(nudge_text);
                             messages_to_add.push(nudge.clone());
@@ -9463,7 +9476,19 @@ mod tests {
         backstop: Option<u32>,
         work_dir: &std::path::Path,
     ) -> anyhow::Result<BudgetRun> {
-        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir).await
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, None).await
+    }
+
+    /// As [`run_budget_fixture`], for a dispatched goal worker: its session
+    /// carries a goal id, and the caller passes a goal-worktree `work_dir`.
+    async fn run_goal_worker_budget_fixture(
+        script: fn(usize) -> BudgetStep,
+        max_turns: u32,
+        backstop: Option<u32>,
+        work_dir: &std::path::Path,
+    ) -> anyhow::Result<BudgetRun> {
+        let goal = Some("goal-fixture");
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir, goal).await
     }
 
     /// As [`run_budget_fixture`], with a configured fallback model that
@@ -9474,6 +9499,7 @@ mod tests {
         max_turns: u32,
         backstop: Option<u32>,
         work_dir: &std::path::Path,
+        goal: Option<&str>,
     ) -> anyhow::Result<BudgetRun> {
         for n in 1..=20 {
             std::fs::write(
@@ -9506,6 +9532,21 @@ mod tests {
         manager
             .begin_budget_task_with_contract(&session.id, &task_message)
             .await?;
+        if let Some(goal) = goal {
+            // A dispatched goal worker's session carries its goal id
+            // (`goal_engine::inherit_worker_metadata`).
+            let mut data = manager.get_session(&session.id, false).await?.extension_data;
+            data.set_extension_state(
+                crate::session::GOAL_ID_EXTENSION_NAME,
+                crate::session::GOAL_ID_EXTENSION_VERSION,
+                serde_json::Value::String(goal.to_string()),
+            );
+            manager
+                .update(&session.id)
+                .extension_data(data)
+                .apply()
+                .await?;
+        }
         agent
             .add_extension(
                 ExtensionConfig::Builtin {
@@ -9642,11 +9683,11 @@ mod tests {
     /// and stopped only at the backstop, as the cap stops a run today.
     #[tokio::test]
     async fn turn_budget_progressing_worker_is_extended_to_the_backstop() -> anyhow::Result<()> {
-        // A goal worker owns a worktree; the commit countdown asserted below
-        // is only given inside one (`turn_budget_commit_nudge_applies`).
+        // A goal worker (goal id, own worktree): only it gets the commit
+        // countdown asserted below (`turn_budget_commit_nudge_applies`).
         let tmp = tempfile::tempdir()?;
         let work = goal_worktree_fixture_dir(tmp.path())?;
-        let run = run_budget_fixture(|_| BudgetStep::Write, 3, Some(6), &work).await?;
+        let run = run_goal_worker_budget_fixture(|_| BudgetStep::Write, 3, Some(6), &work).await?;
         assert!(run.tool_errors.is_empty(), "writes must succeed: {run:?}");
         assert_eq!(
             run.calls, 6,
@@ -9696,6 +9737,12 @@ mod tests {
         assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed));
         assert!(run.notices_containing(EXTENSION_NOTICE_MARK).is_empty());
         assert!(run.notices_containing(FIRST_EDIT_NOTICE_MARK).is_empty());
+        // A capped SubAgent outside a goal worktree, with no goal id (a chat
+        // delegate): never told to commit, given the answer countdown once.
+        let commit_now = run.notices_containing("uncommitted work is discarded");
+        assert!(commit_now.is_empty(), "{run:?}");
+        let countdown = run.notices_containing("Finish with your answer.");
+        assert_eq!(countdown.len(), 1, "{run:?}");
         Ok(())
     }
 
@@ -9907,9 +9954,7 @@ mod tests {
     /// two), and neither costs a turn against a 2-turn cap.
     #[tokio::test]
     async fn h3_two_truncated_responses_are_resent_within_the_bound() -> anyhow::Result<()> {
-        // In a goal worktree, so the countdown this test reads is given.
-        let tmp = tempfile::tempdir()?;
-        let work = goal_worktree_fixture_dir(tmp.path())?;
+        let work = tempfile::tempdir()?;
         let run = run_budget_fixture(
             |n| match n {
                 1 | 2 => BudgetStep::ReasoningOnly,
@@ -9918,7 +9963,7 @@ mod tests {
             },
             2,
             None,
-            &work,
+            work.path(),
         )
         .await?;
         assert!(run.tool_errors.is_empty(), "{run:?}");
@@ -10020,6 +10065,7 @@ mod tests {
             3,
             None,
             work.path(),
+            None,
         )
         .await?;
         assert_eq!(run.calls, 1, "{run:?}");

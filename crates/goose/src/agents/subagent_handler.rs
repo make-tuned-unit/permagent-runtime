@@ -98,29 +98,34 @@ where
     tokio::spawn(crate::providers::inflight::background(work))
 }
 
-/// What a delegation returns when its sub-agent wrote no assistant text.
-const NO_SUBAGENT_ANSWER: &str = "The sub-agent produced no answer.";
+/// What a delegation returns when its sub-agent gave no answer.
+const NO_SUBAGENT_ANSWER: &str =
+    "The sub-agent produced no answer: it stopped mid-task or wrote no reply.";
 
 /// The sub-agent's answer: the text of its LAST assistant message that has
 /// any. Never a user-role message: the reply loop appends harness notices
 /// (turn-budget countdowns, continuation nudges) as user messages, sometimes
 /// after the final answer. 2026-11-17 (app E2E, S11b): a chat delegation
 /// returned "2 actions remain … `git commit` NOW" as its result because that
-/// notice was the last message.
+/// notice was the last message. Text written beside a tool call is narration
+/// before that call ("I'll count the files"), so a run whose last text is
+/// that stopped mid-task and has no answer.
 fn last_assistant_text(messages: &Conversation) -> Option<String> {
-    messages
+    let last = messages
         .messages()
         .iter()
         .rev()
         .filter(|message| message.role == rmcp::model::Role::Assistant)
-        .map(|message| message.as_concat_text())
-        .find(|text| !text.trim().is_empty())
+        .find(|message| !message.as_concat_text().trim().is_empty())?;
+    if last.is_tool_call() {
+        return None;
+    }
+    Some(last.as_concat_text())
 }
 
 fn extract_response_text(messages: &Conversation, return_last_only: bool) -> String {
     if return_last_only {
-        last_assistant_text(messages)
-            .unwrap_or_else(|| NO_SUBAGENT_ANSWER.to_string())
+        last_assistant_text(messages).unwrap_or_else(|| NO_SUBAGENT_ANSWER.to_string())
     } else {
         let all_text_content: Vec<String> = messages
             .iter()
@@ -748,6 +753,38 @@ mod tests {
             Message::user().with_text("Count the files."),
             Message::assistant().with_text("There are 3 files."),
             Message::user().with_text("2 actions remain. Commit NOW."),
+        ]);
+        assert_eq!(
+            extract_response_text(&conversation, true),
+            "There are 3 files."
+        );
+    }
+
+    /// The run ended on a tool result; the last text was narration beside
+    /// the tool call, not an answer.
+    #[test]
+    fn delegate_stopped_mid_task_returns_no_answer_not_its_narration() {
+        let conversation = Conversation::new_unvalidated(vec![
+            Message::user().with_text("Count the files."),
+            Message::assistant()
+                .with_text("I'll count them with find.")
+                .with_tool_request("t1", Ok(CallToolRequestParams::new("shell"))),
+            Message::user()
+                .with_tool_response("t1", Ok(rmcp::model::CallToolResult::success(vec![]))),
+        ]);
+        assert_eq!(
+            extract_response_text(&conversation, true),
+            NO_SUBAGENT_ANSWER
+        );
+    }
+
+    /// An answer followed by a thinking-only turn: the answer is returned.
+    #[test]
+    fn delegate_answer_survives_a_trailing_thinking_only_turn() {
+        let conversation = Conversation::new_unvalidated(vec![
+            Message::user().with_text("Count the files."),
+            Message::assistant().with_text("There are 3 files."),
+            Message::assistant().with_thinking("double-checking", "sig"),
         ]);
         assert_eq!(
             extract_response_text(&conversation, true),

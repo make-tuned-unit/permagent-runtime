@@ -3900,15 +3900,38 @@ pub fn turn_budget_nudge_applies(
 /// session. [`turn_budget_nudge_applies`] alone matches every capped
 /// `SubAgent`, so a read-only chat `delegate` child with `max_turns: 3` got
 /// "2 actions remain … commit NOW" after its first turn, and that notice came
-/// back as the delegation's result. Only a goal worker that owns a worktree
-/// (the write jail's goal-worker test) has work that is discarded uncommitted.
+/// back as the delegation's result. Only a goal worker has work that is
+/// discarded uncommitted: a session carrying its goal id
+/// (`goal_engine::inherit_worker_metadata`) that works inside a goal worktree
+/// (the write jail's goal-worker test). A delegate child of a goal worker, or
+/// of a chat opened inside a worktree, has no goal id. Every other capped
+/// `SubAgent` gets [`turn_budget_answer_nudge_text`].
 pub fn turn_budget_commit_nudge_applies(
     max_turns: Option<u32>,
     session_type: crate::session::SessionType,
     working_dir: &std::path::Path,
+    has_goal_id: bool,
 ) -> bool {
     turn_budget_nudge_applies(max_turns, session_type)
+        && has_goal_id
         && crate::security::write_jail::is_goal_worktree_path(working_dir)
+}
+
+/// The countdown for a capped `SubAgent` that is not a goal worker (a chat
+/// `delegate` child): how many actions remain, and to finish with an answer.
+/// Same threshold and wording shape as [`turn_budget_nudge_text`], with no
+/// `git commit` instruction.
+pub fn turn_budget_answer_nudge_text(turns_taken: u32, max_turns: u32) -> Option<String> {
+    let remaining = max_turns.saturating_sub(turns_taken);
+    if remaining > TURN_BUDGET_NUDGE_THRESHOLD {
+        return None;
+    }
+    let (action_word, verb) = if remaining == 1 {
+        ("action", "remains")
+    } else {
+        ("actions", "remain")
+    };
+    Some(format!("{remaining} {action_word} {verb}. Finish with your answer."))
 }
 
 // ── Progress-gated turn budget for dispatched goal workers (2026-09-28) ─────
@@ -5327,7 +5350,7 @@ mod turn_budget_nudge_tests {
     }
 
     fn commit_nudge(max_turns: Option<u32>, kind: crate::session::SessionType, dir: &str) -> bool {
-        turn_budget_commit_nudge_applies(max_turns, kind, std::path::Path::new(dir))
+        turn_budget_commit_nudge_applies(max_turns, kind, std::path::Path::new(dir), true)
     }
 
     /// 2026-11-17 (app E2E, S11b): a capped chat `delegate` child is a
@@ -5343,6 +5366,26 @@ mod turn_budget_nudge_tests {
         assert!(!commit_nudge(Some(3), SessionType::SubAgent, NAMESPACE_ONLY));
         assert!(!commit_nudge(Some(25), SessionType::User, WORKTREE));
         assert!(!commit_nudge(None, SessionType::SubAgent, WORKTREE));
+        // A delegate child working in a goal worktree has no goal id.
+        let without_goal = turn_budget_commit_nudge_applies(
+            Some(25),
+            SessionType::SubAgent,
+            std::path::Path::new(WORKTREE),
+            false,
+        );
+        assert!(!without_goal, "no goal id, no commit");
+    }
+
+    /// A capped `SubAgent` that is not a goal worker gets a countdown with no
+    /// commit instruction (2026-11-17 app E2E, S11b).
+    #[test]
+    fn answer_countdown_never_says_commit_20261117() {
+        assert_eq!(turn_budget_answer_nudge_text(21, 25), None);
+        let text = turn_budget_answer_nudge_text(1, 3).expect("2 remain");
+        assert_eq!(text, "2 actions remain. Finish with your answer.");
+        let last = turn_budget_answer_nudge_text(24, 25).expect("1 remains");
+        assert!(last.starts_with("1 action remains."), "{last}");
+        assert!(!text.contains("commit") && !last.contains("commit"));
     }
 
     #[test]
