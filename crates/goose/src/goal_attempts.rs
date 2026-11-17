@@ -46,6 +46,7 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> Result<()> {
     crate::goal_recovery::apply_schema(pool).await?;
     crate::native_provider_calls::apply_schema(pool).await?;
     crate::native_owner_review::apply_schema(pool).await?;
+    crate::owner_handoff::apply_schema(pool).await?;
     Ok(())
 }
 

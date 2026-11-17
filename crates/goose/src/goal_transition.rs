@@ -64,6 +64,10 @@ pub const PROTECTED_GOAL_METADATA_KEYS: &[&str] = &[
     // Program registration and transition claims are authoritative roadmap
     // bindings. They may only be written by the program bridge's validated
     // transaction, never by card CRUD or an agent tool.
+    // Which owner hand-off (a Grow action's Send) minted this goal. Written
+    // once by `owner_handoff::mint_owner_handoff_goal`; the durable record is
+    // the `owner_handoff_goals` row, and no agent tool may rewrite the tag.
+    "owner_handoff",
     "program",
     "program_receipts",
     "program_transition",

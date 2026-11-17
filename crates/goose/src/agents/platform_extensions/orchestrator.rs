@@ -616,6 +616,20 @@ fn roadmap_task_contract(
     }))
 }
 
+/// The original-task contract an owner hand-off goal carries: exactly what
+/// the roadmap path stamps for a chat-created goal, and only when it comes
+/// from the session's own budget-task origin (never a fallback objective).
+pub(crate) fn owner_handoff_task_contract(
+    session: &crate::session::Session,
+) -> Result<serde_json::Value, String> {
+    let contract = roadmap_task_contract(session, "", false)?;
+    let source = contract.get("source").and_then(serde_json::Value::as_str);
+    if source != Some("budget_task_origin") {
+        return Err("hand-off session has no budget-task origin".to_string());
+    }
+    Ok(contract)
+}
+
 fn task_contract_block(metadata: &serde_json::Value) -> Option<String> {
     let contract = metadata.get(TASK_CONTRACT_METADATA_KEY)?;
     let text = contract.get("text")?.as_str()?;

@@ -2419,6 +2419,13 @@ async fn land_native_review_binding(
     if let Ok(Some(card)) = crate::cards::get_card(pool, goal).await {
         persist_landing_outcome(pool, goal, &card, &outcome, None, Some(&request.head_commit)).await;
     }
+    // An owner hand-off (a Grow action's Send) learns its landed commit here
+    // and nowhere else; for any other goal this updates nothing.
+    if let Err(error) =
+        crate::owner_handoff::record_landing(pool, goal, &request.head_commit).await
+    {
+        tracing::warn!(goal_id = %goal, %error, "owner hand-off landing was not recorded");
+    }
     // Existing registered-program handoff follows the actual committed land.
     let warning = match crate::agents::platform_extensions::program_bridge::handoff_registered_goal(
         pool, goal,
