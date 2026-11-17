@@ -221,7 +221,7 @@ export function FocusBar({ name, cellId, onCollapse }: {
       padding: `0 ${space.xs}px ${space.md}px`,
       fontFamily: font.body,
     }}>
-      <span style={{ fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.textDim }}>
+      <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim }}>
         Focused
       </span>
       <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.text, minWidth: 0, overflowWrap: 'anywhere' }}>{name}</span>

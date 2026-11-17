@@ -119,6 +119,7 @@ import { useHudPresence } from './useHudPresence';
 import { gateApproachPoint } from './meshPortal';
 import { extendForumLoader } from './forumGltf';
 import { FORUM_VISTA } from './vistaCamera';
+import { titleCase } from '../../../lib/titleCase';
 
 const lessons = [
   ['A brief becomes a plan', 'An agent starts with your outcome, context and constraints. It chooses steps and tools. A useful brief also says what evidence would count as success.', 'Explain how you would turn my request into a plan. Identify missing context before taking action.'],
@@ -538,7 +539,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
 
   // The HUD rests when you are not driving; flying counts as driving.
   const hud = useHudPresence({ walking: walking || flying, enabled: active && !agoraOpen });
-  const workFeed = <section className="forum-work"><div className="eyebrow">WORK IN FLIGHT</div>{!loaded ? <p>Waiting for the job feed. No activity is inferred.</p> : goals.length === 0 ? <p>No active jobs reported.</p> : goals.map(g=><div className="forum-job" key={g.id}><b>{g.title}</b><span>{g.state.replace(/_/g,' ')}</span>{onOpenGoal&&g.project_id&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>onOpenGoal(g.project_id!,g.id)}>Open job</Button>}</div>)}</section>;
+  const workFeed = <section className="forum-work"><div className="eyebrow">Work in Flight</div>{!loaded ? <p>Waiting for the job feed. No activity is inferred.</p> : goals.length === 0 ? <p>No active jobs reported.</p> : goals.map(g=><div className="forum-job" key={g.id}><b>{g.title}</b><span>{g.state.replace(/_/g,' ')}</span>{onOpenGoal&&g.project_id&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>onOpenGoal(g.project_id!,g.id)}>Open job</Button>}</div>)}</section>;
   const capabilities = <ForumCapabilities onManageAgent={onManageAgent} onSkills={onNavigate?()=>onNavigate('skills'):undefined} onDevelop={()=>{
         setSelected('henry');setKind('Capability');setTab('task');setSaved(false);
         setBrief('Using our conversation and existing goals, identify a missing capability that would help. Build and test it with the existing tools, preserve the established permissions, and save a reusable skill with evidence of what it can do.');
@@ -620,7 +621,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           otherwise reads as a quiet world (see ForumAuthNotice). */}
       <ForumAuthNotice compact={compact} />
       {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(assetNotice || assetHealth.timedOut > 0) && <> <Button size="legacy" colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
-      {!cards.isDismissed('brand') && <header className="forum-brand"><DismissCard label="the world title" onDismiss={()=>cards.dismiss('brand')} /><div><div className="eyebrow">{compact ? 'PERMAGENT / WORLD' : 'WORLD / SOLAR FORUM'}</div><h1 style={typeRamp.display}>The Solar Forum</h1><p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p></div></header>}
+      {!cards.isDismissed('brand') && <header className="forum-brand"><DismissCard label="the world title" onDismiss={()=>cards.dismiss('brand')} /><div><div className="eyebrow">{compact ? 'Permagent / World' : 'World / Solar Forum'}</div><h1 style={typeRamp.display}>The Solar Forum</h1><p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p></div></header>}
       <ForumPlaceRail
         places={places.map(d => ({ id: d.id, name: d.name, subtitle: d.subtitle }))}
         activeId={districtId}
@@ -633,7 +634,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         }}
         onHold={hud.hold}
       />
-      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'MESH AGORA' : district.name.toUpperCase()}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
+      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'Mesh Agora' : titleCase(district.name)}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
       {!cards.isDismissed('feed') && <div className="forum-live"><DismissCard label="the job feed" onDismiss={()=>cards.dismiss('feed')} />{loaded ? `${goals.length} active jobs reported` : 'Job feed unavailable / connecting'}<small>Architecture preview · existing World agent feeds</small></div>}
       {/* In the left lane, not centred on its own: centred at bottom:22px it sat
           on the control hints, which span the same row. */}
@@ -703,7 +704,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     <aside className="forum-panel" id="forum-agent-desk" aria-label="Agent learning and task desk" aria-hidden={!deskOpen} style={{ display: deskOpen ? 'flex' : 'none', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
       <div className="agent-desk-header" style={{ position: 'sticky', top: 0, flexShrink: 0, margin: 0, padding: space.xxxl, background: colors.surface, borderBottom: `1px solid ${colors.border}` }}><h2>Agent desk</h2><Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} aria-label="Close agent desk" onClick={toggleDesk}>Close</Button></div>
       <div className="agent-desk-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: space.xxxl }}>
-      {!compact && <><div className="eyebrow">AGENT DESK</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
+      {!compact && <><div className="eyebrow">Agent Desk</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
       {onNavigate && district.tool && district.id !== 'commons' && <Button size="legacy" colors={colors} variant="ghost" onClick={()=>onNavigate(district.tool!)} flashSuccess={false}>Open {district.name} ↗</Button>}
       {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Mesh is Permagent's peer network. Walk out through the ring, or enter from here. The Agora reports the real connection state and nothing else — there is no live Mesh to connect to today.</p><Button size="legacy" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
       {!compact && <div className="note"><b>{configuredName || 'Your agent'}</b><p>Your sovereign orchestrator · leads your team</p><Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>{
@@ -735,7 +736,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         <details className="agent-desk-disclosure"><summary>Tools & skills</summary>{capabilities}</details>
         <details className="habitat-world-settings"><summary>World details & attribution</summary><p className="note">Milky Way backdrop: ESA/Gaia/DPAC; CC BY-SA 3.0 IGO; acknowledgement A. Moitinho. <a href="https://www.esa.int/ESA_Multimedia/Images/2020/12/The_colour_of_the_sky_from_Gaia_s_Early_Data_Release_32" target="_blank" rel="noreferrer">Source</a> · <a href="https://creativecommons.org/licenses/by-sa/3.0/igo/" target="_blank" rel="noreferrer">License</a>. Artistic orientation and exposure; not epoch-calibrated. Procedural planets remain illustrative.</p></details>
       </div> : <>{workFeed}{capabilities}</>}
-      <footer>{compact ? 'PERMAGENT / WORLD' : 'WORLD / SOLAR FORUM'} <span>{compact ? 'The Solar Forum' : 'Architecture study'}</span></footer>
+      <footer>{compact ? 'Permagent / World' : 'World / Solar Forum'} <span>{compact ? 'The Solar Forum' : 'Architecture study'}</span></footer>
       </div>
     </aside>
   </main></ForumActivity.Provider>;

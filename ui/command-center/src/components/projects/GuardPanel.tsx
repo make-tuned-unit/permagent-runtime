@@ -18,6 +18,7 @@ import type { Project } from './types';
 import { guardFixDirective } from '../grow/guardFixDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentSelectLabel } from '../grow/codingAgents';
 import { rememberedAgent } from '../grow/ActionCard';
+import { titleCaseNode } from '../../lib/titleCase';
 
 // The Guard's findings for one project, on GET /api/projects/{id}/guard.
 // The Guard never edits code: a finding goes to a coding agent, the Guard
@@ -286,11 +287,11 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     return (
       <div key={f.id} data-testid="guard-finding" style={{ display: 'flex', gap: space.lg, alignItems: 'baseline' }}>
         <span style={{
-          fontSize: textSize.micro, fontWeight: 700, letterSpacing: 0.6, flexShrink: 0,
-          textTransform: 'uppercase', color: severityColor(f.severity),
+          fontSize: textSize.micro, fontWeight: 700, flexShrink: 0,
+          color: severityColor(f.severity),
           lineHeight: '18px', width: 64,
         }}>
-          {f.severity}
+          {titleCaseNode(f.severity)}
         </span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ fontSize: textSize.caption, color: colors.text, lineHeight: 1.5, ...clampLines(2) }}>

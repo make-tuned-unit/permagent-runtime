@@ -27,8 +27,8 @@ export function meshPlaqueText(status: MeshStatus): string {
   if (status.state === 'connected') {
     return `MESH: CONNECTED · ${status.peerCount} ${status.peerCount === 1 ? 'peer' : 'peers'}`;
   }
-  if (status.state === 'connecting') return 'MESH: CONNECTING';
-  return 'MESH: NOT CONNECTED';
+  if (status.state === 'connecting') return 'Mesh: Connecting';
+  return 'Mesh: Not Connected';
 }
 
 const AGORA_BG = '#080A10';

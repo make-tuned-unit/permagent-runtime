@@ -33,6 +33,7 @@ import {
   type GrowthResultsData,
   type MeasureNowResult,
 } from './growthResults';
+import { titleCaseNode } from '../../lib/titleCase';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -444,9 +445,9 @@ export function ResultRowCard({
           lines held barely a sentence. */}
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md, flexWrap: 'wrap' }}>
         <span style={{
-          fontFamily: font.mono, fontSize: textSize.micro, letterSpacing: '0.08em',
-          textTransform: 'uppercase', color: colors.textDim,
-        }}>{cat}</span>
+          fontFamily: font.mono, fontSize: textSize.micro,
+          color: colors.textDim,
+        }}>{titleCaseNode(cat)}</span>
         <div style={{ flex: 1 }} />
         <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: v.color }}>
           {row.verdict ? v.label : statusLabel(row.status)}

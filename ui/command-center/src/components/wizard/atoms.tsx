@@ -446,7 +446,7 @@ export function StepProgress({ labels, current }: { labels: readonly string[]; c
   const text = `Step ${current + 1} of ${labels.length} · ${labels[current]}`;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.sm }}>
-      <div aria-live="polite" style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, letterSpacing: '0.01em' }}>
+      <div aria-live="polite" style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted }}>
         {text}
       </div>
       <div aria-hidden style={{ display: 'flex', gap: space.xs }}>

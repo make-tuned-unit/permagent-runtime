@@ -604,7 +604,6 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
               '--pa-btn-radius': `${concentric(HUD_PANEL_RADIUS, 1)}px`,
               fontFamily: font.mono,
               fontSize: textSize.micro,
-              letterSpacing: '0.18em',
             } as CSSProperties}
           >
             ↩ RETURN TO THE ROTUNDA · ESC

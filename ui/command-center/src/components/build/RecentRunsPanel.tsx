@@ -170,11 +170,10 @@ export function RecentRunsPanel() {
             transform: 'none',
             background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left',
             fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-            textTransform: 'uppercase', letterSpacing: '0.04em',
           }}
         >
           {collapsed ? <FiChevronRight size={12} aria-hidden="true" /> : <FiChevronDown size={12} aria-hidden="true" />}
-          <span>Recent runs{state.kind === 'ready' ? ` · ${state.runs.length}` : ''}</span>
+          <span>Recent Runs{state.kind === 'ready' ? ` · ${state.runs.length}` : ''}</span>
         </button>
         {!collapsed && state.kind === 'ready' && (
           <span style={{ fontSize: textSize.micro }}>

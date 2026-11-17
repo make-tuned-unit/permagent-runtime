@@ -219,10 +219,10 @@ export function ProvidersSection() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <div
-                className="w-8 h-8 rounded flex items-center justify-center text-xs uppercase"
+                className="w-8 h-8 rounded flex items-center justify-center text-xs"
                 style={{ backgroundColor: colors.cyanSoft, color: colors.accentText, fontFamily: font.display, fontWeight: 700 }}
               >
-                {p.displayName.slice(0, 2)}
+                {p.displayName.slice(0, 2).toUpperCase()}
               </div>
               <div>
                 <div className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{p.displayName}</div>

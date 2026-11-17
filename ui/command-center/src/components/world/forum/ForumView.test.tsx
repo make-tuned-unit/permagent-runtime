@@ -69,19 +69,22 @@ it('reaches the Mesh Agora without walking, and returns on Escape', () => {
   expect(host.textContent).not.toContain('Return to the Forum');
   // Selecting the gate a second time walks through it.
   click('Mesh gate');
-  expect(host.textContent).toContain('MESH AGORA');
+  // C4: the place card's name is title case now, not CSS/JS capitals.
+  const place = () => host.querySelector('.forum-location > span')?.textContent;
+  expect(place()).toBe('Mesh Agora');
   expect(host.textContent).toContain('Return to the Forum');
   act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' })); });
   expect(host.textContent).not.toContain('Return to the Forum');
-  expect(host.textContent).toContain('MESH GATE');
+  expect(place()).toBe('Mesh Gate');
 });
 
 it('opens the Agora from the panel affordance and closes it again', () => {
   click('Mesh gate');
   click('Enter the MESH');
-  expect(host.textContent).toContain('MESH AGORA');
+  const place = () => host.querySelector('.forum-location > span')?.textContent;
+  expect(place()).toBe('Mesh Agora');
   click('Return to the Forum');
-  expect(host.textContent).not.toContain('MESH AGORA');
+  expect(place()).not.toBe('Mesh Agora');
 });
 
 it('identifies the user-named sovereign and finds it after selecting a specialist', () => {

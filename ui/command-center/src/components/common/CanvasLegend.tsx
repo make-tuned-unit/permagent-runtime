@@ -39,6 +39,7 @@ import { useTheme } from '../../styles/useTheme';
 import { useGlass } from './Glass';
 import { Button } from './Button';
 import { readLegendOpen, rememberLegendOpen } from './legendMemory';
+import { titleCaseNode } from '../../lib/titleCase';
 
 export interface LegendRow {
   /** An optional swatch or glyph — for a vocabulary the scene draws rather than names. */
@@ -171,7 +172,6 @@ export function CanvasLegend({
     '--pa-btn-radius': `${chipRadius > 0 ? chipRadius : radius.xs}px`,
     fontFamily: font.mono,
     fontSize: textSize.micro,
-    letterSpacing: '0.08em',
   } as CSSProperties;
 
   if (!open) {
@@ -240,10 +240,8 @@ export function CanvasLegend({
         <span style={{
           fontFamily: font.mono,
           fontSize: textSize.micro,
-          letterSpacing: '0.14em',
-          textTransform: 'uppercase',
           color: pal.dim,
-        }}>{title}</span>
+        }}>{titleCaseNode(title)}</span>
         <span style={{ flex: 1 }} />
         <Button size="legacy"
           colors={colors}
@@ -271,11 +269,9 @@ function Section({ label, palette, children }: { label: string; palette: LegendP
       <span style={{
         fontFamily: font.mono,
         fontSize: textSize.micro,
-        letterSpacing: '0.12em',
-        textTransform: 'uppercase',
         color: palette.dim,
         opacity: 0.75,
-      }}>{label}</span>
+      }}>{titleCaseNode(label)}</span>
       {children}
     </div>
   );

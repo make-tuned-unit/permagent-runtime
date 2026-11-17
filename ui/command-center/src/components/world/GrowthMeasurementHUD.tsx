@@ -59,12 +59,12 @@ export function GrowthMeasurementHUD({ visible, onClose }: GrowthMeasurementHUDP
   const isDaemon = live?.source === 'daemon';
   const label =
     isDaemon && live?.hudState === 'working'
-      ? 'MEASURING'
+      ? 'Measuring'
       : isDaemon && live?.hudState === 'error'
-        ? 'PASS FAILED'
+        ? 'Pass Failed'
         : isDaemon
-          ? 'ON WATCH'
-          : 'STANDING BY';
+          ? 'On Watch'
+          : 'Standing By';
   const pillColor = isDaemon && live?.hudState === 'error' ? STATE.error : GROWTH_TRIM;
   const statusPill = isDaemon ? (
     <Chip kind="state" color={pillColor} pulse={live?.hudState === 'working'}>
@@ -81,7 +81,7 @@ export function GrowthMeasurementHUD({ visible, onClose }: GrowthMeasurementHUDP
   const lastJudgedAt = fleet?.recent?.[0]?.judgedAt ?? null;
 
   return (
-    <HudShell visible={visible} onClose={onClose} title="THE GROWER" statusPill={statusPill}>
+    <HudShell visible={visible} onClose={onClose} title="The Grower" statusPill={statusPill}>
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
         <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
           Every 6 hours: verify a shipped growth action, freeze its
@@ -91,7 +91,7 @@ export function GrowthMeasurementHUD({ visible, onClose }: GrowthMeasurementHUDP
         </span>
       </div>
 
-      <Section title="TALLY" trimColor={GROWTH_TRIM}>
+      <Section title="Tally" trimColor={GROWTH_TRIM}>
         {error ? (
           <div style={{ fontSize: textSize.micro, color: COLORS.neonAmber, lineHeight: 1.5 }}>
             Couldn't read the growth record — {error}
@@ -111,7 +111,7 @@ export function GrowthMeasurementHUD({ visible, onClose }: GrowthMeasurementHUDP
         )}
       </Section>
 
-      <Section title="LAST SWEEP" trimColor={GROWTH_TRIM}>
+      <Section title="Last Sweep" trimColor={GROWTH_TRIM}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           {lastJudgedAt
             ? `Last verdict landed ${new Date(lastJudgedAt).toLocaleString()}.`

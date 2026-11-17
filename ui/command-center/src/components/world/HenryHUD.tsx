@@ -11,6 +11,7 @@ import { HenryIdentityTab } from './HenryIdentityTab';
 import { useOrchestratorName } from './shared/useOrchestratorName';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCase } from '../../lib/titleCase';
 // ── Types ────────────────────────────────────────────────────────────
 
 type HenryState = 'idle' | 'in_conversation' | 'tool_call';
@@ -51,10 +52,10 @@ function stateColors(c: { fillSubtle: string; textMuted: string; border: string;
 
 function henryTabs(success: string): HudTab[] {
   return [
-    { id: 'status', label: 'STATUS', accentColor: COLORS.neonCyan },
-    { id: 'identity', label: 'IDENTITY', accentColor: success },
-    { id: 'chat', label: 'CHAT', accentColor: COLORS.neonAmber, disabled: true, disabledLabel: 'SOON' },
-    { id: 'tools', label: 'TOOLS', accentColor: AGENT_TRIM.felix, disabled: true, disabledLabel: 'SOON' },
+    { id: 'status', label: 'Status', accentColor: COLORS.neonCyan },
+    { id: 'identity', label: 'Identity', accentColor: success },
+    { id: 'chat', label: 'Chat', accentColor: COLORS.neonAmber, disabled: true, disabledLabel: 'Soon' },
+    { id: 'tools', label: 'Tools', accentColor: AGENT_TRIM.felix, disabled: true, disabledLabel: 'Soon' },
   ];
 }
 
@@ -62,9 +63,9 @@ function henryTabs(success: string): HudTab[] {
 
 function stateName(state: HenryState): string {
   switch (state) {
-    case 'idle': return 'IDLE';
-    case 'in_conversation': return 'IN CONVERSATION';
-    case 'tool_call': return 'TOOL CALL';
+    case 'idle': return 'Idle';
+    case 'in_conversation': return 'In Conversation';
+    case 'tool_call': return 'Tool Call';
   }
 }
 
@@ -124,7 +125,7 @@ export function HenryHUD({ visible, onClose }: HenryHUDProps) {
 
   const state = status ? ((status.current_state as HenryState) || 'idle') : 'idle';
   const colors = stateColors(theme)[state] ?? stateColors(theme).idle;
-  const displayName = (status?.identity?.name ?? orchestratorName ?? 'AGENT').toUpperCase();
+  const displayName = status?.identity?.name ?? orchestratorName ?? 'Agent';
   const tabs = henryTabs(theme.success);
 
   const statusPill = (
@@ -134,7 +135,6 @@ export function HenryHUD({ visible, onClose }: HenryHUDProps) {
       borderRadius: radius.xs,
       fontSize: textSize.micro,
       fontWeight: 700,
-      letterSpacing: '0.08em',
       background: colors.bg,
       color: colors.text,
       border: `1px solid ${colors.border}`,
@@ -183,7 +183,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
 
       {/* Active sessions */}
       {status.active_sessions.length > 0 && (
-        <Section title="ACTIVE SESSIONS" trimColor={HENRY_TRIM}>
+        <Section title="Active Sessions" trimColor={HENRY_TRIM}>
           {status.active_sessions.slice(0, 3).map((s) => (
             <div key={s.id} style={{ fontSize: textSize.micro, lineHeight: 1.6 }}>
               <span style={{ color: themeColors.text }}>{truncate(s.name, 32)}</span>
@@ -194,7 +194,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
       )}
 
       {/* Tasks */}
-      <Section title="TASKS" trimColor={HENRY_TRIM}>
+      <Section title="Tasks" trimColor={HENRY_TRIM}>
         <StatRow label="Tasks running" value={status.tasks_in_flight} />
         {status.recent_tasks.length > 0 && (
           <div style={{ marginTop: space.sm }}>
@@ -218,7 +218,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
           renders first in Henry's own brief. Omitted entirely when nothing is
           unread rather than showing an empty box. */}
       {briefings.length > 0 && (
-        <Section title="BRIEFINGS" trimColor={COLORS.neonAmber}>
+        <Section title="Briefings" trimColor={COLORS.neonAmber}>
           {briefings.map((b) => (
             <div key={b.id} style={briefingRowStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
@@ -232,7 +232,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
                     opacity: b.severity === 'info' ? 0.7 : 1,
                   }}
                 >
-                  {b.severity}
+                  {titleCase(b.severity)}
                 </span>
                 <span style={briefingFromStyle}>{b.from}</span>
                 {/* Ack = "seen", never approval (briefings.rs contract).
@@ -265,7 +265,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
       )}
 
       {/* Today */}
-      <Section title="TODAY" trimColor={COLORS.neonAmber}>
+      <Section title="Today" trimColor={COLORS.neonAmber}>
         <StatRow label="Messages sent" value={today.messages_sent} />
         <StatRow label="Tasks dispatched" value={today.tasks_dispatched} />
         <StatRow label="Scheduled fires" value={today.scheduled_fires} />
@@ -273,7 +273,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
       </Section>
 
       {/* Lifetime */}
-      <Section title="LIFETIME" trimColor={COLORS.marbleVeining}>
+      <Section title="Lifetime" trimColor={COLORS.marbleVeining}>
         <StatRow label="Total memories" value={lt.total_memories} />
         <StatRow label="Total sessions" value={lt.total_sessions} />
         <StatRow label="Days active" value={lt.days_active} />
@@ -282,7 +282,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
 
       {/* Schedule */}
       {status.next_scheduled && (
-        <Section title="NEXT SCHEDULED" trimColor={COLORS.marbleVeining}>
+        <Section title="Next Scheduled" trimColor={COLORS.marbleVeining}>
           <StatRow label="Job" value={status.next_scheduled.id} />
           <StatRow label="Cron" value={status.next_scheduled.cron} />
           <StatRow
@@ -304,8 +304,6 @@ const briefingRowStyle: React.CSSProperties = {
 
 const briefingSeverityStyle: React.CSSProperties = {
   fontSize: textSize.micro,
-  letterSpacing: '0.08em',
-  textTransform: 'uppercase',
   fontWeight: 600,
 };
 

@@ -147,7 +147,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.lg }}>
-        <div style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 600, color: colors.text, letterSpacing: 0.2 }}>
+        <div style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Agents at work
         </div>
         <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body }}>

@@ -136,11 +136,11 @@ function formatRelativeTime(iso: string | null): string {
 
 function phaseName(phase: LibrarianPhase): string {
   switch (phase) {
-    case 'idle': return 'IDLE';
-    case 'warming': return 'WARMING';
-    case 'describing': return 'DESCRIBING';
-    case 'batch_complete': return 'COMPLETE';
-    case 'error': return 'ERROR';
+    case 'idle': return 'Idle';
+    case 'warming': return 'Warming';
+    case 'describing': return 'Describing';
+    case 'batch_complete': return 'Complete';
+    case 'error': return 'Error';
   }
 }
 
@@ -251,7 +251,6 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
       borderRadius: radius.xs,
       fontSize: textSize.micro,
       fontWeight: 700,
-      letterSpacing: '0.08em',
       background: colors.bg,
       color: colors.text,
       border: `1px solid ${colors.border}`,
@@ -264,7 +263,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
     <HudShell
       visible={visible}
       onClose={onClose}
-      title="THE LIBRARIAN"
+      title="The Librarian"
       statusPill={statusPill}
     >
       {/* Phase task description */}
@@ -276,7 +275,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 
       {/* Current memory + streaming tokens */}
       {(status.current_memory || stream.tokens) && (
-        <Section title="CURRENT MEMORY" trimColor={COLORS.neonAmber}>
+        <Section title="Current Memory" trimColor={COLORS.neonAmber}>
           {status.current_memory && (
             <div style={{ fontSize: textSize.micro, color: theme.text, marginBottom: space.xs }}>
               <span style={{ color: COLORS.neonAmber, fontWeight: 600 }}>
@@ -316,7 +315,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
       )}
 
       {/* Stats */}
-      <Section title="MEMORY STATS" trimColor={COLORS.neonCyan}>
+      <Section title="Memory Stats" trimColor={COLORS.neonCyan}>
         <StatRow label="Total memories" value={lt.total_memories} />
         <StatRow label="Described" value={`${lt.described} (${descPct}%)`} />
         <StatRow label="Pending" value={lt.pending} />
@@ -334,7 +333,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 
       {/* Session */}
       {ss.batch_started_at && (
-        <Section title="SESSION" trimColor={COLORS.neonAmber}>
+        <Section title="Session" trimColor={COLORS.neonAmber}>
           <StatRow label="Described this session" value={ss.memories_described_this_session} />
           <StatRow
             label="Avg per memory"
@@ -344,7 +343,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
       )}
 
       {/* Schedule */}
-      <Section title="SCHEDULE" trimColor={COLORS.marbleVeining}>
+      <Section title="Schedule" trimColor={COLORS.marbleVeining}>
         <StatRow label="Model" value={status.model} />
         <StatRow label="Provider" value={status.provider} />
         <StatRow label="Next window" value={formatRelativeTime(schedule.next_window_start)} />
@@ -353,7 +352,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 
       {/* Error */}
       {status.error_message && (
-        <Section title="ERROR" trimColor={theme.dangerStrong}>
+        <Section title="Error" trimColor={theme.dangerStrong}>
           <div style={{ fontSize: textSize.micro, color: theme.dangerStrong, wordBreak: 'break-word' }}>
             {status.error_message}
           </div>
@@ -396,7 +395,6 @@ const actionBtnVars = {
   width: '100%',
   fontSize: textSize.micro,
   fontFamily: font.mono,
-  letterSpacing: '0.05em',
 } as CSSProperties;
 
 const cursorStyle: React.CSSProperties = {

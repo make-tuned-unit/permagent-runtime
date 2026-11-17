@@ -16,7 +16,7 @@ export function ForumCapabilities({ onDevelop, onSkills, onManageAgent }: {
     return ()=>{cancelled=true;clearInterval(timer);unsubscribe();};
   },[]);
   return <section className="forum-work" aria-label="Live capabilities">
-    <div className="eyebrow">CAPABILITIES</div>
+    <div className="eyebrow">Capabilities</div>
     {!data?<p>Connecting to your agent registry and skills.</p>:<>
       {data.unavailable.length>0&&<p role="status">Could not load {data.unavailable.join(', ')}. Connect to your daemon to see current capabilities.</p>}
       {data.agents&&<><p>{data.agents.length} registered workers</p>{data.agents.map(agent=><div className="forum-job" key={agent.id}><b>{agent.name}</b><span>{agent.role}</span>{onManageAgent&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>onManageAgent(agent.id)}>Manage {agent.name}</Button>}</div>)}</>}

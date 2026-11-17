@@ -43,7 +43,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
   return (
     <div className="flex h-full flex-col overflow-hidden" style={{ backgroundColor: colors.bg }}>
       <div className="px-4 py-2 flex items-center justify-between" style={{ borderBottom: `1px solid ${colors.border}` }}>
-        <h2 className="text-xs tracking-wider" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{scope === 'work' ? 'WORK ACTIVITY' : 'EVENT TRACE'}</h2>
+        <h2 className="text-xs" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{scope === 'work' ? 'Work Activity' : 'Event Trace'}</h2>
         {onClose && (
           <Button
             colors={colors}

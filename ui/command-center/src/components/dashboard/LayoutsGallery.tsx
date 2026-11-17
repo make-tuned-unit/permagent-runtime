@@ -76,8 +76,8 @@ export function LayoutsGallery({ currentLayout, onApply, onClose }: Props) {
 function CurrentBadge({ colors }: { colors: ReturnType<typeof useTheme>['colors'] }) {
   return (
     <span style={{
-      fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-      textTransform: 'uppercase', color: colors.accentText, background: colors.cyanSoft,
+      fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+      color: colors.accentText, background: colors.cyanSoft,
       padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill, flexShrink: 0,
     }}>
       Current

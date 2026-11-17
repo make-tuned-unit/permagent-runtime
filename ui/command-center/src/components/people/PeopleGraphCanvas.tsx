@@ -24,6 +24,7 @@ import { PersonFace } from './PersonFace';
 import { shouldShowLabel } from './peopleFace';
 import { isQuiet } from './contactAge';
 import { fitPeopleGraph, GRAPH_FOV, insetsAvoiding, LABEL_LIFT, YOU_MARKER_SIZE_PX, type CameraPose, type Insets, type Rect, type Viewport } from './graphFit';
+import { titleCaseNode } from '../../lib/titleCase';
 
 /** Chrome over the canvas the graph must stay clear of: the filter field at
  *  the top (placed at `space.xl`, ~30px tall, plus a gap). The Key — chip or
@@ -254,13 +255,11 @@ export function PeopleGraph() {
               {/* A chip, not bare text: these labels sit in a 3D scene and
                   always draw on top, so over a face or a dense cluster the
                   letters used to land on the nodes themselves (QA 2026-09-20,
-                  "HARBOURVIEW RESIDENTS' ASSOCIATION" across an avatar). The
+                  "Harbourview Residents' Association" across an avatar). The
                   World's place labels already wear the same chip. */}
               <div style={{
                 fontFamily: font.mono,
                 fontSize: textSize.micro,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
                 color: colors.textMuted,
                 whiteSpace: 'nowrap',
                 padding: `${space.xxs}px ${space.sm}px`,
@@ -268,7 +267,7 @@ export function PeopleGraph() {
                 background: colors.surface,
                 border: `1px solid ${colors.border}`,
               }}>
-                {cluster.name}
+                {titleCaseNode(cluster.name)}
               </div>
             </Html>
           ))}

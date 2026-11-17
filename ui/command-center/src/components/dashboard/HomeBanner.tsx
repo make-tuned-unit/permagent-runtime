@@ -61,7 +61,6 @@ export function HomeBanner({
           style={{
             fontFamily: font.mono,
             fontSize: textSize.micro,
-            letterSpacing: '0.14em',
             color: colors.textDim,
             marginBottom: space.xs,
             display: 'flex',

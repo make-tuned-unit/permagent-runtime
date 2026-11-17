@@ -9,6 +9,7 @@ import { EmptyNote } from '../atoms';
 import { useDashboardInsights } from './useDashboardInsights';
 
 import { cardSurface } from '../../common/Card';
+import { titleCaseNode } from '../../../lib/titleCase';
 export function FleetKpisCard() {
   const { colors } = useTheme();
   const { data, loading, error } = useDashboardInsights();
@@ -49,10 +50,10 @@ function Kpi({ label, value, tone, colors }: { label: string; value: number; ton
   return (
     <div style={{ flex: 1, minWidth: 0 }}>
       <div style={{
-        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs,
+        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.xxs,
         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>{label}</div>
+      }}>{titleCaseNode(label)}</div>
       <div style={{
         fontFamily: font.display, fontSize: textSize.title, fontWeight: 600,
         ...tabularNums, color,

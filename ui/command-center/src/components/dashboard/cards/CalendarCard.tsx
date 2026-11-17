@@ -46,6 +46,7 @@ import { EventPopover } from './calendar/EventPopover';
 import { useCardPresentation } from '../homeFocus';
 
 import { cardSurface } from '../../common/Card';
+import { titleCaseNode } from '../../../lib/titleCase';
 /** Below this card width the calendar is "Next up" + today's list. */
 export const COMPACT_BELOW_PX = 420;
 /** Day view puts its list beside the timeline from this width up. */
@@ -483,8 +484,8 @@ function CompactList({ events, nowMs, onPick, loading }: {
   if (list.length === 0) return null;
   return (
     <div data-testid="calendar-compact-list" style={{ display: 'flex', flexDirection: 'column', gap: space.xxs, minWidth: 0 }}>
-      <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-        textTransform: 'uppercase', color: colors.textDim, paddingBottom: space.xs }}>{heading}</div>
+      <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, paddingBottom: space.xs }}>{titleCaseNode(heading)}</div>
       {list.map(e => <EventListRow key={eventKey(e)} event={e} onPick={onPick} />)}
     </div>
   );

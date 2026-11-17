@@ -32,10 +32,10 @@ afterEach(() => { act(() => root.unmount()); container.remove(); });
 describe('Person detail relationships and activity', () => {
   it('renders graph relationships and real per-person activity', async () => {
     await act(async () => root.render(<PersonDetailModal projectId="p1" person={person} onClose={() => {}} />));
-    expect(container.textContent).toContain('Related people');
+    expect(container.textContent).toContain('Related People');
     expect(container.textContent).toContain('Bob');
     expect(container.textContent).toContain('manages');
-    expect(container.textContent).toContain('Recent activity');
+    expect(container.textContent).toContain('Recent Activity');
     expect(container.textContent).toContain('Met Bob');
   });
 

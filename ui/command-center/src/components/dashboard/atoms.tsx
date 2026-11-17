@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { font, radius, space, tabularNums, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { titleCaseNode } from '../../lib/titleCase';
 
 export function SectionTitle({ title, right }: { title: string; right?: string }) {
   const { colors } = useTheme();
@@ -54,10 +55,10 @@ export function StatCompact({ label, value, cyan, delta }: {
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{
-        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs,
+        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.xxs,
         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>{label}</div>
+      }}>{titleCaseNode(label)}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.xs }}>
         <span style={{
           fontFamily: font.display, fontSize: 19, fontWeight: 600, lineHeight: 1.15,
@@ -76,8 +77,8 @@ export function Stat({ label, value, suffix, delta, cyan }: {
   const { colors } = useTheme();
   return (
     <div>
-      <div style={{ fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.10em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm }}>{label}</div>
+      <div style={{ fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.sm }}>{titleCaseNode(label)}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md }}>
         <div style={{ fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
           letterSpacing: '-0.02em', ...tabularNums,

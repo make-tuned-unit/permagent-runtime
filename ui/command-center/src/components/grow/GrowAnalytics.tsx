@@ -263,9 +263,9 @@ export function GrowAnalytics({
       : liveHint(`not exposed by ${providerLabel}`, 'awaiting analytics'),
   };
   const tiles = [
-    { label: 'POSTS PUBLISHED', value: String(published), sub: 'this project' },
+    { label: 'Posts Published', value: String(published), sub: 'this project' },
     {
-      label: 'ACTIVE CHANNELS',
+      label: 'Active Channels',
       value: connectedChannels ? String(channelLabels.length) : '—',
       sub: !connectedChannels
         ? 'Connection status unknown'
@@ -274,7 +274,7 @@ export function GrowAnalytics({
           : 'Connect Instagram, LinkedIn or X in Calendar',
     },
     {
-      label: 'CONVERSIONS',
+      label: 'Conversions',
       value: '—',
       sub: connected ? `set up a goal in ${providerLabel} to count these` : 'awaiting analytics',
     },

@@ -433,7 +433,6 @@ export function GoalDetailModal({
                   (dagK Q2), never a guess when it didn't. */}
               <div style={{
                 fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-                textTransform: 'uppercase', letterSpacing: '0.04em',
               }}>
                 Goal
               </div>
@@ -458,9 +457,8 @@ export function GoalDetailModal({
             <div>
               <div style={{
                 fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-                textTransform: 'uppercase', letterSpacing: '0.04em',
               }}>
-                Worker's plan
+                Worker's Plan
               </div>
               {(workerPlan.attempt != null || workerPlan.capturedAt) && (
                 <div style={{
@@ -531,9 +529,8 @@ export function GoalDetailModal({
             <div>
               <div style={{
                 fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-                textTransform: 'uppercase', letterSpacing: '0.04em',
               }}>
-                Auto-approve
+                Auto-Approve
               </div>
               <label style={{
                 marginTop: space.sm, display: 'flex', alignItems: 'center', gap: space.md,
@@ -573,7 +570,6 @@ export function GoalDetailModal({
               <div style={{
                 display: 'flex', alignItems: 'center', gap: space.md,
                 fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-                textTransform: 'uppercase', letterSpacing: '0.04em',
               }}>
                 <span>Dependencies</span>
                 {depsEditable && !editingDeps && (
@@ -692,7 +688,6 @@ export function GoalDetailModal({
             <div>
               <div style={{
                 fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-                textTransform: 'uppercase', letterSpacing: '0.04em',
               }}>
                 Messages
               </div>
@@ -730,7 +725,6 @@ export function GoalDetailModal({
           <div>
             <div style={{
               fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-              textTransform: 'uppercase', letterSpacing: '0.04em',
             }}>
               Evidence
             </div>

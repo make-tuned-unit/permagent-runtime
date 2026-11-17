@@ -17,6 +17,7 @@ import { scheduleForget, type PendingForget } from './brainForget';
 import { toast } from '../../lib/notifications';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 // ── Date formatting ──────────────────────────────────────────────────
 
 export function formatMemoryDate(ts: string, nowMs = Date.now()): string {
@@ -344,7 +345,7 @@ export function BrainList({
           <>
             <div style={{
               padding: `${space.sm}px 14px ${space.xs}px`, fontFamily: font.mono, fontSize: textSize.micro,
-              color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em',
+              color: colors.textDim,
             }}>
               Entities ({filteredEntities.length})
             </div>
@@ -366,7 +367,7 @@ export function BrainList({
             {showMemories && (
               <div style={{
                 padding: `${space.lg}px 14px ${space.xs}px`, fontFamily: font.mono, fontSize: textSize.micro,
-                color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em',
+                color: colors.textDim,
               }}>
                 Memories
               </div>
@@ -512,8 +513,8 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
           {memory.layer && (
             <span style={{
               marginLeft: space.md, fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 500,
-              color: `var(--pa-row-dim, ${colors.textDim})`, textTransform: 'uppercase', letterSpacing: '0.06em',
-            }}>{memory.layer}</span>
+              color: `var(--pa-row-dim, ${colors.textDim})`,
+            }}>{titleCaseNode(memory.layer)}</span>
           )}
         </div>
         <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: `var(--pa-row-dim, ${colors.textDim})`, flexShrink: 0 }}>
@@ -664,10 +665,10 @@ function EntityRow({ entity, stats, selected, onClick }: {
         }} />
         <span style={{
           fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 600,
-          color: `var(--pa-row-muted, ${colors.textMuted})`, textTransform: 'uppercase', letterSpacing: '0.06em',
+          color: `var(--pa-row-muted, ${colors.textMuted})`,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
-          {entity.type}
+          {titleCaseNode(entity.type)}
         </span>
       </span>
       <span data-testid="brain-entity-description" style={{

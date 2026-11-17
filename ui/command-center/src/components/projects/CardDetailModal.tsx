@@ -32,6 +32,7 @@ import { TextArea, TextField } from '../common/Field';
 import { DetailModal } from '../common/DetailModal';
 import type { BoardColumn, Card } from './types';
 import { MeetingCardSource } from './MeetingCardSource';
+import { titleCaseNode } from '../../lib/titleCase';
 
 function fmtTime(iso: string): string {
   const t = Date.parse(iso);
@@ -298,9 +299,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
     <div>
       <div style={{
         fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-        textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: space.sm,
+        marginBottom: space.sm,
       }}>
-        {label}
+        {titleCaseNode(label)}
       </div>
       {children}
     </div>

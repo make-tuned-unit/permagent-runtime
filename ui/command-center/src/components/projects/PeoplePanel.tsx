@@ -198,7 +198,7 @@ export function PeoplePanel({ project }: { project: Project }) {
       )}
       {meetings.length > 0 && (
         <div style={{ marginTop: space.xl, display: 'flex', flexDirection: 'column', gap: space.xs }}>
-          <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '.04em' }}>
+          <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>
             Meetings
           </div>
           {meetings.slice(0, 8).map(m => (

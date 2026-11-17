@@ -11,6 +11,7 @@ import {
   snoozeUntil, tierLabel, unknownNote,
   type ModelFindingAction, type ModelFindingRow,
 } from './modelFindingLedger';
+import { titleCaseNode } from '../../lib/titleCase';
 
 // W1b: the Model Review run's findings, from the one model findings ledger.
 // Open findings can be dismissed or snoozed (singly or as a selection);
@@ -162,10 +163,10 @@ export function ModelReviewFindings() {
       {groups.map(group => (
         <section key={group.state} aria-label={group.label}>
           <div style={{
-            fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase',
+            fontSize: textSize.micro, fontWeight: 600,
             color: colors.textDim, marginBottom: space.xs,
           }}>
-            {group.label} &middot; {group.rows.length}
+            {titleCaseNode(group.label)} &middot; {group.rows.length}
           </div>
           {group.rows.map(row => {
             const d = row.finding.discovery;

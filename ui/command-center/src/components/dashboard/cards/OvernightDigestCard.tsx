@@ -16,6 +16,7 @@ import { useDashboardInsights, type DigestItem } from './useDashboardInsights';
 import { useCallback, useState } from 'react';
 
 import { cardSurface } from '../../common/Card';
+import { titleCaseNode } from '../../../lib/titleCase';
 export function OvernightDigestCard() {
   const { colors } = useTheme();
   const { data, loading, error, refresh } = useDashboardInsights();
@@ -67,10 +68,10 @@ function DigestGroup({ label, items, colors, onOpen }: {
   return (
     <div>
       <div style={{
-        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xs,
+        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.xs,
       }}>
-        {label} · {items.length}
+        {titleCaseNode(label)} · {items.length}
       </div>
       {shown.map(item => (
         <button

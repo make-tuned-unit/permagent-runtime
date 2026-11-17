@@ -44,6 +44,7 @@ import {
 } from './types';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 /** Composer state — used for both "add" and "edit" (id set = editing). */
 interface EntryForm {
   id: string | null;
@@ -320,9 +321,9 @@ export function StackPanel({ project }: { project: Project }) {
             <div key={group.category}>
               <div style={{
                 fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
-                textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.xs,
+                marginBottom: space.xs,
               }}>
-                {STACK_CATEGORY_LABELS[group.category]}
+                {titleCaseNode(STACK_CATEGORY_LABELS[group.category])}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
                 {group.entries.map(entry => (

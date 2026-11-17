@@ -72,7 +72,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
           style={{ borderBottom: `1px solid ${colors.border}` }}
         >
           <span
-            className="text-pa-micro uppercase tracking-wider"
+            className="text-pa-micro"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             Skills Library

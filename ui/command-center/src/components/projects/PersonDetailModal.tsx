@@ -60,6 +60,7 @@ import { PersonFace } from '../people/PersonFace';
 import { MergePersonPanel } from '../people/MergePersonPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -903,8 +904,8 @@ function DeletedCard({ colors, report, onClose }: {
           fontSize: textSize.micro, color: colors.textMuted, borderRadius: radius.md,
           border: `1px solid ${colors.border}`, padding: `${space.md}px ${space.lg}px`,
         }}>
-          <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: space.xs }}>
-            What stays put
+          <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
+            What Stays Put
           </div>
           {report.retained.map((line, i) => <div key={i}>{line}</div>)}
         </div>
@@ -1104,7 +1105,7 @@ function PersonActivityTimeline({ colors, rows, status, onRetry }: { colors: Ret
   </section>;
 }
 
-function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '.04em' }}>{children}</div>; }
+function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{titleCaseNode(children)}</div>; }
 function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.sm }}>{children}</div>; }
 
 /** A profile link rendered as a button: clicking navigates the in-app browser
@@ -1156,7 +1157,6 @@ function EditForm({ colors, personName, draft, onChange, onOpenUrl }: {
             <span style={{
               display: 'flex', alignItems: 'center', gap: space.md,
               fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-              textTransform: 'uppercase', letterSpacing: '0.04em',
             }}>
               {label}
               {href && (

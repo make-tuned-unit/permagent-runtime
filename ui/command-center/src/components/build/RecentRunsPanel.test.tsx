@@ -52,12 +52,12 @@ it('folds to a one-line header with the count, is keyboard-operable, and remembe
   const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="recent-runs-toggle"]')!;
   expect(toggle().tagName).toBe('BUTTON'); // a real button: Enter/Space work natively
   expect(toggle().getAttribute('aria-expanded')).toBe('true'); // default expanded
-  expect(toggle().textContent).toContain('Recent runs · 100');
+  expect(toggle().textContent).toContain('Recent Runs · 100');
   expect(transcripts()).toHaveLength(3);
 
   act(() => toggle().click());
   expect(toggle().getAttribute('aria-expanded')).toBe('false');
-  expect(toggle().textContent).toContain('Recent runs · 100');
+  expect(toggle().textContent).toContain('Recent Runs · 100');
   const list = document.getElementById(toggle().getAttribute('aria-controls')!)!;
   expect(list.hidden).toBe(true);
   expect(host.textContent).not.toContain('View all');

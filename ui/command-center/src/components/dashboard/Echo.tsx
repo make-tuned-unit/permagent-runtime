@@ -219,7 +219,7 @@ export function Echo() {
 
   return (
     <HomeBanner
-      kicker="ECHO"
+      kicker="Echo"
       ariaLabel={`Echo: a dormant thread — ${pick.entity.name}`}
       data-testid="home-banner-echo"
       art={thread}

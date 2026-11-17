@@ -49,12 +49,12 @@ export function StrixHUD({ visible, onClose }: StrixHUDProps) {
   const label = enabled === false
     ? 'OFF'
     : !isDaemon
-      ? 'STANDING BY'
+      ? 'Standing By'
       : live?.hudState === 'working'
-        ? 'SWEEPING'
+        ? 'Sweeping'
         : live?.hudState === 'error'
-          ? 'SCAN BLOCKED'
-          : 'ON WATCH';
+          ? 'Scan Blocked'
+          : 'On Watch';
   const pillColor = enabled !== false && isDaemon && live?.hudState === 'error' ? STATE.error : STRIX_TRIM;
 
   // A daemon-backed reading is a live one and is drawn as such — filled, with
@@ -68,7 +68,7 @@ export function StrixHUD({ visible, onClose }: StrixHUDProps) {
     : <Chip kind="static" color={pillColor}>{label}</Chip>;
 
   return (
-    <HudShell visible={visible} onClose={onClose} title="THE GUARD" statusPill={statusPill}>
+    <HudShell visible={visible} onClose={onClose} title="The Guard" statusPill={statusPill}>
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
         <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
           {enabled === false
@@ -77,14 +77,14 @@ export function StrixHUD({ visible, onClose }: StrixHUDProps) {
         </span>
       </div>
 
-      <Section title="HUNTS FOR" trimColor={STRIX_TRIM}>
+      <Section title="Hunts For" trimColor={STRIX_TRIM}>
         <Bullet>Exposed secrets and credentials in source</Bullet>
         <Bullet>Vulnerable dependencies (CVE / advisory matches)</Bullet>
         <Bullet>Injection, SSRF and access-control weaknesses</Bullet>
         <Bullet>Risky configuration and reachable attack surface</Bullet>
       </Section>
 
-      <Section title="WHAT YOU GET" trimColor={STRIX_TRIM}>
+      <Section title="What You Get" trimColor={STRIX_TRIM}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           Each finding lands on its project's Overview as a checklist item
           carrying severity, CWE, where it lives, and how to fix it — the
@@ -92,7 +92,7 @@ export function StrixHUD({ visible, onClose }: StrixHUDProps) {
         </div>
       </Section>
 
-      <Section title="THE LEASH" trimColor={COLORS.neonAmber}>
+      <Section title="The Leash" trimColor={COLORS.neonAmber}>
         <div style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           Scope is enforced in code, not prompt: only your own project roots
           are scannable — URLs, foreign paths and directory traversal are

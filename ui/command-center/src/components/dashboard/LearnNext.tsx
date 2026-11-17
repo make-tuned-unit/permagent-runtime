@@ -172,7 +172,7 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
   const progress = totals ? `${totals.used}/${totals.teachable} explored` : '';
 
   if (!modelConfigured) return <HomeBanner
-    kicker="LEARN NEXT" ariaLabel="Learn next: getting started" data-testid="home-banner-learn-next"
+    kicker="Learn Next" ariaLabel="Learn next: getting started" data-testid="home-banner-learn-next"
     onDismiss={dismiss} dismissLabel="Dismiss this suggestion"
   >
     World is ready to explore. Once you choose a model, your agent can guide you through the app.
@@ -182,7 +182,7 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
 
   return (
     <HomeBanner
-      kicker="LEARN NEXT"
+      kicker="Learn Next"
       meta={progress}
       ariaLabel={`Learn next: ${item.display_name}`}
       data-testid="home-banner-learn-next"

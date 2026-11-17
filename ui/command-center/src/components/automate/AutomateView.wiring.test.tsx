@@ -117,7 +117,7 @@ it('A6: blank setup with paused starters and a healthy audit check does not clai
   expect(strip.getAttribute('data-state')).toBe('paused');
   expect(strip.textContent).toContain('5 schedules paused — 5 need review before enabling');
   expect(strip.textContent).not.toMatch(/everything is running|jobs healthy/i);
-  expect(container.textContent).toContain('REVIEW NEEDED');
+  expect(container.textContent).toContain('Review Needed');
 });
 
 it('A6: a daemon that will not answer /api/job-health reads "unknown", not green', async () => {

@@ -19,6 +19,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { TextField } from '../common/Field';
 import type { DirectoryPerson, DuplicateSuggestion, MergePreview, MergeReport, Person } from '../projects/types';
+import { titleCaseNode } from '../../lib/titleCase';
 
 /** The minimal identity of "one side" of a merge — enough to label the UI and
  *  drive the request path, without needing the full Person record. */
@@ -393,8 +394,8 @@ function PreviewStep({
               fontSize: textSize.micro, color: colors.textMuted, borderRadius: radius.md,
               border: `1px solid ${colors.border}`, padding: `${space.md}px ${space.lg}px`,
             }}>
-              <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: space.xs }}>
-                What stays put
+              <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
+                What Stays Put
               </div>
               {preview.retained.map((line, i) => <div key={i}>{line}</div>)}
             </div>
@@ -419,7 +420,7 @@ function PreviewStep({
 // ── shared bits ────────────────────────────────────────────────────────────
 
 function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: React.ReactNode }) {
-  return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '.04em' }}>{children}</div>;
+  return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{titleCaseNode(children)}</div>;
 }
 function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: React.ReactNode }) {
   return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>{children}</div>;

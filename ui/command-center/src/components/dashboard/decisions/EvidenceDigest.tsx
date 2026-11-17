@@ -273,18 +273,18 @@ function DispatchEvidenceView({ ev }: { ev: DispatchEvidenceData }) {
           color: colors.textMuted,
           whiteSpace: 'pre-wrap', wordBreak: 'break-word', userSelect: 'text',
         }}>
-          <Section label="COMMITS" color={colors.codeText} />
+          <Section label="Commits" color={colors.codeText} />
           {ev.commits.length ? ev.commits.join('\n') : '(none above baseline)'}
           {'\n\n'}
-          <Section label="DIFF" color={colors.codeText} />
+          <Section label="Diff" color={colors.codeText} />
           {ev.diffstat.trim() || diffLine}
           {'\n\n'}
-          <Section label="WORKTREE" color={colors.codeText} />
+          <Section label="Worktree" color={colors.codeText} />
           {`${ev.worktree_path}\nbaseline: ${ev.baseline_commit}`}
           {ev.worker_summary.trim() && (
             <>
               {'\n\n'}
-              <Section label="WORKER SUMMARY" color={colors.codeText} />
+              <Section label="Worker Summary" color={colors.codeText} />
               {ev.worker_summary.trim()}
             </>
           )}
@@ -387,23 +387,23 @@ function DigestView({ digest }: { digest: EvidenceDigestData }) {
           color: colors.textMuted,
           whiteSpace: 'pre-wrap', wordBreak: 'break-word', userSelect: 'text',
         }}>
-          <Section label="CHECKS" color={colors.codeText} />
+          <Section label="Checks" color={colors.codeText} />
           {checksText(digest)}
           {'\n\n'}
-          <Section label="DIFF" color={colors.codeText} />
+          <Section label="Diff" color={colors.codeText} />
           {diffText(digest)}
           {'\n\n'}
-          <Section label="VERIFIER" color={colors.codeText} />
+          <Section label="Verifier" color={colors.codeText} />
           {verifierText(digest)}
           {'\n\n'}
           {review && (
             <>
-              <Section label="INDEPENDENT REVIEW" color={colors.codeText} />
+              <Section label="Independent Review" color={colors.codeText} />
               {reviewText(review)}
               {'\n\n'}
             </>
           )}
-          <Section label="COST" color={colors.codeText} />
+          <Section label="Cost" color={colors.codeText} />
           {costText(digest)}
         </pre>
       )}

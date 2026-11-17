@@ -22,6 +22,7 @@ import { usePersona } from '../settings/useSettings';
 import { Chip } from '../common/Chip';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 // Overview keeps current work and exceptions visible; records live in Details.
 
 export function ProjectOverview({ project, onProjectUpdated }: {
@@ -729,8 +730,8 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
             return (
               <div key={col.id}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs }}>
-                  <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    {col.name}
+                  <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted }}>
+                    {titleCaseNode(col.name)}
                   </span>
                   <span style={{ fontSize: textSize.caption1, color: colors.textDim, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
                     {previewLimit && cards.filter(c => c.columnId === col.id && !c.archivedAt).length > colCards.length ? `${colCards.length} of ${cards.filter(c => c.columnId === col.id && !c.archivedAt).length}` : colCards.length}

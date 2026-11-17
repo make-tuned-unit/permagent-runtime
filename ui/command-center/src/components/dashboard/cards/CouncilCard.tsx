@@ -121,7 +121,6 @@ export function CouncilCard() {
       >
         <div style={{
           fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
-          letterSpacing: '0.10em', textTransform: 'uppercase',
           color: colors.textDim, marginBottom: space.sm,
         }}>
           Council

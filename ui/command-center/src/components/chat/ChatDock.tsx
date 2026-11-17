@@ -338,7 +338,7 @@ export function ChatDock() {
             ...hardScrollEdgeSurface(colors.surface),
           }}
         >
-          <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+          <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
             Chat
           </span>
           <div style={{ flex: 1 }} />

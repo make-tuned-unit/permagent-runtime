@@ -20,7 +20,7 @@ export function HabitatLearning() {
   };
   const chooseLesson = (next: LessonId) => { setLesson(next); reset(); };
   return <section className="garden-lesson" aria-label="World learning demonstrations">
-    <div className="eyebrow">FIELD GUIDE · DEMONSTRATIONS</div>
+    <div className="eyebrow">Field Guide · Demonstrations</div>
     <h3>Learn by inspecting a small example</h3>
     <p>These fictional demonstrations explain evidence and feedback. Nothing here submits a task, approval, trade, or job.</p>
     <nav className="lesson-steps" aria-label="World demonstrations">

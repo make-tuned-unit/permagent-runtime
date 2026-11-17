@@ -2190,7 +2190,7 @@ export function DevicesPanel() {
             // findable while it says plainly that nothing has happened yet.
             tone={d.revoked ? 'problem' : !d.last_seen ? 'dim' : 'default'}
             chip={d.revoked && (
-              <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.danger }}>REVOKED</span>
+              <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.danger }}>Revoked</span>
             )}
             detail={
               `Paired ${new Date(d.created).toLocaleDateString()}`

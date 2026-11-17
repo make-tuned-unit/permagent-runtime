@@ -7,7 +7,7 @@ export function EvidenceLesson() {
   const { colors } = useTheme();
   const [choice, setChoice] = useState<number | null>(null);
   return <section className="garden-lesson" aria-label="Completion evidence demonstration">
-    <div className="eyebrow">EVIDENCE ARCHIVE · DEMONSTRATION</div>
+    <div className="eyebrow">Evidence Archive · Demonstration</div>
     <h3>Which answer is supported?</h3>
     <p>An example request asks: “Which meeting room can my guest reach without using stairs? Use the venue notes and flag uncertainty.” These records are fictional.</p>
     <details open><summary>Inspect the two records</summary>

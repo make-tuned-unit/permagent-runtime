@@ -20,6 +20,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { StateBlock } from '../common/StateBlock';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 /** `42300` → `"42.3K"`, `1204000` → `"1.2M"` — the same compact form the rest
  *  of the app's stat tiles use for a large running total. */
 function formatCompact(n: number): string {
@@ -424,7 +425,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       >
         <span className="flex items-baseline" style={{ gap: space.sm }}>
           <span
-            className="text-pa-micro uppercase tracking-wider"
+            className="text-pa-micro"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             Sessions
@@ -875,9 +876,9 @@ function PreviewMessage({ label, text }: { label: string; text: string | null })
     <div>
       <div style={{
         fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted,
-        marginBottom: space.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
+        marginBottom: space.xxs,
       }}>
-        {label}
+        {titleCaseNode(label)}
       </div>
       <div style={{
         fontSize: textSize.caption, color: colors.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word',

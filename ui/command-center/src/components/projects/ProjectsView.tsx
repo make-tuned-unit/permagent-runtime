@@ -22,6 +22,7 @@ import './projectsCollection.css';
 
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -502,7 +503,7 @@ function ProjectCard({
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}
     >
       <div className="project-collection-card-heading">
-        {isPersonal && <Chip kind="static" tone="accent">DEFAULT</Chip>}
+        {isPersonal && <Chip kind="static" tone="accent">Default</Chip>}
         <span className="project-collection-card-title">
           {project.name}
         </span>
@@ -967,8 +968,8 @@ export function ProjectKanban({ project }: { project: Project }) {
                 borderBottom: `1px solid ${isScrolled ? colors.border : 'transparent'}`,
                 transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
               }}>
-                <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em', flex: 1 }}>
-                  {col.name}
+                <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, flex: 1 }}>
+                  {titleCaseNode(col.name)}
                 </span>
                 <span style={{
                   fontSize: textSize.micro, color: colors.textDim, background: colors.fillHover,

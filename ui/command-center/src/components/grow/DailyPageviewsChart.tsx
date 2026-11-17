@@ -101,8 +101,8 @@ export function DailyPageviewsChart({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md, flexWrap: 'wrap', marginBottom: space.xxs }}>
-        <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-          Pageviews by day
+        <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
+          Pageviews by Day
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap', fontSize: textSize.micro, color: colors.textDim }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}>

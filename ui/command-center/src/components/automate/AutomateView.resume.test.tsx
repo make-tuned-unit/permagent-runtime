@@ -60,7 +60,7 @@ it('shows the card schedule in words and flips PAUSED right after a successful R
   await settle();
   expect(container.textContent).toContain('Weekdays at 6:00 AM');
   expect(container.textContent).not.toContain('Day 6 of every month');
-  expect(container.textContent).toContain('PAUSED');
+  expect(container.textContent).toContain('Paused');
   expect([...container.querySelectorAll('button')].some(b => b.textContent === 'Run Now')).toBe(true);
 
   const listCallsBefore = vi.mocked(apiFetch).mock.calls.filter(c => c[0] === '/schedule/list').length;
@@ -75,14 +75,14 @@ it('shows the card schedule in words and flips PAUSED right after a successful R
   }
   const listCallsAfter = vi.mocked(apiFetch).mock.calls.filter(c => c[0] === '/schedule/list').length;
   expect(listCallsAfter).toBeGreaterThan(listCallsBefore);
-  expect(container.textContent).not.toContain('PAUSED');
+  expect(container.textContent).not.toContain('Paused');
 });
 
 it('holds an approval-pending automation for review and enables it through unpause', async () => {
   requiresApproval = true;
   await act(async () => { root.render(<AutomateView />); });
   await settle();
-  expect(container.textContent).toContain('REVIEW NEEDED');
+  expect(container.textContent).toContain('Review Needed');
   expect(container.querySelector('[data-testid="automation-approval-note"]')?.textContent).toContain('only after you enable it');
   expect([...container.querySelectorAll('button')].some(b => b.textContent === 'Run Now')).toBe(false);
   expect([...container.querySelectorAll('button')].some(b => b.textContent === 'Resume')).toBe(false);

@@ -3,6 +3,7 @@ import { FiCheckCircle, FiXCircle, FiClock } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { titleCaseNode } from '../../lib/titleCase';
 
 interface Execution {
   id: string;
@@ -50,7 +51,7 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
     return (
       <div>
         <label
-          className="block text-pa-micro uppercase mb-2"
+          className="block text-pa-micro mb-2"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Execution History
@@ -63,7 +64,7 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
   return (
     <div>
       <label
-        className="block text-pa-micro uppercase mb-2"
+        className="block text-pa-micro mb-2"
         style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
       >
         Execution History {executions.length > 0 && `(${executions.length})`}
@@ -98,11 +99,11 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
                     {duration !== null && (
                       <span style={{ color: colors.textMuted }}>{duration}s</span>
                     )}
-                    <span className={`uppercase ${
+                    <span className={`${
                       exec.status === 'completed' ? 'text-emerald-400' :
                       exec.status === 'failed' ? 'text-red-400' : 'text-amber-400'
                     }`}>
-                      {exec.status}
+                      {titleCaseNode(exec.status)}
                     </span>
                   </div>
                   {exec.error_message && (

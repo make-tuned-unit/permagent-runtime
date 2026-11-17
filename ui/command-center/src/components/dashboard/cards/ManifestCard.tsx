@@ -15,6 +15,7 @@ import { TextField } from '../../common/Field';
 
 import { Tooltip } from '../../common/Tooltip';
 import { cardSurface } from '../../common/Card';
+import { titleCaseNode } from '../../../lib/titleCase';
 /**
  * How long a fetch-once card's reading stays plain before its age becomes part
  * of what it says. Five minutes: long enough that opening the dashboard and
@@ -378,11 +379,11 @@ export function ManifestCard({ manifest }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md, minHeight: 0 }}>
           <CardIcon name={hero.icon} size={14} />
           <span style={{
-            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
-            textTransform: 'uppercase', color: colors.textDim, flexShrink: 0,
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+            color: colors.textDim, flexShrink: 0,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
-            {hero.label || manifest.name}
+            {titleCaseNode(hero.label || manifest.name)}
           </span>
           <span style={{
             fontFamily: font.display, fontSize: textSize.heading, fontWeight: 600, lineHeight: 1.2,
@@ -400,11 +401,10 @@ export function ManifestCard({ manifest }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, color: colors.textDim }}>
           <CardIcon name={hero.icon} size={13} />
           <span style={{
-            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
-            textTransform: 'uppercase',
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
-            {hero.label || manifest.name}
+            {titleCaseNode(hero.label || manifest.name)}
           </span>
         </div>
 
@@ -462,9 +462,9 @@ export function ManifestCard({ manifest }: Props) {
                     }}
                   >
                     <span style={{
-                      fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-                      textTransform: 'uppercase', color: colors.textDim,
-                    }}>{c.label}</span>
+                      fontSize: textSize.micro, fontWeight: 600,
+                      color: colors.textDim,
+                    }}>{titleCaseNode(c.label)}</span>
                     <CardIcon name={c.icon} size={13} />
                     <span style={{
                       fontSize: 10.5, color: colors.textMuted, fontVariantNumeric: 'tabular-nums',

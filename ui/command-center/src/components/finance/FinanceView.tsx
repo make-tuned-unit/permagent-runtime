@@ -58,6 +58,7 @@ import {
 
 import { Tooltip } from '../common/Tooltip';
 import { classifyQuoteError, unknownSymbolHint } from './quoteError';
+import { titleCaseNode } from '../../lib/titleCase';
 
 /** Keep each selected area readable at the width left by docked panels. */
 const FINANCE_CSS = `
@@ -1828,13 +1829,11 @@ function PickRow({
                   color: inkOnTrim(AGENT_TRIM.financier),
                   background: AGENT_TRIM.financier,
                   fontWeight: 700,
-                  letterSpacing: '0.04em',
-                  textTransform: 'uppercase',
                   padding: `${space.xxs}px ${space.sm}px`,
                   borderRadius: radius.pill,
                 }}
               >
-                Agent approved
+                Agent Approved
               </span>
             </span>
           </Tooltip>
@@ -2390,12 +2389,10 @@ function SectionTitle({ children, colors }: { children: string; colors: ThemeCol
       fontSize: textSize.micro,
       fontWeight: 600,
       color: colors.textMuted,
-      textTransform: 'uppercase',
-      letterSpacing: '0.06em',
       margin: 0,
     }}
     >
-      {children}
+      {titleCaseNode(children)}
     </h2>
   );
 }

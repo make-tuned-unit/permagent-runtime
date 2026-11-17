@@ -147,7 +147,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
               rather than the headline the badge above already renamed. */}
           <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textDim }}>{call.name}</div>
           <div className="flex items-center justify-between">
-            <div className="text-pa-micro uppercase" style={{ fontFamily: font.mono, color: colors.textMuted }}>Result</div>
+            <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>Result</div>
             <Button size="legacy"
               colors={colors}
               variant="bare"

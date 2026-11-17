@@ -32,7 +32,7 @@ export function AgentDeskProfile(props: Props) {
     </div>
     <p className="agent-desk-chat-context">Chat continues your shared conversation.{!props.sovereign && ' Briefs include this role as context for your orchestrator.'}</p>
     <div className="agent-desk-question">
-      <span className="eyebrow">START WITH A QUESTION</span>
+      <span className="eyebrow">Start with a Question</span>
       <p className="agent-desk-suggested-question">“{props.question}”</p>
       <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={props.onQuestion}>Try a question for this role <span aria-hidden="true">↗</span></Button>
     </div>

@@ -245,10 +245,9 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
         }}
       >
         <span style={{
-          fontSize: textSize.micro, fontWeight: 700, color: levelColor, textTransform: 'uppercase',
-          letterSpacing: '0.04em',
+          fontSize: textSize.micro, fontWeight: 700, color: levelColor,
         }}>
-          {level === 'full' ? 'Full' : level === 'read_only' ? 'Read-only' : 'None'}
+          {level === 'full' ? 'Full' : level === 'read_only' ? 'Read-Only' : 'None'}
         </span>
         <Tooltip content={GLOSSARY.cleanRuns}>
           <span tabIndex={0}>
@@ -304,7 +303,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       </div>
 
       {/* Allowlist — add/remove */}
-      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
+      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, marginBottom: space.sm }}>
         Allowlist
       </div>
       <div style={{ display: 'flex', gap: space.sm, marginBottom: space.md }}>
@@ -375,8 +374,8 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       )}
 
       {/* Recent audit */}
-      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
-        Recent activity
+      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, marginBottom: space.sm }}>
+        Recent Activity
       </div>
       {visibleAudit.length === 0 ? (
         <div style={{ fontSize: textSize.micro, color: colors.textDim }}>No checks recorded yet.</div>

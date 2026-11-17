@@ -38,7 +38,7 @@ export function ReaderHUD({ visible, onClose }: ReaderHUDProps) {
   );
 
   return (
-    <HudShell visible={visible} onClose={onClose} title="THE READER" statusPill={statusPill}>
+    <HudShell visible={visible} onClose={onClose} title="The Reader" statusPill={statusPill}>
       <div style={{ padding: `${space.xs}px 14px ${space.md}px` }}>
         <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
           On-device OCR &amp; document ingest — turns dropped files into Brain memories,
@@ -46,13 +46,13 @@ export function ReaderHUD({ visible, onClose }: ReaderHUDProps) {
         </span>
       </div>
 
-      <Section title="READS" trimColor={READER_TRIM}>
+      <Section title="Reads" trimColor={READER_TRIM}>
         <Bullet>Images → on-device Vision OCR</Bullet>
         <Bullet>PDFs → text extraction (lopdf)</Bullet>
         <Bullet>Text &amp; code → direct ingest</Bullet>
       </Section>
 
-      <Section title="HOW TO FEED IT" trimColor={COLORS.neonAmber}>
+      <Section title="How to Feed It" trimColor={COLORS.neonAmber}>
         <span style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
           Drag a file onto the window. The Reader extracts its text locally and hands
           the digest to the Brain — nothing leaves the machine.

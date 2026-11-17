@@ -129,12 +129,12 @@ describe('historicalFailureNote', () => {
 describe('runChip', () => {
   it('reads WAITING (neutral) for a historical failure, not ERROR', () => {
     const chip = runChip({ ...base, resumed_at: '2026-09-24T09:00:00Z' });
-    expect(chip).toMatchObject({ label: 'WAITING', token: 'textDim' });
+    expect(chip).toMatchObject({ label: 'Waiting', token: 'textDim' });
   });
 
   it('reads ERROR with the cause as its hint for a current failure', () => {
     const chip = runChip(base);
-    expect(chip).toMatchObject({ label: 'ERROR', token: 'danger' });
+    expect(chip).toMatchObject({ label: 'Error', token: 'danger' });
     expect(chip?.hint).toContain('bravesearch');
   });
 

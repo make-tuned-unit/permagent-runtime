@@ -30,6 +30,7 @@ import { Tooltip } from '../../common/Tooltip';
 import { ListRow } from '../../common/ListRow';
 import { Select } from '../../common/Field';
 import { cardSurface } from '../../common/Card';
+import { titleCaseNode } from '../../../lib/titleCase';
 interface JournalItem {
   id: string;
   ts: string;
@@ -276,9 +277,8 @@ export function TimelineCard() {
                   padding: `${space.sm}px 0 ${space.xs}px`,
                   background: colors.surface,
                   fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
-                  letterSpacing: '0.10em', textTransform: 'uppercase',
                   color: colors.textDim,
-                }}>{group.label}</div>
+                }}>{titleCaseNode(group.label)}</div>
                 {group.items.map((item, i) => (
                   <TimelineRow
                     key={item.id}

@@ -157,7 +157,7 @@ it('shows a Financier review badge on the approved pick and previews six rows', 
   await flush();
   const rows = container.querySelectorAll('[data-testid="pick-row"]');
   expect(rows.length).toBe(6);
-  expect(container.querySelector('[data-testid="pick-financier-badge"]')?.textContent).toMatch(/Agent approved/);
+  expect(container.querySelector('[data-testid="pick-financier-badge"]')?.textContent).toMatch(/Agent Approved/);
   expect(container.querySelector('[data-testid="financier-approved"]')).toBeNull();
   expect(container.querySelector('[data-testid="finance-financier-card"]')).toBeNull();
   expect((rows[0] as HTMLElement).getAttribute('data-approved')).toBe('true');

@@ -133,8 +133,8 @@ export function MonthView({ anchorMs, nowMs, firstDay, events, onPickEvent, onPi
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))' }}>
         {head.map(d => (
           <div key={d} style={{
-            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-            textTransform: 'uppercase', color: colors.textDim, padding: `${space.xs}px ${space.sm}px`,
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+            color: colors.textDim, padding: `${space.xs}px ${space.sm}px`,
           }}>{weekdayShort(d)}</div>
         ))}
       </div>
@@ -358,8 +358,8 @@ export function WeekView({ anchorMs, nowMs, firstDay, events, onPickEvent, onPic
           const today = sameDay(d, nowMs);
           return (
             <div key={d} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: space.sm }}>
-              <span style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-                textTransform: 'uppercase', color: today ? colors.accentText : colors.textDim }}>{weekdayShort(d)}</span>
+              <span style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+                color: today ? colors.accentText : colors.textDim }}>{weekdayShort(d)}</span>
               <DayNumber ms={d} isToday={today} onClick={() => onPickDay(d)} />
             </div>
           );
@@ -423,8 +423,8 @@ export function DayView({ anchorMs, nowMs, events, onPickEvent, onPickDay, wide,
         <TimeGrid days={[day]} nowMs={nowMs} events={events} onPickEvent={onPickEvent} scrollKey={String(day)} />
       </div>
       <div data-testid="calendar-daylist" style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: space.xxs }}>
-        <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-          textTransform: 'uppercase', color: colors.textDim, paddingBottom: space.xs }}>
+        <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+          color: colors.textDim, paddingBottom: space.xs }}>
           {list.length === 0 ? emptyLabel : `${list.length} ${list.length === 1 ? 'event' : 'events'}`}
         </div>
         {list.map(e => <EventListRow key={eventKey(e)} event={e} onPick={onPickEvent} />)}

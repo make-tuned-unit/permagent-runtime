@@ -40,7 +40,7 @@
   margin: 0;
   font-size: var(--pa-text-body, 13px);
   font-weight: 650;
-  letter-spacing: 0.01em;
+
 }
 
 .project-collection-group-heading p {

@@ -16,6 +16,7 @@ import {
 
 import { Tooltip } from '../../common/Tooltip';
 import { cardSurface } from '../../common/Card';
+import { titleCaseNode } from '../../../lib/titleCase';
 /**
  * Every dated to-do from every kanban board, soonest first (#todo-dashboard).
  *
@@ -108,12 +109,12 @@ function Group({ group, today, todos }: { group: DueGroup; today: string; todos:
   return (
     <div style={{ marginBottom: 14 }}>
       <div style={{
-        fontSize: textSize.micro, textTransform: 'uppercase', letterSpacing: 0.6,
+        fontSize: textSize.micro,
         color: overdue ? colors.danger : colors.textDim,
         fontWeight: 600, marginBottom: space.sm, position: 'sticky', top: 0,
         background: colors.surface, paddingBottom: space.xs,
       }}>
-        {group.label} · {group.todos.length}
+        {titleCaseNode(group.label)} · {group.todos.length}
       </div>
       {group.todos.map(todo => (
         <TodoRow key={todo.id} todo={todo} bucket={group.bucket} today={today} todos={todos} />

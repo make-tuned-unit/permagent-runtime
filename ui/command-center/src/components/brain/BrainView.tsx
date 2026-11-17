@@ -27,6 +27,7 @@ import { toast } from '../../lib/notifications';
 
 import { Tooltip } from '../common/Tooltip';
 import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
+import { titleCase, titleCaseNode } from '../../lib/titleCase';
 const TOP_FILTERS: { key: keyof TypeFilters; label: string; shape: string }[] = [
   { key: 'person', label: 'people', shape: '●' },
   { key: 'project', label: 'projects', shape: '■' },
@@ -531,7 +532,7 @@ export function BrainView() {
           background: cyanWash,
         }}>
           <Mobius size={160} state={reduceMotion ? 'idle' : 'thinking'} />
-          <p style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, letterSpacing: '0.06em' }}>
+          <p style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
             recalling the graph…
           </p>
         </div>
@@ -736,11 +737,9 @@ export function BrainView() {
                 ),
                 '--pa-btn-weight': 600,
                 fontFamily: font.mono,
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
               } as CSSProperties}
             >
-              {mode}
+              {titleCaseNode(mode)}
             </Button>
           ))}
         </div>
@@ -805,16 +804,15 @@ export function BrainView() {
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
               <span style={{
                 fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 600,
-                color: colors.accentText, textTransform: 'uppercase', letterSpacing: '0.1em',
+                color: colors.accentText,
               }}>
-                {selected.kind === 'memory' ? 'MEMORY' : (selected.data as GraphEntity)?.type?.toUpperCase() || selected.kind.toUpperCase()}
+                {selected.kind === 'memory' ? 'Memory' : titleCase((selected.data as GraphEntity)?.type || selected.kind)}
                 {selected.kind === 'memory' && (selected.data as GraphMemory)?.layer && (
                   <span style={{
                     fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 500,
-                    color: colors.textMuted, letterSpacing: '0.06em',
+                    color: colors.textMuted,
                     border: `1px solid ${colors.border}`, borderRadius: radius.pill, padding: `${space.xxs}px ${space.sm}px`,
-                    textTransform: 'uppercase',
-                  }}>{(selected.data as GraphMemory).layer}</span>
+                  }}>{titleCaseNode((selected.data as GraphMemory).layer)}</span>
                 )}
               </span>
               {selected.kind === 'memory' && selected.preview && (
@@ -824,9 +822,8 @@ export function BrainView() {
                       style={{
                         fontFamily: font.mono, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
                         color: colors.warning, border: `1px solid ${colors.warning}`,
-                        textTransform: 'uppercase', letterSpacing: '0.08em',
                       }}
-                    >preview — saved memory not verified</span>
+                    >Preview — saved memory not verified</span>
                   </span>
                 </Tooltip>
               )}
@@ -903,8 +900,8 @@ export function BrainView() {
                   <div style={{ marginBottom: space.xxl, overflowY: 'auto', maxHeight: 200 }}>
                     {fields.map(f => (
                       <div key={f.field_name} style={{ display: 'flex', alignItems: 'baseline', gap: space.md, padding: '5px 0', borderBottom: `1px solid ${colors.border}` }}>
-                        <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', minWidth: 84 }}>
-                          {f.field_name.replace(/_/g, ' ')}
+                        <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, minWidth: 84 }}>
+                          {titleCaseNode(f.field_name.replace(/_/g, ' '))}
                         </span>
                         <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.text, flex: 1, overflowWrap: 'anywhere' }}>
                           {f.source_url ? (
@@ -915,8 +912,8 @@ export function BrainView() {
                           fontFamily: font.mono, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
                           color: f.source === 'manual' ? colors.accentText : colors.textMuted,
                           border: `1px solid ${f.source === 'manual' ? colors.cyan : colors.border}`,
-                          textTransform: 'uppercase', letterSpacing: '0.08em', flexShrink: 0,
-                        }}>{f.source}</span>
+                          flexShrink: 0,
+                        }}>{titleCaseNode(f.source)}</span>
                       </div>
                     ))}
                   </div>
@@ -928,7 +925,7 @@ export function BrainView() {
                     the stat below still searches the whole Brain. */}
                 {linkedMemories.length > 0 && (
                   <div data-testid="brain-entity-memories" style={{ marginBottom: space.xxl, overflowY: 'auto', maxHeight: 240, display: 'flex', flexDirection: 'column', gap: space.xxs }}>
-                    <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: space.xs }}>
+                    <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
                       Memories
                     </div>
                     {linkedMemories.slice(0, 12).map(m => (
@@ -981,15 +978,15 @@ export function BrainView() {
 
                 <div style={{ display: 'flex', gap: 18, marginTop: 'auto', paddingTop: space.xl, borderTop: `1px solid ${colors.border}` }}>
                   {[
-                    { label: 'CONNECTIONS', value: degree, onClick: undefined as (() => void) | undefined },
+                    { label: 'Connections', value: degree, onClick: undefined as (() => void) | undefined },
                     // Clicking MEMORIES surfaces the memories that mention this
                     // entity — search the entity name, which auto-switches to the
                     // list view (see the search effect above).
                     {
-                      label: 'MEMORIES', value: memLinks,
+                      label: 'Memories', value: memLinks,
                       onClick: memLinks > 0 && ent?.name ? () => setSearch(ent.name) : undefined,
                     },
-                    { label: 'FIELDS', value: fields.length, onClick: undefined },
+                    { label: 'Fields', value: fields.length, onClick: undefined },
                   ].map(stat => {
                     const interactive = !!stat.onClick;
                     return (
@@ -1016,7 +1013,7 @@ export function BrainView() {
                             onBlur={e => { (e.currentTarget as HTMLButtonElement).style.outline = 'none'; }}
                           >
                             <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: interactive ? colors.accentText : colors.text }}>{stat.value}</div>
-                            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, letterSpacing: '0.08em' }}>{stat.label}</div>
+                            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>{stat.label}</div>
                           </button>
                         </span>
                       </Tooltip>

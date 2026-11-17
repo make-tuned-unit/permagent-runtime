@@ -403,7 +403,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                     </Tooltip>
                     <div>
                       <span style={{
-                        fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.04em',
+                        fontSize: textSize.micro, fontWeight: 600,
                         padding: `${space.xxs}px ${space.md}px`,
                         borderRadius: radius.pill,
                         border: `1px solid ${colors.border}`,

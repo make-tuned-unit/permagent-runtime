@@ -3,6 +3,7 @@ import { FiZap, FiClock } from 'react-icons/fi';
 import type { SkillState } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { titleCaseNode } from '../../lib/titleCase';
 
 interface SkillCardProps {
   skill: SkillState;
@@ -65,12 +66,12 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
           </div>
         </div>
         {skill.status && (
-          <span style={{ fontFamily: font.mono }} className={`shrink-0 rounded px-1.5 py-0.5 text-pa-micro uppercase ${
+          <span style={{ fontFamily: font.mono }} className={`shrink-0 rounded px-1.5 py-0.5 text-pa-micro ${
             skill.status === 'active' ? 'bg-emerald-400/10 text-emerald-400' :
             skill.status === 'paused' ? 'bg-amber-400/10 text-amber-400' :
             'bg-slate-400/10 text-slate-400'
           }`}>
-            {skill.status}
+            {titleCaseNode(skill.status)}
           </span>
         )}
       </div>

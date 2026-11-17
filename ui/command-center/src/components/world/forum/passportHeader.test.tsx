@@ -82,7 +82,7 @@ describe('the passport header never runs its two phrases together', () => {
     expect(head, 'header rendered').not.toBeNull();
     const kids = Array.from(head.children);
     expect(kids.map(k => k.className)).toEqual(['eyebrow', 'forum-passport-status']);
-    expect(kids[0].textContent).toBe('SOVEREIGN PASSPORT');
+    expect(kids[0].textContent).toBe('Sovereign Passport');
     expect(kids[1].textContent!.length).toBeGreaterThan(0);
   });
 

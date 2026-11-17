@@ -9,6 +9,7 @@ import { SkillEditor } from './SkillEditor';
 import { SkillExecutionHistory } from './SkillExecutionHistory';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 interface SkillDetailPanelProps {
   skill: SkillState;
 }
@@ -154,7 +155,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
             {skill.description && (
               <div>
                 <label
-                  className="block text-pa-micro uppercase mb-1"
+                  className="block text-pa-micro mb-1"
                   style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
                 >
                   Description
@@ -177,7 +178,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
             {skill.steps && skill.steps.length > 0 && (
               <div>
                 <label
-                  className="block text-pa-micro uppercase mb-2"
+                  className="block text-pa-micro mb-2"
                   style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
                 >
                   Steps
@@ -210,7 +211,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                   aria-expanded / aria-controls pairing describes it. */}
               <button
                 type="button"
-                className="pa-btn uppercase"
+                className="pa-btn"
                 aria-expanded={showDefinition}
                 aria-controls={definitionId}
                 onClick={() => setShowDefinition(!showDefinition)}
@@ -253,10 +254,10 @@ function MetaField({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <label
-        className="block text-pa-micro uppercase mb-0.5"
+        className="block text-pa-micro mb-0.5"
         style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
       >
-        {label}
+        {titleCaseNode(label)}
       </label>
       <span className="text-xs" style={{ fontFamily: font.mono, color: colors.text, opacity: 0.8 }}>{value}</span>
     </div>

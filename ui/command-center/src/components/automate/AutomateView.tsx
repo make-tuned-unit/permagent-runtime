@@ -59,6 +59,7 @@ import { summarizeHealth, type JobHealthDigest } from './jobHealthModel';
 import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
+import { titleCaseNode } from '../../lib/titleCase';
 // ── Types ────────────────────────────────────────────────────────────
 
 
@@ -1216,8 +1217,8 @@ function Section({ id, title, count, accentColor, collapsed, children }: {
       style={{ marginBottom: 28, scrollMarginTop: id ? SECTION_NAV_OFFSET : undefined }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xl }}>
-        <div style={{ fontSize: textSize.micro, fontWeight: 700, fontFamily: font.mono, letterSpacing: '0.08em', textTransform: 'uppercase', color: accentColor || colors.textDim }}>
-          {title}
+        <div style={{ fontSize: textSize.micro, fontWeight: 700, fontFamily: font.mono, color: accentColor || colors.textDim }}>
+          {titleCaseNode(title)}
         </div>
         {/* R6: the one count-chip style, via the shared primitive. */}
         {!collapsed && count > 0 && <Chip kind="count">{count}</Chip>}
@@ -1333,7 +1334,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
           reason ("why did it fail?") to explain. */}
       <div data-testid="automation-chips" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
         <Chip kind="state" tone={approvalPending ? 'warning' : 'accent'} pulse={job.currently_running} data-testid="automation-state-chip">
-          {job.currently_running ? 'RUNNING' : approvalPending ? 'REVIEW NEEDED' : job.paused ? 'PAUSED' : 'SCHEDULED'}
+          {job.currently_running ? 'Running' : approvalPending ? 'Review Needed' : job.paused ? 'Paused' : 'Scheduled'}
         </Chip>
         {!job.currently_running && runStatus && (
           <Chip
@@ -1623,8 +1624,8 @@ function ExtensionDetail({ ext }: { ext: ExtensionInfo }) {
       <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xxl }}>{ext.description}</div>
       <MetaField label="Type" value={ext.type} />
       <div style={{ marginTop: space.xxl }}>
-        <div style={{ fontSize: textSize.micro, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm, letterSpacing: '0.05em' }}>
-          Tools provided
+        <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.sm }}>
+          Tools Provided
         </div>
         {ext.available_tools.length > 0 ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
@@ -2015,7 +2016,7 @@ function ReferenceIdField({ id }: { id: string }) {
   const { state, copy } = useCopyToClipboard();
   return (
     <div>
-      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>
         Reference ID
       </div>
       {/* Same reason as the Recent Activity row: the UUID truncates because it
@@ -2060,7 +2061,7 @@ function MetaField({ label, value, mono, hint }: { label: string; value: string;
   const body = <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: mono ? font.mono : font.body }}>{value}</div>;
   return (
     <div>
-      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>{label}</div>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>{titleCaseNode(label)}</div>
       {/* A2: the human summary is what's shown; the raw cron (when there is
           one) is one hover/focus away, never printed alongside it. */}
       {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ display: 'block' }}>{body}</span></Tooltip> : body}

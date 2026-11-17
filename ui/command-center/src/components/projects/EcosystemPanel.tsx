@@ -11,6 +11,7 @@ import { Panel } from './Panel';
 import type { Project } from './types';
 
 import { Tooltip } from '../common/Tooltip';
+import { titleCaseNode } from '../../lib/titleCase';
 export interface ProjectIntelItem {
   id: string;
   kind: 'competitor' | 'partner' | 'adjacent';
@@ -165,8 +166,8 @@ export function EcosystemPanel({ project }: { project: Project }) {
       )}
       {status === 'ready' && groups.map(([label, items]) => items.length > 0 && (
         <section key={label} style={{ marginTop: space.lg }}>
-          <div style={{ color: colors.textMuted, fontSize: textSize.micro, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: space.sm }}>
-            {label}
+          <div style={{ color: colors.textMuted, fontSize: textSize.micro, fontWeight: 700, marginBottom: space.sm }}>
+            {titleCaseNode(label)}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
             {items.map(item => (

@@ -97,13 +97,13 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.lg }}>
         <div>
-          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm }}>
+          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, marginBottom: space.sm }}>
             Current
           </div>
           <MiniLayoutPreview layout={current} height={220} />
         </div>
         <div>
-          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.accentText, marginBottom: space.sm }}>
+          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.accentText, marginBottom: space.sm }}>
             Proposed
           </div>
           <MiniLayoutPreview layout={proposed} height={220} />

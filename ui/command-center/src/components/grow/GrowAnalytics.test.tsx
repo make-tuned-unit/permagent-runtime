@@ -150,9 +150,9 @@ it('renders Reach as its own lead tile, ahead of the setup/config tiles', async 
 
   const rest = Array.from(container.querySelectorAll('[data-testid="metric-tile"]'));
   const labels = rest.map((el) => el.textContent);
-  expect(labels.some((t) => t?.includes('POSTS PUBLISHED'))).toBe(true);
-  expect(labels.some((t) => t?.includes('ACTIVE CHANNELS'))).toBe(true);
-  expect(labels.some((t) => t?.includes('CONVERSIONS'))).toBe(true);
+  expect(labels.some((t) => t?.includes('Posts Published'))).toBe(true);
+  expect(labels.some((t) => t?.includes('Active Channels'))).toBe(true);
+  expect(labels.some((t) => t?.includes('Conversions'))).toBe(true);
   // Reach must not also be duplicated among the smaller tiles.
   expect(labels.some((t) => t?.includes('REACH'))).toBe(false);
 
