@@ -158,6 +158,17 @@ describe('⌘+ / ⌘− / ⌘0', () => {
   });
 });
 
+describe('a browser left mounted in a hidden workspace does not take the keys', () => {
+  it("guards Browser's page-zoom keys on the pane being on screen", () => {
+    const src = readFileSync(join(process.cwd(), 'src/components/browser/Browser.tsx'), 'utf8');
+    for (const key of ["case '+':", "case '-':", "case '0':"]) {
+      const at = src.indexOf(key);
+      expect(at, key).toBeGreaterThan(-1);
+      expect(src.slice(at, at + 200), key).toMatch(/browserPaneRect === null\) break;/);
+    }
+  });
+});
+
 describe('the main shell reads sizes at render (no copy frozen at 100%)', () => {
   const SRC = join(process.cwd(), 'src');
   // chat, sidebar and the inbox / decision card, plus the primitives they use

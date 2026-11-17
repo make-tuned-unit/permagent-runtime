@@ -1352,16 +1352,23 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             e.preventDefault();
             handleReload();
             break;
+          // C7: the page-zoom keys are the browser's only while its pane is
+          // on screen (syncBounds publishes the rect only then). A browser
+          // left mounted in a hidden workspace hands them back to the app's
+          // text size (hooks/useTextSizeShortcuts yields on the same signal).
           case '=':
           case '+':
+            if (useCommandCenter.getState().browserPaneRect === null) break;
             e.preventDefault();
             handleZoom(0.1);
             break;
           case '-':
+            if (useCommandCenter.getState().browserPaneRect === null) break;
             e.preventDefault();
             handleZoom(-0.1);
             break;
           case '0':
+            if (useCommandCenter.getState().browserPaneRect === null) break;
             e.preventDefault();
             setZoomLevel(1.0);
             if (activeTabIdRef.current) {
