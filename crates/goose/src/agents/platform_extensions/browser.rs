@@ -2042,6 +2042,8 @@ mod tests {
 
     #[test]
     fn bridge_calls_carry_the_daemon_token_when_there_is_one() {
+        use super::{control_plane_url, with_bridge_token, NO_DAEMON_TOKEN};
+
         let client = reqwest::Client::new();
         let url = control_plane_url("/api/browser/act");
         let with = with_bridge_token(client.post(&url), Some("tok".to_string()))
