@@ -70,6 +70,13 @@ const TW_Z = /(?<![\w-])z-(?:\d+|\[[^\]]+\])/g;
 /** `${colors.cyan}22` / `colors.danger + '14'` — two hex digits appended to a
  *  token, valid only while the token is #RRGGBB. `alpha()` replaces it. */
 const HEX_ALPHA = /\$\{(?:colors|c|accent|tone|toneColor|color)(?:\.[a-zA-Z]+)?\}[0-9a-fA-F]{2}\b|\b(?:colors|c)\.[a-zA-Z]+ \+ '[0-9a-fA-F]{2}'/g;
+/** Inline `outline: 'none'` / `outline: 0` — inline style beats every
+ *  stylesheet `:focus-visible` rule, so each one is an element with no
+ *  keyboard focus ring unless it draws its own (A8). */
+const INLINE_OUTLINE_NONE = /\boutline:\s*(?:'none'|"none"|0\b)/g;
+/** Tailwind `focus:outline-none` — (0,2,0) specificity, which beats the
+ *  `input:focus-visible` ring (0,1,1). Plain `outline-none` does not. */
+const TW_FOCUS_OUTLINE_NONE = /\bfocus:outline-none\b/g;
 /** Inline `zIndex: 120` / `zIndex: '99999'` — a literal, not a `z.*` token. */
 const INLINE_Z = /zIndex:\s*['"]?\d+/g;
 
@@ -105,6 +112,31 @@ const BUDGET = {
   } as Record<string, number>,
   // Zero, and staying there: the A2 codemod moved all 186 to alpha().
   hexAlpha: {} as Record<string, number>,
+  inlineOutlineNone: {
+    'components/automate': 13,
+    'components/brain': 11,
+    'components/browser': 6,
+    'components/build': 3,
+    'components/chat': 4,
+    'components/common': 3,
+    'components/dashboard': 14,
+    'components/finance': 8,
+    'components/grow': 3,
+    'components/history': 1,
+    'components/people': 7,
+    'components/projects': 18,
+    'components/sessions': 1,
+    'components/settings': 8,
+    'components/trace': 2,
+    'components/voice': 2,
+    'components/wizard': 5,
+    'components/workspaces': 1,
+    'components/world': 1,
+  } as Record<string, number>,
+  twFocusOutlineNone: {
+    'components/settings': 9,
+    'components/skills': 3,
+  } as Record<string, number>,
   inlineZ: {
     'ChatApp.tsx': 1,
     'components/automate': 1,
@@ -124,7 +156,7 @@ const BUDGET = {
   } as Record<string, number>,
   cssRadiusPx: {
     'components/world/forum/forum.css': 21,
-    'index.css': 2,
+    'index.css': 1,
   } as Record<string, number>,
   cssFontPx: {
     'components/projects/projectsCollection.css': 9,
@@ -147,6 +179,8 @@ const LIVE = {
   twZ: count(TSX, TW_Z, bucket),
   inlineZ: count(TSX, INLINE_Z, bucket),
   hexAlpha: count(TSX, HEX_ALPHA, bucket),
+  inlineOutlineNone: count(TSX, INLINE_OUTLINE_NONE, bucket),
+  twFocusOutlineNone: count(TSX, TW_FOCUS_OUTLINE_NONE, bucket),
   cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
   cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),

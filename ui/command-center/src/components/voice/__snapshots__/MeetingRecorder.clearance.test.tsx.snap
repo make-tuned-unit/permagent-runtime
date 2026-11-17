@@ -21,7 +21,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(90, 100, 120); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
@@ -54,7 +54,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -64,12 +64,12 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(90, 100, 120);"
+      style="font-size: 11px; color: rgb(130, 140, 158);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -82,7 +82,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -143,14 +143,14 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(90, 100, 120); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -160,12 +160,12 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(90, 100, 120);"
+      style="font-size: 11px; color: rgb(130, 140, 158);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -178,7 +178,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -240,7 +240,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(107, 117, 133); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
@@ -273,7 +273,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -283,12 +283,12 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(107, 117, 133);"
+      style="font-size: 11px; color: rgb(101, 111, 127);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -301,7 +301,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -362,14 +362,14 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(107, 117, 133); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -379,12 +379,12 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(107, 117, 133);"
+      style="font-size: 11px; color: rgb(101, 111, 127);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -397,7 +397,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -459,7 +459,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(90, 100, 120); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
@@ -492,7 +492,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -502,12 +502,12 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(90, 100, 120);"
+      style="font-size: 11px; color: rgb(130, 140, 158);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -520,7 +520,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -581,14 +581,14 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(90, 100, 120); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -598,12 +598,12 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(90, 100, 120);"
+      style="font-size: 11px; color: rgb(130, 140, 158);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -616,7 +616,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(90, 100, 120);"
+    style="font-size: 10px; color: rgb(130, 140, 158);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -678,7 +678,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(107, 117, 133); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
@@ -711,7 +711,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -721,12 +721,12 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(107, 117, 133);"
+      style="font-size: 11px; color: rgb(101, 111, 127);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -739,7 +739,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -800,14 +800,14 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(107, 117, 133); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -817,12 +817,12 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(107, 117, 133);"
+      style="font-size: 11px; color: rgb(101, 111, 127);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -835,7 +835,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(107, 117, 133);"
+    style="font-size: 10px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>

@@ -94,3 +94,27 @@ describe('focus ring: --tw-accent triplet must resolve through rgb()', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+/**
+ * A8 (Liquid Glass spec §6.2): one ring, from tokens. Every `:focus-visible`
+ * rule in index.css draws `--pa-focus-width` / `--pa-focus-ring`, and none of
+ * them sets `border-radius` — the old `border-radius: 4px` squared off every
+ * focused rounded control (audit §1.9).
+ */
+describe('focus ring: one token-driven ring', () => {
+  const css = readFileSync(join(SRC_DIR, 'index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const blocks = css.match(/[^{}]*:focus-visible[^{}]*\{[^}]*\}/g) ?? [];
+
+  it('draws every ring from the focus tokens', () => {
+    const drawing = blocks.filter(b => /outline\s*:/.test(b));
+    expect(drawing.length).toBeGreaterThan(1);
+    for (const b of drawing) {
+      expect(b).toMatch(/outline:\s*var\(--pa-focus-width[^)]*\)\s+solid\s+var\(--pa-focus-ring/);
+    }
+  });
+
+  it('never reshapes the focused element', () => {
+    for (const b of blocks) expect(b).not.toMatch(/border-radius/);
+  });
+});
+

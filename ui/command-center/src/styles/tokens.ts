@@ -33,7 +33,9 @@ export const color = {
   purpleGlow: 'rgba(141,68,174,0.45)',
   text: '#FFFFFF',
   textMuted: '#8A94A6',
-  textDim: '#5A6478',
+  // A8: was #5A6478 — 2.60:1 on `surface`, at 471 text sites. Now 4.57:1 on
+  // surface / 5.52:1 on bg, and still a step below textMuted (5.07 / 6.12).
+  textDim: '#828C9E',
   danger: '#FFB4A2',
   /** Strong red for ANSI output and high-emphasis destructive states. */
   dangerStrong: '#EF4444',
@@ -361,6 +363,51 @@ export const shape = {
 } as const;
 
 /**
+ * Control sizes (Liquid Glass spec §2.2, measured on macOS 26.2 via
+ * `intrinsicContentSize` per `controlSize`; step A8). Height, horizontal
+ * padding per side, corner role and label size. Mini (16px, 9px labels) is
+ * deliberately absent: its label is below the HIG's 10pt floor.
+ *
+ *   small   20 / 10 / 6 / 11     medium  24 / 12 / 8 / 13
+ *   large   28 / 14 / capsule / 13     xl  36 / 18 / capsule / 13
+ *
+ * Mini/small/medium are rounded rectangles "which preserves horizontal
+ * density"; large and xl are capsules (spec §2.3, WWDC25/310).
+ */
+export const control = {
+  small:  { height: 20, padX: 10, radius: shape.controlSmall, fontSize: textSize.micro },
+  medium: { height: 24, padX: 12, radius: shape.control, fontSize: textSize.small },
+  large:  { height: 28, padX: 14, radius: shape.capsule, fontSize: textSize.small },
+  xl:     { height: 36, padX: 18, radius: shape.capsule, fontSize: textSize.small },
+} as const;
+export type ControlSize = keyof typeof control;
+
+/** Field, row and hit-target metrics (spec §2.2; (M) except where noted). */
+export const metrics = {
+  /** Text field heights: small 22, medium 24. Search field: 24. */
+  field: { small: 22, medium: 24 },
+  /** Sidebar (source list) rows by the user's icon-size setting; inset table rows. */
+  row: { sidebarSmall: 24, sidebar: 32, sidebarLarge: 40, table: 24 },
+  /** Minimum hit target 20x20, default 28x28 (HIG Accessibility). */
+  hit: { min: 20, default: 28 },
+  /** Toolbar button: 32 x 28 (spec §6.4). */
+  toolbarButton: { width: 32, height: 28 },
+} as const;
+
+/** Icon (glyph) sizes (spec §2.7, (D)): 14 in small rows, 16 in toolbars and
+ *  32px rows, 20 in large rows. */
+export const icon = { sm: 14, md: 16, lg: 20 } as const;
+
+/**
+ * The keyboard focus ring (spec §6.2: "3px solid ring in the focus colour",
+ * offset 1px). Colour is per theme (`colors.focusRing`); under Increase
+ * Contrast it goes solid. Drawn with `outline`, and never suppressed by an
+ * inline outline of none — an inline declaration beats every stylesheet
+ * `:focus-visible` rule, which is how 111 sites lost their ring.
+ */
+export const focusRing = { width: 3, offset: 1 } as const;
+
+/**
  * Concentric corner radius: `r_inner = max(0, r_outer - padding)`.
  *
  * Apple's rule, verbatim from the SwiftUI reference for
@@ -592,6 +639,19 @@ export interface ThemeColors {
   inputBg: string;
   /** On-accent text (white on the blue→violet gradient/ribbon buttons) */
   textOnAccent: string;
+  /**
+   * The accent AS TEXT (step A8). `cyan` is a fill colour first: on silver,
+   * #00BFEF text is 2.17:1 on white — 240 sites wrote it as text anyway,
+   * including every selected segmented tab and ghostOn button label. This is
+   * the same hue taken dark enough to read (silver #007897, 4.86:1 on white,
+   * 4.5:1 on the cyanSoft selection wash); on the dark themes cyan already
+   * reads at 8.8:1 and this is cyan itself. Use it for accent-coloured TEXT and
+   * glyphs; keep `cyan` for fills, rings and dots.
+   */
+  accentText: string;
+  /** Keyboard focus ring colour (A8; spec §2.6 keyboardFocusIndicator is the
+   *  accent at 50%). Composited over bg/surface it clears 3:1 (WCAG 1.4.11). */
+  focusRing: string;
   /** Text/iconography sitting on a FLAT cyan accent fill (solid `colors.cyan`
    *  buttons, active pills). Cyan is bright in every theme, so on-cyan text must
    *  be a fixed dark ink — white/`colors.bg` fails WCAG contrast (and inverts to
@@ -729,6 +789,8 @@ const DARK_COLORS: ThemeColors = {
   inputBg: '#1E2433',
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',
+  accentText: color.cyan,
+  focusRing: 'rgba(0,213,255,0.5)',
   success: '#34D399',
   warning: '#FBBF24',
   // 8.6:1 on the dark ground, and a hue nobody mistakes for the amber alarm.
@@ -772,7 +834,8 @@ const SILVER_COLORS: ThemeColors = {
   // Text — Graphite
   text: '#1E2530',           // Graphite Text (primary) — 14.5:1 on white
   textMuted: '#4B5563',      // Cool grey — 7.0:1 on white (AA)
-  textDim: '#6B7585',        // Titanium Gray — 4.9:1 on white (AA body text)
+  // A8: was #6B7585 — 4.45:1 on the pearl bg. Now 4.86:1 on bg, 5.08 on white.
+  textDim: '#656F7F',        // Titanium Gray
   // Semantic
   danger: '#DC2626',
   dangerStrong: '#DC2626',
@@ -792,6 +855,8 @@ const SILVER_COLORS: ThemeColors = {
   inputBg: '#EEF2F7',       // Chrome Mist (recessed)
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',    // Deep ink — ~12:1 on #00BFEF (white would be ~1.9:1)
+  accentText: '#007897',    // A8: cyan as text, 4.86:1 on white (#00BFEF is 2.17)
+  focusRing: 'rgba(0,120,151,0.8)', // accentText at 80%: 3.4:1 on bg (50% is 2.1)
   success: '#059669',
   warning: '#D97706',
   // Amber-700 — 4.9:1 on white (AA), a step deeper than the warning amber so
@@ -1174,6 +1239,14 @@ export function cssScaleVars(): Record<string, string> {
   for (const [k, stack] of Object.entries(font)) out[`--pa-font-${_kebab(k)}`] = stack;
   for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
   for (const [k, n] of Object.entries(z)) out[`--pa-z-${_kebab(k)}`] = String(n);
+  for (const [size, c] of Object.entries(control)) {
+    out[`--pa-control-${size}-height`] = `${c.height}px`;
+    out[`--pa-control-${size}-pad-x`] = `${c.padX}px`;
+    out[`--pa-control-${size}-radius`] = `${c.radius}px`;
+    out[`--pa-control-${size}-font`] = `${c.fontSize}px`;
+  }
+  out['--pa-focus-width'] = `${focusRing.width}px`;
+  out['--pa-focus-offset'] = `${focusRing.offset}px`;
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
   out['--pa-ease-in'] = ease.in;
@@ -1209,6 +1282,9 @@ function _syncCssVars() {
   // Full rgba values (intrinsic alpha, no Tailwind alpha modifier support)
   root.setProperty('--tw-dark-border', c.border);
   root.setProperty('--tw-accent-glow', c.cyanSoft);
+  // Full colours (not triplets), for stylesheets (A8).
+  root.setProperty('--pa-focus-ring', c.focusRing);
+  root.setProperty('--pa-accent-text', c.accentText);
   // Scrollbar colors per theme (aligned with tokens.ts dark bg/surface)
   const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : '#1E2433';
   const scrollThumbHover = _activeTheme === 'silver' ? '#A0A8B4' : '#262D3F';

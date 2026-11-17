@@ -135,3 +135,40 @@ describe('text on glass', () => {
   });
 });
 
+/**
+ * A8: the two text colours the audit measured failing AA (§2.3) — `textDim`
+ * at 2.60:1 on dark `surface`, cyan-as-text at 2.17:1 on silver — and the
+ * focus ring, which is non-text and needs 3:1 against what it sits on.
+ */
+describe('dim text, accent text and the focus ring', () => {
+  it.each(THEMES)('keeps textDim at AA on body/card surfaces in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const surface of READABLE_SURFACES) {
+      expect(contrastRatio(colors.textDim, colors[surface]), `${theme}: textDim on ${surface}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(THEMES)('keeps accentText at AA on every solid surface in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const surface of SOLID_SURFACES) {
+      expect(contrastRatio(colors.accentText, colors[surface]), `${theme}: accentText on ${surface}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
+    // ... including on the selected-tab wash it sits on in segmented controls.
+    expect(contrastRatio(colors.accentText, over(colors.cyanSoft.replace(/\s/g, ''), colors.surface)))
+      .toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)('draws the focus ring at 3:1 against the page in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const surface of READABLE_SURFACES) {
+      expect(contrastRatio(over(colors.focusRing, colors[surface]), colors[surface]), `${theme}: ring on ${surface}`)
+        .toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+

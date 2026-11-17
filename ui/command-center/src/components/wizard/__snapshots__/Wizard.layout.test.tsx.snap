@@ -173,7 +173,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #5A6478; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -361,7 +361,7 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #6B7585; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -549,7 +549,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #5A6478; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -737,7 +737,7 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #6B7585; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -911,7 +911,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #5A6478; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1085,7 +1085,7 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #6B7585; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1259,7 +1259,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #5A6478; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1433,7 +1433,7 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #6B7585; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1597,7 +1597,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #5A6478; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1761,7 +1761,7 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #6B7585; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1925,7 +1925,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #5A6478; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2089,7 +2089,7 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #6B7585; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span

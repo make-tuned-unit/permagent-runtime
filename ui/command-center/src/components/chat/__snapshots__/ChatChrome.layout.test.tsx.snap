@@ -1010,7 +1010,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(90, 100, 120); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(130, 140, 158); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -1172,7 +1172,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       stroke-width="2"
-                      style="color: rgb(90, 100, 120); transition: transform 160ms;"
+                      style="color: rgb(130, 140, 158); transition: transform 160ms;"
                       viewBox="0 0 24 24"
                       width="13"
                       xmlns="http://www.w3.org/2000/svg"
@@ -2427,7 +2427,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(107, 117, 133); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(101, 111, 127); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -2589,7 +2589,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       stroke-width="2"
-                      style="color: rgb(107, 117, 133); transition: transform 160ms;"
+                      style="color: rgb(101, 111, 127); transition: transform 160ms;"
                       viewBox="0 0 24 24"
                       width="13"
                       xmlns="http://www.w3.org/2000/svg"
@@ -3865,7 +3865,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(90, 100, 120); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(130, 140, 158); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -4027,7 +4027,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       stroke-width="2"
-                      style="color: rgb(90, 100, 120); transition: transform 160ms;"
+                      style="color: rgb(130, 140, 158); transition: transform 160ms;"
                       viewBox="0 0 24 24"
                       width="13"
                       xmlns="http://www.w3.org/2000/svg"
@@ -5303,7 +5303,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(107, 117, 133); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(101, 111, 127); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -5465,7 +5465,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       stroke-width="2"
-                      style="color: rgb(107, 117, 133); transition: transform 160ms;"
+                      style="color: rgb(101, 111, 127); transition: transform 160ms;"
                       viewBox="0 0 24 24"
                       width="13"
                       xmlns="http://www.w3.org/2000/svg"

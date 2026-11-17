@@ -151,22 +151,43 @@ html.native-vibrancy #root {
    `true` but `getComputedStyle(el).outlineStyle` was `'none'` — the ring
    never painted anywhere in the app (#1178 flagged this on toast buttons,
    but it was global). Fix: wrap it in `rgb()`, the same pattern
-   tailwind.config.js already uses for this exact variable. */
+   tailwind.config.js already uses for this exact variable. (Superseded in
+   A8: the ring now reads `--pa-focus-ring`, a full colour, not a triplet.) */
 :focus-visible {
-  outline: 2px solid rgb(var(--tw-accent, 0 213 255));
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: var(--pa-focus-offset, 1px);
 }
 /* Buttons/links that opted out of the native outline still get the ring. */
 button:focus-visible,
 a:focus-visible,
 [role='button']:focus-visible,
+[role='tab']:focus-visible,
+[role='menuitem']:focus-visible,
+[role='option']:focus-visible,
+[role='switch']:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid rgb(var(--tw-accent, 0 213 255));
-  outline-offset: 2px;
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: var(--pa-focus-offset, 1px);
 }
+/* Text entry shows the ring hard against its own edge (spec §6.7). */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline-offset: 0;
+}
+/* A8 (Liquid Glass spec §6.2, §2.6): one ring for everything — 3px, offset
+   1px, in `colors.focusRing` (the accent at 50% on the dark themes, the
+   accent-text colour at 80% on silver; both clear 3:1 against the page,
+   WCAG 1.4.11). Was 2px/offset 2 in the raw accent, which on silver was
+   #00BFEF at 2.1:1. The old `border-radius: 4px` on :focus-visible is gone:
+   it squared off every focused rounded control, and WebKit's outline follows
+   border-radius by itself. Increase Contrast: solid, see A9 below.
+
+   An INLINE `outline: 'none'` still beats all of this — inline style
+   outranks any selector. The primitives no longer write one; the remaining
+   sites are listed for the surface passes (bypassBudget `inlineOutlineNone`). */
 
 /* Honor the OS reduced-motion preference app-wide. The in-app `reduceMotion`
    toggle is threaded per-surface, but the OS signal was never read — this is
@@ -437,8 +458,8 @@ a[href]:active,
   filter: brightness(0.94);
 }
 .pa-pressable:focus-visible {
-  outline: 2px solid rgb(var(--tw-accent, 0 213 255));
-  outline-offset: 2px;
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: var(--pa-focus-offset, 1px);
 }
 
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
