@@ -1026,6 +1026,10 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
                 project = %project.name,
                 "scan refused: egress audit unavailable — the sweep did not run"
             );
+            let error = "scan refused: the egress audit could not be written";
+            if record_scan_failure(&pool, project, error).await {
+                brief_scan_failure(&pool, project, error).await;
+            }
         }
         // Stamp the attempt so a refused project cannot pin the rotation.
         // Do not stamp last_scan: a sovereignty skip is not a clean hunt.
@@ -1743,16 +1747,19 @@ const SCAN_INSTRUCTION: &str =
      target. Report findings; never remediate.";
 
 const REMOTE_SCAN_DIR: &str = "permagent-strix-scans";
-/// Flags for the push of a project to the scanner host; the filters come from
-/// `strix::rsync_filter_args` (secret-bearing names first, then build dirs).
-/// `-a` copies a symlink as a link and never follows it out of the tree.
+/// Flags for every copy a scan makes (the push to a scanner host and the local
+/// staging copy); the filters come from `strix::rsync_filter_args`
+/// (secret-bearing names first, then build dirs). `-a` copies a symlink as a
+/// link and never follows it; `--safe-links` drops absolute links and links
+/// that point outside the tree, so a scanner reading the copy cannot follow
+/// one to `~/.ssh`. Both GNU rsync and openrsync support it.
 /// `--delete-excluded` also removes, from the copy already on the scanner
 /// host, everything the excludes now cover: until 2026-11-17 `.env*` files and
 /// keys were copied there, and plain `--delete` keeps excluded files on the
 /// receiver. The copy dir holds only the scanned tree (run output is a
 /// sibling, see `remote_runs_rel`), so nothing else is lost. No `-F`/`-C`: a
 /// `.rsync-filter` inside a project must not be able to add an include.
-const RSYNC_PUSH_FLAGS: &[&str] = &["-a", "--delete", "--delete-excluded"];
+const RSYNC_PUSH_FLAGS: &[&str] = &["-a", "--delete", "--delete-excluded", "--safe-links"];
 const SSH_CONNECT_SECS: u64 = 8;
 const RSYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -1760,6 +1767,7 @@ const RSYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// metacharacters so it cannot become `host; rm -rf`.
 fn validate_ssh_target(s: &str) -> Result<(), String> {
     let ok = !s.is_empty()
+        && !s.starts_with('-')
         && s.matches('@').count() <= 1
         && !s.starts_with('@')
         && !s.ends_with('@')
@@ -2236,7 +2244,8 @@ async fn scan_project(target: &std::path::Path) -> Result<Vec<Finding>, String> 
     // itself, so a root that IS secret-bearing (`~/.ssh`, `<repo>/secrets`,
     // the app's state dir) is refused here — reported as a failed scan.
     let state_root = permagent::config::paths::Paths::state_dir();
-    if let Some(refusal) = strix::secret_target_refusal(target, &state_root) {
+    let home = dirs::home_dir();
+    if let Some(refusal) = strix::secret_target_refusal(target, &state_root, home.as_deref()) {
         return Err(refusal);
     }
     if !strix::has_scannable_files(target) {
@@ -2262,12 +2271,127 @@ fn remote_scan_exports(env: &[(&'static str, String)]) -> String {
          export DOCKER_HOST=unix://$HOME/.colima/default/docker.sock; ",
     );
     for (k, v) in env {
-        if *k == "DOCKER_HOST" {
+        // The API key is never exported here: this string is ssh's argv,
+        // readable in the process list on both machines for the whole scan.
+        if *k == "DOCKER_HOST" || *k == SCANNER_KEY_VAR {
             continue;
         }
         exports.push_str(&format!("export {k}={}; ", posix_single_quote(v)));
     }
     exports
+}
+
+/// The env var the scanner reads its model API key from.
+const SCANNER_KEY_VAR: &str = "LLM_API_KEY";
+
+/// Remote prelude that reads the API key from ssh's stdin instead of argv.
+const REMOTE_KEY_PRELUDE: &str = "IFS= read -r LLM_API_KEY && export LLM_API_KEY; ";
+
+/// The scanner API key in `env`, if any. It reaches a remote scanner over
+/// ssh's stdin (see [`REMOTE_KEY_PRELUDE`]); a local scanner gets it in its
+/// environment, never its argv.
+fn scanner_api_key(env: &[(&'static str, String)]) -> Option<String> {
+    env.iter()
+        .find(|(k, _)| *k == SCANNER_KEY_VAR)
+        .map(|(_, v)| v.clone())
+}
+
+/// A filtered copy of a project for a LOCAL scan, removed when dropped (every
+/// exit path, failures included). The scanner's cloud model reads whatever
+/// tree it is pointed at, so it is never pointed at the real one.
+struct StagedCopy {
+    dir: PathBuf,
+}
+
+impl StagedCopy {
+    /// Copy `target` into a fresh 0700 staging dir with the same flags and
+    /// excludes as the push to a scanner host. No rsync, or a failed copy,
+    /// means no scan: never a fallback to the raw tree.
+    async fn create(target: &std::path::Path) -> Result<Self, String> {
+        let staged = StagedCopy {
+            dir: stage_dir(target),
+        };
+        let _ = std::fs::remove_dir_all(&staged.dir);
+        create_private_dir(&staged.dir)?;
+        let state_root = permagent::config::paths::Paths::state_dir();
+        let mut cmd = tokio::process::Command::new("rsync");
+        cmd.args(RSYNC_PUSH_FLAGS);
+        cmd.args(strix::rsync_filter_args(target, &state_root));
+        cmd.arg(format!("{}/", target.display()))
+            .arg(format!("{}/", staged.dir.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(RSYNC_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| "staging the filtered copy for the local scan timed out".to_string())?
+            .map_err(|e| format!("staging the filtered copy for the local scan: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "staging the filtered copy for the local scan exited {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or_default()
+            ));
+        }
+        Ok(staged)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.dir
+    }
+}
+
+impl Drop for StagedCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `<temp>/permagent-strix-stage/<slug>`: the local scan's staging copy.
+fn stage_dir(target: &std::path::Path) -> PathBuf {
+    std::env::temp_dir()
+        .join("permagent-strix-stage")
+        .join(target_slug(target))
+}
+
+/// Create `dir` (and missing parents) readable by this user only.
+fn create_private_dir(dir: &std::path::Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .map_err(|e| format!("create the scan staging dir: {e}"))
+}
+
+/// Point the paths in a local scan's SARIF back at the real project. The
+/// scanner saw the staging copy, and finding ids embed the location, so an
+/// unmapped path would make every finding look new on every scan. The
+/// canonical form (`/private/var/…` on macOS) is replaced before the raw one,
+/// which it contains.
+fn reroot_sarif(raw: &str, stage: &std::path::Path, root: &std::path::Path) -> String {
+    let root = root.to_string_lossy();
+    let mut forms: Vec<String> = [stage.canonicalize().ok(), Some(stage.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    forms.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    forms.dedup();
+    let mut out = raw.to_string();
+    for form in forms {
+        out = out.replace(&form, &root);
+    }
+    out
 }
 
 async fn scan_project_remote(
@@ -2288,19 +2412,36 @@ async fn scan_project_remote(
         &format!("rm -rf \"$HOME/{runs_rel}\" && mkdir -p \"$HOME/{runs_rel}\""),
     )
     .await?;
-    let exports = remote_scan_exports(&scanner_env());
+    let env = scanner_env();
+    let api_key = scanner_api_key(&env);
+    let mut exports = remote_scan_exports(&env);
+    if api_key.is_some() {
+        exports.push_str(REMOTE_KEY_PRELUDE);
+    }
     let remote = remote_strix_command(&exports, &rel, &runs_rel);
     let mut cmd = ssh_command(ssh_target);
     cmd.arg(remote)
-        .stdin(Stdio::null())
+        .stdin(if api_key.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     permagent::subprocess::configure_subprocess(&mut cmd);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("ssh to {ssh_target} is not runnable ({e})"))?;
+    if let (Some(key), Some(mut stdin)) = (api_key, child.stdin.take()) {
+        use tokio::io::AsyncWriteExt;
+        stdin
+            .write_all(format!("{key}\n").as_bytes())
+            .await
+            .map_err(|e| format!("could not hand the scanner its API key over ssh: {e}"))?;
+        // Dropped here: EOF, so nothing else is ever read from it.
+    }
     let output = wait_supervised(
         child,
         permagent::sovereignty::global_sovereign_mode,
@@ -2331,6 +2472,10 @@ async fn scan_project_remote(
 
 async fn scan_project_local(target: &std::path::Path) -> Result<Vec<Finding>, String> {
     let local_runs = fresh_local_run_dir(target)?;
+    // The default mode (no `strix_docker_ssh`). The scanner never sees the real
+    // tree, only this copy with the secret excludes applied; it is removed when
+    // `staged` drops, on every path out of this function.
+    let staged = StagedCopy::create(target).await?;
     let mut cmd = tokio::process::Command::new(resolve_strix_bin());
     // The scanner writes `strix_runs/<run>/findings.sarif` relative to its own
     // cwd, so the cwd is what decides where the report lands — and under
@@ -2345,7 +2490,7 @@ async fn scan_project_local(target: &std::path::Path) -> Result<Vec<Finding>, St
     // `standard` + `full` scope: a recurring whole-project sweep, not a
     // CI diff check and not an open-ended deep engagement per tick.
     cmd.arg("--target")
-        .arg(target)
+        .arg(staged.path())
         .arg("--non-interactive")
         .arg("--scan-mode")
         .arg("standard")
@@ -2388,7 +2533,7 @@ async fn scan_project_local(target: &std::path::Path) -> Result<Vec<Finding>, St
     let sarif =
         find_sarif(&local_runs).ok_or_else(|| "scan produced no findings.sarif".to_string())?;
     let raw = std::fs::read_to_string(&sarif).map_err(|e| e.to_string())?;
-    parse_sarif(&raw)
+    parse_sarif(&reroot_sarif(&raw, staged.path(), target))
 }
 
 /// Locate the run's `findings.sarif` under `root`. The engine writes per-run
@@ -3164,6 +3309,7 @@ Some progress line
     fn the_push_to_the_scanner_host_purges_excluded_files_and_reads_no_filter_files() {
         assert!(RSYNC_PUSH_FLAGS.contains(&"--delete-excluded"));
         assert!(RSYNC_PUSH_FLAGS.contains(&"--delete"));
+        assert!(RSYNC_PUSH_FLAGS.contains(&"--safe-links"));
         for flag in RSYNC_PUSH_FLAGS {
             assert!(
                 !matches!(*flag, "-F" | "-C" | "-L" | "--copy-links" | "--cvs-exclude"),
@@ -3183,6 +3329,87 @@ Some progress line
         assert!(validate_ssh_target("host$(reboot)").is_err());
         assert!(validate_ssh_target("").is_err());
         assert!(validate_ssh_target("@m1").is_err());
+        assert!(
+            validate_ssh_target("-v").is_err(),
+            "a target must never parse as an ssh option"
+        );
+        assert!(validate_ssh_target("-oProxyCommand").is_err());
+    }
+
+    #[test]
+    fn the_scanner_api_key_never_reaches_the_ssh_command_line() {
+        let env: Vec<(&'static str, String)> = vec![
+            ("STRIX_LLM", "anthropic/claude-haiku".to_string()),
+            (SCANNER_KEY_VAR, "sk-test-not-a-real-key".to_string()),
+        ];
+        let mut exports = remote_scan_exports(&env);
+        assert_eq!(
+            scanner_api_key(&env).as_deref(),
+            Some("sk-test-not-a-real-key")
+        );
+        exports.push_str(REMOTE_KEY_PRELUDE);
+        let argv = remote_strix_command(&exports, "scans/x", "scans/.runs/x");
+        assert!(!argv.contains("sk-test-not-a-real-key"), "{argv}");
+        assert!(argv.contains("IFS= read -r LLM_API_KEY && export LLM_API_KEY; "));
+        assert!(argv.contains("export STRIX_LLM="));
+        // The prelude runs before the scanner starts.
+        let read_at = argv.find("read -r LLM_API_KEY").unwrap();
+        let strix_at = argv.find("exec strix").unwrap();
+        assert!(read_at < strix_at);
+    }
+
+    #[test]
+    fn local_scan_findings_point_at_the_real_project_not_the_staging_copy() {
+        let stage = tempfile::tempdir().unwrap();
+        let root = std::path::Path::new("/Users/someone/dev/app");
+        let canonical = stage.path().canonicalize().unwrap();
+        let sarif = format!(
+            r#"{{"runs":[{{"tool":{{"driver":{{"rules":[]}}}},"results":[
+                {{"ruleId":"CWE-89","message":{{"text":"SQL injection"}},
+                  "locations":[{{"physicalLocation":{{"artifactLocation":
+                    {{"uri":"file://{canon}/src/db.rs"}}}}}}]}},
+                {{"ruleId":"CWE-79","message":{{"text":"XSS"}},
+                  "locations":[{{"physicalLocation":{{"artifactLocation":
+                    {{"uri":"{raw}/web/page.ts"}}}}}}]}}
+            ]}}]}}"#,
+            canon = canonical.display(),
+            raw = stage.path().display(),
+        );
+        let findings = parse_sarif(&reroot_sarif(&sarif, stage.path(), root)).unwrap();
+        let locations: Vec<&str> = findings
+            .iter()
+            .filter_map(|f| f.location.as_deref())
+            .collect();
+        assert_eq!(
+            locations,
+            vec![
+                "file:///Users/someone/dev/app/src/db.rs",
+                "/Users/someone/dev/app/web/page.ts"
+            ]
+        );
+        assert_eq!(
+            findings[0].id,
+            "CWE-89:file:///Users/someone/dev/app/src/db.rs"
+        );
+        let stage_path = stage.path().to_string_lossy().into_owned();
+        assert!(findings.iter().all(|f| !f.id.contains(&stage_path)));
+    }
+
+    #[test]
+    fn the_staging_copy_is_private_and_removed_when_dropped() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("stage").join("slug");
+        create_private_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        std::fs::write(dir.join("copied.rs"), "fn main() {}").unwrap();
+        drop(StagedCopy { dir: dir.clone() });
+        assert!(!dir.exists(), "the copy must not outlive the scan");
+        assert!(stage_dir(std::path::Path::new("/x/y")).ends_with("permagent-strix-stage/x_y"));
     }
 
     #[test]
