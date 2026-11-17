@@ -14,7 +14,9 @@ import {
   type RouteDestination,
 } from './inboxRouting';
 import {
+  CONCENTRIC_MIN,
   concentric,
+  shape,
   duration,
   ease,
   font,
@@ -25,6 +27,7 @@ import {
 } from '../../styles/tokens';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { useGlass } from '../common/Glass';
 
@@ -214,7 +217,6 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
     setListScrolled(!!el && el.scrollTop > 2);
   }, []);
 
-  const spring = reduceMotion ? 'none' : `background ${duration.snappy}ms ${ease.snappy}, border-color ${duration.snappy}ms ${ease.snappy}`;
   const edgeTransition = reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`;
 
   // Toolbar inset (non-embedded): glass floats inside the shell with a pad that
@@ -222,7 +224,8 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   // space.sm (6) → concentric(radius.glass=9, 6) = 3 — a real nested corner,
   // not arithmetic theater on a pad that would clamp to square.
   const toolbarPad = space.sm;
-  const closeRadius = concentric(radius.glass, toolbarPad);
+  // C6: floored at the spec's 4 (concentric(8, 6) = 2 would pinch).
+  const closeRadius = concentric(shape.glass, toolbarPad, CONCENTRIC_MIN);
 
   // Row cards pad by ROW_PAD_X (= radius.lg), so concentric(radius.lg, space.xl) = 0.
   // Route buttons are not corner-flush to the card corner anyway — they keep
@@ -237,6 +240,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
         colors={colors}
         onClick={onClick}
         disabled={disabled}
+        size="medium"
         style={{
           '--pa-btn-bg': active ? colors.fillSubtle : 'transparent',
           '--pa-btn-fg': disabled ? colors.textDim : colors.text,
@@ -244,11 +248,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           '--pa-btn-bg-hover': active ? colors.fillSubtle : colors.fillHover,
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-active': colors.fillActive,
-          '--pa-btn-pad': `0 ${space.lg}px`,
-          '--pa-btn-radius': `${radius.sm}px`,
-          height: 24,
           fontFamily: font.body,
-          fontSize: textSize.micro,
           whiteSpace: 'nowrap',
         } as CSSProperties}
       >{label}</Button>
@@ -270,13 +270,14 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           display: 'flex', alignItems: 'center', gap: space.xl,
           margin: `${space.xxl}px ${contentPadX}px 0`,
           padding: `${toolbarPad}px ${space.huge}px`,
-          borderRadius: radius.glass,
-          border: `1px solid ${colors.borderHi}`,
+          borderRadius: shape.glass,
+          // C6: no cyan border over the bar tier's own rim (transparent: same box).
+          border: '1px solid transparent',
           ...glassToolbar,
         }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontFamily: font.display, ...type.title }}>{'Downloads inbox'}</div>
-            <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs }}>
+            <div style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
               Review a download to file it in a project, keep it in Brain, or prepare a post. Existing project context is filled in for you.
             </div>
           </div>
@@ -284,16 +285,14 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
             <Button
               colors={colors}
               onClick={dismiss}
+              size="medium"
               style={{
-                '--pa-btn-fg': colors.textMuted,
+                '--pa-btn-fg': colors.textMutedOnGlass,
                 '--pa-btn-fg-hover': colors.text,
                 '--pa-btn-bg-hover': colors.fillHover,
                 '--pa-btn-bg-active': colors.fillActive,
-                '--pa-btn-pad': `0 ${space.xl}px`,
                 '--pa-btn-radius': `${closeRadius}px`,
-                height: 30,
                 fontFamily: font.body,
-                fontSize: textSize.caption,
               } as CSSProperties}
             >Close</Button>
           </Tooltip>
@@ -355,18 +354,20 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                 .filter((r): r is { dest: RouteDestination; result: RowResult } => Boolean(r.result));
               const projectTip = projectLabel(f.project_id, projects) ?? 'Not filed to a project yet';
               return (
+                // C6: a hover group — the row lights on hover AND while
+                // keyboard focus is inside it (its disclosure, its buttons),
+                // instantly (spec §4.2). It was four handlers writing the
+                // element's style: no keyboard path, a press state on a row
+                // that is not itself a control, a borderHi rim on hover.
                 <div
                   key={f.id}
+                  className="pa-hover-group"
                   style={{
+                    '--pa-hover-bg': colors.surface,
+                    '--pa-hover-fill': colors.fillHover,
                     borderRadius: ROW_RADIUS,
-                    background: colors.surface,
                     border: `1px solid ${colors.border}`,
-                    transition: spring,
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.background = colors.fillHover; e.currentTarget.style.borderColor = colors.borderHi; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = colors.surface; e.currentTarget.style.borderColor = colors.border; }}
-                  onMouseDown={e => { e.currentTarget.style.background = colors.fillActive; }}
-                  onMouseUp={e => { e.currentTarget.style.background = colors.fillHover; }}
+                  } as CSSProperties}
                 >
                   <div style={{
                     display: 'grid', gridTemplateColumns: COLS, gap: space.xl, alignItems: 'center',
@@ -436,25 +437,10 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                   )}
                   {rowPick && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `0 ${ROW_PAD_X}px ${space.xl}px` }}>
-                      <select
+                      <Select
                         value={rowPick.projectId}
                         onChange={e => setPick({ ...rowPick, projectId: e.target.value })}
-                        onMouseEnter={e => { e.currentTarget.style.background = colors.fillHover; }}
-                        onMouseLeave={e => { e.currentTarget.style.background = colors.inputBg; }}
-                        onMouseDown={e => { e.currentTarget.style.background = colors.fillActive; }}
-                        onMouseUp={e => { e.currentTarget.style.background = colors.fillHover; }}
-                        style={{
-                          height: 26,
-                          borderRadius: radius.sm,
-                          background: colors.inputBg,
-                          border: `1px solid ${colors.border}`,
-                          color: colors.text,
-                          fontFamily: font.body,
-                          fontSize: textSize.caption,
-                          maxWidth: 280,
-                          transition: spring,
-                          padding: `0 ${space.md}px`,
-                        }}
+                        wrapperStyle={{ maxWidth: 280 }}
                       >
                         <option value="" disabled>
                           {projectsError
@@ -466,7 +452,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                         {(projects ?? []).map(p => (
                           <option key={p.id} value={p.id}>{p.name}</option>
                         ))}
-                      </select>
+                      </Select>
                       {actionBtn(
                         busy ? 'Sending…' : rowPick.destination === 'project' ? 'File it' : 'Draft post',
                         rowPick.destination === 'project' ? 'Add it to this project’s documents' : 'Create the social post draft on this project’s board',
