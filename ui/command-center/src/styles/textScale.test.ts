@@ -74,7 +74,8 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // the 10px cohort is still the product ruling's (U2 J1) to settle.
   'components/build': 5,
   'components/chat': 6,
-  'components/common': 2,
+  // components/common: 2 -> 0 in Liquid Glass phase 2 (B8 DetailModal badge,
+  // B10 Chip: 10px -> textSize.micro). Entry deleted per the stale-budget gate.
   'components/dashboard': 26,
   'components/finance': 1,
   // components/grow: 52 → 0 in R9; components/inbox: 4 → 0 in R17 (fontSize
