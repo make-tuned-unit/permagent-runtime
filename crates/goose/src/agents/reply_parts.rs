@@ -2857,13 +2857,11 @@ pub(crate) enum DispatchMark {
     /// the native worker route (when the session is a native goal worker)
     /// and the paid reservation (when the call holds one).
     Marked,
-    /// The paid reservation is no longer pending. Nothing was sent, and a
-    /// native route marked a moment earlier was set back to `not_sent`.
+    /// The paid reservation is no longer pending. Nothing was sent or marked.
     ReservationInactive,
     /// The native worker route could not be marked (the attempt is no longer
-    /// active, or the journal write failed). Nothing was marked and nothing
-    /// may be sent; the paid reservation is still `not_started`, so the
-    /// caller's release path concludes it as `released`.
+    /// active, or the journal write failed). Nothing may be sent: the hold
+    /// was released and the route recorded `not_sent`.
     NativeRefused(anyhow::Error),
 }
 
@@ -2871,10 +2869,13 @@ pub(crate) enum DispatchMark {
 /// pacer has admitted the call and immediately before transport, never
 /// earlier: a call marked here may have reached the provider.
 ///
-/// Order: the native route journal (`goal_attempt_provider_calls`) first,
-/// then the paid reservation. A call that never leaves therefore carries
-/// neither mark (a native mark is undone when the reservation turns out to
-/// be inactive), and a call that may leave carries both. The native mark is
+/// Order: the paid reservation first, then the native route journal
+/// (`goal_attempt_provider_calls`). A call that may leave carries both
+/// marks. One that never leaves carries no native mark: an inactive hold
+/// stops before the route is touched, and a refused route releases the hold
+/// it just marked (provably unsent). A `started_possible` route is never
+/// taken back (`native_provider_calls::mark_not_sent` clears only
+/// `not_started`). The native mark is
 /// what lets `goal_candidates::contributor_evidence` count the worker's
 /// model family; before 2026-11-17 no worker path made it, so every native
 /// candidate's contributor evidence was `Unknown`.
@@ -2885,6 +2886,15 @@ pub(crate) async fn mark_provider_dispatch_possible(
     manager: &SessionManager,
     invocation: &ProviderInvocationContext,
 ) -> Result<DispatchMark> {
+    if let Some(reservation_id) = invocation.reservation_id.as_deref() {
+        if !manager
+            .mark_provider_invocation_dispatch_possible(reservation_id)
+            .await?
+        {
+            // Nothing was marked; the caller's unsent guard clears the route.
+            return Ok(DispatchMark::ReservationInactive);
+        }
+    }
     if let Some(binding) = &invocation.worker_binding {
         let marked = async {
             let pool = manager.pool_clone().await?;
@@ -2897,9 +2907,30 @@ pub(crate) async fn mark_provider_dispatch_possible(
         }
         .await;
         if let Err(error) = marked {
-            // Nothing is sent: the recorded route must not stay
-            // `not_started`, which would make the attempt's whole contributor
-            // evidence incomplete.
+            // Nothing is sent. The hold marked a moment ago provably never
+            // left, so it is released; the route is recorded not_sent.
+            if let Some(reservation_id) = invocation.reservation_id.as_deref() {
+                if let Err(released) = manager.release_provider_invocation(reservation_id).await {
+                    tracing::warn!(
+                        target: "permagent::accounting",
+                        invocation_id = %invocation.invocation_id,
+                        error = %released,
+                        "could not release the hold of an unsent native worker call"
+                    );
+                }
+                if let Err(released) = crate::cost_router::spend_governor::finalize_from_env(
+                    &invocation.invocation_id,
+                    crate::cost_router::spend_governor::GovernorState::Released,
+                    None,
+                ) {
+                    tracing::warn!(
+                        target: "permagent::accounting",
+                        invocation_id = %invocation.invocation_id,
+                        error = %released,
+                        "could not release the shared hold of an unsent native worker call"
+                    );
+                }
+            }
             if let Err(cleared) = mark_provider_dispatch_not_sent(manager, invocation).await {
                 tracing::warn!(
                     target: "permagent::accounting",
@@ -2911,28 +2942,7 @@ pub(crate) async fn mark_provider_dispatch_possible(
             return Ok(DispatchMark::NativeRefused(error));
         }
     }
-    let Some(reservation_id) = invocation.reservation_id.as_deref() else {
-        return Ok(DispatchMark::Marked);
-    };
-    let reserved = manager
-        .mark_provider_invocation_dispatch_possible(reservation_id)
-        .await;
-    if !matches!(reserved, Ok(true)) {
-        // The call is not sent: take back the native mark made above.
-        if let Err(error) = mark_provider_dispatch_not_sent(manager, invocation).await {
-            tracing::warn!(
-                target: "permagent::accounting",
-                invocation_id = %invocation.invocation_id,
-                %error,
-                "could not record an unsent native worker call as not sent"
-            );
-        }
-    }
-    match reserved {
-        Ok(true) => Ok(DispatchMark::Marked),
-        Ok(false) => Ok(DispatchMark::ReservationInactive),
-        Err(error) => Err(error),
-    }
+    Ok(DispatchMark::Marked)
 }
 
 pub(crate) async fn mark_provider_dispatch_not_sent(
@@ -3714,14 +3724,17 @@ impl AccountedFastCompletion {
         let model_config =
             apply_reserved_output_cap(model_config, invocation.reserved_output_tokens);
 
+        // Every exit before the dispatch mark records a native route not_sent.
+        let mut native_route_unsent_guard =
+            NativeRouteUnsentGuard::new(Arc::clone(&self.manager), &invocation);
         match mark_provider_dispatch_possible(&self.manager, &invocation).await? {
-            DispatchMark::Marked => {}
+            DispatchMark::Marked => native_route_unsent_guard.disarm(),
             DispatchMark::ReservationInactive => {
                 anyhow::bail!("paid provider reservation disappeared before dispatch");
             }
             DispatchMark::NativeRefused(error) => {
-                // Nothing was marked, so nothing was sent: release the hold.
-                unknown_guard.release_not_sent().await?;
+                // The mark released the hold itself: nothing was sent.
+                unknown_guard.disarm();
                 return Err(error.context(
                     "native worker provider route could not be marked before dispatch; \
                      the request was not sent",

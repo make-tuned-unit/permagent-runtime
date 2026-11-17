@@ -394,14 +394,14 @@ async fn zero_calls_external_unknown_and_pending_known_route_have_distinct_prove
 }
 
 /// P2 and legacy candidates: a worker route with no known physical family,
-/// and a worker call recorded but never marked dispatched (every candidate
-/// sealed before dispatch marking), each leave the contributor evidence
-/// Unknown with a reason the owner can act on. Neither is guessed past.
+/// and an attempt accounted before dispatch marking (legacy coverage), each
+/// leave the contributor evidence Unknown with a reason the owner can act
+/// on. Neither is guessed past.
 #[tokio::test]
-async fn unknown_worker_family_and_unmarked_calls_name_their_reason() {
-    for (provider, model, mark, expected) in [
-        ("custom_alias_of_a_vendor", "claude-haiku-5-5", true, WORKER_FAMILY_UNKNOWN),
-        ("openai", "gpt-5.4-mini", false, DISPATCH_COVERAGE_INCOMPLETE),
+async fn unknown_worker_family_and_legacy_coverage_name_their_reason() {
+    for (provider, model, legacy, expected) in [
+        ("custom_alias_of_a_vendor", "claude-haiku-5-5", false, WORKER_FAMILY_UNKNOWN),
+        ("openai", "gpt-5.4-mini", true, LEGACY_COVERAGE),
     ] {
         let f = Fixture::new().await;
         let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
@@ -412,14 +412,16 @@ async fn unknown_worker_family_and_unmarked_calls_name_their_reason() {
         crate::native_provider_calls::record(&f.pool, "physical-call-1", &binding, provider, model)
             .await
             .unwrap();
-        if mark {
-            crate::native_provider_calls::mark_dispatch_possible(
-                &f.pool,
-                "physical-call-1",
-                &binding,
-            )
+        crate::native_provider_calls::mark_dispatch_possible(&f.pool, "physical-call-1", &binding)
             .await
             .unwrap();
+        if legacy {
+            sqlx::query("UPDATE goal_attempts SET accounting_authority = ? WHERE attempt_id = ?")
+                .bind(crate::native_provider_calls::LEGACY_COVERAGE_VERSION)
+                .bind(&binding.attempt_id)
+                .execute(&f.pool)
+                .await
+                .unwrap();
         }
         commit(&worker, "edit.txt");
         f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
@@ -431,6 +433,48 @@ async fn unknown_worker_family_and_unmarked_calls_name_their_reason() {
             }
             other => panic!("{provider}/{model} must not be known: {other:?}"),
         }
+    }
+}
+
+/// A crashed call (recorded, never marked) of a TERMINAL v2 attempt proves
+/// it never left, so it does not make the candidate unreviewable: the
+/// marked call's family is the evidence. (A crash used to read as legacy.)
+#[tokio::test]
+async fn a_crashed_unmarked_call_of_a_terminal_attempt_counts_as_not_sent() {
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    let binding = goal_attempts::worker_binding(&f.pool, "worker-1")
+        .await
+        .unwrap()
+        .unwrap();
+    for (call, provider, model) in [
+        ("crashed-call", "anthropic", "claude-sonnet-5"),
+        ("sent-call", "openai", "gpt-5.4-mini"),
+    ] {
+        crate::native_provider_calls::record(&f.pool, call, &binding, provider, model)
+            .await
+            .unwrap();
+    }
+    crate::native_provider_calls::mark_dispatch_possible(&f.pool, "sent-call", &binding)
+        .await
+        .unwrap();
+    commit(&worker, "edit.txt");
+    f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+        .await;
+    let lineage = verified(resolve_candidate(&f.pool, "goal").await.unwrap());
+    match contributor_evidence(&f.pool, &lineage).await.unwrap() {
+        ContributorEvidence::Known {
+            families,
+            invocation_ids,
+            ..
+        } => {
+            assert_eq!(families, std::collections::BTreeSet::from(["openai".to_string()]));
+            assert_eq!(
+                invocation_ids,
+                std::collections::BTreeSet::from(["sent-call".to_string()])
+            );
+        }
+        other => panic!("a crashed, unmarked call must not block review: {other:?}"),
     }
 }
 

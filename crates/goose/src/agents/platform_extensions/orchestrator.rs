@@ -59801,11 +59801,6 @@ mod tests {
     // above, unchanged by this lane (`headless_auto_land: false` routes
     // through `hand_to_review_for_a_human`, byte-identical to R22c-b).
 
-    /// A reviewer approval must land the goal through the SAME
-    /// `auto_land_headless_goal` mechanics a genuinely verified goal lands
-    /// through: the working directory fast-forwards onto the goal branch's
-    /// commit, the card reaches Complete, and the `approve_review` decision
-    /// is resolved rather than left open for a nonexistent human.
     // ── Option A: the owner's Approve runs the independent review ──────────
 
     struct OwnerReviewFixture {
@@ -60319,8 +60314,9 @@ mod tests {
     #[tokio::test]
     async fn owner_review_refuses_a_legacy_candidate_clearly() {
         let f = owner_review_fixture("owner-legacy").await;
-        // A candidate sealed before worker calls were marked dispatched.
-        sqlx::query("UPDATE goal_attempt_provider_calls SET dispatch_state = 'not_started'")
+        // An attempt accounted before worker calls were marked dispatched.
+        sqlx::query("UPDATE goal_attempts SET accounting_authority = ?")
+            .bind(crate::native_provider_calls::LEGACY_COVERAGE_VERSION)
             .execute(&f.pool)
             .await
             .unwrap();
@@ -60342,6 +60338,11 @@ mod tests {
             .contains(crate::native_owner_review::LEGACY_CANDIDATE));
     }
 
+    /// A reviewer approval must land the goal through the SAME
+    /// `auto_land_headless_goal` mechanics a genuinely verified goal lands
+    /// through: the working directory fast-forwards onto the goal branch's
+    /// commit, the card reaches Complete, and the `approve_review` decision
+    /// is resolved rather than left open for a nonexistent human.
     #[tokio::test]
     async fn land_salvage_approved_by_reviewer_auto_lands_like_a_verified_goal() {
         let (repo, head) = v1_repo_with_finished_goal_branch("r22c-c-reviewer-land");

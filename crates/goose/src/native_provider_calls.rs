@@ -6,7 +6,14 @@ use sqlx::{Pool, Sqlite};
 
 use crate::goal_attempts::WorkerBinding;
 
-pub(crate) const COVERAGE_VERSION: &str = "all_routes_v1";
+/// v2 (2026-11-17): every dispatch seam marks a route `started_possible`
+/// before transport, so a `not_started` row of a TERMINAL attempt proves the
+/// call never left. Attempts accounted under [`LEGACY_COVERAGE_VERSION`]
+/// carry no such guarantee and cannot be reviewed.
+pub(crate) const COVERAGE_VERSION: &str = "all_routes_v2";
+
+/// Coverage of attempts accounted before dispatch marking existed.
+pub(crate) const LEGACY_COVERAGE_VERSION: &str = "all_routes_v1";
 
 /// Return the exact active native worker, or reject a session that belongs to
 /// a terminal native attempt. A `None` result is reserved for sessions with no
@@ -210,14 +217,15 @@ pub(crate) async fn mark_dispatch_possible(
     bail!("native provider route is missing, terminal, or no longer active")
 }
 
-/// Clear the dispatch possibility only when the caller has authoritative
-/// evidence that the whole invocation was never sent.
+/// Record a route that was never marked dispatched as `not_sent`. A
+/// `started_possible` route is never taken back: once marked, the call may
+/// have left, and its family stays in the contributor evidence.
 pub(crate) async fn mark_not_sent(pool: &Pool<Sqlite>, invocation_id: &str) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let changed = sqlx::query(
         "UPDATE goal_attempt_provider_calls SET dispatch_state='not_sent',
              updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-         WHERE invocation_id=? AND dispatch_state IN ('not_started','started_possible')",
+         WHERE invocation_id=? AND dispatch_state='not_started'",
     )
     .bind(invocation_id)
     .execute(&mut *tx)

@@ -11735,11 +11735,13 @@ mod tests {
             .unwrap();
         assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::ReservationInactive));
         let pool = sm.pool_clone().await.unwrap();
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-lapsed").await, "not_sent");
+        // Untouched (the turn's unsent guard records it not_sent), never
+        // marked as possibly dispatched.
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-lapsed").await, "not_started");
     }
 
-    /// P1: a worker whose attempt is no longer active marks nothing, and its
-    /// hold, still `not_started`, concludes as released (never `unknown`).
+    /// P1: a worker whose attempt is no longer active sends nothing: its
+    /// route is recorded not_sent and its hold released (never `unknown`).
     #[tokio::test]
     async fn p1_an_inactive_attempt_marks_nothing_and_its_hold_is_released() {
         let temp_dir = TempDir::new().unwrap();
@@ -11759,12 +11761,15 @@ mod tests {
             .unwrap();
         assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::NativeRefused(_)));
         assert_eq!(p1_native_dispatch_state(&pool, "p1-inactive").await, "not_sent");
-        assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "not_started");
-        let concluded = sm
-            .conclude_abandoned_provider_invocation(&reservation_id)
-            .await
-            .unwrap();
-        assert_eq!(concluded.as_deref(), Some("released"));
+        // The hold marked a moment earlier provably never left: released.
+        assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "not_sent");
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM cost_reservations WHERE reservation_id = ?")
+                .bind(&reservation_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "released");
     }
 
     /// P1: a worker call abandoned before its dispatch mark (a pacer cancel,

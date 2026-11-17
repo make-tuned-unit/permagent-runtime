@@ -64,10 +64,13 @@ pub const MAX_REVIEWS_PER_CANDIDATE: i64 = 3;
 /// Card-note source for every reason this module records.
 pub const NOTE_SOURCE: &str = "native_owner_review";
 
-/// A candidate sealed before worker calls were marked dispatched has no
-/// contributor evidence, and history cannot be backfilled.
-pub const LEGACY_CANDIDATE: &str =
-    "this candidate predates review support; send it back to re-run";
+/// A lineage with an attempt accounted before dispatch marking (legacy
+/// coverage) has no complete contributor evidence, and history cannot be
+/// backfilled; a send-back builds on that attempt, so only a new goal helps.
+pub const LEGACY_CANDIDATE: &str = "this goal's work (or earlier work it builds on) predates \
+     review support, so it cannot be independently reviewed; sending it back does not help \
+     (new work builds on the old attempt). Create a new goal for this work so it starts again \
+     from trunk"; send it back to re-run";
 
 /// Refusal once a candidate head has had [`MAX_REVIEWS_PER_CANDIDATE`].
 pub const REVIEW_CAP_REACHED: &str = "this commit has already been reviewed 3 times without an \
@@ -428,7 +431,9 @@ pub enum RequestOutcome {
 
 /// Pure: the owner-facing refusal for contributor evidence that is Unknown.
 pub(crate) fn evidence_refusal(reason: &str) -> String {
-    if reason.starts_with(goal_candidates::DISPATCH_COVERAGE_INCOMPLETE) {
+    if reason.starts_with(goal_candidates::DISPATCH_COVERAGE_INCOMPLETE)
+        || reason.starts_with(goal_candidates::LEGACY_COVERAGE)
+    {
         LEGACY_CANDIDATE.to_string()
     } else if reason.starts_with(goal_candidates::WORKER_FAMILY_UNKNOWN) {
         reason.to_string()

@@ -771,6 +771,13 @@ pub(crate) enum ContributorEvidence {
 pub(crate) const WORKER_FAMILY_UNKNOWN: &str =
     "worker model family unknown; cannot pick an independent reviewer";
 
+/// Why a candidate cannot be reviewed: an attempt in its lineage was
+/// accounted before dispatch marking existed. The lineage walks
+/// `parent_attempt_id`, so work sent back and built on such an attempt
+/// inherits it; history cannot be backfilled.
+pub(crate) const LEGACY_COVERAGE: &str =
+    "Editing attempt predates dispatch marking (legacy accounting coverage)";
+
 /// Why a candidate cannot be reviewed because a worker call was recorded but
 /// never marked as dispatched. Every candidate sealed before 2026-11-17 (when
 /// the dispatch seams began marking native routes) is in this state, and
@@ -805,9 +812,11 @@ async fn contributor_evidence_inner(
     for attempt in &lineage.editing_attempts {
         let row=sqlx::query("SELECT accounting_authority,worker_session_id FROM goal_attempts WHERE attempt_id=? AND goal_id=?")
             .bind(attempt).bind(&lineage.candidate.goal_id).fetch_one(&mut *connection).await?;
-        if row.try_get::<String, _>("accounting_authority")?
-            != crate::native_provider_calls::COVERAGE_VERSION
-        {
+        let authority: String = row.try_get("accounting_authority")?;
+        if authority == crate::native_provider_calls::LEGACY_COVERAGE_VERSION {
+            bail!("{LEGACY_COVERAGE} (attempt {attempt})");
+        }
+        if authority != crate::native_provider_calls::COVERAGE_VERSION {
             bail!("Editing attempt lacks mandatory all-route native accounting coverage");
         }
         let session: String = row.try_get("worker_session_id")?;
@@ -829,9 +838,12 @@ async fn contributor_evidence_inner(
             let model:String=call.try_get("model")?;
             let dispatch:String=call.try_get("dispatch_state")?;
             if invocation.trim().is_empty() { bail!("Native call lacks invocation identity"); }
-            authorized.insert(invocation.clone(),(provider.clone(),model.clone(),dispatch.clone()));
+            // v2: the mark precedes transport, so a never-marked route of
+            // this terminal attempt never left; it counts as not_sent.
+            let effective=if dispatch=="not_started" {"not_sent".to_string()} else {dispatch.clone()};
+            authorized.insert(invocation.clone(),(provider.clone(),model.clone(),effective));
             match dispatch.as_str() {
-                "not_sent"=>{},
+                "not_sent"|"not_started"=>{},
                 "started_possible"=>{
                     let family=crate::cost_router::reviewer_pick::known_physical_family_of(&provider,&model)
                         .ok_or_else(||anyhow!("{WORKER_FAMILY_UNKNOWN} (worker route {provider}/{model})"))?;
@@ -863,7 +875,10 @@ async fn contributor_evidence_inner(
             let state:String=call.try_get("state")?;
             let dispatch:String=call.try_get("dispatch_state")?;
             let Some((p,m,native_dispatch))=authorized.get(&id) else { bail!("Paid hold has no matching universal native call authorization"); };
-            if p!=&provider || m!=&model || native_dispatch!=&dispatch { bail!("Paid hold route/dispatch differs from native call authorization"); }
+            if p!=&provider || m!=&model { bail!("Paid hold route/dispatch differs from native call authorization"); }
+            // A route never marked left nothing to bill unless its hold says it may have.
+            if native_dispatch=="not_sent" && dispatch!="started_possible" { continue; }
+            if native_dispatch!=&dispatch { bail!("Paid hold route/dispatch differs from native call authorization"); }
             if state=="released" && dispatch=="not_sent" { continue; }
             if dispatch!="started_possible" || state=="released" { bail!("Paid editing invocation coverage is inconsistent"); }
             has_unsettled_calls|=matches!(state.as_str(),"pending"|"unknown");
