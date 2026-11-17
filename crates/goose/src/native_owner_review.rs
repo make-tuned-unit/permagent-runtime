@@ -71,7 +71,7 @@ pub const NOTE_SOURCE: &str = "native_owner_review";
 pub const LEGACY_CANDIDATE: &str = "this goal's work (or earlier work it builds on) predates \
      review support, so it cannot be independently reviewed; sending it back does not help \
      (new work builds on the old attempt). Create a new goal for this work so it starts again \
-     from trunk"; send it back to re-run";
+     from trunk";
 
 /// Refusal once a candidate head has had [`MAX_REVIEWS_PER_CANDIDATE`].
 pub const REVIEW_CAP_REACHED: &str = "this commit has already been reviewed 3 times without an \
