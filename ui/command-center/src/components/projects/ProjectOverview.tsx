@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode } from 'react';
 import { FiLink, FiTerminal, FiTrendingUp } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { apiFetch } from '../../lib/api';
@@ -104,9 +104,9 @@ export function ProjectOverview({ project, onProjectUpdated }: {
             colors={colors}
             onClick={() => growProject(project.id)}
             style={{
-              '--pa-btn-bg': `linear-gradient(90deg, ${colors.cyan}22, ${colors.purple}22)`,
-              '--pa-btn-bg-hover': `linear-gradient(90deg, ${colors.cyan}33, ${colors.purple}33)`,
-              '--pa-btn-bg-active': `linear-gradient(90deg, ${colors.cyan}3D, ${colors.purple}3D)`,
+              '--pa-btn-bg': `linear-gradient(90deg, ${alpha(colors.cyan, 0.133)}, ${alpha(colors.purple, 0.133)})`,
+              '--pa-btn-bg-hover': `linear-gradient(90deg, ${alpha(colors.cyan, 0.2)}, ${alpha(colors.purple, 0.2)})`,
+              '--pa-btn-bg-active': `linear-gradient(90deg, ${alpha(colors.cyan, 0.239)}, ${alpha(colors.purple, 0.239)})`,
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-pad': '11px 14px',
@@ -922,7 +922,7 @@ function StatusPill({ status }: { status: string }) {
     <span style={{
       fontSize: 10, fontWeight: 600, textTransform: 'capitalize',
       padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.xs, color,
-      background: colors.fillHover, border: `1px solid ${color}33`,
+      background: colors.fillHover, border: `1px solid ${alpha(color, 0.2)}`,
     }}>
       {status}
     </span>

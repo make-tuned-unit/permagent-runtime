@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { FiTrash2, FiEdit2, FiX, FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import { useCommandCenter, type SkillState } from '../../lib/store';
-import { font, radius, space } from '../../styles/tokens';
+import { font, radius, space, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { SkillEditor } from './SkillEditor';
@@ -50,12 +50,12 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
   };
 
   const dangerVars = {
-    '--pa-btn-bg': `${colors.danger}33`,
+    '--pa-btn-bg': alpha(colors.danger, 0.2),
     '--pa-btn-fg': colors.danger,
     '--pa-btn-border': 'transparent',
-    '--pa-btn-bg-hover': `${colors.danger}4D`,
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.302),
     '--pa-btn-border-hover': 'transparent',
-    '--pa-btn-bg-active': `${colors.danger}33`,
+    '--pa-btn-bg-active': alpha(colors.danger, 0.2),
     fontFamily: font.mono,
   } as CSSProperties;
 
@@ -97,7 +97,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
               type="button"
               onClick={() => setConfirmDelete(true)}
               aria-label="Delete skill"
-              style={iconVars(colors.textMuted, colors.danger, `${colors.danger}1A`)}
+              style={iconVars(colors.textMuted, colors.danger, alpha(colors.danger, 0.102))}
             >
               <FiTrash2 size={13} />
             </Button>
@@ -183,7 +183,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                 </label>
                 <div className="space-y-1.5">
                   {skill.steps.map((step, i) => (
-                    <div key={i} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: `${colors.surface}80` }}>
+                    <div key={i} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: alpha(colors.surface, 0.502) }}>
                       <span className="text-[10px] shrink-0 mt-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>{i + 1}.</span>
                       <div className="min-w-0">
                         <span className="text-xs" style={{ fontFamily: font.body, color: colors.text }}>{step.action}</span>
@@ -231,7 +231,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                 <pre
                   id={definitionId}
                   className="mt-2 rounded p-3 text-[10px] overflow-x-auto max-h-64 overflow-y-auto"
-                  style={{ fontFamily: font.mono, backgroundColor: `${colors.surface}80`, color: colors.textMuted }}
+                  style={{ fontFamily: font.mono, backgroundColor: alpha(colors.surface, 0.502), color: colors.textMuted }}
                 >
                   {JSON.stringify(skill, null, 2)}
                 </pre>

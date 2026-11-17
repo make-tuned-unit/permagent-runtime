@@ -4,7 +4,7 @@ import type { ProbedMemoryRef, RecalledMemoryRef } from '../../lib/store';
 import { useCommandCenter } from '../../lib/store';
 import type { BrainMemoryTarget } from '../brain/brainMemoryFocus';
 import { probedFocusTarget, recalledFocusTarget } from './citationFocus';
-import { ease, font, radius, space, type ThemeColors, textSize } from '../../styles/tokens';
+import { ease, font, radius, space, type ThemeColors, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
@@ -48,9 +48,9 @@ export function CitationMarker({ probed, recalled }: Props) {
         aria-controls={listId}
         onClick={() => setExpanded(!expanded)}
         style={{
-          '--pa-btn-bg': expanded ? colors.purpleSoft : `${colors.purple}18`,
+          '--pa-btn-bg': expanded ? colors.purpleSoft : alpha(colors.purple, 0.094),
           '--pa-btn-fg': expanded ? colors.purple : colors.textDim,
-          '--pa-btn-border': expanded ? colors.purpleGlow : `${colors.purple}30`,
+          '--pa-btn-border': expanded ? colors.purpleGlow : alpha(colors.purple, 0.188),
           '--pa-btn-bg-hover': colors.purpleSoft,
           '--pa-btn-fg-hover': colors.purple,
           '--pa-btn-border-hover': colors.purpleGlow,

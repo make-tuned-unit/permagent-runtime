@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { FiUpload } from 'react-icons/fi';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { registerDropZone } from '../../lib/native-drag-drop';
 
@@ -84,11 +84,11 @@ export function DropZone({ onDrop, children, disabled = false, zoneId = 'chat-su
           style={{
             backgroundColor: colors.bg,
             opacity: 0.93,
-            border: `2px dashed ${colors.cyan}80`,
+            border: `2px dashed ${alpha(colors.cyan, 0.502)}`,
           }}
         >
-          <FiUpload size={32} className="mb-2" style={{ color: `${colors.cyan}99` }} />
-          <span className="text-sm" style={{ fontFamily: font.mono, color: `${colors.cyan}CC` }}>Drop files to send to chat</span>
+          <FiUpload size={32} className="mb-2" style={{ color: alpha(colors.cyan, 0.6) }} />
+          <span className="text-sm" style={{ fontFamily: font.mono, color: alpha(colors.cyan, 0.8) }}>Drop files to send to chat</span>
         </div>
       )}
     </div>

@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import type { DirectoryPerson, DuplicateSuggestion, MergePreview, MergeReport, Person } from '../projects/types';
@@ -487,13 +487,13 @@ function ghostBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties 
 
 function dangerBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
-    '--pa-btn-bg': colors.danger + '14',
+    '--pa-btn-bg': alpha(colors.danger, 0.078),
     '--pa-btn-fg': colors.danger,
     '--pa-btn-border': colors.danger,
-    '--pa-btn-bg-hover': colors.danger + '26',
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.149),
     '--pa-btn-border-hover': colors.danger,
     '--pa-btn-fg-hover': colors.danger,
-    '--pa-btn-bg-active': colors.danger + '38',
+    '--pa-btn-bg-active': alpha(colors.danger, 0.22),
     '--pa-btn-pad': '6px 14px',
     '--pa-btn-radius': `${radius.md}px`,
     '--pa-btn-weight': 500,

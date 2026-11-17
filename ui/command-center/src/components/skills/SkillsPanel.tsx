@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, type CSSProperties } from 'react';
 import { FiLoader, FiZap, FiSearch, FiGrid, FiList, FiX } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space } from '../../styles/tokens';
+import { font, radius, space, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { SkillCard } from './SkillCard';
@@ -129,8 +129,8 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               aria-label="Search skills"
               placeholder="Search skills..."
               className="skills-search-input w-full rounded-md pl-7 pr-3 py-1.5 text-[11px] focus:outline-none transition"
-              style={{ fontFamily: font.mono, border: `1px solid ${colors.border}`, backgroundColor: `${colors.surface}80`, color: colors.text }}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+              style={{ fontFamily: font.mono, border: `1px solid ${colors.border}`, backgroundColor: alpha(colors.surface, 0.502), color: colors.text }}
+              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             />
             <style>{`.skills-search-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
@@ -169,7 +169,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
                   '--pa-btn-bg': colors.cyanSoft,
                   '--pa-btn-fg': colors.cyan,
                   '--pa-btn-border': colors.borderHi,
-                  '--pa-btn-bg-hover': `${colors.cyan}26`,
+                  '--pa-btn-bg-hover': alpha(colors.cyan, 0.149),
                   '--pa-btn-border-hover': colors.cyan,
                   '--pa-btn-bg-active': colors.cyanSoft,
                   '--pa-btn-pad': '4px 12px',
@@ -190,7 +190,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               className="flex flex-col items-center justify-center h-full text-xs text-center gap-2"
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >
-              <FiZap size={24} className="opacity-30" style={{ color: `${colors.cyan}66` }} />
+              <FiZap size={24} className="opacity-30" style={{ color: alpha(colors.cyan, 0.4) }} />
               {search.trim() ? (
                 <div>No skills match "{search}"</div>
               ) : (

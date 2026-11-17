@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useId, type CSSProperties } from 'react';
 import { FiX, FiEye, FiEyeOff } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import {
@@ -187,7 +187,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
               placeholder="e.g. Local Llama"
               className="provider-modal-input w-full px-3 py-2 rounded text-sm focus:outline-none"
               style={inputStyle}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             />
           </div>
@@ -200,7 +200,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
               onChange={e => set('engine', e.target.value as CustomProviderForm['engine'])}
               className="w-full px-3 py-2 rounded text-sm focus:outline-none"
               style={inputStyle}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             >
               {ENGINE_OPTIONS.map(o => (
@@ -219,7 +219,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
               placeholder="https://api.example.com/v1"
               className="provider-modal-input w-full px-3 py-2 rounded text-sm focus:outline-none"
               style={inputStyle}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             />
           </div>
@@ -246,7 +246,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
                   placeholder="Enter API key"
                   className="provider-modal-input w-full px-3 py-2 pr-10 rounded text-sm focus:outline-none"
                   style={inputStyle}
-                  onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+                  onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
                   onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
                 />
                 <Button
@@ -279,7 +279,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
               rows={3}
               className="provider-modal-input w-full px-3 py-2 rounded text-sm focus:outline-none resize-y"
               style={inputStyle}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             />
           </div>
@@ -288,7 +288,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
         {error && (
           <div
             className="text-xs rounded px-3 py-2 mt-4"
-            style={{ color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }}
+            style={{ color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }}
           >
             {error}
           </div>
@@ -299,8 +299,8 @@ export function AddCustomProviderModal({ onClose }: Props) {
             className="text-xs rounded px-3 py-2 mt-4"
             style={
               result.ok
-                ? { color: colors.success, backgroundColor: `${colors.success}1A`, border: `1px solid ${colors.success}33` }
-                : { color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }
+                ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102), border: `1px solid ${alpha(colors.success, 0.2)}` }
+                : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }
             }
           >
             {result.message}
@@ -331,7 +331,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
               onClick={handleCreate}
               disabled={submitting}
               style={{
-                '--pa-btn-bg-hover': `${colors.cyan}CC`,
+                '--pa-btn-bg-hover': alpha(colors.cyan, 0.8),
                 '--pa-btn-pad': '6px 16px',
                 '--pa-btn-radius': `${radius.xs}px`,
                 fontFamily: font.display,

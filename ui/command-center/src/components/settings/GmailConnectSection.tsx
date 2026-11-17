@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { api } from '../../lib/api';
 import { Row, Section, TextInput } from './atoms';
@@ -79,7 +79,7 @@ export function GmailConnectSection() {
             onClick={() => setConfirmDisconnect(true)}
             style={{
               '--pa-btn-fg': colors.danger, '--pa-btn-border': colors.border,
-              '--pa-btn-border-hover': `${colors.danger}4D`, '--pa-btn-bg-hover': `${colors.danger}1A`,
+              '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
               '--pa-btn-pad': '4px 12px', '--pa-btn-radius': `${radius.sm}px`,
               fontSize: textSize.caption, fontFamily: font.body,
             } as CSSProperties}

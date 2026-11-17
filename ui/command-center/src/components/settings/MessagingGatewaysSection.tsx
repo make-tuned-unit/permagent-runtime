@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { api, type GatewayStatusInfo, type TunnelInfo } from '../../lib/api';
 import { ListRow, Row, Section, TextInput } from './atoms';
@@ -93,7 +93,7 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
             onClick={() => setConfirmStop(true)}
             style={{
               '--pa-btn-fg': colors.danger, '--pa-btn-border': colors.border,
-              '--pa-btn-border-hover': `${colors.danger}4D`, '--pa-btn-bg-hover': `${colors.danger}1A`,
+              '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
               '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
               fontSize: textSize.micro, fontFamily: font.body,
             } as CSSProperties}

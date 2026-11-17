@@ -1,7 +1,7 @@
 import { useState, useCallback, useId, type CSSProperties } from 'react';
 import { FiChevronRight, FiChevronDown, FiCheck, FiX, FiCopy } from 'react-icons/fi';
 import type { ToolCall } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
@@ -122,7 +122,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
         <Tooltip content={call.name}>
           <span
             className="rounded px-1.5 py-0.5 text-[10px] shrink-0"
-            style={{ backgroundColor: `${colors.cyan}1A`, color: colors.cyan }}
+            style={{ backgroundColor: alpha(colors.cyan, 0.102), color: colors.cyan }}
           >
             {toolLabel(call.name)}
           </span>

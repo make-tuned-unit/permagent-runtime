@@ -3,7 +3,7 @@ import { Section, StatRow } from './HudShell';
 import { useIdentityStore } from '../../stores/identityStore';
 import { computePortalEligibility } from '../../utils/portalEligibility';
 import { IdentityUnlinked } from './IdentityUnlinked';
-import { duration, ease, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { pressable } from '../common/pressable';
@@ -103,7 +103,7 @@ export function HenryIdentityTab() {
           <img
             src={id.avatarUrl}
             alt={id.name}
-            style={{ width: 36, height: 36, borderRadius: radius.sm, border: `1px solid ${colors.success}40` }}
+            style={{ width: 36, height: 36, borderRadius: radius.sm, border: `1px solid ${alpha(colors.success, 0.251)}` }}
           />
         )}
         <div style={{ flex: 1 }}>

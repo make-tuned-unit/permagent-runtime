@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { useTheme } from '../../styles/useTheme';
@@ -1393,8 +1393,8 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
               onClick={(e) => { e.stopPropagation(); setShowMenu(false); onCancel(); }}
               style={{
                 '--pa-btn-fg': colors.warning,
-                '--pa-btn-bg-hover': colors.warning + '1A',
-                '--pa-btn-bg-active': colors.warning + '2E',
+                '--pa-btn-bg-hover': alpha(colors.warning, 0.102),
+                '--pa-btn-bg-active': alpha(colors.warning, 0.18),
                 '--pa-btn-pad': `${space.sm}px ${space.md}px`,
                 '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
                 width: '100%', justifyContent: 'flex-start', textAlign: 'left',
@@ -1448,8 +1448,8 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
             onClick={(e) => { e.stopPropagation(); setShowMenu(false); onDelete(); }}
             style={{
               '--pa-btn-fg': colors.danger,
-              '--pa-btn-bg-hover': colors.danger + '1A',
-              '--pa-btn-bg-active': colors.danger + '2E',
+              '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+              '--pa-btn-bg-active': alpha(colors.danger, 0.18),
               '--pa-btn-pad': `${space.sm}px ${space.md}px`,
               '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
               width: '100%', justifyContent: 'flex-start', textAlign: 'left',

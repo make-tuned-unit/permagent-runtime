@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, useImperativeHandle, forwardR
 import { FiSend, FiLoader, FiPaperclip } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
 import { CHAT_SETUP_INTENT_EVENT, CHAT_SETUP_INTENT_KEY, adoptChatSetupIntentRecord, discardChatSetupIntent, peekChatSetupIntentRecord, peekWizardIntent, takeChatSetupIntent, takeWizardIntent, type ChatSetupIntentRecord } from '../../lib/wizardIntent';
-import { ease, font, radius, space, textSize } from '../../styles/tokens';
+import { ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AttachmentChip } from './AttachmentChip';
 import { Button } from '../common/Button';
@@ -403,12 +403,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 style={{
                   // The failed attempt stays visible on the control itself until
                   // the next press, not just in the line above it.
-                  '--pa-btn-bg': stopFailed ? `${colors.danger}26` : colors.inputBg,
+                  '--pa-btn-bg': stopFailed ? alpha(colors.danger, 0.149) : colors.inputBg,
                   '--pa-btn-fg': colors.danger,
                   '--pa-btn-border': colors.danger,
-                  '--pa-btn-bg-hover': `${colors.danger}33`,
+                  '--pa-btn-bg-hover': alpha(colors.danger, 0.2),
                   '--pa-btn-border-hover': colors.danger,
-                  '--pa-btn-bg-active': `${colors.danger}40`,
+                  '--pa-btn-bg-active': alpha(colors.danger, 0.251),
                   '--pa-btn-pad': '0',
                   '--pa-btn-radius': `${radius.md}px`,
                   width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0,

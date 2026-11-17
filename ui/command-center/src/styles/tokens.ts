@@ -617,15 +617,63 @@ const SILVER_COLORS: ThemeColors = {
   veil: 'rgba(30,37,48,0.40)',
 };
 
+// ── Colour at an opacity ─────────────────────────────────────────────
+
+/**
+ * Parse `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()` / `rgba()` (comma or space
+ * syntax) into channels plus alpha. `null` for anything else — a `var()`, a
+ * gradient, a named colour.
+ */
+function _channels(color: string): [number, number, number, number] | null {
+  const c = color.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(c);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].split('').map(x => x + x).join('') : hex[1];
+    const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), a];
+  }
+  const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*(?:[,/]\s*([\d.]+%?))?\s*\)$/i.exec(c);
+  if (fn) {
+    const raw = fn[4];
+    const a = raw === undefined ? 1 : raw.endsWith('%') ? parseFloat(raw) / 100 : parseFloat(raw);
+    return [Number(fn[1]), Number(fn[2]), Number(fn[3]), a];
+  }
+  return null;
+}
+
+/** Three decimals: enough for 8-bit alpha (1/255 = 0.0039), no float noise. */
+const _a3 = (a: number) => Math.round(Math.min(1, Math.max(0, a)) * 1000) / 1000;
+
+/**
+ * A colour at an opacity, whatever format the colour is written in (step A2).
+ *
+ * Replaces the hex-suffix idiom — 186 sites (154 template strings, 32 string
+ * concatenations) that appended two hex digits to a token, e.g. cyan + "22",
+ * and so silently assumed every token is a bare `#RRGGBB`. The day one became `rgba()`, `rgb()` or a P3 value, each of
+ * those produced an invalid colour and the declaration vanished without an
+ * error. `alpha(colors.cyan, 0.133)` gives the same pixels for a hex token
+ * and the right ones for any other format.
+ *
+ * `a` multiplies an alpha the colour already has, so a translucent token
+ * gets fainter rather than snapping to `a`. An unparseable colour (a `var()`)
+ * falls back to `color-mix()`, which WebKit has from 16.2; every token in
+ * this file parses, so that branch is for callers passing their own.
+ */
+export function alpha(color: string, a: number): string {
+  const ch = _channels(color);
+  if (!ch) return `color-mix(in srgb, ${color} ${_a3(a) * 100}%, transparent)`;
+  const [r, g, b, own] = ch;
+  return `rgba(${r},${g},${b},${_a3(own * a)})`;
+}
+
 // ── Glass ────────────────────────────────────────────────────────────
 
-/** `#RRGGBB` -> `rgba(r,g,b,a)`. Solid hex only; the theme surfaces all are. */
+/** `#RRGGBB` -> `rgba(r,g,b,a)` at exactly `alpha`, the format the glass and
+ *  rail tokens (and their pinned tests) are written in. */
 function _rgba(hex: string, alpha: number): string {
-  const s = hex.replace('#', '');
-  const r = parseInt(s.substring(0, 2), 16);
-  const g = parseInt(s.substring(2, 4), 16);
-  const b = parseInt(s.substring(4, 6), 16);
-  return `rgba(${r},${g},${b},${alpha})`;
+  const ch = _channels(hex);
+  if (!ch) throw new Error(`_rgba: not a solid colour: ${hex}`);
+  return `rgba(${ch[0]},${ch[1]},${ch[2]},${alpha})`;
 }
 
 /**

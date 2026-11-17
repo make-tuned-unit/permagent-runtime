@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { font, radius, space, tabularNums, textSize } from '../../styles/tokens';
+import { font, radius, space, tabularNums, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -94,8 +94,8 @@ export function Stat({ label, value, suffix, delta, cyan }: {
 
 export function StatusIcon({ state }: { state: string }) {
   const { colors } = useTheme();
-  const successBg = colors.success + '26'; // ~15% opacity
-  const dangerBg = colors.danger + '1f'; // ~12% opacity
+  const successBg = alpha(colors.success, 0.149); // ~15% opacity
+  const dangerBg = alpha(colors.danger, 0.122); // ~12% opacity
   const config: Record<string, { bg: string; color: string; icon: string }> = {
     completed: { bg: successBg, color: colors.success, icon: '✓' },
     paused: { bg: dangerBg, color: colors.danger, icon: '⏸' },

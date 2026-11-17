@@ -1,6 +1,6 @@
 import { FiZap, FiClock } from 'react-icons/fi';
 import type { SkillState } from '../../lib/store';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface SkillCardProps {
@@ -18,11 +18,11 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
       onClick={() => onSelect(skill.id)}
       className="w-full text-left rounded-lg p-4 transition cursor-pointer"
       style={{
-        border: `1px solid ${isSelected ? `${colors.cyan}80` : colors.border}`,
-        backgroundColor: isSelected ? `${colors.cyan}0D` : colors.surface,
+        border: `1px solid ${isSelected ? alpha(colors.cyan, 0.502) : colors.border}`,
+        backgroundColor: isSelected ? alpha(colors.cyan, 0.051) : colors.surface,
         boxShadow: colors.cardShadow,
       }}
-      onMouseEnter={e => { if (!isSelected) e.currentTarget.style.borderColor = `${colors.cyan}4D`; }}
+      onMouseEnter={e => { if (!isSelected) e.currentTarget.style.borderColor = alpha(colors.cyan, 0.302); }}
       onMouseLeave={e => { if (!isSelected) e.currentTarget.style.borderColor = colors.border; }}
     >
       <div className="flex items-start gap-3">

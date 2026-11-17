@@ -7,7 +7,7 @@ import {
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
-import { concentric, font, radius, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type } from '../../styles/tokens';
+import { concentric, font, radius, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -668,7 +668,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           // daemon isn't running.
           const envNotice = trustEnvOverrideNotice(effectiveTrust, trust);
           return envNotice ? (
-            <div style={{ marginBottom: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: `${colors.warning}1A`, border: `1px solid ${colors.warning}55`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
+            <div style={{ marginBottom: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: alpha(colors.warning, 0.102), border: `1px solid ${alpha(colors.warning, 0.333)}`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
               {envNotice}
             </div>
           ) : null;
@@ -721,7 +721,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           these modes become selectable once the re-enable gate ships.
         </div>
         {trust !== null && !SELECTABLE_TRUST_MODES.has(trust) && (
-          <div style={{ marginTop: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: `${colors.warning}1A`, border: `1px solid ${colors.warning}55`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
+          <div style={{ marginTop: space.lg, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: alpha(colors.warning, 0.102), border: `1px solid ${alpha(colors.warning, 0.333)}`, color: colors.text, fontSize: textSize.caption, lineHeight: 1.5 }}>
             You're on a per-tool-approval mode: tool calls pause until you
             approve them in the <strong>Decision Inbox</strong> on your
             Dashboard. If a turn seems stuck, answer the pending approval
@@ -2240,10 +2240,10 @@ export function DevicesPanel() {
                   style={{
                     ...ghost(colors),
                     '--pa-btn-fg': colors.danger,
-                    '--pa-btn-border': `${colors.danger}66`,
+                    '--pa-btn-border': alpha(colors.danger, 0.4),
                     '--pa-btn-border-hover': colors.danger,
-                    '--pa-btn-bg-hover': `${colors.danger}1A`,
-                    '--pa-btn-bg-active': `${colors.danger}26`,
+                    '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                    '--pa-btn-bg-active': alpha(colors.danger, 0.149),
                   } as CSSProperties}
                   // The first press only arms the confirmation — nothing is
                   // in flight, so it returns nothing and nothing ticks.

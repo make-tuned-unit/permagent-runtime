@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { FiCheck, FiX } from 'react-icons/fi';
 import { useCommandCenter, type SkillState } from '../../lib/store';
-import { font, radius } from '../../styles/tokens';
+import { font, radius, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -39,11 +39,11 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
 
   const inputStyle: React.CSSProperties = {
     border: `1px solid ${colors.border}`,
-    backgroundColor: `${colors.surface}80`,
+    backgroundColor: alpha(colors.surface, 0.502),
     color: colors.text,
   };
   const handleFocus = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    e.currentTarget.style.borderColor = `${colors.cyan}80`;
+    e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502);
   };
   const handleBlur = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     e.currentTarget.style.borderColor = colors.border;
@@ -99,7 +99,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-fg': colors.cyan,
             '--pa-btn-border': 'transparent',
-            '--pa-btn-bg-hover': `${colors.cyan}4D`,
+            '--pa-btn-bg-hover': alpha(colors.cyan, 0.302),
             '--pa-btn-border-hover': 'transparent',
             '--pa-btn-bg-active': colors.cyanSoft,
             '--pa-btn-pad': '4px 12px',

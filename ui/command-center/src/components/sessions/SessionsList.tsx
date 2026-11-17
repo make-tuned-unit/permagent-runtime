@@ -10,7 +10,7 @@ import {
   sessionSearchText,
   type SessionKind,
 } from '../../lib/sessionLabel';
-import { font, radius, space, tabularNums, textSize } from '../../styles/tokens';
+import { font, radius, space, tabularNums, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
@@ -249,7 +249,7 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
       }}
       onClick={e => e.stopPropagation()}
       className="bg-transparent outline-none w-full"
-      style={{ borderBottom: `1px solid ${colors.cyan}80`, color: colors.text }}
+      style={{ borderBottom: `1px solid ${alpha(colors.cyan, 0.502)}`, color: colors.text }}
     />
   );
 }
@@ -1031,8 +1031,8 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
               variant="bare"
               onClick={() => onDelete(s.id)}
               style={{
-                '--pa-btn-fg': colors.danger, '--pa-btn-bg-hover': `${colors.danger}1A`, '--pa-btn-bg-active': `${colors.danger}26`,
-                '--pa-btn-border': `${colors.danger}40`, '--pa-btn-border-hover': colors.danger,
+                '--pa-btn-fg': colors.danger, '--pa-btn-bg-hover': alpha(colors.danger, 0.102), '--pa-btn-bg-active': alpha(colors.danger, 0.149),
+                '--pa-btn-border': alpha(colors.danger, 0.251), '--pa-btn-border-hover': colors.danger,
                 '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >

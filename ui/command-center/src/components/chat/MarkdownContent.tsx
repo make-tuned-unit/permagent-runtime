@@ -1,7 +1,7 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from './CodeBlock';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { stripVoiceDeliveryTags } from '../../lib/voiceDeliveryTags';
@@ -82,7 +82,7 @@ export function MarkdownContent({ content }: { content: string }) {
           return (
             <blockquote
               className="pl-3 my-2 italic"
-              style={{ borderLeft: `2px solid ${colors.cyan}66`, color: colors.textMuted }}
+              style={{ borderLeft: `2px solid ${alpha(colors.cyan, 0.4)}`, color: colors.textMuted }}
             >
               {children}
             </blockquote>

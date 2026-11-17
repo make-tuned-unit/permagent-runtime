@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { SEARCH_PROVIDERS, buildSearchExtensionQuery, saveAndEnableSearchProvider, setSearchProviderAlwaysSend, type SearchProvider } from '../../lib/searchProviders';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
-import { font, radius, space } from '../../styles/tokens';
+import { font, radius, space, alpha } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -163,7 +163,7 @@ export function SearchToolsSection() {
                   <Tooltip content={r.masked ? `Stored in your keychain as ${r.masked}` : null}>
                   <span
                     className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.success}26`, color: colors.success }}
+                    style={{ backgroundColor: alpha(colors.success, 0.149), color: colors.success }}
                     tabIndex={0}
                   >
                     <FiCheck size={10} /> Key saved
@@ -175,7 +175,7 @@ export function SearchToolsSection() {
                 ) : (
                   <span
                     className="text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.textDim}26`, color: colors.textMuted }}
+                    style={{ backgroundColor: alpha(colors.textDim, 0.149), color: colors.textMuted }}
                   >No key</span>
                 )}
                 <Toggle on={r.enabled} onChange={(v) => toggleEnabled(p, v)} label={`Enable ${p.displayName}`} />
@@ -199,7 +199,7 @@ export function SearchToolsSection() {
                 onClick={() => saveKey(p)}
                 disabled={r.busy || !r.input.trim()}
                 style={{
-                  '--pa-btn-border': `${colors.cyan}4D`,
+                  '--pa-btn-border': alpha(colors.cyan, 0.302),
                   '--pa-btn-border-hover': colors.cyan,
                   '--pa-btn-pad': '6px 12px',
                   '--pa-btn-radius': `${radius.xs}px`,

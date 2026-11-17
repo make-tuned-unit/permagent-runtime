@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { api } from '../../lib/api';
 import { Button } from '../common/Button';
 import type { GraphMemory, GraphEntity } from './useBrainData';
@@ -589,7 +589,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
               '--pa-btn-fg-hover': colors.danger,
               '--pa-btn-border': 'transparent',
               '--pa-btn-border-hover': colors.danger,
-              '--pa-btn-bg-hover': `${colors.danger}1a`,
+              '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
               '--pa-btn-pad': '2px 8px',
               '--pa-btn-radius': `${radius.sm}px`,
               fontFamily: font.body, fontSize: textSize.micro,

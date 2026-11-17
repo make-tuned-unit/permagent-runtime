@@ -26,7 +26,7 @@ import { autonomyChip, goalHoldDetail, goalStateLabel } from '../../lib/goalStat
 import { removeRoadmapGoal, setGoalAutoApprove, setGoalDependencies } from '../../lib/roadmapClient';
 import { useCommandCenter } from '../../lib/store';
 import type { ActiveGoal } from '../../lib/useLiveGoals';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { MarkdownContent } from '../chat/MarkdownContent';
 import { AsOf } from '../common/AsOf';
@@ -295,7 +295,7 @@ export function GoalDetailModal({
   };
 
   const badge = cancelledState
-    ? { label: 'Cancelled', color: colors.danger, bg: colors.danger + '24' }
+    ? { label: 'Cancelled', color: colors.danger, bg: alpha(colors.danger, 0.141) }
     : column
       ? { label: stateLabel, color: colors.cyan, bg: colors.cyanSoft }
       : null;
@@ -518,7 +518,7 @@ export function GoalDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.text,
               borderRadius: radius.md, border: `1px solid ${colors.warning}`,
-              background: colors.warning + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.warning, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               {holdDetail}
             </div>
@@ -559,7 +559,7 @@ export function GoalDetailModal({
                 <div style={{
                   marginTop: space.sm, fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-                  background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+                  background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {autoApproveError}
                 </div>
@@ -665,7 +665,7 @@ export function GoalDetailModal({
                 <div style={{
                   marginTop: space.sm, fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-                  background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+                  background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {depsError}
                 </div>
@@ -742,7 +742,7 @@ export function GoalDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.text,
               borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-              background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               Goal cancelled — the worker was stopped.
             </div>
@@ -751,7 +751,7 @@ export function GoalDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.danger,
               borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-              background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               {cancelError}
             </div>
@@ -805,12 +805,12 @@ function ghostVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
 
 function dangerVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
-    '--pa-btn-bg': colors.danger + '14',
+    '--pa-btn-bg': alpha(colors.danger, 0.078),
     '--pa-btn-fg': colors.danger,
     '--pa-btn-border': colors.danger,
-    '--pa-btn-bg-hover': colors.danger + '26',
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.149),
     '--pa-btn-border-hover': colors.danger,
-    '--pa-btn-bg-active': colors.danger + '14',
+    '--pa-btn-bg-active': alpha(colors.danger, 0.078),
     '--pa-btn-pad': '6px 14px',
     '--pa-btn-radius': `${radius.md}px`,
     '--pa-btn-weight': 500,

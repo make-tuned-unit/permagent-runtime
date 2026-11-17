@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronRight, FiX } from 'react-icons/fi';
-import { ease, font, radius, space, textSize } from '../../styles/tokens';
+import { ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { api } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
@@ -192,12 +192,12 @@ export function InspectionPanel({ onClose }: Props) {
           // on top of it would be saying the same thing twice.
           flashSuccess={false}
           style={{
-            '--pa-btn-bg': paused ? `${colors.warning}1f` : colors.cyanSoft,
+            '--pa-btn-bg': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
             '--pa-btn-fg': paused ? colors.warning : colors.cyan,
-            '--pa-btn-border': paused ? `${colors.warning}4d` : colors.border,
-            '--pa-btn-bg-hover': paused ? `${colors.warning}33` : colors.cyanGlow,
+            '--pa-btn-border': paused ? alpha(colors.warning, 0.302) : colors.border,
+            '--pa-btn-bg-hover': paused ? alpha(colors.warning, 0.2) : colors.cyanGlow,
             '--pa-btn-border-hover': paused ? colors.warning : colors.borderHi,
-            '--pa-btn-bg-active': paused ? `${colors.warning}1f` : colors.cyanSoft,
+            '--pa-btn-bg-active': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
             '--pa-btn-pad': '4px 10px',
             '--pa-btn-radius': `${radius.xs}px`,
           } as CSSProperties}

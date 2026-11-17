@@ -20,7 +20,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { FiDownload } from 'react-icons/fi';
 import { api } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { DetailModal } from '../common/DetailModal';
@@ -235,7 +235,7 @@ function CsvTable({ text, colors }: { text: string; colors: ReturnType<typeof us
           {body.map((row, r) => (
             <tr key={r}>
               {row.map((cell, c) => (
-                <td key={c} style={{ padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${colors.border}22` }}>{cell}</td>
+                <td key={c} style={{ padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${alpha(colors.border, 0.133)}` }}>{cell}</td>
               ))}
             </tr>
           ))}

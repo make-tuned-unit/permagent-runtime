@@ -1,7 +1,7 @@
 import { useRef, useEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronDown, FiMessageSquare, FiVolume2 } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { BUBBLE_MAX_WIDTH, MessageBubble } from './MessageBubble';
@@ -262,7 +262,7 @@ export function MessageList() {
             data-testid="daemon-auth-error"
             role="alert"
             className="flex items-start gap-2.5 rounded-lg px-3 py-2"
-            style={{ border: `1px solid ${colors.danger}44`, backgroundColor: colors.surface }}
+            style={{ border: `1px solid ${alpha(colors.danger, 0.267)}`, backgroundColor: colors.surface }}
           >
             <span className="text-[12px]" style={{ color: colors.danger, fontFamily: font.body }}>
               Not connected to your agent: {daemonAuthError}
@@ -273,7 +273,7 @@ export function MessageList() {
         {sessionLoadError && chatSessionId && (
           <div
             className="flex items-center gap-2.5 rounded-lg px-3 py-2"
-            style={{ border: `1px solid ${colors.danger}44`, backgroundColor: colors.surface }}
+            style={{ border: `1px solid ${alpha(colors.danger, 0.267)}`, backgroundColor: colors.surface }}
           >
             <span className="text-[12px]" style={{ color: colors.danger, fontFamily: font.body }}>
               Couldn't load this conversation: {sessionLoadError}
@@ -362,7 +362,7 @@ export function MessageList() {
             style={{
               '--pa-btn-bg': colors.surface,
               '--pa-btn-fg': colors.cyan,
-              '--pa-btn-border': `${colors.cyan}33`,
+              '--pa-btn-border': alpha(colors.cyan, 0.2),
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-pad': '4px 12px',

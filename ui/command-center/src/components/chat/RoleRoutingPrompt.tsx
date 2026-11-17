@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiZap, FiX } from 'react-icons/fi';
 import { api, type PacksResponse } from '../../lib/api';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -81,8 +81,8 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
       data-testid="role-routing-prompt"
       className={isSettings ? undefined : 'mx-4 mb-2 rounded-lg px-4 py-3'}
       style={{
-        border: `1px solid ${colors.cyan}4D`,
-        backgroundColor: `${colors.cyan}0D`,
+        border: `1px solid ${alpha(colors.cyan, 0.302)}`,
+        backgroundColor: alpha(colors.cyan, 0.051),
         borderRadius: isSettings ? 8 : undefined,
         padding: isSettings ? '12px 14px' : undefined,
         marginBottom: isSettings ? 16 : undefined,
@@ -116,9 +116,9 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
               onClick={apply}
               disabled={applying}
               style={{
-                '--pa-btn-bg': `${colors.cyan}33`,
+                '--pa-btn-bg': alpha(colors.cyan, 0.2),
                 '--pa-btn-border': 'transparent',
-                '--pa-btn-bg-hover': `${colors.cyan}4D`,
+                '--pa-btn-bg-hover': alpha(colors.cyan, 0.302),
                 '--pa-btn-border-hover': 'transparent',
                 '--pa-btn-pad': '4px 12px',
                 '--pa-btn-radius': `${radius.sm}px`,

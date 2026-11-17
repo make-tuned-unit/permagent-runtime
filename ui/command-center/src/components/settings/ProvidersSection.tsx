@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import type { SecretSourcesResponse } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import type { ProviderInfo } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -121,8 +121,8 @@ export function ProvidersSection() {
           className="shrink-0"
           onClick={() => setAdding(true)}
           style={{
-            '--pa-btn-border': `${colors.cyan}4D`,
-            '--pa-btn-border-hover': `${colors.cyan}4D`,
+            '--pa-btn-border': alpha(colors.cyan, 0.302),
+            '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
             '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-pad': '6px 12px',
             '--pa-btn-radius': `${radius.xs}px`,
@@ -198,8 +198,8 @@ export function ProvidersSection() {
             type="button"
             onClick={load}
             style={{
-              '--pa-btn-border': `${colors.cyan}4D`,
-              '--pa-btn-border-hover': `${colors.cyan}4D`,
+              '--pa-btn-border': alpha(colors.cyan, 0.302),
+              '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-pad': '6px 12px',
               '--pa-btn-radius': `${radius.xs}px`,
@@ -268,7 +268,7 @@ export function ProvidersSection() {
                   <span
                     data-testid={`provider-status-${p.name}`}
                     className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.textMuted}26`, color: colors.textMuted }}
+                    style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                   >
                     No key needed
                   </span>
@@ -276,7 +276,7 @@ export function ProvidersSection() {
                   <span
                     data-testid={`provider-status-${p.name}`}
                     className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.textMuted}26`, color: colors.textMuted }}
+                    style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                   >
                     Key saved?
                   </span>
@@ -284,7 +284,7 @@ export function ProvidersSection() {
                   <span
                     data-testid={`provider-status-${p.name}`}
                     className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
-                    style={{ backgroundColor: `${colors.success}26`, color: colors.success }}
+                    style={{ backgroundColor: alpha(colors.success, 0.149), color: colors.success }}
                   >
                     <FiCheck size={10} /> Connected
                   </span>
@@ -293,7 +293,7 @@ export function ProvidersSection() {
                 <span
                   data-testid={`provider-status-${p.name}`}
                   className="text-[10px] px-2 py-0.5 rounded"
-                  style={{ backgroundColor: `${colors.textMuted}26`, color: colors.textMuted }}
+                  style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                 >
                   Not configured
                 </span>
@@ -309,8 +309,8 @@ export function ProvidersSection() {
                     tabIndex={0}
                     style={
                       sourceProblem
-                        ? { backgroundColor: `${colors.danger}26`, color: colors.danger }
-                        : { backgroundColor: `${colors.textMuted}26`, color: colors.textMuted }
+                        ? { backgroundColor: alpha(colors.danger, 0.149), color: colors.danger }
+                        : { backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }
                     }
                   >
                     {sourceProblem ? <FiAlertTriangle size={10} /> : <FiKey size={10} />} {sourceEntry.label}
@@ -359,8 +359,8 @@ export function ProvidersSection() {
                   return ok;
                 }}
                 style={{
-                  '--pa-btn-border': `${colors.cyan}4D`,
-                  '--pa-btn-border-hover': `${colors.cyan}4D`,
+                  '--pa-btn-border': alpha(colors.cyan, 0.302),
+                  '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
                   '--pa-btn-bg-hover': colors.cyanSoft,
                   '--pa-btn-pad': '6px 12px',
                   '--pa-btn-radius': `${radius.xs}px`,
@@ -381,10 +381,10 @@ export function ProvidersSection() {
                 onClick={() => { setConfirmRemove(p.name); setRemoveError(null); }}
                 style={{
                   '--pa-btn-fg': colors.danger,
-                  '--pa-btn-border': `${colors.danger}4D`,
-                  '--pa-btn-border-hover': `${colors.danger}4D`,
-                  '--pa-btn-bg-hover': `${colors.danger}1A`,
-                  '--pa-btn-bg-active': `${colors.danger}26`,
+                  '--pa-btn-border': alpha(colors.danger, 0.302),
+                  '--pa-btn-border-hover': alpha(colors.danger, 0.302),
+                  '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                  '--pa-btn-bg-active': alpha(colors.danger, 0.149),
                   '--pa-btn-pad': '6px 12px',
                   '--pa-btn-radius': `${radius.xs}px`,
                 } as CSSProperties}
@@ -419,10 +419,10 @@ export function ProvidersSection() {
                   disabled={removing === p.name}
                   style={{
                     '--pa-btn-fg': colors.danger,
-                    '--pa-btn-border': `${colors.danger}4D`,
-                    '--pa-btn-border-hover': `${colors.danger}4D`,
-                    '--pa-btn-bg-hover': `${colors.danger}1A`,
-                    '--pa-btn-bg-active': `${colors.danger}26`,
+                    '--pa-btn-border': alpha(colors.danger, 0.302),
+                    '--pa-btn-border-hover': alpha(colors.danger, 0.302),
+                    '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                    '--pa-btn-bg-active': alpha(colors.danger, 0.149),
                     '--pa-btn-pad': '6px 12px',
                     '--pa-btn-radius': `${radius.xs}px`,
                   } as CSSProperties}

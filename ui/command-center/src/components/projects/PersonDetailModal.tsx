@@ -47,7 +47,7 @@ import { FiBookOpen, FiCalendar, FiCheck, FiCheckSquare, FiExternalLink, FiFileT
 import { apiFetch } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
@@ -785,7 +785,7 @@ export function PersonDetailModal({
                 <div style={{
                   fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-                  background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+                  background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {error}
                 </div>
@@ -857,7 +857,7 @@ function DeleteWarningCard({ colors, name, meetingsCount, projectsCount, deletin
     <div style={{
       display: 'flex', flexDirection: 'column', gap: space.md,
       borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-      background: colors.danger + '14', padding: `${space.lg}px ${space.xl}px`,
+      background: alpha(colors.danger, 0.078), padding: `${space.lg}px ${space.xl}px`,
     }}>
       <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>
         Delete {name}? This can't be undone.
@@ -1337,9 +1337,9 @@ function dangerVars(colors: Vars): CSSProperties {
   return {
     '--pa-btn-fg': colors.danger,
     '--pa-btn-fg-hover': colors.danger,
-    '--pa-btn-bg': colors.danger + '14',
-    '--pa-btn-bg-hover': colors.danger + '26',
-    '--pa-btn-bg-active': colors.danger + '33',
+    '--pa-btn-bg': alpha(colors.danger, 0.078),
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.149),
+    '--pa-btn-bg-active': alpha(colors.danger, 0.2),
     '--pa-btn-border': colors.danger,
     '--pa-btn-border-hover': colors.danger,
     '--pa-btn-pad': '6px 14px',

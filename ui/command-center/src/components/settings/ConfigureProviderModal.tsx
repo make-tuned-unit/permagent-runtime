@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import type { SecretSourcesResponse } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import type { ProviderInfo } from '../../lib/store';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { ModelFreshness } from './ModelFreshness';
@@ -355,7 +355,7 @@ export function ConfigureProviderModal({
                 }}
                 className="w-full px-3 py-2 rounded text-sm focus:outline-none"
                 style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-                onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+                onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
                 onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
               >
                 {SOURCE_KINDS.map(s => (
@@ -370,7 +370,7 @@ export function ConfigureProviderModal({
               {storedStatus && (
                 <div
                   className="text-[11px] mt-1.5 rounded px-2 py-1.5"
-                  style={{ color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }}
+                  style={{ color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }}
                 >
                   {storedStatus}
                 </div>
@@ -395,7 +395,7 @@ export function ConfigureProviderModal({
                     placeholder={REFERENCE_HINTS[sourceKind].placeholder}
                     className="provider-modal-input w-full px-3 py-2 rounded text-sm focus:outline-none"
                     style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-                    onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+                    onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
                     onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
                   />
                   <div className="flex items-center gap-2">
@@ -406,8 +406,8 @@ export function ConfigureProviderModal({
                       onClick={handleTestSource}
                       disabled={testingSource}
                       style={{
-                        '--pa-btn-border': `${colors.cyan}4D`,
-                        '--pa-btn-border-hover': `${colors.cyan}4D`,
+                        '--pa-btn-border': alpha(colors.cyan, 0.302),
+                        '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
                         '--pa-btn-bg-hover': colors.cyanSoft,
                         '--pa-btn-pad': '4px 8px',
                         '--pa-btn-radius': `${radius.xs}px`,
@@ -424,8 +424,8 @@ export function ConfigureProviderModal({
                       className="text-[11px] rounded px-2 py-1.5"
                       style={
                         sourceTest.ok
-                          ? { color: colors.success, backgroundColor: `${colors.success}1A` }
-                          : { color: colors.danger, backgroundColor: `${colors.danger}1A` }
+                          ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102) }
+                          : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102) }
                       }
                     >
                       {sourceTest.message}
@@ -451,7 +451,7 @@ export function ConfigureProviderModal({
                   placeholder={provider.isConfigured ? '(key stored, enter new to replace)' : 'Enter API key'}
                   className="provider-modal-input w-full px-3 py-2 pr-10 rounded text-sm focus:outline-none"
                   style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-                  onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+                  onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
                   onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
                 />
                 <Button
@@ -488,7 +488,7 @@ export function ConfigureProviderModal({
               disabled={!setAsDefault || (modelsLoading && models.length === 0)}
               className="w-full px-3 py-2 rounded text-sm focus:outline-none disabled:opacity-60"
               style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
+              onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             >
               {models.map(m => (
@@ -550,7 +550,7 @@ export function ConfigureProviderModal({
           {error && (
             <div
               className="text-xs rounded px-3 py-2"
-              style={{ color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }}
+              style={{ color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }}
             >
               {error}
             </div>
@@ -561,8 +561,8 @@ export function ConfigureProviderModal({
               className="text-xs rounded px-3 py-2"
               style={
                 testResult.ok
-                  ? { color: colors.success, backgroundColor: `${colors.success}1A`, border: `1px solid ${colors.success}33` }
-                  : { color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }
+                  ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102), border: `1px solid ${alpha(colors.success, 0.2)}` }
+                  : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }
               }
             >
               {testResult.message}
@@ -578,8 +578,8 @@ export function ConfigureProviderModal({
               onClick={handleTest}
               disabled={testing || saving}
               style={{
-                '--pa-btn-border': `${colors.cyan}4D`,
-                '--pa-btn-border-hover': `${colors.cyan}4D`,
+                '--pa-btn-border': alpha(colors.cyan, 0.302),
+                '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
                 '--pa-btn-bg-hover': colors.cyanSoft,
                 '--pa-btn-pad': '6px 12px',
                 '--pa-btn-radius': `${radius.xs}px`,
@@ -629,7 +629,7 @@ export function ConfigureProviderModal({
               onClick={handleSave}
               disabled={saving || testing}
               style={{
-                '--pa-btn-bg-hover': `${colors.cyan}CC`,
+                '--pa-btn-bg-hover': alpha(colors.cyan, 0.8),
                 '--pa-btn-pad': '6px 16px',
                 '--pa-btn-radius': `${radius.xs}px`,
                 fontFamily: font.display,

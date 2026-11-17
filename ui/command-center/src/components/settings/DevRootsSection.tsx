@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api } from '../../lib/api';
 import { useTheme } from '../../styles/useTheme';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
 
 /**
@@ -182,7 +182,7 @@ export function DevRootsSection() {
           data-disabled-reason={busy ? 'checking-folder' : !input.trim() ? 'no-path-entered' : undefined}
           style={{
             '--pa-btn-fg': busy || !input.trim() ? colors.textDim : colors.cyan,
-            '--pa-btn-border': `${colors.cyan}66`,
+            '--pa-btn-border': alpha(colors.cyan, 0.4),
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-pad': '0 14px',
             '--pa-btn-radius': `${radius.md}px`,

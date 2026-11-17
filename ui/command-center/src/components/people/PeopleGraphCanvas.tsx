@@ -12,7 +12,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -446,9 +446,9 @@ export function YouMarker({ name, color }: { name: string; color: string }) {
       fontSize: textSize.micro,
       fontWeight: 600,
       color: '#fff',
-      background: `radial-gradient(circle at 35% 30%, ${color}88, ${color}22)`,
+      background: `radial-gradient(circle at 35% 30%, ${alpha(color, 0.533)}, ${alpha(color, 0.133)})`,
       border: `2px solid ${color}`,
-      boxShadow: `0 0 12px ${color}55`,
+      boxShadow: `0 0 12px ${alpha(color, 0.333)}`,
       borderRadius: '50%',
       whiteSpace: 'nowrap',
     }}>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -86,7 +86,7 @@ export function BrainView() {
   // sits at this alpha — `cyanSoft` is 14%, `cyanGlow` is 45% — so this
   // derives the tint from `colors.cyan` itself rather than writing a fresh
   // hex literal (filed: a `cyanFaint` token for this and any future ~4% use).
-  const cyanWash = `radial-gradient(ellipse 70% 50% at 50% 45%, ${colors.cyan}0a 0%, transparent 70%)`;
+  const cyanWash = `radial-gradient(ellipse 70% 50% at 50% 45%, ${alpha(colors.cyan, 0.039)} 0%, transparent 70%)`;
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<BrainScene | null>(null);
   // Fit-to-visible-rect (QA 2026-09-25): the header, the bottom time-slider
@@ -306,7 +306,7 @@ export function BrainView() {
     '--pa-btn-bg': fill,
     '--pa-btn-fg': lit ? colors.text : colors.textDim,
     '--pa-btn-fg-hover': colors.text,
-    '--pa-btn-bg-hover': lit ? `${colors.cyan}33` : `${colors.cyan}12`,
+    '--pa-btn-bg-hover': lit ? alpha(colors.cyan, 0.2) : alpha(colors.cyan, 0.071),
     '--pa-btn-bg-active': fill,
     '--pa-btn-border': 'transparent',
     '--pa-btn-border-hover': 'transparent',
@@ -512,7 +512,7 @@ export function BrainView() {
               '--pa-btn-bg': colors.cyanSoft,
               '--pa-btn-fg': colors.cyan,
               '--pa-btn-border': colors.borderHi,
-              '--pa-btn-bg-hover': `${colors.cyan}26`,
+              '--pa-btn-bg-hover': alpha(colors.cyan, 0.149),
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-bg-active': colors.cyanSoft,
               '--pa-btn-pad': '8px 18px',
@@ -638,7 +638,7 @@ export function BrainView() {
               style={chipVars(
                 TOPIC_KEYS.every(k => filters[k])
                   ? colors.cyanSoft
-                  : TOPIC_KEYS.some(k => filters[k]) ? `${colors.cyanSoft}88` : 'transparent',
+                  : TOPIC_KEYS.some(k => filters[k]) ? alpha(colors.cyanSoft, 0.533) : 'transparent',
                 TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, 11,
               )}
             >
@@ -658,7 +658,7 @@ export function BrainView() {
               style={{
                 '--pa-btn-fg': colors.textDim,
                 '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': `${colors.cyan}12`,
+                '--pa-btn-bg-hover': alpha(colors.cyan, 0.071),
                 '--pa-btn-pad': '2px 4px',
                 '--pa-btn-radius': `${radius.xs}px`,
                 fontFamily: font.mono, fontSize: 10,
@@ -869,7 +869,7 @@ export function BrainView() {
                         '--pa-btn-fg-hover': colors.danger,
                         '--pa-btn-border': 'transparent',
                         '--pa-btn-border-hover': colors.danger,
-                        '--pa-btn-bg-hover': `${colors.danger}1a`,
+                        '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
                         '--pa-btn-pad': '3px 10px',
                         '--pa-btn-radius': `${radius.sm}px`,
                         fontFamily: font.body, fontSize: textSize.caption,

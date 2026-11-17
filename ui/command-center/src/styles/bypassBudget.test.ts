@@ -67,6 +67,9 @@ const TW_ROUNDED_ARB = /\brounded(?:-[a-z]{1,2})?-\[[^\]]+\]/g;
 const TW_BACKDROP = /\bbackdrop-blur(?:-[a-z0-9]+)?\b/g;
 /** Tailwind `z-10`, `z-[60]`. */
 const TW_Z = /(?<![\w-])z-(?:\d+|\[[^\]]+\])/g;
+/** `${colors.cyan}22` / `colors.danger + '14'` — two hex digits appended to a
+ *  token, valid only while the token is #RRGGBB. `alpha()` replaces it. */
+const HEX_ALPHA = /\$\{(?:colors|c|accent|tone|toneColor|color)(?:\.[a-zA-Z]+)?\}[0-9a-fA-F]{2}\b|\b(?:colors|c)\.[a-zA-Z]+ \+ '[0-9a-fA-F]{2}'/g;
 /** Inline `zIndex: 120` / `zIndex: '99999'` — a literal, not a `z.*` token. */
 const INLINE_Z = /zIndex:\s*['"]?\d+/g;
 
@@ -100,6 +103,8 @@ const BUDGET = {
     'components/tool-results': 1,
     'components/world': 10,
   } as Record<string, number>,
+  // Zero, and staying there: the A2 codemod moved all 186 to alpha().
+  hexAlpha: {} as Record<string, number>,
   inlineZ: {
     'ChatApp.tsx': 1,
     'components/automate': 1,
@@ -146,6 +151,7 @@ const LIVE = {
   twBackdrop: count(TSX, TW_BACKDROP, rel),
   twZ: count(TSX, TW_Z, bucket),
   inlineZ: count(TSX, INLINE_Z, bucket),
+  hexAlpha: count(TSX, HEX_ALPHA, bucket),
   cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
   cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),

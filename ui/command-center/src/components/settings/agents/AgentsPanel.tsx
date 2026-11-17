@@ -34,7 +34,7 @@ import {
   type AgentGate,
   type LabelTone,
 } from '../agentsPanel';
-import { font, radius, space, textSize, type } from '../../../styles/tokens';
+import { font, radius, space, textSize, type, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { api } from '../../../lib/api';
 import { useCommandCenter } from '../../../lib/store';
@@ -239,9 +239,9 @@ function SecretsEditor({
                   style={{
                     '--pa-btn-fg': colors.danger,
                     '--pa-btn-border': colors.border,
-                    '--pa-btn-border-hover': `${colors.danger}4D`,
-                    '--pa-btn-bg-hover': `${colors.danger}1A`,
-                    '--pa-btn-bg-active': `${colors.danger}26`,
+                    '--pa-btn-border-hover': alpha(colors.danger, 0.302),
+                    '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                    '--pa-btn-bg-active': alpha(colors.danger, 0.149),
                     '--pa-btn-pad': '2px 8px',
                     '--pa-btn-radius': `${radius.sm}px`,
                   } as CSSProperties}

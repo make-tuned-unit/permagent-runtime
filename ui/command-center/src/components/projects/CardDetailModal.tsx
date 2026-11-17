@@ -25,7 +25,7 @@
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { DetailModal } from '../common/DetailModal';
@@ -200,7 +200,7 @@ export function CardDetailModal({
         <div style={{
           fontSize: textSize.caption, color: colors.danger,
           borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-          background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+          background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
         }}>
           Couldn&apos;t load this card. Check the daemon connection and try again.
         </div>
@@ -279,7 +279,7 @@ export function CardDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.danger,
               borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-              background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               {saveError}
             </div>

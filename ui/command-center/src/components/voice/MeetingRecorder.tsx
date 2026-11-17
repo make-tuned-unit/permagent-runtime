@@ -32,7 +32,7 @@ import { createPortal } from 'react-dom';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
 import { toast } from '../../lib/notifications';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage,
@@ -367,14 +367,14 @@ export function MeetingRecorder({ open }: { open: boolean }) {
    *  an inline style cannot express hover or press. Same three faces, now fed
    *  to `.pa-btn` as custom properties so the states come with them. */
   const btnVars = (kind: 'primary' | 'quiet' | 'danger'): CSSProperties => {
-    const fill = kind === 'primary' ? colors.cyanSoft : kind === 'danger' ? colors.danger + '24' : 'transparent';
+    const fill = kind === 'primary' ? colors.cyanSoft : kind === 'danger' ? alpha(colors.danger, 0.141) : 'transparent';
     const line = kind === 'primary' ? colors.borderHi : kind === 'danger' ? colors.danger : colors.border;
     const ink = kind === 'primary' ? colors.cyan : kind === 'danger' ? colors.danger : colors.textMuted;
     return {
       '--pa-btn-bg': fill,
       '--pa-btn-fg': ink,
       '--pa-btn-border': line,
-      '--pa-btn-bg-hover': kind === 'quiet' ? colors.surfaceHi : kind === 'danger' ? colors.danger + '38' : fill,
+      '--pa-btn-bg-hover': kind === 'quiet' ? colors.surfaceHi : kind === 'danger' ? alpha(colors.danger, 0.22) : fill,
       '--pa-btn-border-hover': kind === 'quiet' ? colors.borderHi : kind === 'primary' ? colors.cyan : line,
       '--pa-btn-fg-hover': kind === 'quiet' ? colors.text : ink,
       '--pa-btn-bg-active': fill,
@@ -440,13 +440,13 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           onClick={onButton}
           aria-label="Record meeting"
           style={{
-            '--pa-btn-bg': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : 'transparent',
+            '--pa-btn-bg': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : 'transparent',
             '--pa-btn-fg': state === 'recording' ? colors.danger : active ? colors.cyan : colors.textMuted,
             '--pa-btn-border': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
-            '--pa-btn-bg-hover': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : colors.borderHi,
+            '--pa-btn-bg-hover': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-border-hover': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
             '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.cyan,
-            '--pa-btn-bg-active': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : colors.borderHi,
+            '--pa-btn-bg-active': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
             // 10px, deliberately not `radius.md`: this row IS a SidebarRow
             // visually, and that radius is written at Sidebar.tsx:129. It moves

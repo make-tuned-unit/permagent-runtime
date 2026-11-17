@@ -2,7 +2,7 @@ import { loadForumModule } from '../world/forum/forumStartup';
 import { useCallback, lazy, Suspense, createContext, useContext, useEffect, useState } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { useCommandCenter } from '../../lib/store';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { LayoutNode, LayoutSplit, LayoutPanel, ToolType } from '../../lib/store';
 import { ChatView } from '../chat/ChatView';
@@ -150,10 +150,10 @@ function LayoutChildPanel({
           className={`relative flex items-center justify-center ${
             orientation === 'horizontal' ? 'w-1' : 'h-1'
           }`}
-          onMouseEnter={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = `${colors.cyan}80`; }}
+          onMouseEnter={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = alpha(colors.cyan, 0.502); }}
           onMouseLeave={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.border; }}
           onMouseDown={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.cyan; }}
-          onMouseUp={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = `${colors.cyan}80`; }}
+          onMouseUp={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = alpha(colors.cyan, 0.502); }}
         >
           <div
             className={`transition-colors ${

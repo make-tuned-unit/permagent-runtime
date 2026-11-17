@@ -3,7 +3,7 @@ import { COLORS } from './constants';
 import { api, eventsWsUrl } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
 import { HudShell, Section, StatRow } from './HudShell';
-import { duration, ease, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -48,7 +48,7 @@ function phaseColors(c: {
     warming: { bg: c.staleSoft, text: c.warning, border: c.warning },
     describing: { bg: c.cyanSoft, text: c.cyan, border: c.borderHi },
     batch_complete: { bg: c.cyanSoft, text: c.cyan, border: c.borderHi },
-    error: { bg: `${c.dangerStrong}26`, text: c.dangerStrong, border: c.dangerStrong },
+    error: { bg: alpha(c.dangerStrong, 0.149), text: c.dangerStrong, border: c.dangerStrong },
   } as const;
 }
 

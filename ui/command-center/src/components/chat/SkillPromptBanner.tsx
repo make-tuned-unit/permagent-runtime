@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { FiZap, FiX } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -27,7 +27,7 @@ export function SkillPromptBanner() {
     <div
       className="mx-4 mb-2 min-h-0 overflow-y-auto rounded-lg px-4 py-3"
       style={{
-        border: `1px solid ${colors.cyan}4D`, backgroundColor: `${colors.cyan}0D`,
+        border: `1px solid ${alpha(colors.cyan, 0.302)}`, backgroundColor: alpha(colors.cyan, 0.051),
         flexShrink: 0, maxHeight: 'min(30vh, 220px)',
       }}
     >

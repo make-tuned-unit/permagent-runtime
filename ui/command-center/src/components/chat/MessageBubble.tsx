@@ -5,7 +5,7 @@ import { MessageRenderer } from './MessageRenderer';
 import { CitationMarker } from '../awareness/CitationMarker';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { dispatchBody } from './dispatchBody';
-import { font, space } from '../../styles/tokens';
+import { font, space, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -127,7 +127,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   const canCopy = !isUser && !!message.content?.trim();
 
   const bubbleStyle = isUser
-    ? { backgroundColor: colors.userBubble, border: `1px solid ${colors.purple}30` }
+    ? { backgroundColor: colors.userBubble, border: `1px solid ${alpha(colors.purple, 0.188)}` }
     : { backgroundColor: colors.surface, boxShadow: colors.cardShadow, ...(colors.cardHighlight ? { boxShadow: `${colors.cardShadow}, ${colors.cardHighlight}` } : {}) };
 
   return (

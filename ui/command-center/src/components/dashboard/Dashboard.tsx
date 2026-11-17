@@ -1,7 +1,7 @@
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 import { FiEdit2, FiX, FiPlus, FiRotateCcw, FiCornerRightDown } from 'react-icons/fi';
 
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import { useDashboard } from './useDashboard';
@@ -767,9 +767,9 @@ function RemoveButton({ disabled, onClick }: { disabled: boolean; onClick: () =>
           '--pa-btn-bg': disabled ? colors.cyanSoft : colors.surface,
           '--pa-btn-fg': disabled ? colors.textDim : colors.textMuted,
           '--pa-btn-border': 'transparent',
-          '--pa-btn-bg-hover': disabled ? colors.cyanSoft : colors.danger + '26',
+          '--pa-btn-bg-hover': disabled ? colors.cyanSoft : alpha(colors.danger, 0.149),
           '--pa-btn-fg-hover': disabled ? colors.textDim : colors.danger,
-          '--pa-btn-bg-active': disabled ? colors.cyanSoft : colors.danger + '26',
+          '--pa-btn-bg-active': disabled ? colors.cyanSoft : alpha(colors.danger, 0.149),
           '--pa-btn-pad': '0',
           '--pa-btn-radius': '50%',
           position: 'absolute', top: space.md, right: space.md, zIndex: 5,

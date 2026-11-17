@@ -6,7 +6,7 @@
  * Tests freeze the numbers; do not retune them for aesthetics.
  */
 import type { CSSProperties } from 'react';
-import { concentric, radius, space } from '../../styles/tokens';
+import { concentric, radius, space, alpha } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 
 /** Pixel paddings that set the webview's vertical leftover. Was Tailwind
@@ -46,7 +46,7 @@ export const CHIP_RADIUS = concentric(ADDRESS_RADIUS, CHROME_GEOM.chipPadY);
 
 /** Soft danger wash for arm-then-confirm close/delete (was Tailwind red/20). */
 export function dangerWash(colors: ThemeColors): string {
-  return `${colors.danger}33`;
+  return alpha(colors.danger, 0.2);
 }
 
 /** Bare icon / tab button vars on glass: hover/press via fill tokens (D2/D10),

@@ -24,7 +24,7 @@ import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { VoiceVisualizer } from './VoiceVisualizer';
 import { handsFreeStatusLabel } from './voiceStatus';
-import { radius, space } from '../../styles/tokens';
+import { radius, space, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
 
@@ -196,11 +196,11 @@ export function VoiceButton() {
   // a hover fill on top of "recording" would be a second, competing signal.
   const face =
     state === 'recording'
-      ? { bg: `${colors.danger}33`, fg: colors.danger, border: colors.danger, fgHover: colors.danger }
+      ? { bg: alpha(colors.danger, 0.2), fg: colors.danger, border: colors.danger, fgHover: colors.danger }
       : isBusy
         ? { bg: colors.surfaceHi, fg: colors.textMuted, border: colors.border, fgHover: colors.textMuted }
         : isActive
-          ? { bg: colors.cyanSoft, fg: colors.cyan, border: `${colors.cyan}80`, fgHover: colors.cyan }
+          ? { bg: colors.cyanSoft, fg: colors.cyan, border: alpha(colors.cyan, 0.502), fgHover: colors.cyan }
           : { bg: colors.surfaceHi, fg: colors.textMuted, border: colors.border, fgHover: colors.text };
 
   const micTip =
@@ -259,7 +259,7 @@ export function VoiceButton() {
             style={{
               '--pa-btn-bg': colors.cyanSoft,
               '--pa-btn-fg': 'inherit',
-              '--pa-btn-border': `${colors.cyan}80`,
+              '--pa-btn-border': alpha(colors.cyan, 0.502),
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-bg-active': colors.cyanSoft,
