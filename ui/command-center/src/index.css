@@ -408,6 +408,24 @@ select:focus-visible {
 .pa-btn--primary:active:not(:disabled) {
   filter: brightness(0.9);
 }
+/* C3 — pointer targets (WCAG 2.5.8 AA: 24x24 CSS px unless spaced; research
+   T8: "hit area may exceed the visual"). A control whose BOX is under 24px
+   keeps its measured size and gets an invisible hit area that reaches 24:
+   mini 16 + 2x4, small 20 + 2x2, and the legacy bare buttons written as
+   inline text links ('--pa-btn-pad: 0', a 14px line + 2px border = 16) + 2x4.
+   `position: relative` only anchors the pseudo-element; an inline position
+   still wins. styles/controlLabels.test.ts holds the arithmetic. */
+.pa-btn[data-size='mini'],
+.pa-btn[data-size='small'],
+.pa-btn.pa-btn--bare[data-size='legacy'] { position: relative; }
+.pa-btn[data-size='mini']::after,
+.pa-btn[data-size='small']::after,
+.pa-btn.pa-btn--bare[data-size='legacy']::after {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--pa-hit-extend, 4px));
+}
+.pa-btn[data-size='small'] { --pa-hit-extend: 2px; }
 .pa-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

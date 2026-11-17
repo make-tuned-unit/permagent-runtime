@@ -236,7 +236,8 @@ function TodoRow({
                   '--pa-btn-pad': '0',
                   '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-weight': overdue ? 600 : 400,
-                  fontSize: 10.5, whiteSpace: 'nowrap', flexShrink: 0,
+                  // C3: a control's label is never under 11px (was 10.5).
+                  fontSize: textSize.micro, whiteSpace: 'nowrap', flexShrink: 0,
                   // Underlined by the ROW's hover: `.pa-hover-underline`.
                 } as CSSProperties}
               >{relativeDueLabel(todo.dueDate, today)}</Button>
