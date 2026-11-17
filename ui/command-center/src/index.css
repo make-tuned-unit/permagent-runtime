@@ -93,8 +93,10 @@ html.native-vibrancy #root {
   animation: statusPulse 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Mobile touch targets */
-@media (max-width: 768px) {
+/* Mobile touch targets — touch screens only (R1-L4). Width alone also matched
+   the 480px detached chat window on a Mac and forced 14px text and 44px
+   controls there. */
+@media (max-width: 768px) and (pointer: coarse) {
   .text-xs,
   .text-sm,
   .text-\[10px\],
@@ -571,6 +573,12 @@ a[href]:active,
 }
 .pa-row[data-selected='true'] { background-color: var(--pa-row-selected, transparent); }
 .pa-row:focus-visible { outline-offset: -2px; }
+/* L2: the body button of a row whose controls sit beside it. */
+.pa-row__hit {
+  display: block; width: 100%; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: inherit;
+}
+.pa-row__hit:active { transform: none; }
 .pa-row:disabled,
 .pa-row[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
 

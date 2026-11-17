@@ -69,3 +69,12 @@ it('keeps row hover instant and never scales a full-width row (spec §4.2)', () 
   expect(base).toMatch(/transition:\s*none/);
   expect(css).toMatch(/\.pa-row\[data-interactive='true'\]:active[^{]*{[^}]*transform:\s*none/);
 });
+
+it('keeps trailing controls outside the row button (R1-L2)', () => {
+  const onOpen = vi.fn();
+  act(() => { root.render(<ListRow title="A" onOpen={onOpen} trailing={<button id="ctl">Act</button>} />); });
+  const ctl = container.querySelector('#ctl')!;
+  expect(ctl.closest('button.pa-row__hit')).toBeNull();
+  act(() => { container.querySelector<HTMLButtonElement>('.pa-row__hit')!.click(); });
+  expect(onOpen).toHaveBeenCalledTimes(1);
+});

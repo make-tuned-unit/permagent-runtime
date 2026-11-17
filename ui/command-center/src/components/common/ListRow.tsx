@@ -65,6 +65,11 @@ export function ListRow({
   const selectedAttr = selected === undefined ? {}
     : role === 'option' ? { 'aria-selected': selected } : selected ? { 'aria-current': true as const } : {};
 
+  // L2: a row that opens something AND carries its own controls must not nest
+  // those controls inside its <button> (invalid, and Space/Enter on a nested
+  // control would also open the row). The row becomes a group: a hit button
+  // for the body, the controls beside it.
+  const splitTrailing = Boolean(onOpen && role === 'button' && trailing);
   const body = (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, opacity: tone === 'dim' ? 0.6 : 1 }}>
       {icon}
@@ -84,7 +89,7 @@ export function ListRow({
           {status}
         </div>
         {detail && <div style={{ fontSize: textSize.caption, color: selected ? colors.onAccentFill : colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
-        {trailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
+        {trailing && !splitTrailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
       </div>
     </div>
   );
@@ -118,6 +123,17 @@ export function ListRow({
 
   // A row that opens something is a real <button> (native keyboard, native
   // disabled); one that is an option in a listbox gets pressable()'s role.
+  if (splitTrailing) {
+    return (
+      <div {...common} className="pa-row">
+        <button type="button" className="pa-row__hit" onClick={onOpen} disabled={disabled}
+          aria-disabled={disabled || undefined}>
+          {body}
+        </button>
+        <div style={{ marginTop: space.md }}>{trailing}</div>
+      </div>
+    );
+  }
   if (onOpen && role === 'button') {
     return (
       <button {...common} type="button" className="pa-row" onClick={onOpen} disabled={disabled}
