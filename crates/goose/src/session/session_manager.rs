@@ -2165,6 +2165,23 @@ impl SessionManager {
             .await
     }
 
+    /// Conclude the hold of a provider call whose caller was dropped before
+    /// it could settle, such as a reply stream the daemon stopped polling on
+    /// cancel. A call whose dispatch never started is released. One that may
+    /// have reached the provider becomes `unknown` now, with
+    /// `unknown_marked_at` set as [`Self::mark_provider_invocation_unknown`]
+    /// sets it, instead of staying `pending` until its lease expires; it is
+    /// never released. Returns the state the hold moved to, or `None` when it
+    /// was no longer pending.
+    pub(crate) async fn conclude_abandoned_provider_invocation(
+        &self,
+        reservation_id: &str,
+    ) -> Result<Option<String>> {
+        self.storage
+            .conclude_abandoned_provider_invocation(reservation_id)
+            .await
+    }
+
     pub(crate) async fn mark_provider_invocation_dispatch_possible(
         &self,
         reservation_id: &str,
@@ -4058,6 +4075,33 @@ impl SessionStorage {
         .await?;
         tx.commit().await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    async fn conclude_abandoned_provider_invocation(
+        &self,
+        reservation_id: &str,
+    ) -> Result<Option<String>> {
+        let pool = self.pool().await?;
+        // One statement, so the dispatch state it reads is the one it acts
+        // on. `not_started` means the dispatch mark, written before anything
+        // is sent, never happened.
+        let state: Option<String> = sqlx::query_scalar(
+            "UPDATE cost_reservations
+             SET state = CASE WHEN dispatch_state = 'not_started'
+                              THEN 'released' ELSE 'unknown' END,
+                 dispatch_state = CASE WHEN dispatch_state = 'not_started'
+                                       THEN 'not_sent' ELSE dispatch_state END,
+                 unknown_marked_at = CASE WHEN dispatch_state = 'not_started'
+                                          THEN unknown_marked_at
+                                          ELSE datetime('now') END,
+                 updated_at = datetime('now')
+             WHERE reservation_id = ? AND state = 'pending'
+             RETURNING state",
+        )
+        .bind(reservation_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(state)
     }
 
     /// An expired provider call may already have been accepted remotely;

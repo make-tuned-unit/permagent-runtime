@@ -3157,6 +3157,177 @@ impl Drop for FastReservationUnknownGuard {
     }
 }
 
+/// Settles the paid hold of a main-loop provider call when the reply stream
+/// that owns it is dropped before the loop's own accounting runs. The daemon
+/// stops polling a reply when it is cancelled (`routes/session_events.rs`),
+/// so the code after the stream loop never ran and the hold stayed `pending`
+/// until its lease expired. On drop:
+/// - usage already received is recorded exactly as the loop records it (a
+///   ledger row and a settled hold);
+/// - otherwise the hold is released when dispatch never started, or marked
+///   `unknown` at once when the call may have reached the provider. A hold
+///   is never released after dispatch: that would under-count spend.
+///
+/// The shared spend governor is not touched on the paths without usage, so a
+/// governed benchmark run's governor rows behave exactly as before.
+pub(crate) struct StreamReservationGuard {
+    manager: Arc<SessionManager>,
+    session_id: String,
+    schedule_id: Option<String>,
+    recognition_retrieval_id: Option<String>,
+    invocation: Option<ProviderInvocationContext>,
+    usage: Option<(ProviderUsage, bool)>,
+}
+
+impl StreamReservationGuard {
+    /// Armed only for a paid call that holds a reservation.
+    pub(crate) fn new(
+        manager: Arc<SessionManager>,
+        session_id: &str,
+        schedule_id: Option<String>,
+        recognition_retrieval_id: Option<String>,
+        invocation: &ProviderInvocationContext,
+    ) -> Self {
+        let paid = invocation.cost_tier.is_chargeable() && invocation.reservation_id.is_some();
+        Self {
+            manager,
+            session_id: session_id.to_string(),
+            schedule_id,
+            recognition_retrieval_id,
+            invocation: paid.then(|| invocation.clone()),
+            usage: None,
+        }
+    }
+
+    /// Keep the latest usage snapshot, with the shared-hold choice the
+    /// loop's own settlement would make for it.
+    pub(crate) fn observe_usage(&mut self, usage: &ProviderUsage, retain_shared_hold: bool) {
+        if self.invocation.is_some() {
+            self.usage = Some((usage.clone(), retain_shared_hold));
+        }
+    }
+
+    /// The loop's own accounting has concluded the hold.
+    pub(crate) fn disarm(&mut self) {
+        self.invocation = None;
+        self.usage = None;
+    }
+}
+
+impl Drop for StreamReservationGuard {
+    fn drop(&mut self) {
+        let Some(invocation) = self.invocation.take() else {
+            return;
+        };
+        // Drop cannot await. Without a runtime the lease expiry still turns
+        // the hold `unknown`, as before.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = Arc::clone(&self.manager);
+        let session_id = std::mem::take(&mut self.session_id);
+        let schedule_id = self.schedule_id.take();
+        let retrieval_id = self.recognition_retrieval_id.take();
+        let usage = self.usage.take();
+        let usage = usage.filter(|(usage, _)| has_authoritative_usage(usage));
+        handle.spawn(async move {
+            conclude_abandoned_stream_reservation(
+                manager,
+                &session_id,
+                schedule_id,
+                retrieval_id.as_deref(),
+                &invocation,
+                usage,
+            )
+            .await;
+        });
+    }
+}
+
+/// Whether a usage snapshot carries any count at all: the test the agent
+/// loop applies before it settles a paid call from usage.
+fn has_authoritative_usage(usage: &ProviderUsage) -> bool {
+    let counts = &usage.usage;
+    counts.input_tokens.is_some()
+        || counts.output_tokens.is_some()
+        || counts.total_tokens.is_some()
+        || counts.cache_read_input_tokens.is_some()
+        || counts.cache_write_input_tokens.is_some()
+}
+
+async fn conclude_abandoned_stream_reservation(
+    manager: Arc<SessionManager>,
+    session_id: &str,
+    schedule_id: Option<String>,
+    recognition_retrieval_id: Option<&str>,
+    invocation: &ProviderInvocationContext,
+    usage: Option<(ProviderUsage, bool)>,
+) {
+    let Some(reservation_id) = invocation.reservation_id.as_deref() else {
+        return;
+    };
+    let invocation_id = invocation.invocation_id.as_str();
+    if let Some((usage, retain_shared_hold)) = usage {
+        let recorded = record_provider_usage(
+            Arc::clone(&manager),
+            session_id,
+            schedule_id,
+            &usage,
+            false,
+            Some(invocation),
+            recognition_retrieval_id,
+            CallOutcome::default(),
+            retain_shared_hold,
+        )
+        .await;
+        match recorded {
+            Ok(()) => {
+                tracing::warn!(
+                    target: "permagent::accounting",
+                    event = "dropped_stream_settled",
+                    reservation_id,
+                    invocation_id,
+                    "reply stream dropped after its usage arrived; settled from that usage"
+                );
+                return;
+            }
+            Err(error) => tracing::warn!(
+                target: "permagent::accounting",
+                reservation_id,
+                invocation_id,
+                %error,
+                "dropped reply stream could not settle from its usage; concluding without it"
+            ),
+        }
+    }
+    let concluded = manager.conclude_abandoned_provider_invocation(reservation_id);
+    match concluded.await {
+        Ok(Some(state)) => {
+            let cause = if state == "released" {
+                "cancelled_before_dispatch"
+            } else {
+                "cancelled_or_dropped"
+            };
+            tracing::warn!(
+                target: "permagent::accounting",
+                event = "dropped_stream_hold_concluded",
+                reservation_id,
+                invocation_id,
+                state = %state,
+                cause,
+                "reply stream dropped before its accounting ran"
+            );
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            target: "permagent::accounting",
+            reservation_id,
+            %error,
+            "could not conclude a dropped reply stream's hold; its lease expiry will"
+        ),
+    }
+}
+
 impl AccountedFastCompletion {
     /// Resolve the durable hidden session used by background model work. This
     /// keeps internal completions on the same Spectral ledger without inventing
@@ -5263,6 +5434,215 @@ mod tests {
         assert!((cache_write - 0.1).abs() < 1e-12);
         assert!((cost - 0.1025005).abs() < 1e-12);
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// A paid invocation with a live `pending` hold, as the agent loop holds
+    /// one while its reply stream is open.
+    async fn dropped_stream_fixture() -> (
+        TempDir,
+        Arc<SessionManager>,
+        Session,
+        ProviderInvocationContext,
+    ) {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            fixture.get_name(),
+            fixture.cost_tier(),
+            fixture.get_model_config(),
+            fixture.retry_config().max_physical_attempts(),
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await
+        .expect("durable task should authorize the paid stream");
+        (directory, manager, session, invocation)
+    }
+
+    /// Wait for the spawned conclusion; returns `(unknown_marked_at,
+    /// dispatch_state, lease_until)` once the hold reaches `state`.
+    async fn wait_for_hold_state(
+        manager: &SessionManager,
+        reservation_id: &str,
+        state: &str,
+    ) -> (Option<String>, String, String) {
+        let pool = manager.storage().pool().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let row: (String, Option<String>, String, String) = sqlx::query_as(
+                    "SELECT state, unknown_marked_at, dispatch_state, lease_until
+                     FROM cost_reservations WHERE reservation_id = ?",
+                )
+                .bind(reservation_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if row.0 == state {
+                    return (row.1, row.2, row.3);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a dropped stream guard must conclude its hold")
+    }
+
+    async fn ledger_rows_for(manager: &SessionManager, call_id: &str) -> i64 {
+        let pool = manager.storage().pool().await.unwrap();
+        sqlx::query_scalar("SELECT COUNT(*) FROM cost_ledger WHERE call_id = ?")
+            .bind(call_id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// Cancelled before dispatch (the daemon dropped the reply while it
+    /// waited for the pacer, say): nothing reached the provider, so the hold
+    /// is released at once instead of staying `pending` until its lease
+    /// turns it `unknown` for good.
+    #[tokio::test]
+    async fn dropped_stream_before_dispatch_releases_its_hold() {
+        use crate::cost_router::spend_governor;
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, None::<&str>),
+            (spend_governor::SCOPE_ENV, None::<&str>),
+            (spend_governor::RUN_ID_ENV, None::<&str>),
+        ]);
+        let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
+        let reservation_id = invocation.reservation_id.clone().unwrap();
+
+        let guard = StreamReservationGuard::new(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            None,
+            &invocation,
+        );
+        drop(guard);
+
+        let (_, dispatch, _) = wait_for_hold_state(&manager, &reservation_id, "released").await;
+        assert_eq!(dispatch, "not_sent");
+        assert_eq!(ledger_rows_for(&manager, &invocation.invocation_id).await, 0);
+        let again = manager
+            .conclude_abandoned_provider_invocation(&reservation_id)
+            .await
+            .unwrap();
+        assert_eq!(again, None, "a concluded hold is never moved again");
+    }
+
+    /// Live E2E 2026-11-17 (S4) shape, with the usage already in hand when
+    /// the stream is dropped: the spend is recorded and the hold settles.
+    #[tokio::test]
+    async fn dropped_stream_after_dispatch_with_usage_records_the_spend() {
+        use crate::cost_router::spend_governor;
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, None::<&str>),
+            (spend_governor::SCOPE_ENV, None::<&str>),
+            (spend_governor::RUN_ID_ENV, None::<&str>),
+        ]);
+        let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
+        let reservation_id = invocation.reservation_id.clone().unwrap();
+        assert!(manager
+            .mark_provider_invocation_dispatch_possible(&reservation_id)
+            .await
+            .unwrap());
+        let usage = ProviderUsage::new(
+            invocation.model.clone(),
+            Usage {
+                input_tokens: Some(12),
+                output_tokens: Some(5),
+                total_tokens: Some(17),
+                ..Usage::default()
+            },
+        )
+        .with_invocation_id(invocation.invocation_id.clone());
+
+        let mut guard = StreamReservationGuard::new(
+            Arc::clone(&manager),
+            &session.id,
+            session.schedule_id.clone(),
+            None,
+            &invocation,
+        );
+        guard.observe_usage(&usage, false);
+        drop(guard);
+
+        wait_for_hold_state(&manager, &reservation_id, "settled").await;
+        assert_eq!(ledger_rows_for(&manager, &invocation.invocation_id).await, 1);
+    }
+
+    /// Live E2E 2026-11-17 (S4): cancelled after the provider accepted the
+    /// call, with no usage yet (every paid stream format sends it last). The
+    /// hold becomes `unknown` now, marked as an explicit conclusion, long
+    /// before its lease, and is not released.
+    #[tokio::test]
+    async fn dropped_stream_after_dispatch_without_usage_is_unknown_at_once() {
+        use crate::cost_router::spend_governor;
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, None::<&str>),
+            (spend_governor::SCOPE_ENV, None::<&str>),
+            (spend_governor::RUN_ID_ENV, None::<&str>),
+        ]);
+        let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
+        let reservation_id = invocation.reservation_id.clone().unwrap();
+        assert!(manager
+            .mark_provider_invocation_dispatch_possible(&reservation_id)
+            .await
+            .unwrap());
+
+        let guard = StreamReservationGuard::new(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            None,
+            &invocation,
+        );
+        drop(guard);
+
+        let (marked_at, dispatch, lease_until) =
+            wait_for_hold_state(&manager, &reservation_id, "unknown").await;
+        assert!(marked_at.is_some(), "an explicit conclusion, not the lease sweep");
+        assert_eq!(dispatch, "started_possible");
+        assert!(lease_until > chrono::Utc::now().to_rfc3339(), "{lease_until}");
+        assert_eq!(ledger_rows_for(&manager, &invocation.invocation_id).await, 0);
+    }
+
+    /// Once the loop's own accounting has run, dropping the guard changes
+    /// nothing.
+    #[tokio::test]
+    async fn disarmed_stream_guard_leaves_the_hold_alone() {
+        use crate::cost_router::spend_governor;
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, None::<&str>),
+            (spend_governor::SCOPE_ENV, None::<&str>),
+            (spend_governor::RUN_ID_ENV, None::<&str>),
+        ]);
+        let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
+        let reservation_id = invocation.reservation_id.clone().unwrap();
+
+        let mut guard = StreamReservationGuard::new(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            None,
+            &invocation,
+        );
+        guard.disarm();
+        drop(guard);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let pool = manager.storage().pool().await.unwrap();
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM cost_reservations WHERE reservation_id = ?")
+                .bind(&reservation_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "pending");
     }
 
     #[tokio::test]
