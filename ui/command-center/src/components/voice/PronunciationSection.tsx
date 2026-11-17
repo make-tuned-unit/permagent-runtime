@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api, type PronunciationEntry, type UnknownWord } from '../../lib/api';
 import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { useCommandCenter } from '../../lib/store';
 import { Row, TextInput } from '../settings/atoms';
 import { Button } from '../common/Button';
 
@@ -29,6 +30,9 @@ const btnVars = (colors: C): CSSProperties => ({
  */
 export function PronunciationSection() {
   const { colors } = useTheme();
+  // C10: the agent's configured name (identity `first_name`), never a
+  // developer's or a default persona's name written into the copy.
+  const agentName = useCommandCenter(s => s.agentName);
   const [saved, setSaved] = useState<Record<string, PronunciationEntry>>({});
   const [unknown, setUnknown] = useState<UnknownWord[]>([]);
   const [word, setWord] = useState('');
@@ -116,11 +120,11 @@ export function PronunciationSection() {
       </Row>
       <Row
         label="Words to check"
-        hint="Henry came across these and said them his own way. Tell him how a word sounds, or dismiss it if it was fine."
+        hint={`Words ${agentName} had to guess how to say. Set how one sounds, or dismiss it if the guess was fine.`}
       >
         {unknown.length === 0 ? (
           <span style={{ fontSize: textSize.small, fontFamily: font.body, color: colors.textMuted }}>
-            Nothing to check. Words Henry is unsure how to say will show up here.
+            Nothing to check. Words {agentName} is unsure how to say will show up here.
           </span>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg }}>

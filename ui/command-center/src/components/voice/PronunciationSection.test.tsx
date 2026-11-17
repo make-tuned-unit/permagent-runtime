@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
 vi.mock('../../lib/api', () => ({ api: m, getApiBaseUrl: () => '' }));
 
 import { PronunciationSection } from './PronunciationSection';
+import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -39,6 +40,15 @@ describe('unknown words review', () => {
     act(() => root.render(<PronunciationSection />)); await flush();
     expect(container.textContent).toContain('Nothing to check');
     expect(btn('Dismiss')).toBeUndefined();
+  });
+
+  // C10: the copy names the configured agent; no persona is written in.
+  it('names the configured agent in its copy, never a hard-coded one', async () => {
+    act(() => useCommandCenter.getState().setAgentName('Nova'));
+    act(() => root.render(<PronunciationSection />)); await flush();
+    expect(container.textContent).toContain('Words Nova is unsure how to say will show up here.');
+    expect(container.textContent).toContain('Words Nova had to guess how to say.');
+    expect(container.textContent).not.toMatch(/Henry|\bhim\b|\bhis\b/);
   });
 
   it('lists each word with its count and sentence', async () => {

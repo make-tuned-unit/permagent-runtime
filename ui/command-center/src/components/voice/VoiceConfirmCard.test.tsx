@@ -14,6 +14,7 @@ vi.mock('../world/shared/worldEvents', () => ({
 
 import { VoiceConfirmCard } from './VoiceConfirmCard';
 import { resetVoiceConfirms } from '../../lib/voiceConfirm';
+import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -42,6 +43,14 @@ describe('VoiceConfirmCard', () => {
     await act(async () => { confirm.click(); await Promise.resolve(); await Promise.resolve(); });
     expect(resolveVoiceConfirm).toHaveBeenCalledWith('c1', 's1', 'approve');
     expect(container.querySelector('[data-testid="voice-confirm-card"]')).toBeNull();
+  });
+  // C10: the card names the agent the user configured, never a persona
+  // written into the copy.
+  it('names the configured agent, not a hard-coded one', () => {
+    act(() => useCommandCenter.getState().setAgentName('Nova'));
+    emit('voice_confirm_requested', request());
+    expect(container.textContent).toContain('Nova is waiting for your tap');
+    expect(container.textContent).not.toContain('Henry');
   });
   it('Cancel denies', async () => {
     emit('voice_confirm_requested', request());
