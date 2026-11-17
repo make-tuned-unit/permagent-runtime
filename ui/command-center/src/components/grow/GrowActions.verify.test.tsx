@@ -189,6 +189,23 @@ it('Send creates a goal through the server and says how it can land', async () =
   expect((button('Sent') as HTMLButtonElement).disabled).toBe(true);
 });
 
+it('a goal created with an unchecked worker route says so on the card', async () => {
+  routeTo({ ...actionsPayload({}), actions: [sourceCopyAction()] }, undefined, undefined,
+    sourceCopyHandoff(),
+    {
+      goal: { goalId: 'goal-2', goalState: 'ready', landedCommit: null, created: true },
+      started: 1,
+      warning: 'the worker route could not be checked; if it is a custom alias, Approve will be refused',
+    });
+  await render(<GrowActions project={{ ...project, rootPath: '/repo-current' }} colors={colors} />);
+  await act(async () => { button('Send').click(); });
+  const warning = container.querySelector('[data-testid="action-send-warning"]');
+  expect(warning?.textContent).toContain('the worker route could not be checked');
+  // The goal exists all the same.
+  expect(container.querySelector('[data-testid="action-sent-goal"]')?.textContent)
+    .toContain('Goal created (queued)');
+});
+
 it('a refused Send shows the server reason and creates nothing', async () => {
   routeTo({ ...actionsPayload({}), actions: [sourceCopyAction()] }, undefined, undefined,
     sourceCopyHandoff(),

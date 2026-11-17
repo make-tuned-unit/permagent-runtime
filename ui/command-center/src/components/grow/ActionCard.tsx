@@ -133,6 +133,8 @@ export function ActionCard({
   const [sending, setSending] = useState(false);
   /** The goal a Send created (or the one an earlier Send already had). */
   const [sentGoal, setSentGoal] = useState<SentGoal | null>(null);
+  /** What the server could not check when it created the goal, if anything. */
+  const [sendWarning, setSendWarning] = useState<string | null>(null);
   const setPendingTerminalLaunch = useCommandCenter((s) => s.setPendingTerminalLaunch);
   const identity = action.identity ?? null;
   const actionId = identity?.id ?? null;
@@ -248,12 +250,13 @@ export function ActionCard({
     setSending(true);
     setMoveError(null);
     try {
-      const sent = await apiFetch<{ goal: SentGoal }>(
+      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null }>(
         `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
         + `${encodeURIComponent(actionId)}/send`,
         { method: 'POST' },
       );
       setSentGoal(sent.goal);
+      setSendWarning(typeof sent.warning === 'string' && sent.warning.trim() ? sent.warning : null);
       onChanged();
     } catch (e) {
       setMoveError(e instanceof Error ? e.message : String(e));
@@ -512,6 +515,15 @@ export function ActionCard({
               style={{ marginBottom: space.sm, fontSize: textSize.micro, color: colors.textMuted }}
             >
               {sentGoalLine(sentGoal)}
+            </div>
+          )}
+          {sentGoal && sendWarning && (
+            <div
+              role="note"
+              data-testid="action-send-warning"
+              style={{ marginBottom: space.sm, fontSize: textSize.micro, color: colors.warning }}
+            >
+              Not checked: {sendWarning}
             </div>
           )}
           <pre style={{
