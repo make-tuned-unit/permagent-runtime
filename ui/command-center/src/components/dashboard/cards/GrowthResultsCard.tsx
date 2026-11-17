@@ -1,6 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { duration, ease, font, radius, space, textSize } from '../../../styles/tokens';
-import type { ThemeColors } from '../../../styles/tokens';
+import { font, shape, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, EmptyNote, StatCompact, CardScrollBody } from '../atoms';
 import { apiFetch } from '../../../lib/api';
@@ -11,6 +10,8 @@ import { lastCumulativeNet } from '../../grow/growthTrend';
 
 import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
+import { ListRow } from '../../common/ListRow';
+import { ShapeInsetContext } from '../../common/Glass';
 import { cardSurface } from '../../common/Card';
 /**
  * Home-dashboard view of growth actions taken — fleet trend, then each project.
@@ -21,7 +22,7 @@ import { cardSurface } from '../../common/Card';
  * the same line per project underneath.
  */
 export const GrowthResultsCard = memo(function GrowthResultsCard() {
-  const { colors, reduceMotion } = useTheme();
+  const { colors } = useTheme();
   const setOpenGrowLens = useCommandCenter((s) => s.setOpenGrowLens);
   const growProject = useCommandCenter((s) => s.growProject);
   const [data, setData] = useState<GrowthResultsData | null>(null);
@@ -135,23 +136,20 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
                 fontFamily: font.mono, fontSize: 9, letterSpacing: '0.08em',
                 textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xs,
               }}>By project</div>
+              {/* Rows read the card's corner (cardSurface, padding 16):
+                  max(12 − 16, 4) = 4, the radius they were drawn with. */}
+              <ShapeInsetContext.Provider value={{ radius: shape.card, padding: space.xxl }}>
               {byProject.map((row) => {
                 const net = lastCumulativeNet(row.points);
                 const decisive = row.helped + row.hindered + row.noEffect > 0;
                 return (
-                  // Not on the Button primitive: the whole row IS the button —
-                  // a truncating project name that must flex, a stats line, and
-                  // a fixed-width sparkline, all laid out by the button itself.
-                  // The primitive wraps its children in a single span, which
-                  // would collapse that three-part row. Left as a raw button —
-                  // which is why it needs its own hover/press feedback (D10);
-                  // this row had none before.
+                  // The whole row is one control with a three-part body (a
+                  // truncating name, a stats line, a fixed-width sparkline):
+                  // a ListRow with a custom body (C2).
                   <GrowthProjectRow
                       key={row.projectId}
                       onClick={() => openProject(row.projectId)}
                       title={`Open ${row.projectName} results`}
-                      reduceMotion={reduceMotion}
-                      colors={colors}
                     >
                       <span style={{
                         fontFamily: font.body, fontSize: textSize.caption, color: colors.text,
@@ -181,6 +179,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
                     </GrowthProjectRow>
                 );
               })}
+              </ShapeInsetContext.Provider>
             </CardScrollBody>
           )}
         </div>
@@ -190,39 +189,31 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
 });
 
 /**
- * The per-project row's own hover/press feedback (D10) — a plain `<button>`
- * had none. `fillHover`/`fillActive` layer over the card's own `colors.surface`
- * (the row sits directly on it), so a hover reads as the same surface lit up
- * a shade, not a second material.
+ * The per-project row (C2): a plain ListRow with the row's own three-part
+ * body. Hover and press are the row recipe's instant fills over the card's
+ * `surface` (it was a raw `<button>` with JS hover/press flags and a 120ms
+ * fade — spec §4.2: row hover is instant); focus is the row's inset ring.
+ * The hairline above each row stays.
  */
 function GrowthProjectRow({
-  onClick, title, reduceMotion, colors, children,
+  onClick, title, children,
 }: {
   onClick: () => void;
   title: string;
-  reduceMotion: boolean;
-  colors: ThemeColors;
   children: React.ReactNode;
 }) {
-  const [hover, setHover] = useState(false);
-  const [pressed, setPressed] = useState(false);
+  const { colors } = useTheme();
   return (
     <Tooltip content={title}>
-      <button
-        type="button"
+      <ListRow
+        variant="plain"
         data-card-row=""
-        onClick={onClick}
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => { setHover(false); setPressed(false); }}
-        onPointerDown={() => setPressed(true)}
-        onPointerUp={() => setPressed(false)}
+        onOpen={onClick}
+        label={title}
         style={{
           display: 'flex', alignItems: 'center',
-          width: '100%', padding: `${space.sm}px 0`,
-          border: 'none', borderTop: `1px solid ${colors.border}`,
-          background: pressed ? colors.fillActive : hover ? colors.fillHover : 'transparent',
-          cursor: 'pointer', textAlign: 'left', borderRadius: radius.xs,
-          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
+          padding: `${space.sm}px 0`,
+          borderTop: `1px solid ${colors.border}`,
         }}
       >
         {/* dagK coordinator, 2560px pass: this row used to be the flex
@@ -235,7 +226,7 @@ function GrowthProjectRow({
         <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, width: '100%', maxWidth: 720, minWidth: 0 }}>
           {children}
         </span>
-      </button>
+      </ListRow>
     </Tooltip>
   );
 }

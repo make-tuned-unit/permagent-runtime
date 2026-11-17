@@ -78,3 +78,44 @@ it('keeps trailing controls outside the row button (R1-L2)', () => {
   act(() => { container.querySelector<HTMLButtonElement>('.pa-row__hit')!.click(); });
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
+
+it('takes a custom body as a pressable row and forwards trigger props (C2)', () => {
+  const onOpen = vi.fn();
+  const onEnter = vi.fn();
+  let el: HTMLElement | null = null;
+  act(() => {
+    root.render(
+      <ListRow onOpen={onOpen} label="Open goal" onMouseEnter={onEnter} aria-describedby="tip"
+        ref={n => { el = n; }}>
+        <div id="body">Clamped title</div>
+      </ListRow>,
+    );
+  });
+  // Block content and controls cannot live in a <button>: a custom body is a
+  // pressable element with the row recipe, keyboard-operable on its own.
+  expect(row().tagName).toBe('DIV');
+  expect(row().getAttribute('role')).toBe('button');
+  expect(row().tabIndex).toBe(0);
+  expect(row().getAttribute('aria-label')).toBe('Open goal');
+  expect(row().dataset.interactive).toBe('true');
+  expect(row().className).toContain('pa-row');
+  expect(container.querySelector('#body')!.parentElement).toBe(row());
+  // What a wrapping Tooltip attaches reaches the root.
+  expect(el).toBe(row());
+  expect(row().getAttribute('aria-describedby')).toBe('tip');
+  act(() => { row().dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+  expect(onEnter).toHaveBeenCalled();
+  act(() => { row().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  expect(onOpen).toHaveBeenCalledTimes(1);
+});
+
+it('lights a hover-group row while hovered or holding focus, and reveals by opacity (C2)', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+  expect(css).toMatch(/\.pa-hover-row:focus-within\s*{[^}]*--pa-row-hover/);
+  expect(css).toMatch(/\.pa-hover-row:focus-within \.pa-reveal\s*{[^}]*opacity:\s*1/);
+  // Hidden by opacity, never visibility/display: a revealed control must stay
+  // reachable by Tab, and focusing it is what reveals it.
+  const reveal = css.slice(css.indexOf('.pa-reveal {'), css.indexOf('}', css.indexOf('.pa-reveal {')));
+  expect(reveal).toMatch(/opacity:\s*0/);
+  expect(reveal).not.toMatch(/visibility|display/);
+});

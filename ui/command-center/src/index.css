@@ -582,6 +582,23 @@ a[href]:active,
 .pa-row:disabled,
 .pa-row[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
 
+/* ── Hover groups (C2) ─────────────────────────────────────────────────────
+   A row that is NOT itself one control (its title is a button, it carries a
+   dismiss) but lights up as a unit and reveals its secondary controls. These
+   were JS hover flags: no keyboard path (a `visibility: hidden` dismiss
+   could not even be tabbed to) and no Reduce Motion path. Now the row lights
+   on :hover AND while keyboard focus is inside it, instantly (spec §4.2:
+   row hover is 0ms), and `.pa-reveal` children fade in on the same
+   condition — opacity, not visibility, so they stay in the tab order and
+   focusing one reveals it. */
+.pa-hover-row { background-color: var(--pa-row-bg, transparent); }
+.pa-hover-row:hover,
+.pa-hover-row:focus-within { background-color: var(--pa-row-hover, transparent); }
+.pa-reveal { opacity: 0; transition: opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)); }
+.pa-hover-row:hover .pa-reveal,
+.pa-hover-row:focus-within .pa-reveal { opacity: 1; }
+.pa-hover-row:hover .pa-hover-underline { text-decoration: underline; }
+
 /* ── Menu items (components/common/Popover.tsx MenuItem, step B7) ─────────
    The macOS highlight: hover and keyboard focus are the same instant accent
    fill (spec §6.10, §4.2 "0ms (instant, as macOS menus do)"). The highlight

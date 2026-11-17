@@ -1,7 +1,9 @@
 import { memo, useState, type CSSProperties } from 'react';
-import { duration, ease, radius, space, textSize } from '../../../styles/tokens';
+import { radius, space, textSize, transition } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
+import { IconButton } from '../../common/IconButton';
+import { TextField } from '../../common/Field';
 import { SectionTitle, EmptyNote, CardScrollBody } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
 import {
@@ -62,6 +64,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
             colors={colors}
             type="button"
             onClick={refresh}
+            size="medium"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': colors.textMuted,
@@ -70,10 +73,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '4px 10px',
-              '--pa-btn-radius': `${radius.sm}px`,
               '--pa-btn-weight': 400,
-              fontSize: textSize.micro,
             } as CSSProperties}
           >Try again</Button>
         </Centered>
@@ -125,8 +125,7 @@ function Group({ group, today, todos }: { group: DueGroup; today: string; todos:
 function TodoRow({
   todo, bucket, today, todos,
 }: { todo: DueTodo; bucket: DueBucket; today: string; todos: UseDueTodos }) {
-  const { colors, reduceMotion } = useTheme();
-  const [hovered, setHovered] = useState(false);
+  const { colors } = useTheme();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const openCardOnBoard = useCommandCenter(s => s.openCardOnBoard);
@@ -141,21 +140,22 @@ function TodoRow({
   };
 
   return (
+    // C2: a hover group (index.css `.pa-hover-row`) — the row lights and
+    // shows its dismiss on hover AND while keyboard focus is inside it,
+    // instantly (spec §4.2). It was a JS hover flag: the dismiss was
+    // `visibility: hidden` and could not be reached by Tab at all. Neutral
+    // fillHover (D10/D8: no second accent tint beside the Decisions card's).
     <div
       data-card-row=""
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className="pa-hover-row"
       style={{
+        '--pa-row-hover': colors.fillHover,
         display: 'flex', alignItems: 'flex-start', gap: space.lg,
         padding: `${space.md}px`, marginBottom: space.xxs,
         borderRadius: radius.sm,
-        // Was `colors.borderHi` — a cyan-tinted hairline reused as a hover
-        // fill. Neutral `fillHover` matches D10/D8: rows get a visible hover,
-        // not a second tinted accent competing with the Decisions card's.
-        background: hovered ? colors.fillHover : 'transparent',
         opacity: busy ? 0.5 : 1,
-        transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}, opacity ${duration.fast}ms ${ease.out}`,
-      }}
+        transition: transition('hover', 'opacity'),
+      } as CSSProperties}
     >
       {/* Title, then provenance and due date on the second line.
           The due label used to sit on the title's row, nowrap, beside the
@@ -201,9 +201,11 @@ function TodoRow({
             {todo.projectName} · {todo.columnName}
           </span>
           {editing ? (
-            <input
+            <TextField
+              size="small"
               type="date"
               autoFocus
+              aria-label="Due date"
               defaultValue={todo.dueDate}
               disabled={busy}
               onBlur={e => void reschedule(e.target.value)}
@@ -211,11 +213,7 @@ function TodoRow({
                 if (e.key === 'Enter') void reschedule((e.target as HTMLInputElement).value);
                 if (e.key === 'Escape') setEditing(false);
               }}
-              style={{
-                fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, colorScheme: 'inherit',
-                borderRadius: radius.sm, border: `1px solid ${colors.border}`,
-                background: colors.surface, color: colors.text,
-              }}
+              style={{ colorScheme: 'inherit' }}
             />
           ) : (
             <Tooltip content="Change the due date">
@@ -224,6 +222,7 @@ function TodoRow({
                 variant="bare"
                 type="button"
                 data-testid="todo-row-due"
+                className="pa-hover-underline"
                 onClick={() => setEditing(true)}
                 style={{
                   '--pa-btn-bg': 'transparent',
@@ -238,8 +237,7 @@ function TodoRow({
                   '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-weight': overdue ? 600 : 400,
                   fontSize: 10.5, whiteSpace: 'nowrap', flexShrink: 0,
-                  // Driven by the ROW's hover, not this button's — keep it inline.
-                  textDecoration: hovered ? 'underline' : 'none',
+                  // Underlined by the ROW's hover: `.pa-hover-underline`.
                 } as CSSProperties}
               >{relativeDueLabel(todo.dueDate, today)}</Button>
             </Tooltip>
@@ -247,31 +245,21 @@ function TodoRow({
         </div>
       </div>
 
+      {/* The span is the tab stop that keeps the tip reachable while the
+          button is disabled; it shows the global ring (its inline
+          outline:none is gone). `.pa-reveal`: shown while the row is hovered
+          or holds focus. */}
       <Tooltip content="Hide from this list — the card stays on its board">
-        <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-          <Button
+        <span tabIndex={0} className="pa-reveal" style={{ display: 'inline-flex' }}>
+          <IconButton
             colors={colors}
-            variant="bare"
+            size="small"
             type="button"
             onClick={() => todos.dismiss(todo)}
             disabled={busy}
-            aria-label={`Dismiss ${todo.title}`}
-            style={{
-              '--pa-btn-bg': 'transparent',
-              '--pa-btn-fg': colors.textDim,
-              '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': colors.surfaceHi,
-              '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '0',
-              '--pa-btn-radius': `${radius.sm}px`,
-              '--pa-btn-weight': 400,
-              width: 20, height: 20, flexShrink: 0, lineHeight: '18px',
-              fontSize: textSize.small,
-              // Revealed by the ROW's hover, not this button's — keep it inline.
-              visibility: hovered ? 'visible' : 'hidden',
-            } as CSSProperties}
-          >×</Button>
+            label={`Dismiss ${todo.title}`}
+            style={{ '--pa-btn-weight': 400, lineHeight: '18px', fontSize: textSize.small } as CSSProperties}
+          >×</IconButton>
         </span>
       </Tooltip>
     </div>

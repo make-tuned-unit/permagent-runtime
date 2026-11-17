@@ -15,7 +15,7 @@ import { useState, useEffect, useRef, useCallback, type CSSProperties } from 're
 import {
   FiFlag, FiHelpCircle, FiCheckCircle, FiBookOpen, FiBell, FiAlertTriangle, FiActivity,
 } from 'react-icons/fi';
-import { duration, ease, font, radius, space, textSize, alpha } from '../../../styles/tokens';
+import { font, shape, space, textSize, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
 import { StateBlock } from '../../common/StateBlock';
@@ -27,7 +27,8 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { useBrowserNavigate } from '../../../hooks/useBrowserNavigate';
 
 import { Tooltip } from '../../common/Tooltip';
-import { pressable } from '../../common/pressable';
+import { ListRow } from '../../common/ListRow';
+import { Select } from '../../common/Field';
 import { cardSurface } from '../../common/Card';
 interface JournalItem {
   id: string;
@@ -211,6 +212,7 @@ export function TimelineCard() {
                 type="button"
                 onClick={() => setChipIdx(idx)}
                 aria-pressed={active}
+                size="small"
                 style={{
                   '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
                   '--pa-btn-fg': active ? colors.accentText : colors.textDim,
@@ -219,9 +221,9 @@ export function TimelineCard() {
                   '--pa-btn-fg-hover': active ? colors.accentText : colors.text,
                   '--pa-btn-border-hover': active ? colors.cyan : colors.borderHi,
                   '--pa-btn-bg-active': active ? colors.cyanGlow : colors.surface,
-                  '--pa-btn-pad': '3px 9px',
-                  '--pa-btn-radius': `${radius.pill}px`,
-                  fontFamily: font.body, fontSize: textSize.micro,
+                  // A filter chip: the capsule role, not the small rect.
+                  '--pa-btn-radius': `${shape.capsule}px`,
+                  fontFamily: font.body,
                 } as CSSProperties}
               >
                 {chip.label}
@@ -230,23 +232,18 @@ export function TimelineCard() {
           })}
           <div style={{ flex: 1 }} />
           {actorOptions.length > 1 && (
-            <select
+            <Select
+              size="small"
               value={actor ?? ''}
               onChange={e => setActor(e.target.value || null)}
               aria-label="Filter by actor"
-              style={{
-                padding: `${space.xs}px ${space.sm}px`,
-                borderRadius: radius.sm,
-                border: `1px solid ${actor ? colors.cyan : colors.border}`,
-                background: 'transparent',
-                color: actor ? colors.accentText : colors.textDim,
-                fontFamily: font.body, fontSize: textSize.micro,
-                cursor: 'pointer',
-              }}
+              // A chosen actor keeps its 'filter on' cue: the field's own
+              // rim and ink in the accent.
+              style={actor ? { '--pa-field-rim': colors.cyan, color: colors.accentText } as CSSProperties : undefined}
             >
               <option value="">All actors</option>
               {actorOptions.map(a => <option key={a} value={a}>{a}</option>)}
-            </select>
+            </Select>
           )}
         </div>
         {items.length === 0 ? (
@@ -302,6 +299,7 @@ export function TimelineCard() {
                 flashSuccess={false}
                 onClick={loadMore}
                 disabled={loadingMore}
+                size="large"
                 style={{
                   '--pa-btn-bg': colors.cyanSoft,
                   '--pa-btn-fg': colors.textMuted,
@@ -310,10 +308,8 @@ export function TimelineCard() {
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-border-hover': colors.borderHi,
                   '--pa-btn-bg-active': colors.cyanGlow,
-                  '--pa-btn-pad': '7px 0',
-                  '--pa-btn-radius': `${radius.md}px`,
                   width: '100%', margin: '10px 0 4px',
-                  fontFamily: font.body, fontSize: textSize.caption,
+                  fontFamily: font.body,
                 } as CSSProperties}
               >
                 {loadingMore ? 'Loading…' : 'Show earlier'}
@@ -347,11 +343,9 @@ function TimelineRow({ item, isLast, onOpenDecisions }: {
   isLast: boolean;
   onOpenDecisions: () => void;
 }) {
-  const { colors, reduceMotion } = useTheme();
+  const { colors } = useTheme();
   const openGoalDetail = useCommandCenter(s => s.openGoalDetail);
   const openInBrowser = useBrowserNavigate();
-  const [hover, setHover] = useState(false);
-  const [pressed, setPressed] = useState(false);
 
   const meta = KIND_META[item.kind] ?? { icon: FiActivity, colorKey: 'cyan' as const };
   const Icon = meta.icon;
@@ -369,26 +363,20 @@ function TimelineRow({ item, isLast, onOpenDecisions }: {
             ? () => openInBrowser(item.ref_id!)
             : undefined;
 
+  // C2: a plain ListRow with the row's own body — the neutral
+  // fillHover/fillActive (D8: never an accent tint per row) are now the row
+  // recipe's instant fills, keyboard focus its inset ring; a row with no
+  // evidence to open is not interactive at all.
   return (
     <Tooltip content={onClick ? 'View evidence' : undefined}>
-      <div
+      <ListRow
+        variant="plain"
         data-card-row=""
-        {...(onClick ? pressable(onClick, { label: `View evidence: ${item.title}` }) : {})}
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => { setHover(false); setPressed(false); }}
-        onPointerDown={() => onClick && setPressed(true)}
-        onPointerUp={() => setPressed(false)}
+        onOpen={onClick}
+        label={onClick ? `View evidence: ${item.title}` : undefined}
         style={{
           display: 'flex', alignItems: 'center', gap: space.xl, padding: `${space.lg}px ${space.sm}px`,
           borderBottom: isLast ? 'none' : `1px solid ${colors.border}`,
-          borderRadius: radius.sm,
-          cursor: onClick ? 'pointer' : 'default',
-          // Was `colors.cyanSoft` — every row tinting the accent on hover is
-          // exactly the "rainbow tinting" anti-slop item (D8: one tinted action
-          // per view, and it isn't this list). Neutral fillHover/fillActive
-          // instead, with real press feedback where there was none.
-          background: !onClick ? 'transparent' : pressed ? colors.fillActive : hover ? colors.fillHover : 'transparent',
-          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
         }}
       >
         <div style={{
@@ -418,7 +406,7 @@ function TimelineRow({ item, isLast, onOpenDecisions }: {
           fontFamily: font.body, fontSize: textSize.micro, color: colors.textDim,
           flexShrink: 0, minWidth: 44, textAlign: 'right',
         }}>{timeLabel(item.ts)}</span>
-      </div>
+      </ListRow>
     </Tooltip>
   );
 }

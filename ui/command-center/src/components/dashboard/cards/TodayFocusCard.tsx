@@ -9,7 +9,7 @@
  * ranking's WHY plus the next 2 runners-up, so it is not a second rendering
  * of the same single fact (coordinator, Phase-1 presentation pass).
  */
-import { radius, space, font, textSize, duration, ease } from '../../../styles/tokens';
+import { shape, space, font, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, EmptyNote } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
@@ -17,6 +17,8 @@ import { useDecisions } from '../decisions/useDecisions';
 import { DecisionInbox } from '../decisions/DecisionInbox';
 import { useDashboardInsights, type TodayFocusItem } from './useDashboardInsights';
 import { useState } from 'react';
+import { ListRow } from '../../common/ListRow';
+import { ShapeInsetContext } from '../../common/Glass';
 
 import { cardSurface } from '../../common/Card';
 export function TodayFocusCard() {
@@ -55,6 +57,7 @@ export function TodayFocusCard() {
           Nothing urgent — pick anything
         </EmptyNote>
       ) : (
+        <ShapeInsetContext.Provider value={{ radius: shape.card, padding: space.xxl }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, minHeight: 0 }}>
           <FocusRow item={top} primary onOpen={openItem} />
           {focus!.runnersUp.length > 0 && (
@@ -71,6 +74,7 @@ export function TodayFocusCard() {
             </div>
           )}
         </div>
+        </ShapeInsetContext.Provider>
       )}
 
       {showInbox && <DecisionInbox inbox={inbox} onClose={() => { setShowInbox(false); refresh(); }} />}
@@ -79,25 +83,15 @@ export function TodayFocusCard() {
 }
 
 function FocusRow({ item, primary, onOpen }: { item: TodayFocusItem; primary?: boolean; onOpen: (item: TodayFocusItem) => void }) {
-  const { colors, reduceMotion } = useTheme();
-  const [hover, setHover] = useState(false);
-  const [pressed, setPressed] = useState(false);
+  // C2: a plain ListRow with its own body; hover/press are the row recipe's
+  // instant fills (were JS flags on a raw <button> with a 120ms fade), focus
+  // its inset ring, the corner concentric with the card.
+  const { colors } = useTheme();
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(item)}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => { setHover(false); setPressed(false); }}
-      onPointerDown={() => setPressed(true)}
-      onPointerUp={() => setPressed(false)}
-      style={{
-        textAlign: 'left', cursor: 'pointer',
-        display: 'flex', flexDirection: 'column',
-        gap: space.xxs, border: 'none', borderRadius: radius.md,
-        padding: space.lg,
-        background: pressed ? colors.fillActive : hover ? colors.fillHover : 'transparent',
-        transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
-      }}
+    <ListRow
+      variant="plain"
+      onOpen={() => onOpen(item)}
+      style={{ display: 'flex', flexDirection: 'column', gap: space.xxs, padding: space.lg }}
     >
       <div style={{
         fontFamily: font.display, fontSize: primary ? textSize.heading : textSize.small, fontWeight: 600,
@@ -115,6 +109,6 @@ function FocusRow({ item, primary, onOpen }: { item: TodayFocusItem; primary?: b
           {item.kind === 'decision' ? 'Open in the Decision Inbox →' : 'Open goal detail →'}
         </div>
       )}
-    </button>
+    </ListRow>
   );
 }

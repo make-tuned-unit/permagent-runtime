@@ -23,15 +23,18 @@
  * the tab order; focus is the global ring, drawn inside the row.
  */
 
-import type { CSSProperties, ReactNode } from 'react';
+import { forwardRef } from 'react';
+import type { CSSProperties, HTMLAttributes, ReactNode, Ref } from 'react';
 
 import { font, metrics, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useConcentricRadius } from './Glass';
 import { pressable } from './pressable';
 
-export interface ListRowProps {
-  title: ReactNode;
+export interface ListRowProps
+  extends Omit<HTMLAttributes<HTMLElement>, 'title' | 'role' | 'children' | 'style' | 'onClick' | 'className'> {
+  /** The title line. Optional only when `children` supplies the whole body. */
+  title?: ReactNode;
   icon?: ReactNode;
   /** A short status pill next to the title — "on"/"off", "connected", etc. */
   chip?: ReactNode;
@@ -50,18 +53,36 @@ export interface ListRowProps {
   /** `option` inside a listbox (selection becomes aria-selected). */
   role?: 'button' | 'option' | 'link';
   testId?: string;
+  /** Accessible name, when the row's text does not say what it does. */
+  label?: string;
   style?: CSSProperties;
+  /**
+   * A custom body in place of the icon/title/detail layout (C2), for a row
+   * whose content has its own shape (a clamped title, a reserved note line).
+   * The row keeps everything else: states, corner, padding, semantics. Such a
+   * body may hold block content and its own controls, which a <button> may
+   * not contain, so an interactive row with `children` is a pressable()
+   * element (role, tabIndex, Enter/Space) rather than a <button>.
+   */
+  children?: ReactNode;
 }
 
-export function ListRow({
+/**
+ * Extra DOM attributes (mouse and focus handlers, `aria-describedby`, a ref) reach the
+ * row's root element, so a `Tooltip` wrapped around a row can attach to it.
+ */
+export const ListRow = forwardRef<HTMLElement, ListRowProps>(function ListRow({
   icon, title, chip, status, detail, trailing, onOpen, selected, disabled, tone,
-  variant = 'inset', role = 'button', testId, style,
-}: ListRowProps) {
+  variant = 'inset', role = 'button', testId, label, style, children, ...attrs
+}, ref) {
   const { colors } = useTheme();
   const inset = variant === 'inset';
   const r = useConcentricRadius(inset ? radius.md : radius.sm);
   const interactive = Boolean(onOpen);
-  const control = onOpen && role !== 'button' ? pressable(onOpen, { role, enabled: !disabled }) : undefined;
+  const custom = children !== undefined;
+  const control = onOpen && (role !== 'button' || custom)
+    ? pressable(onOpen, { role, enabled: !disabled, label })
+    : undefined;
   const selectedAttr = selected === undefined ? {}
     : role === 'option' ? { 'aria-selected': selected } : selected ? { 'aria-current': true as const } : {};
 
@@ -69,8 +90,8 @@ export function ListRow({
   // those controls inside its <button> (invalid, and Space/Enter on a nested
   // control would also open the row). The row becomes a group: a hit button
   // for the body, the controls beside it.
-  const splitTrailing = Boolean(onOpen && role === 'button' && trailing);
-  const body = (
+  const splitTrailing = Boolean(onOpen && role === 'button' && trailing && !custom);
+  const body = custom ? children : (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, opacity: tone === 'dim' ? 0.6 : 1 }}>
       {icon}
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -114,6 +135,7 @@ export function ListRow({
     ...style,
   } as CSSProperties;
   const common = {
+    ...attrs,
     ...selectedAttr,
     'data-interactive': interactive ? 'true' : undefined,
     'data-selected': selected ? 'true' : undefined,
@@ -125,26 +147,27 @@ export function ListRow({
   // disabled); one that is an option in a listbox gets pressable()'s role.
   if (splitTrailing) {
     return (
-      <div {...common} className="pa-row">
+      <div {...common} ref={ref as Ref<HTMLDivElement>} className="pa-row">
         <button type="button" className="pa-row__hit" onClick={onOpen} disabled={disabled}
-          aria-disabled={disabled || undefined}>
+          aria-disabled={disabled || undefined} aria-label={label}>
           {body}
         </button>
         <div style={{ marginTop: space.md }}>{trailing}</div>
       </div>
     );
   }
-  if (onOpen && role === 'button') {
+  if (onOpen && role === 'button' && !custom) {
     return (
-      <button {...common} type="button" className="pa-row" onClick={onOpen} disabled={disabled}
-        aria-disabled={disabled || undefined}>
+      <button {...common} ref={ref as Ref<HTMLButtonElement>} type="button" className="pa-row"
+        onClick={onOpen} disabled={disabled} aria-disabled={disabled || undefined} aria-label={label}>
         {body}
       </button>
     );
   }
   return (
-    <div {...control} {...common} className={['pa-row', control?.className].filter(Boolean).join(' ')}>
+    <div {...control} {...common} ref={ref as Ref<HTMLDivElement>}
+      className={['pa-row', control?.className].filter(Boolean).join(' ')}>
       {body}
     </div>
   );
-}
+});
