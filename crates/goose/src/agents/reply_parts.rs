@@ -5511,6 +5511,9 @@ mod tests {
             (spend_governor::DB_ENV, None::<&str>),
             (spend_governor::SCOPE_ENV, None::<&str>),
             (spend_governor::RUN_ID_ENV, None::<&str>),
+            (spend_governor::RUN_CEILING_ENV, None::<&str>),
+            (spend_governor::AGGREGATE_CEILING_ENV, None::<&str>),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None::<&str>),
         ]);
         let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
         let reservation_id = invocation.reservation_id.clone().unwrap();
@@ -5543,6 +5546,9 @@ mod tests {
             (spend_governor::DB_ENV, None::<&str>),
             (spend_governor::SCOPE_ENV, None::<&str>),
             (spend_governor::RUN_ID_ENV, None::<&str>),
+            (spend_governor::RUN_CEILING_ENV, None::<&str>),
+            (spend_governor::AGGREGATE_CEILING_ENV, None::<&str>),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None::<&str>),
         ]);
         let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
         let reservation_id = invocation.reservation_id.clone().unwrap();
@@ -5586,6 +5592,9 @@ mod tests {
             (spend_governor::DB_ENV, None::<&str>),
             (spend_governor::SCOPE_ENV, None::<&str>),
             (spend_governor::RUN_ID_ENV, None::<&str>),
+            (spend_governor::RUN_CEILING_ENV, None::<&str>),
+            (spend_governor::AGGREGATE_CEILING_ENV, None::<&str>),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None::<&str>),
         ]);
         let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
         let reservation_id = invocation.reservation_id.clone().unwrap();
@@ -5620,6 +5629,9 @@ mod tests {
             (spend_governor::DB_ENV, None::<&str>),
             (spend_governor::SCOPE_ENV, None::<&str>),
             (spend_governor::RUN_ID_ENV, None::<&str>),
+            (spend_governor::RUN_CEILING_ENV, None::<&str>),
+            (spend_governor::AGGREGATE_CEILING_ENV, None::<&str>),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None::<&str>),
         ]);
         let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
         let reservation_id = invocation.reservation_id.clone().unwrap();
