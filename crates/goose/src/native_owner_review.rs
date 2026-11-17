@@ -40,7 +40,8 @@ use crate::agents::platform_extensions::orchestrator;
 use crate::decisions::{self, Decision, DecisionProof};
 use crate::goal_candidates::{self, ContributorEvidence, LineageResolution};
 use sqlx::{Pool, Row, Sqlite, Transaction};
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Job states, as clients see them.
@@ -128,15 +129,32 @@ pub fn review_time_limit() -> Duration {
 pub(crate) struct OwnerReviewControls {
     /// The review's whole time budget across every reviewer call.
     pub(crate) total_budget: Duration,
+    /// This JOB's cancellation (never keyed by goal, so an old runner of the
+    /// same goal can neither share nor cancel a new job's review).
+    pub(crate) cancel: tokio_util::sync::CancellationToken,
     reviewer_session: Mutex<Option<String>>,
+    current_reviewer: Mutex<Option<String>>,
 }
 
 impl OwnerReviewControls {
     pub(crate) fn new(total_budget: Duration) -> Self {
         Self {
             total_budget,
+            cancel: tokio_util::sync::CancellationToken::new(),
             reviewer_session: Mutex::new(None),
+            current_reviewer: Mutex::new(None),
         }
+    }
+
+    /// `provider/model` of the reviewer being asked now.
+    pub(crate) fn note_reviewer(&self, label: &str) {
+        if let Ok(mut slot) = self.current_reviewer.lock() {
+            *slot = Some(label.to_string());
+        }
+    }
+
+    fn current_reviewer(&self) -> Option<String> {
+        self.current_reviewer.lock().ok().and_then(|slot| slot.clone())
     }
 
     /// The reviewer's child session, whose ledger rows are this job's spend.
@@ -148,6 +166,50 @@ impl OwnerReviewControls {
 
     pub(crate) fn reviewer_session(&self) -> Option<String> {
         self.reviewer_session.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+/// The controls of every job running in this process, by JOB id.
+fn running_jobs() -> &'static Mutex<HashMap<String, Arc<OwnerReviewControls>>> {
+    static RUNNING: OnceLock<Mutex<HashMap<String, Arc<OwnerReviewControls>>>> = OnceLock::new();
+    RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Register a job's controls for this process (its runner calls this).
+pub(crate) fn register_running(job_id: &str, total_budget: Duration) -> Arc<OwnerReviewControls> {
+    let controls = Arc::new(OwnerReviewControls::new(total_budget));
+    if let Ok(mut running) = running_jobs().lock() {
+        running.insert(job_id.to_string(), Arc::clone(&controls));
+    }
+    controls
+}
+
+fn running_controls(job_id: &str) -> Option<Arc<OwnerReviewControls>> {
+    running_jobs()
+        .lock()
+        .ok()
+        .and_then(|running| running.get(job_id).cloned())
+}
+
+/// Cancel exactly this job's in-flight review, if it runs in this process.
+fn cancel_running(job_id: &str) -> bool {
+    match running_controls(job_id) {
+        Some(controls) => {
+            controls.cancel.cancel();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Drops a job's registration when its runner ends.
+struct RunningRegistration(String);
+
+impl Drop for RunningRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut running) = running_jobs().lock() {
+            running.remove(&self.0);
+        }
     }
 }
 
@@ -409,9 +471,9 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
     .map_err(|e| e.to_string())?;
     let running = job.state == STATE_RUNNING;
     let current_reviewer = running
-        .then(|| orchestrator::goal_review_in_flight(&job.goal_id))
+        .then(|| running_controls(&job.job_id))
         .flatten()
-        .map(|status| status.reviewer);
+        .and_then(|controls| controls.current_reviewer());
     let finished_without_landing = matches!(
         job.state.as_str(),
         STATE_NOT_APPROVED | STATE_UNCERTAIN | STATE_FAILED | STATE_CANCELLED | STATE_INTERRUPTED
@@ -931,7 +993,8 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
         }
     };
     let time_limit = Duration::from_secs(u64::try_from(job.time_limit_secs).unwrap_or(0));
-    let controls = OwnerReviewControls::new(time_limit);
+    let controls = register_running(&job.job_id, time_limit);
+    let _registration = RunningRegistration(job.job_id.clone());
     let review = review_candidate(pool, &job.goal_id, &lineage, &controls);
     tokio::pin!(review);
     let deadline = tokio::time::sleep(time_limit + RUN_GRACE);
@@ -947,7 +1010,7 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
                 heartbeat(pool, &job.job_id, controls.reviewer_session()).await;
                 if abandoned.is_none() {
                     if let Some(why) = abandon_reason(pool, &job).await {
-                        orchestrator::cancel_goal_review_in_flight(&job.goal_id);
+                        controls.cancel.cancel();
                         abandoned = Some(why);
                     }
                 }
@@ -957,7 +1020,7 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
     heartbeat(pool, &job.job_id, controls.reviewer_session()).await;
     save_reviewer_session(pool, &job.job_id, controls.reviewer_session()).await;
     let Some(run) = run else {
-        orchestrator::cancel_goal_review_in_flight(&job.goal_id);
+        controls.cancel.cancel();
         let reason = format!(
             "the independent review did not finish within {} s; nothing was landed",
             time_limit.as_secs()
@@ -1061,7 +1124,21 @@ async fn land(
         return Ok(());
     }
     let claim = landing_claim(job, approved_by);
-    match crate::decisions_effects::land_owner_reviewed_candidate(pool, &claim, binding).await {
+    let beating = {
+        let pool = pool.clone();
+        let job_id = job.job_id.clone();
+        tokio::spawn(async move {
+            let mut beat = tokio::time::interval(HEARTBEAT_EVERY);
+            loop {
+                beat.tick().await;
+                heartbeat(&pool, &job_id, None).await;
+            }
+        })
+    };
+    let landed =
+        crate::decisions_effects::land_owner_reviewed_candidate(pool, &claim, binding).await;
+    beating.abort();
+    match landed {
         Ok(_) => {
             // The landing transaction already moved the job to `approved`.
             let saved = sqlx::query(
@@ -1194,7 +1271,7 @@ pub async fn cancel_active(
     if changed != 1 {
         return Ok(false);
     }
-    orchestrator::cancel_goal_review_in_flight(goal_id);
+    cancel_running(&job.job_id);
     emit_changed(&job, STATE_CANCELLED);
     Ok(true)
 }
@@ -1301,6 +1378,8 @@ pub async fn recover(pool: &Pool<Sqlite>) -> Result<u64, String> {
                 continue;
             }
         }
+        // A stalled runner of this process stops calling reviewers now.
+        cancel_running(&job_id);
         let reason = if job_boot == boot_id() {
             STALLED_REASON
         } else {

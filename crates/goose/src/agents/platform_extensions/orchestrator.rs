@@ -21133,14 +21133,6 @@ fn review_in_flight_cancel_token(card_id: &str) -> CancellationToken {
         .unwrap_or_else(CancellationToken::new)
 }
 
-/// Option A: cancel the goal's running owner-started review (the owner sent
-/// the work back, or the goal left Review). The in-flight reviewer call is
-/// dropped; its paid hold is concluded by the accounting guard, and spend
-/// already made is not refunded. `false` when no review is registered.
-pub(crate) fn cancel_goal_review_in_flight(card_id: &str) -> bool {
-    cancel_review_in_flight(card_id).is_some()
-}
-
 /// Cancel the goal's running review, returning what it was doing.
 fn cancel_review_in_flight(card_id: &str) -> Option<ReviewInFlightStatus> {
     let reviews = GOAL_REVIEWS_IN_FLIGHT.lock().ok()?;
@@ -24267,13 +24259,15 @@ async fn independent_review_before_auto_land(
                     });
                     // S1: how the bound verification stands on telling the
                     // change from the baseline, read before the diff moves.
-                    let discrimination_evidence = with_issue_evidence(
-                        discrimination_evidence(verification.as_ref(), &diff),
-                        goal_task_contract_text(&card.metadata_json).map(|text| {
-                            super::developer::issue_observable::extract_issue_observable(&text)
-                        }),
-                        super::developer::issue_observable::issue_reproducer_for(&card.id),
-                    );
+                    // AM1/AS1: the second opinions this review may ask for
+                    // (shared with the owner's review).
+                    let (discrimination_evidence, weak_evidence_note, ebc_second_opinion_note) =
+                        goal_review_second_opinions(
+                            card,
+                            verification.as_ref(),
+                            &diff,
+                            auto_land_allowed,
+                        );
                     // Lane R68a: wall-clock time actually spent across every
                     // reviewer call this review makes (first reviewer's
                     // attempts plus, on escalation, the escalated
@@ -24282,28 +24276,6 @@ async fn independent_review_before_auto_land(
                     // of which branch the call returns through.
                     // AM1: weak evidence behind an approval asks for one more
                     // round at the raised tier (once per goal).
-                    let weak_evidence_note = weak_evidence_second_opinion_note(
-                        &discrimination_evidence,
-                        auto_land_allowed,
-                        headless_recovery_tried(
-                            &card.metadata_json,
-                            RECOVERY_NON_DISCRIMINATING_SEND_BACK,
-                        ),
-                        headless_recovery_tried(
-                            &card.metadata_json,
-                            RECOVERY_WEAK_EVIDENCE_SECOND_OPINION,
-                        ),
-                        crate::cost_router::review_gate::weak_evidence_second_opinion_enabled(),
-                    );
-                    let ebc_second_opinion_note = ebc_second_opinion_note(
-                        &discrimination_evidence,
-                        auto_land_allowed,
-                        headless_recovery_tried(
-                            &card.metadata_json,
-                            RECOVERY_WEAK_EVIDENCE_SECOND_OPINION,
-                        ),
-                        crate::cost_router::review_gate::weak_evidence_second_opinion_enabled(),
-                    );
                     let review_started = std::time::Instant::now();
                     let run = review_goal_diff_with_cross_family_reviewer(
                         pool,
@@ -41500,6 +41472,36 @@ struct DiscriminationEvidence {
 
 /// Pure: [`DiscriminationEvidence`] from the verification bound to the
 /// reviewed head (none bound: the comparison is `unknown`) and the diff.
+/// The discrimination evidence behind a goal review and the second
+/// opinions it asks for: AM1 when that evidence is weak, AS1 when an
+/// approving reviewer's EXPECTED_BEHAVIOUR_CHECKED line may be untraceable.
+/// Shared by headless auto-land and the owner's review (option A), so the
+/// owner path is never weaker; a second opinion can only withhold.
+fn goal_review_second_opinions(
+    card: &cards::Card,
+    verification: Option<&GoalReviewVerification>,
+    diff: &str,
+    lands_on_approval: bool,
+) -> (DiscriminationEvidence, Option<String>, Option<String>) {
+    let evidence = with_issue_evidence(
+        discrimination_evidence(verification, diff),
+        goal_task_contract_text(&card.metadata_json)
+            .map(|text| super::developer::issue_observable::extract_issue_observable(&text)),
+        super::developer::issue_observable::issue_reproducer_for(&card.id),
+    );
+    let enabled = crate::cost_router::review_gate::weak_evidence_second_opinion_enabled();
+    let used = headless_recovery_tried(&card.metadata_json, RECOVERY_WEAK_EVIDENCE_SECOND_OPINION);
+    let weak = weak_evidence_second_opinion_note(
+        &evidence,
+        lands_on_approval,
+        headless_recovery_tried(&card.metadata_json, RECOVERY_NON_DISCRIMINATING_SEND_BACK),
+        used,
+        enabled,
+    );
+    let ebc = ebc_second_opinion_note(&evidence, lands_on_approval, used, enabled);
+    (evidence, weak, ebc)
+}
+
 fn discrimination_evidence(
     verification: Option<&GoalReviewVerification>,
     diff: &str,
@@ -42860,6 +42862,7 @@ fn owner_review_outcome(run: &GoalReviewRun) -> &'static str {
             || reason.contains("budget refused provider call")
     };
     match &run.outcome {
+        ReviewerGateOutcome::Approved { .. } if second_opinion_withheld(run) => "uncertain",
         ReviewerGateOutcome::Approved { .. }
             if run.native_binding.is_some() && !run.extras.contains_key(DIFF_OVER_WINDOW_KEY) =>
         {
@@ -42885,6 +42888,18 @@ fn owner_review_outcome(run: &GoalReviewRun) -> &'static str {
         ReviewerGateOutcome::Unreachable { .. } => "unreachable",
         ReviewerGateOutcome::DiffTooLarge { .. } => "diff_too_large",
     }
+}
+
+/// Option A (pure): a second opinion was asked (weak evidence or an
+/// untraceable EXPECTED_BEHAVIOUR_CHECKED) and did not approve. Headless
+/// keeps an approval whose second opinion gave no usable verdict or could
+/// not run; the owner's landing is withheld instead: only an approving
+/// second opinion lets it land.
+fn second_opinion_withheld(run: &GoalReviewRun) -> bool {
+    run.extras.contains_key("second_opinion_escalation")
+        && !run
+            .extras
+            .contains_key(crate::cost_router::review_gate::SECOND_OPINION_KEY)
 }
 
 /// What `finish_goal_review_ladder` says when no review could be obtained.
@@ -42929,7 +42944,20 @@ pub(crate) async fn review_native_candidate_for_owner(
     let verification_shown = verification
         .as_ref()
         .map(|v| serde_json::json!({ "command": v.command, "head": v.head }));
-    let _review_guard = ReviewInFlight::begin(goal_id, controls.total_budget);
+    // The same second opinions headless auto-land asks for (the owner's
+    // Approve lands on this review), from the same shown diff.
+    let shown = match native_review_diff(
+        &lineage.candidate.worktree,
+        &lineage.candidate.trunk_head,
+        &lineage.candidate.head,
+    )
+    .await
+    {
+        Ok(NativeShownDiff::Shown(diff)) => diff,
+        _ => String::new(),
+    };
+    let (_, weak_evidence_note, ebc_note) =
+        goal_review_second_opinions(&card, verification.as_ref(), &shown, true);
     let kind = GoalReviewKind::Verified { verification };
     let review_started = std::time::Instant::now();
     let run = review_goal_diff_with_cross_family_reviewer(
@@ -42942,8 +42970,8 @@ pub(crate) async fn review_native_candidate_for_owner(
         GoalReviewTarget {
             reviewed_head: Some(&lineage.candidate.head),
             auto_lands_on_approval: true,
-            weak_evidence_note: None,
-            ebc_second_opinion_note: None,
+            weak_evidence_note: weak_evidence_note.as_deref(),
+            ebc_second_opinion_note: ebc_note.as_deref(),
             behavior_evidence_rule: OWNER_REVIEW_BEHAVIOR_EVIDENCE_RULE,
             owner_review: Some(controls),
         },
@@ -42952,6 +42980,11 @@ pub(crate) async fn review_native_candidate_for_owner(
     let outcome = owner_review_outcome(&run);
     let reason = match &run.outcome {
         ReviewerGateOutcome::Approved { .. } if outcome == "approved" => String::new(),
+        ReviewerGateOutcome::Approved { .. } if second_opinion_withheld(&run) => {
+            "the evidence behind the approval is weak, and the second opinion it requires did \
+             not approve; nothing was landed"
+                .to_string()
+        }
         ReviewerGateOutcome::Approved {
             reviewer_provider,
             reviewer_model,
@@ -43536,6 +43569,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         budget: &budget,
         ebc_sources: &ebc_sources,
         evidence: &evidence,
+        owner_review: target.owner_review,
     };
     // User ruling 2026-11-08: an inconclusive review escalates for every goal
     // kind. An unverified salvage used to stop at its first reviewer because
@@ -43715,6 +43749,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             budget: call_ref.budget,
             ebc_sources: call_ref.ebc_sources,
             evidence: call_ref.evidence,
+            owner_review: call_ref.owner_review,
         };
         let base = crate::cost_router::review_gate::SecondOpinionFacts {
             enabled: true,
@@ -43772,7 +43807,11 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     // paid reservation is settled by the accounting guard's cancelled-call
     // rule) and the review records `review_interrupted` instead of dying
     // silently.
-    let cancel = review_in_flight_cancel_token(&card.id);
+    // Option A: the owner's job carries its own token (never shared by goal).
+    let cancel = match target.owner_review {
+        Some(owner) => owner.cancel.clone(),
+        None => review_in_flight_cancel_token(&card.id),
+    };
     let review_started = std::time::Instant::now();
     let mut run = tokio::select! {
         run = ladder => run,
@@ -44080,6 +44119,8 @@ struct ReviewCallContext<'a> {
     ebc_sources: &'a [String],
     /// Step 2b: the review run's one evidence round.
     evidence: &'a ReviewEvidenceSlot,
+    /// Option A: the owner's job, told which reviewer is being asked.
+    owner_review: Option<&'a crate::native_owner_review::OwnerReviewControls>,
 }
 
 /// Step 2b: a review run's evidence rounds. Holds every check the harness ran
@@ -44579,6 +44620,9 @@ async fn obtain_reviewer_round_inner(
     use crate::cost_router::reviewer_pick::{record_reviewer_reply, ReviewerReplyOutcome};
     let label = format!("{provider}/{model}");
     note_review_in_flight_reviewer(ctx.card_id, &label);
+    if let Some(owner) = ctx.owner_review {
+        owner.note_reviewer(&label);
+    }
     let prompt = match addendum {
         Some(body) => {
             review_gate::with_review_data_section(ctx.prompt, "HOST_CHECKED_FINDINGS", body)
@@ -60450,6 +60494,43 @@ mod tests {
         }
         let job = f.start().await;
         assert_eq!(job.state, "pending");
+    }
+
+    /// Option A (b): the in-flight review is keyed by JOB. Recovering a
+    /// stalled job of this process cancels its own token (its runner stops
+    /// spending); a new job of the same goal gets its own token, which the
+    /// old runner's cancel cannot touch.
+    #[tokio::test]
+    async fn owner_review_recover_cancels_only_the_stalled_jobs_token() {
+        let f = owner_review_fixture("owner-stalled").await;
+        let limit = std::time::Duration::from_secs(600);
+        let old = f.start().await;
+        let old_controls = crate::native_owner_review::register_running(&old.job_id, limit);
+        sqlx::query(
+            "UPDATE native_owner_review_jobs SET state = 'running',
+                 started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes'),
+                 heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes')
+             WHERE job_id = ?",
+        )
+        .bind(&old.job_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        assert!(old_controls.cancel.is_cancelled(), "the stalled runner is stopped");
+        let old = crate::native_owner_review::load_job(&f.pool, &old.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.state, crate::native_owner_review::STATE_INTERRUPTED);
+        assert_eq!(
+            old.reason.as_deref(),
+            Some(crate::native_owner_review::STALLED_REASON)
+        );
+        let new = f.start().await;
+        let new_controls = crate::native_owner_review::register_running(&new.job_id, limit);
+        old_controls.cancel.cancel();
+        assert!(!new_controls.cancel.is_cancelled(), "a new job has its own token");
     }
 
     #[tokio::test]
@@ -93449,6 +93530,65 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 run.outcome
             );
             assert_eq!(owner_review_outcome(&run), expected, "{:?}", run.outcome);
+        }
+    }
+
+    /// Option A (a): a weak-evidence second opinion that does not approve
+    /// withholds the primary APPROVE (nothing lands); one that approves
+    /// keeps it. Same function headless auto-land uses.
+    #[tokio::test]
+    async fn owner_review_weak_evidence_second_opinion_can_only_withhold() {
+        for (second, keeps_approval) in [
+            (
+                ReviewRound::Uncertain {
+                    reason: "cannot tell the change works".to_string(),
+                },
+                false,
+            ),
+            (
+                ReviewRound::Errored {
+                    reason: "timed out".to_string(),
+                    elapsed_secs: 300,
+                },
+                false,
+            ),
+            (
+                ReviewRound::Approved {
+                    checked: "ran the reproducer against the change".to_string(),
+                },
+                true,
+            ),
+        ] {
+            let mut primary = GoalReviewRun::single(ReviewerGateOutcome::Approved {
+                checked: "read the diff".to_string(),
+                reviewer_provider: "vendor-a".to_string(),
+                reviewer_model: "small-1".to_string(),
+            });
+            primary.reviews.push(serde_json::json!({ "round": 1 }));
+            let base = crate::cost_router::review_gate::SecondOpinionFacts {
+                enabled: true,
+                weak_evidence: true,
+                approved: false,
+                already_used: false,
+                approver_strength: 0.0,
+                stronger_reviewer_available: true,
+                budget_left: true,
+                send_back_left: true,
+            };
+            let ask = move |_request: EscalationRequest| async move {
+                (
+                    Ok(review_fix_attempt(second, "vendor-b", "big-1")),
+                    serde_json::json!({}),
+                )
+            };
+            let (run, ran) = weak_evidence_second_opinion(primary, &base, ask).await;
+            assert!(ran, "weak evidence behind an approval asks a second opinion");
+            let withheld = second_opinion_withheld(&run)
+                || !matches!(run.outcome, ReviewerGateOutcome::Approved { .. });
+            assert_eq!(!withheld, keeps_approval, "{:?} {:?}", run.outcome, run.extras);
+            if withheld {
+                assert_ne!(owner_review_outcome(&run), "approved");
+            }
         }
     }
 
