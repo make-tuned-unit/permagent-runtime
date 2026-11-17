@@ -14,7 +14,6 @@ use permagent::agents::{Container, ExtensionLoadResult};
 use permagent::goose_apps::{fetch_mcp_apps, GooseApp, McpAppCache};
 
 use base64::Engine;
-use permagent::agents::reply_parts::is_tool_visible_to_app;
 use permagent::agents::ExtensionConfig;
 use permagent::config::resolve_extensions_for_new_session;
 use permagent::config::{Config, GooseMode};
@@ -28,7 +27,6 @@ use permagent::{
     agents::{extension::ToolInfo, extension_manager::get_parameter_names},
     config::permission::PermissionLevel,
 };
-use rmcp::model::CallToolRequestParams;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -132,41 +130,6 @@ pub struct ReadResourceResponse {
     text: String,
     #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
     meta: Option<serde_json::Map<String, Value>>,
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-pub struct CallToolRequest {
-    session_id: String,
-    name: String,
-    arguments: Value,
-}
-
-/// Ref-only alias so utoipa emits `$ref: "#/components/schemas/ContentBlock"`.
-/// The actual schema is registered via `derive_utoipa!(RawContent as ContentBlockSchema => "ContentBlock")`.
-#[allow(dead_code)]
-pub enum ContentBlock {}
-
-impl<'s> utoipa::ToSchema<'s> for ContentBlock {
-    fn schema() -> (
-        &'s str,
-        utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
-    ) {
-        // Delegate to the auto-generated schema
-        crate::openapi::ContentBlockSchema::schema()
-    }
-}
-
-#[derive(Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CallToolResponse {
-    #[schema(value_type = Vec<ContentBlock>)]
-    content: Vec<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    structured_content: Option<Value>,
-    is_error: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "_meta")]
-    _meta: Option<Value>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -1087,80 +1050,6 @@ async fn read_resource(
     }))
 }
 
-#[utoipa::path(
-    post,
-    path = "/agent/call_tool",
-    request_body = CallToolRequest,
-    responses(
-        (status = 200, description = "Resource read successfully", body = CallToolResponse),
-        (status = 401, description = "Unauthorized - missing or invalid bearer token"),
-        (status = 424, description = "Agent not initialized"),
-        (status = 404, description = "Resource not found"),
-        (status = 500, description = "Internal server error")
-    )
-)]
-async fn call_tool(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<CallToolRequest>,
-) -> Result<Json<CallToolResponse>, StatusCode> {
-    ensure_extensions_loaded(&state, &payload.session_id).await;
-
-    let agent = state
-        .get_agent_for_route(payload.session_id.clone())
-        .await?;
-
-    // Check app-side visibility: reject calls to tools that exclude "app"
-    let tools = agent.list_tools(&payload.session_id, None).await;
-    if let Some(tool) = tools.iter().find(|t| *t.name == payload.name) {
-        if !is_tool_visible_to_app(tool) {
-            warn!(
-                tool = %payload.name,
-                "Rejected app call to model-only tool"
-            );
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-
-    let arguments = match payload.arguments {
-        Value::Object(map) => Some(map),
-        _ => None,
-    };
-
-    let tool_call = {
-        let mut params = CallToolRequestParams::new(payload.name);
-        if let Some(args) = arguments {
-            params = params.with_arguments(args);
-        }
-        params
-    };
-
-    let ctx = permagent::agents::ToolCallContext::new(payload.session_id.clone(), None, None);
-    let tool_result = agent
-        .extension_manager
-        .dispatch_tool_call(&ctx, tool_call, CancellationToken::default())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let result = tool_result
-        .result
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let content = result
-        .content
-        .into_iter()
-        .map(serde_json::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(CallToolResponse {
-        content,
-        structured_content: result.structured_content,
-        is_error: result.is_error.unwrap_or(false),
-        _meta: result.meta.and_then(|m| serde_json::to_value(m).ok()),
-    }))
-}
-
 #[derive(Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 pub struct ListAppsRequest {
     session_id: Option<String>,
@@ -1366,7 +1255,6 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/agent/update_working_dir", post(update_working_dir))
         .route("/agent/tools", get(get_tools))
         .route("/agent/read_resource", post(read_resource))
-        .route("/agent/call_tool", post(call_tool))
         .route("/agent/list_apps", get(list_apps))
         .route("/agent/export_app/{name}", get(export_app))
         .route("/agent/import_app", post(import_app))
@@ -1456,5 +1344,27 @@ mod tests {
         // The daemon is still alive and serving after every rejection.
         let (status, _) = start_agent_response(&app, serde_json::json!(true)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// `POST /agent/call_tool` dispatched any tool straight into the extension
+    /// manager, skipping tool inspection and the permission check, behind an
+    /// app-visibility check that failed open. Nothing called it; it is gone,
+    /// from the router and from the OpenAPI document.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_direct_tool_dispatch_route_is_gone() {
+        assert!(!crate::openapi::generate_schema().contains("/agent/call_tool"));
+
+        let root = crate::test_support::test_root();
+        let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap()))]);
+        let state = AppState::new(true).await.unwrap();
+        let request = Request::builder()
+            .uri("/agent/call_tool")
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"session_id":"s","name":"x","arguments":{}}"#))
+            .unwrap();
+        let response = routes(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }
