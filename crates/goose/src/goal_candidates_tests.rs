@@ -393,6 +393,47 @@ async fn zero_calls_external_unknown_and_pending_known_route_have_distinct_prove
     ));
 }
 
+/// P2 and legacy candidates: a worker route with no known physical family,
+/// and a worker call recorded but never marked dispatched (every candidate
+/// sealed before dispatch marking), each leave the contributor evidence
+/// Unknown with a reason the owner can act on. Neither is guessed past.
+#[tokio::test]
+async fn unknown_worker_family_and_unmarked_calls_name_their_reason() {
+    for (provider, model, mark, expected) in [
+        ("custom_alias_of_a_vendor", "claude-haiku-5-5", true, WORKER_FAMILY_UNKNOWN),
+        ("openai", "gpt-5.4-mini", false, DISPATCH_COVERAGE_INCOMPLETE),
+    ] {
+        let f = Fixture::new().await;
+        let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+        let binding = goal_attempts::worker_binding(&f.pool, "worker-1")
+            .await
+            .unwrap()
+            .unwrap();
+        crate::native_provider_calls::record(&f.pool, "physical-call-1", &binding, provider, model)
+            .await
+            .unwrap();
+        if mark {
+            crate::native_provider_calls::mark_dispatch_possible(
+                &f.pool,
+                "physical-call-1",
+                &binding,
+            )
+            .await
+            .unwrap();
+        }
+        commit(&worker, "edit.txt");
+        f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+            .await;
+        let lineage = verified(resolve_candidate(&f.pool, "goal").await.unwrap());
+        match contributor_evidence(&f.pool, &lineage).await.unwrap() {
+            ContributorEvidence::Unknown(reason) => {
+                assert!(reason.starts_with(expected), "{provider}/{model}: {reason}")
+            }
+            other => panic!("{provider}/{model} must not be known: {other:?}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn suspended_old_completion_cannot_review_requeue_or_park_a_redispatched_attempt() {
     use crate::goal_state::GoalAction;

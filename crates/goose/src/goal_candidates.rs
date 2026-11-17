@@ -763,6 +763,21 @@ pub(crate) enum ContributorEvidence {
     Unknown(String),
 }
 
+/// Why no independent reviewer can be chosen for a candidate: one of its
+/// worker calls ran on a route whose physical model family is not known (a
+/// custom provider alias, a proxy, or a model the knowledge base has no row
+/// for). Family resolution is `reviewer_pick::known_physical_family_of`; no
+/// family is guessed from a provider id, so this fails closed.
+pub(crate) const WORKER_FAMILY_UNKNOWN: &str =
+    "worker model family unknown; cannot pick an independent reviewer";
+
+/// Why a candidate cannot be reviewed because a worker call was recorded but
+/// never marked as dispatched. Every candidate sealed before 2026-11-17 (when
+/// the dispatch seams began marking native routes) is in this state, and
+/// history cannot be backfilled.
+pub(crate) const DISPATCH_COVERAGE_INCOMPLETE: &str =
+    "Editing invocation dispatch coverage is incomplete";
+
 /// Physical route evidence is separate from financial settlement. Pending or
 /// UNKNOWN calls with a durable known route conservatively exclude that family
 /// while preserving all existing holds; opaque/unbound calls cannot establish
@@ -819,10 +834,10 @@ async fn contributor_evidence_inner(
                 "not_sent"=>{},
                 "started_possible"=>{
                     let family=crate::cost_router::reviewer_pick::known_physical_family_of(&provider,&model)
-                        .ok_or_else(||anyhow!("Editing invocation has opaque or unknown physical family"))?;
+                        .ok_or_else(||anyhow!("{WORKER_FAMILY_UNKNOWN} (worker route {provider}/{model})"))?;
                     families.insert(family);invocation_ids.insert(invocation);physical_calls+=1;
                 },
-                _=>bail!("Editing invocation dispatch coverage is incomplete"),
+                _=>bail!("{DISPATCH_COVERAGE_INCOMPLETE}"),
             }
         }
         for call in
