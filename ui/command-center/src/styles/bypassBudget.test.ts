@@ -145,7 +145,7 @@ const BUDGET = {
     'components/build': 1,
     'components/chat': 3,
     'components/common': 5,
-    'components/dashboard': 8,
+    'components/dashboard': 7,
     'components/people': 3,
     'components/projects': 2,
     'components/settings': 1,

@@ -93,7 +93,10 @@ describe('Home first action', () => {
     await render();
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="dashboard-customize"]')!.click());
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!.click());
-    const reset = [...host.querySelectorAll('button')].find(b => b.textContent === 'Reset to default')!;
+    // B7: the overflow menu is the shared Menu primitive — portalled to <body>
+    // with role="menuitem" rows — not buttons inside the card.
+    const reset = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(b => b.textContent === 'Reset to default')!;
     await act(async () => reset.click());
     expect(fixture.persist).not.toHaveBeenCalled();
     const dialog = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')]

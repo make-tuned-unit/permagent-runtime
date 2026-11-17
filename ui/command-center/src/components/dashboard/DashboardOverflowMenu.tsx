@@ -1,8 +1,9 @@
-import { useRef, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useRef, useState, type CSSProperties } from 'react';
 import { FiMoreVertical } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { radius } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { Menu, MenuItem } from '../common/Popover';
 
 import { Tooltip } from '../common/Tooltip';
 export interface MenuItem {
@@ -19,34 +20,23 @@ interface Props {
 export function DashboardOverflowMenu({ items }: Props) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', handleClick);
-    document.addEventListener('keydown', handleKey);
-    return () => {
-      document.removeEventListener('mousedown', handleClick);
-      document.removeEventListener('keydown', handleKey);
-    };
-  }, [open]);
-
+  // B7: the shared Menu primitive (portal, panel glass, enter/exit motion,
+  // Escape / outside press, arrow keys, instant highlight) replaced a
+  // hand-rolled absolutely-positioned card at z 20 with its own listeners.
   return (
-    <div ref={menuRef} style={{ position: 'relative' }}>
+    <div style={{ position: 'relative' }}>
       <Tooltip content="More actions">
         <Button
+          ref={trigger}
           colors={colors}
           type="button"
-          onClick={() => setOpen(!open)}
+          onClick={() => setOpen(o => !o)}
           aria-label="More actions"
+          aria-haspopup="menu"
+          aria-expanded={open}
           style={{
             '--pa-btn-bg': colors.surface,
             '--pa-btn-fg': colors.textMuted,
@@ -64,47 +54,13 @@ export function DashboardOverflowMenu({ items }: Props) {
         </Button>
       </Tooltip>
 
-      {open && (
-        <div style={{
-          position: 'absolute', top: '100%', right: 0, marginTop: space.sm,
-          minWidth: 200, borderRadius: radius.md,
-          background: colors.surface,
-          border: `1px solid ${colors.border}`,
-          boxShadow: colors.cardShadow,
-          overflow: 'hidden', zIndex: 20,
-        }}>
-          {items.map((item, i) => (
-            <Button
-              key={i}
-              colors={colors}
-              variant="bare"
-              type="button"
-              onClick={() => { setOpen(false); item.onClick(); }}
-              style={{
-                '--pa-btn-bg': 'transparent',
-                '--pa-btn-fg': item.danger ? colors.danger : colors.text,
-                '--pa-btn-border': 'transparent',
-                '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-fg-hover': item.danger ? colors.danger : colors.text,
-                '--pa-btn-bg-active': colors.cyanSoft,
-                '--pa-btn-pad': '10px 14px',
-                // Square: the menu is a single rounded card that clips its rows.
-                '--pa-btn-radius': '0',
-                display: 'flex', width: '100%',
-                justifyContent: 'flex-start',
-                fontFamily: font.body, fontSize: textSize.small,
-              } as CSSProperties}
-            >
-              {/* One row inside the primitive's label span, so the icon keeps
-                  its 10px from the label. */}
-              <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, textAlign: 'left' }}>
-                {item.icon}
-                {item.label}
-              </span>
-            </Button>
-          ))}
-        </div>
-      )}
+      <Menu open={open} onClose={close} anchorRef={trigger} placement="bottom-end" label="More actions">
+        {items.map((item, i) => (
+          <MenuItem key={i} icon={item.icon} destructive={item.danger} onSelect={item.onClick}>
+            {item.label}
+          </MenuItem>
+        ))}
+      </Menu>
     </div>
   );
 }

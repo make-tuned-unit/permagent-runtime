@@ -565,6 +565,25 @@ a[href]:active,
 .pa-row:disabled,
 .pa-row[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
 
+/* ── Menu items (components/common/Popover.tsx MenuItem, step B7) ─────────
+   The macOS highlight: hover and keyboard focus are the same instant accent
+   fill (spec §6.10, §4.2 "0ms (instant, as macOS menus do)"). The highlight
+   IS the focus indicator, so the global ring is made transparent here rather
+   than drawn twice; menu rows never scale on press. */
+.pa-menuitem {
+  color: var(--pa-menu-fg, inherit);
+  background: transparent;
+  transition: none;
+}
+.pa-menuitem:hover:not([aria-disabled='true']),
+.pa-menuitem:focus-visible {
+  background: var(--pa-menu-hl, transparent);
+  color: var(--pa-menu-hl-fg, inherit);
+  outline-color: transparent;
+}
+.pa-menuitem:active { transform: none; }
+.pa-menuitem[aria-disabled='true'] { opacity: 0.45; }
+
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
    `.pa-enter` — fade + small rise for anything that just appeared: a card on
    first paint, a list row, a chat message. `--pa-enter-delay` staggers a list
