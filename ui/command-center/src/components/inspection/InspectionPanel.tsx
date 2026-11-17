@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronRight, FiX } from 'react-icons/fi';
-import { ease, font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
+import { ease, font, radius, space, textSize, alpha, shape, z } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { api } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
@@ -170,7 +170,7 @@ export function InspectionPanel({ onClose }: Props) {
   return (
     <div style={{
       position: 'fixed', top: 0, right: 0, bottom: 0,
-      width: 400, zIndex: 10000,
+      width: 400, zIndex: z.inspector,
       ...glass,
       borderLeft: `1px solid ${colors.borderHi}`,
       display: 'flex', flexDirection: 'column',

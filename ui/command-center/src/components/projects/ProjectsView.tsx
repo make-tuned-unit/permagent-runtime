@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { useTheme } from '../../styles/useTheme';
@@ -1146,7 +1146,7 @@ export function ProjectKanban({ project }: { project: Project }) {
           border: `1px solid ${colors.cyan}`,
           boxShadow: [ghostGlass.boxShadow, colors.elevationFloating].filter(Boolean).join(', '),
           fontSize: textSize.caption, fontWeight: 500, color: colors.text,
-          pointerEvents: 'none', zIndex: 9999, maxWidth: 200,
+          pointerEvents: 'none', zIndex: z.tooltip, maxWidth: 200,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
           {ghostLabel}

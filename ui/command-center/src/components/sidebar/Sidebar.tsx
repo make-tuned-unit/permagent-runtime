@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
-import { RAIL_FILL_OVER_VIBRANCY, ease, font, glassSeamShadow, radius, space, shell, textSize, shape } from '../../styles/tokens';
+import { RAIL_FILL_OVER_VIBRANCY, ease, font, glassSeamShadow, radius, space, shell, textSize, shape, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
@@ -310,7 +310,7 @@ export function Sidebar() {
       // Above the content column, so the rim's ambient shadow falls on the
       // content instead of being painted over by it — the depth cue that says
       // the rail floats over the page rather than being a strip of it.
-      position: 'relative', zIndex: 2,
+      position: 'relative', zIndex: z.rail,
       display: 'flex', flexDirection: 'column',
       padding: '0 0 14px', gap: space.xs,
       transition: `width 220ms ${ease.out}`,

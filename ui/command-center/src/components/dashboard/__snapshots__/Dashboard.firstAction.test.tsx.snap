@@ -358,7 +358,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -788,7 +788,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -1218,7 +1218,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -1648,7 +1648,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -2078,7 +2078,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -2508,7 +2508,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -2938,7 +2938,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -3368,7 +3368,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
           aria-label="Learn next: Brain"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -3654,7 +3654,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -3910,7 +3910,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -4166,7 +4166,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -4422,7 +4422,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -4678,7 +4678,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -4934,7 +4934,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -5190,7 +5190,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"
@@ -5446,7 +5446,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
           aria-label="Learn next: getting started"
           data-testid="home-banner-learn-next"
           role="note"
-          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); overflow: hidden;"
+          style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
         >
           <div
             style="flex: 1 1 0%; min-width: 0;"

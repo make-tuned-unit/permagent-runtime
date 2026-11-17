@@ -47,7 +47,7 @@ import { FiBookOpen, FiCalendar, FiCheck, FiCheckSquare, FiExternalLink, FiFileT
 import { apiFetch } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
-import { duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
@@ -1239,7 +1239,7 @@ function PersonDetailDock({ variant, children }: {
         // it. `TITLEBAR_HEIGHT` (lib/windowChrome.ts) IS `shell.titlebar`
         // (#1173) — the one source for that geometry, not a re-guessed local.
         position: 'fixed', top: TITLEBAR_HEIGHT, right: 0, bottom: 0,
-        width: DOCK_WIDTH, zIndex: 80,
+        width: DOCK_WIDTH, zIndex: z.dock,
       }}
     >
       {children}

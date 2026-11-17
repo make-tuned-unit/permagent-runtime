@@ -13,7 +13,7 @@ import {
   type AppNotification,
 } from '../../lib/notifications';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize, type } from '../../styles/tokens';
+import { font, radius, space, textSize, type, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -143,7 +143,7 @@ export function NotificationHost() {
           (which sits just above Settings). */}
       {open && (
         <div data-notifications-ui style={{
-          position: 'fixed', bottom: 96, left: trayLeft, zIndex: 90, width: 320,
+          position: 'fixed', bottom: 96, left: trayLeft, zIndex: z.tray, width: 320,
           maxHeight: '60vh', overflowY: 'auto',
           ...glass,
           // D4: the tray is the same floating-glass class as a toast, so it
@@ -202,7 +202,7 @@ export function NotificationHost() {
       <div style={{
         // Top-right (2026-07-27): the bottom-right corner belongs to the
         // Chat-with-Henry pill, which was overlapping toasts.
-        position: 'fixed', top: 40, right: 14, zIndex: 95,
+        position: 'fixed', top: 40, right: 14, zIndex: z.toast,
         display: 'flex', flexDirection: 'column', gap: space.md, pointerEvents: 'none',
       }}>
         {toasts.map((n) => (

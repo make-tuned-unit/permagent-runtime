@@ -15,7 +15,7 @@ import {
   type VoiceConfirm,
 } from '../../lib/voiceConfirm';
 import { subscribeWorldEvents } from '../world/shared/worldEvents';
-import { font, radius, space, type } from '../../styles/tokens';
+import { font, radius, space, type, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -104,7 +104,7 @@ export function VoiceConfirmCard() {
         left: '50%',
         transform: 'translateX(-50%)',
         bottom: space.huge * 3,
-        zIndex: 9000,
+        zIndex: z.voiceConfirm,
         display: 'flex',
         flexDirection: 'column',
         gap: space.md,

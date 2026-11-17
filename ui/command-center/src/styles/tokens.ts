@@ -526,13 +526,37 @@ export function contrastRatio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-export const shadow = {
-  glow: '0 0 40px rgba(0,213,255,0.25)',
-  glowStrong: '0 0 80px rgba(0,213,255,0.4)',
-  card: '0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04)',
+/**
+ * Stacking layers (step A7). There was no scale: 25 distinct values from 1 to
+ * '99999', and the order was written down nowhere (UI audit §1.7). These are
+ * the values the app ALREADY uses, named — not renumbered — so adopting a
+ * token can never reorder anything. Bottom to top:
+ *
+ *   rail 2          the sidebar rail's own stacking context
+ *   overlay 10      Settings / Skills / History panels over the workspace
+ *   dock 80         the narrow chat dock and docked detail panes
+ *   tray 90         the notification tray
+ *   toast 95        toasts, the save-error chip
+ *   modal 120       DetailModal's scrim and panel (portalled to <body>)
+ *   popover 130     body-portalled popovers and menus — ABOVE the modal, so
+ *                   a menu opened inside a dialog is not hidden by it
+ *   recorder 999    the floating meeting recorder; its picker at 1000
+ *   voiceConfirm 9000, launcher 9999, tooltip 9999
+ *   inspector 10000 the inspection panel
+ *   highlight 99999 the agent's navigate-to highlight ring
+ *
+ * The launcher, voice card, recorder and inspector deliberately float above
+ * modals (ChatLauncher dodges modal footers on purpose). Raw numbers only
+ * compare within one stacking context; native child webviews (the in-app
+ * browser) paint above all of it regardless.
+ */
+export const z = {
+  base: 0, raised: 1, rail: 2, overlay: 10, dock: 80, tray: 90, toast: 95,
+  modal: 120, popover: 130, recorder: 999, recorderPicker: 1000,
+  voiceConfirm: 9000, launcher: 9999, tooltip: 9999, inspector: 10000, highlight: 99999,
 } as const;
 
-export const tokens = { color, font, type, textSize, tabularNums, ease, duration, space, radius, shape, shadow, shell } as const;
+export const tokens = { color, font, type, textSize, tabularNums, ease, duration, space, radius, shape, shell, z } as const;
 export type DesignTokens = typeof tokens;
 
 // ── Theme gradients + colors ────────────────────────────────────────
@@ -546,12 +570,13 @@ export interface ThemeColors {
   purple: string; purpleBright: string; purpleSoft: string; purpleGlow: string;
   text: string; textMuted: string; textDim: string;
   danger: string; dangerStrong: string;
-  /** Card elevation shadow (cool-tinted on silver) */
+  /** Content-card contact shadow — faint, because content is flat (D13). */
   cardShadow: string;
-  /** Discrete elevation ladder for floating layers (theme-aware — deep on the
-   *  void, soft-cool on silver where a black shadow is invisible). Use the level
-   *  that matches prominence: raised=dropdowns/menus, overlay=popovers/panels,
-   *  floating=toasts/notifications. Static content stays border-first, flat. */
+  /** Discrete elevation ladder for floating layers — the spec's (§2.4)
+   *  shadow-control / shadow-panel / shadow-sheet, theme-aware. Use the level
+   *  that matches prominence: raised = floating controls, overlay = menus /
+   *  popovers / panels, floating = sheets, modals, toasts. Static content stays
+   *  border-first, flat. */
   elevationRaised: string;
   elevationOverlay: string;
   elevationFloating: string;
@@ -690,10 +715,13 @@ const DARK_COLORS: ThemeColors = {
   text: color.text, textMuted: color.textMuted, textDim: color.textDim,
   danger: color.danger,
   dangerStrong: color.dangerStrong,
-  cardShadow: '0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04)',
-  elevationRaised: '0 4px 16px rgba(0,0,0,0.35)',
-  elevationOverlay: '0 8px 24px rgba(0,0,0,0.42)',
-  elevationFloating: '0 20px 52px rgba(0,0,0,0.5)',
+  // A7 (spec §2.4, §6.9): content cards are flat — they carry their own 1px
+  // border, so the card shadow is only the faint contact shadow. The three
+  // floating levels are the spec's shadow-control / -panel / -sheet, dark.
+  cardShadow: '0 1px 2px rgba(0,0,0,0.24)',
+  elevationRaised: '0 1px 2px rgba(0,0,0,0.20), 0 4px 12px rgba(0,0,0,0.28)',
+  elevationOverlay: '0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40)',
+  elevationFloating: '0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55)',
   cardHighlight: '',
   ribbonGradient: 'linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%)',
   userBubble: 'rgba(141,68,174,0.18)',
@@ -749,10 +777,13 @@ const SILVER_COLORS: ThemeColors = {
   danger: '#DC2626',
   dangerStrong: '#DC2626',
   // Elevation — soft shadow + glass edge (cards MUST float via shadow, not color)
-  cardShadow: '0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06)',
-  elevationRaised: '0 4px 16px rgba(30,37,48,0.10)',
-  elevationOverlay: '0 8px 24px rgba(30,37,48,0.13)',
-  elevationFloating: '0 20px 52px rgba(30,37,48,0.17)',
+  // A7: spec §2.4 light values in graphite. Silver keeps a touch more contact
+  // shadow than the spec's 0.04 because a white card sits on a near-white
+  // page; the old 0 2px 12px lift was content-layer elevation (D13 forbids).
+  cardShadow: '0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04)',
+  elevationRaised: '0 1px 2px rgba(30,37,48,0.08), 0 4px 12px rgba(30,37,48,0.10)',
+  elevationOverlay: '0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18)',
+  elevationFloating: '0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28)',
   cardHighlight: 'inset 0 1px 0 rgba(255,255,255,0.9)',
   // Brand ribbon — weighted so text sits over blue→violet (AA large text)
   ribbonGradient: 'linear-gradient(135deg, #00BFEF 0%, #3A7BFF 30%, #8B5CFF 100%)',
@@ -1142,6 +1173,7 @@ export function cssScaleVars(): Record<string, string> {
   }
   for (const [k, stack] of Object.entries(font)) out[`--pa-font-${_kebab(k)}`] = stack;
   for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
+  for (const [k, n] of Object.entries(z)) out[`--pa-z-${_kebab(k)}`] = String(n);
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
   out['--pa-ease-in'] = ease.in;

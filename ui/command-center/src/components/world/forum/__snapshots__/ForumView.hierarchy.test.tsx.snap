@@ -506,7 +506,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
             class="forum-appearance-panel"
             id=":r13:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -1480,7 +1480,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
             class="forum-appearance-panel"
             id=":r18:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -2454,7 +2454,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
             class="forum-appearance-panel"
             id=":r1d:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -3428,7 +3428,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
             class="forum-appearance-panel"
             id=":r1i:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -4402,7 +4402,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
             class="forum-appearance-panel"
             id=":rf:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -5376,7 +5376,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
             class="forum-appearance-panel"
             id=":rk:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -6350,7 +6350,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
             class="forum-appearance-panel"
             id=":rp:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -7324,7 +7324,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
             class="forum-appearance-panel"
             id=":ru:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -8299,7 +8299,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             hidden=""
             id=":r11:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -9274,7 +9274,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             hidden=""
             id=":r16:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -10249,7 +10249,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
             hidden=""
             id=":r1b:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -11224,7 +11224,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
             hidden=""
             id=":r1g:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -12199,7 +12199,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             hidden=""
             id=":rd:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -13174,7 +13174,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             hidden=""
             id=":ri:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -14149,7 +14149,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
             hidden=""
             id=":rn:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -15124,7 +15124,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
             hidden=""
             id=":rs:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -15915,7 +15915,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
             hidden=""
             id=":r14:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -16706,7 +16706,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
             hidden=""
             id=":r19:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -17497,7 +17497,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
             hidden=""
             id=":r1e:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -18288,7 +18288,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
             hidden=""
             id=":r1j:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -19079,7 +19079,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
             hidden=""
             id=":rg:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -19870,7 +19870,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
             hidden=""
             id=":rl:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -20661,7 +20661,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
             hidden=""
             id=":rq:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -21452,7 +21452,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
             hidden=""
             id=":rv:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -22427,7 +22427,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             hidden=""
             id=":r12:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -23402,7 +23402,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             hidden=""
             id=":r17:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -24377,7 +24377,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
             hidden=""
             id=":r1c:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -25352,7 +25352,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
             hidden=""
             id=":r1h:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -26327,7 +26327,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             hidden=""
             id=":re:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -27302,7 +27302,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             hidden=""
             id=":rj:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -28277,7 +28277,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
             hidden=""
             id=":ro:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -29252,7 +29252,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
             hidden=""
             id=":rt:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -30043,7 +30043,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
             hidden=""
             id=":r15:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -30834,7 +30834,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
             hidden=""
             id=":r1a:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -31625,7 +31625,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
             hidden=""
             id=":r1f:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -32416,7 +32416,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
             hidden=""
             id=":r1k:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -33207,7 +33207,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
             hidden=""
             id=":rh:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -33998,7 +33998,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
             hidden=""
             id=":rm:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 20px 52px rgba(0,0,0,0.5);"
+            style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -34789,7 +34789,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
             hidden=""
             id=":rr:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"
@@ -35580,7 +35580,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
             hidden=""
             id=":r10:"
             role="dialog"
-            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 20px 52px rgba(30,37,48,0.17);"
+            style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
             <label
               style="display: block; font-size: 13px;"

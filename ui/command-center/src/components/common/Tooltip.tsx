@@ -29,7 +29,7 @@ import { createPortal } from 'react-dom';
 
 import { useTheme } from '../../styles/useTheme';
 import {
-  concentric, duration, ease, font, radius, space, textSize,
+  concentric, duration, ease, font, radius, space, textSize, z,
 } from '../../styles/tokens';
 import { glassSurface } from './Glass';
 import {
@@ -141,7 +141,7 @@ export function TooltipBubble({
         position: 'fixed',
         top,
         left,
-        zIndex: 9999,
+        zIndex: z.tooltip,
         pointerEvents: 'none',
         display: 'flex',
         alignItems: 'center',

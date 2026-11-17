@@ -21,7 +21,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, ReactNode } from 'react';
 import { FiX } from 'react-icons/fi';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Tooltip } from './Tooltip';
 
@@ -385,7 +385,7 @@ export function DetailModal({
       // the app-wide Reduce Motion collapse with no extra branch here.
       className="pa-scrim-in"
       style={{
-        position: 'fixed', inset: 0, zIndex: 120,
+        position: 'fixed', inset: 0, zIndex: z.modal,
         // `veil` is the token for exactly this layer — the thing glass would
         // sit on — and it is theme-aware, which a flat 50% black is not: on the
         // silver theme it reads as a blackout rather than as a recede.

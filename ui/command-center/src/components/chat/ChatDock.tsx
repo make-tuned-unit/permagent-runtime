@@ -18,7 +18,7 @@ import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_SYNC, applyFinalDraf
 import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIntentChange } from '../../lib/wizardIntent';
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
-import { duration, ease, font, radius, space } from '../../styles/tokens';
+import { duration, ease, font, radius, space, z } from '../../styles/tokens';
 
 import { Tooltip } from '../common/Tooltip';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
@@ -259,7 +259,7 @@ export function ChatDock() {
         // instead of being covered. Narrow (<640): a full-width overlay sheet,
         // where there is no room to sit alongside anything.
         ...(narrow
-          ? { position: 'fixed' as const, top: 0, right: 0, bottom: 0, width: '100%', zIndex: 80 }
+          ? { position: 'fixed' as const, top: 0, right: 0, bottom: 0, width: '100%', zIndex: z.dock }
           : { position: 'relative' as const, width: entered ? width : 0, flexShrink: 0, height: '100%' }),
         overflow: 'hidden',
         // A width transition IS a layout animation, so it is deliberately the

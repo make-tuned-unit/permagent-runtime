@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { FiMessageSquare } from 'react-icons/fi';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, z } from '../../styles/tokens';
 import { api } from '../../lib/api';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
@@ -459,7 +459,7 @@ export function ChatLauncher() {
       onMouseDown={() => setPressed(true)}
       onMouseUp={() => setPressed(false)}
       style={{
-      position: 'fixed', bottom: CHAT_LAUNCHER_MARGIN + footerInset, right: CHAT_LAUNCHER_MARGIN, zIndex: 9999,
+      position: 'fixed', bottom: CHAT_LAUNCHER_MARGIN + footerInset, right: CHAT_LAUNCHER_MARGIN, zIndex: z.launcher,
       display: 'flex', alignItems: 'center', gap: space.lg,
       padding: compact ? `${space.xl}px` : `${space.xl}px ${space.xxxl}px`,
       // Capsule, and it is the one control in the app that has earned one:

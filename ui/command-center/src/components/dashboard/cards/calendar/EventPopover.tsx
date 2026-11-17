@@ -11,7 +11,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { FiX } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../../../styles/tokens';
+import { font, radius, space, textSize, z } from '../../../../styles/tokens';
 import { useTheme } from '../../../../styles/useTheme';
 import { Button } from '../../../common/Button';
 import { Tooltip } from '../../../common/Tooltip';
@@ -101,7 +101,7 @@ export function EventPopover({ event, anchor, onClose }: {
       tabIndex={-1}
       data-testid="calendar-popover"
       style={{
-        position: 'fixed', top: pos.top, left: pos.left, width: POPOVER_W, zIndex: 130,
+        position: 'fixed', top: pos.top, left: pos.left, width: POPOVER_W, zIndex: z.popover,
         boxSizing: 'border-box', padding: space.xxl, outline: 'none',
         display: 'flex', flexDirection: 'column', gap: space.md,
         background: colors.surfaceHi, border: `1px solid ${colors.borderHi}`,

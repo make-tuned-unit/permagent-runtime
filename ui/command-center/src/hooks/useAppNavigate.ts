@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { eventsWsUrl } from '../lib/api';
-import { textSize, font, radius } from '../styles/tokens';
+import { textSize, font, radius, z } from '../styles/tokens';
 import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
@@ -515,7 +515,7 @@ function showNavigationCue(reason: string) {
     padding: '8px 16px',
     fontSize: `${textSize.small}px`,
     fontFamily: font.mono,
-    zIndex: '99999',
+    zIndex: String(z.highlight),
     transition: 'opacity 0.3s',
     pointerEvents: 'none',
   });

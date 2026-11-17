@@ -32,7 +32,7 @@ import { createPortal } from 'react-dom';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
 import { toast } from '../../lib/notifications';
-import { duration, ease, font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha, shape, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage,
@@ -405,7 +405,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const cardStyle = (accent: string, floating: boolean) => ({
     ...(floating
       ? {
-          position: 'fixed' as const, right: space.xxl, bottom: space.xxl, zIndex: 999,
+          position: 'fixed' as const, right: space.xxl, bottom: space.xxl, zIndex: z.recorder,
           ...floatingGlass,
         }
       : { background: colors.surface }),
@@ -526,7 +526,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             }
           }}
           style={{
-            position: 'fixed', inset: 0, zIndex: 1000,
+            position: 'fixed', inset: 0, zIndex: z.recorderPicker,
             // The theme's own scrim. `rgba(0,0,0,0.45)` is a blackout on the
             // pearl theme and the wrong weight on the void; `veil` is the
             // token that knows which ground it is dimming.

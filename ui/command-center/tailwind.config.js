@@ -82,6 +82,14 @@ export default {
         'pa-base': 'var(--pa-dur-base, 200ms)',
         'pa-slow': 'var(--pa-dur-slow, 320ms)',
       },
+      // Stacking layers by name (A7), same numbers as tokens.ts `z`.
+      zIndex: {
+        'pa-overlay': 'var(--pa-z-overlay, 10)',
+        'pa-dock': 'var(--pa-z-dock, 80)',
+        'pa-toast': 'var(--pa-z-toast, 95)',
+        'pa-modal': 'var(--pa-z-modal, 120)',
+        'pa-popover': 'var(--pa-z-popover, 130)',
+      },
       transitionTimingFunction: {
         DEFAULT: 'var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1))',
         'pa-out': 'var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1))',
