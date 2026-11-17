@@ -4756,6 +4756,121 @@ mod tests {
         }
     }
 
+    /// Live E2E 2026-11-17 (S4), through the real loop: the daemon stops
+    /// polling a cancelled reply and drops it while the provider call is in
+    /// flight. The paid hold becomes `unknown` at once, explicitly marked,
+    /// instead of staying `pending` until its two-hour lease; it is never
+    /// released, and no spend is invented.
+    #[tokio::test]
+    async fn dropping_a_reply_mid_call_concludes_its_hold_as_unknown() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().to_string();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+            ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
+            ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
+        ]);
+        let server = MockServer::start().await;
+        let served = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&served);
+        // The provider accepts the call and holds its response.
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |_: &wiremock::Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
+            })
+            .mount(&server)
+            .await;
+
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = crate::agents::Agent::with_config(crate::agents::AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            crate::agents::GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "dropped mid-call".to_string(),
+                SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        manager.begin_budget_task(&session.id).await.unwrap();
+        let mut model = ModelConfig::new_or_fail("gpt-5.4-mini");
+        model.context_limit = Some(400_000);
+        model.max_tokens = Some(8192);
+        let provider = Arc::new(crate::providers::openai::OpenAiProvider::new(
+            crate::providers::api_client::ApiClient::new(
+                server.uri(),
+                crate::providers::api_client::AuthMethod::NoAuth,
+            )
+            .unwrap(),
+            model,
+        ));
+        agent.update_provider(provider, &session.id).await.unwrap();
+        agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("Say something."),
+                crate::agents::SessionConfig {
+                    id: session.id.clone(),
+                    schedule_id: None,
+                    max_turns: Some(3),
+                    retry_config: None,
+                },
+                Some(tokio_util::sync::CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while served.load(Ordering::SeqCst) == 0 {
+                tokio::select! {
+                    _ = reply.next() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+        })
+        .await
+        .expect("the call must reach the provider");
+        drop(reply);
+
+        let pool = manager.pool_clone().await.unwrap();
+        let (state, marked_at) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row: (String, Option<String>) = sqlx::query_as(
+                    "SELECT state, unknown_marked_at FROM cost_reservations
+                     WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",
+                )
+                .bind(&session.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if row.0 != "pending" {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("dropping the reply must conclude its hold");
+        assert_eq!(state, "unknown");
+        assert!(marked_at.is_some(), "an explicit conclusion, not the lease sweep");
+        let ledger: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?")
+                .bind(&session.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ledger, 0, "no usage arrived, so no spend is recorded");
+    }
+
     async fn reservation_rows(run: &InBandReplyRun) -> Vec<(String, String)> {
         let pool = run.manager.pool_clone().await.unwrap();
         sqlx::query_as(

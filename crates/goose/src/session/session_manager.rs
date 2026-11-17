@@ -5645,8 +5645,10 @@ impl SessionStorage {
     /// - Deleted with it: `messages`, `attachments` and `nested_tool_events`
     ///   (FK cascades), `tasks` (one row per tool call, with its input and
     ///   output), the digest notifications about those tasks (their payload
-    ///   carries the tool output), and `chat_memory_outbox` turns not yet
-    ///   ingested, which must not reach the Brain once the chat is gone.
+    ///   carries the tool output), and `chat_memory_outbox` turns queued but
+    ///   not yet ingested into the Brain. A turn still running when the route
+    ///   deletes can queue one more after this; the route cancels it only
+    ///   once the delete has committed.
     /// - Kept with the reference cleared: `skill_executions.session_id` and
     ///   `incidents.session_id` (FKs; the receipt and the incident outlive the
     ///   chat), and `skills.source_task_id` for a deleted task.
