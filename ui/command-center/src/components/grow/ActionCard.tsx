@@ -8,14 +8,13 @@
  */
 
 import { useCallback, useState, useId } from 'react';
-import type { CSSProperties } from 'react';
-import { FiChevronDown } from 'react-icons/fi';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { GLOSSARY } from '../../lib/vocabulary';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import { codingAgentDirective } from './codingAgentDirective';
@@ -23,7 +22,7 @@ import { CODING_AGENTS, codingAgentById, codingAgentLaunchCommand, codingAgentSe
 import { growSmall } from './growStyles';
 import { ARCHIVABLE, categoryColor, verdictMeta, type ActionLane } from './growthWindows';
 import type { GrowthAction } from './growTypes';
-import { FIELD_CLASS, SUMMARY_CLASS, growCard, growField, growLabel } from './growChrome';
+import { SUMMARY_CLASS, growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import { ActionVerify } from './ActionVerify';
 import { ACTION_TITLE_CLAMP, displayActionTitle } from './growthResults';
@@ -267,16 +266,9 @@ export function ActionCard({
    *  the 2026-08-14 funnel action. */
   const canDismiss = lane === 'actions' && !!actionId;
 
-  // `smallButton` survives only for the coding-agent <select>, which borrows
-  // the same chrome and is not a button; the buttons take the custom
-  // properties so `.pa-btn`'s hover, press and disabled rules apply.
-  const smallButton: CSSProperties = {
-    ...growField(colors),
-    borderRadius: CARD_INNER_R,
-    padding: `${space.xs}px ${space.lg}px`,
-    cursor: 'pointer',
-    fontSize: textSize.micro,
-  };
+  // The buttons take the custom properties so `.pa-btn`'s hover, press and
+  // disabled rules apply; their box is size="medium" (C6). The coding-agent
+  // picker is the Field primitive's Select.
   const smallBtn = growSmall(colors);
 
   return (
@@ -326,7 +318,7 @@ export function ActionCard({
         )}
       </div>
 
-      <Button colors={colors} variant="ghost" aria-expanded={expanded} aria-controls={detailId}
+      <Button colors={colors} variant="ghost" size="medium" aria-expanded={expanded} aria-controls={detailId}
         onClick={() => setExpanded(value => !value)}>{expanded ? 'Hide details' : readOnly ? 'View record' : 'Review action'}</Button>
       <div id={detailId} hidden={!expanded}>
       {/* What this CATEGORY has measurably done elsewhere — derived from
@@ -407,27 +399,27 @@ export function ActionCard({
               colors={colors}
               onClick={() => void copyArtifact()}
               flashSuccess={false}
+              size="medium"
               style={smallBtn}
             >{copied ? 'Copied ✓' : 'Copy'}</Button>
-            <span style={{ position: 'relative', display: 'inline-flex', maxWidth: '100%' }}>
-            <select
+            {/* C6: the Field primitive's Select (small: its 11px label as
+                before) — the token chevron replaces the hand-placed one; the
+                corner stays concentric with the card; dimmed (not disabled)
+                without a root path, as before. */}
+            <Select
+              size="small"
               aria-label="Coding agent"
-              className={FIELD_CLASS}
               value={agentId}
               onChange={(e) => setAgentId(e.target.value)}
-              style={{
-                ...smallButton, cursor: 'pointer', appearance: 'none', paddingRight: space.xxl * 2, maxWidth: '100%',
-                opacity: project.rootPath ? 1 : 0.5,
-              }}
+              style={{ borderRadius: CARD_INNER_R, opacity: project.rootPath ? 1 : 0.5 }}
+              wrapperStyle={{ maxWidth: '100%' }}
             >
               {CODING_AGENTS.map((a) => (
                 <option key={a.id} value={a.id} title={a.tooltip}>
                   {codingAgentSelectLabel(a)}
                 </option>
               ))}
-            </select>
-            <FiChevronDown aria-hidden="true" size={12} style={{ position: 'absolute', right: space.lg, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: colors.textMuted }} />
-            </span>
+            </Select>
             <Tooltip content={!project.rootPath
               ? 'Add a root path to this project to launch a coding agent here.'
               : `Open ${codingAgentById(agentId)?.label ?? 'the agent'} in Build with this prompt`}>
@@ -435,6 +427,7 @@ export function ActionCard({
                 colors={colors}
                 onClick={sendToAgent}
                 disabled={sending || !project.rootPath}
+                size="medium"
                 style={smallBtn}
               >{sending ? 'Sending…' : 'Send'}</Button>
             </Tooltip>
@@ -488,6 +481,7 @@ export function ActionCard({
             onClick={() => move('archived')}
             disabled={!!moving}
             pending={moving === 'archived'}
+            size="medium"
             style={smallBtn}
           >{moving === 'archived' ? 'Filing…' : 'Archive'}</Button>
           {canReopen && (
@@ -496,6 +490,7 @@ export function ActionCard({
               onClick={reopen}
               disabled={!!moving}
               pending={moving === 'reopened'}
+              size="medium"
               style={smallBtn}
             >{moving === 'reopened' ? 'Reopening…' : 'Reopen'}</Button>
           )}
@@ -511,6 +506,7 @@ export function ActionCard({
             onClick={() => move('dismissed')}
             disabled={!!moving}
             pending={moving === 'dismissed'}
+            size="medium"
             style={smallBtn}
           >{moving === 'dismissed' ? 'Dismissing…' : 'Not interested'}</Button>
           {/* The distinction matters and is the whole reason dismissal is not

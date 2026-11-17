@@ -17,9 +17,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
-import { FIELD_CLASS, growCard, growLabel } from './growChrome';
+import { growCard, growLabel } from './growChrome';
 import { CARD_PAD, CARD_R, magnitudeBarPct } from './growGeometry';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { apiFetch } from '../../lib/api';
 
 import { Tooltip } from '../common/Tooltip';
@@ -227,11 +228,9 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
     });
   }
 
-  const controlStyle: React.CSSProperties = {
-    background: colors.bgDeeper, color: colors.text,
-    border: `1px solid ${colors.border}`, borderRadius: radius.md,
-    padding: `${space.xs}px ${space.md}px`, fontSize: textSize.micro, fontFamily: font.mono,
-  };
+  // C6: the builder's pickers are the Field primitive's Select, small (the
+  // 11px mono they were drawn with), beside the medium buttons.
+  const controlStyle: React.CSSProperties = { fontFamily: font.mono };
   // The builder's controls sit on the same chrome as its selects, so the look
   // is expressed as `--pa-btn-*` rather than inline `background`/`color`: an
   // inline declaration outranks `.pa-btn:hover` and would kill the hover and
@@ -267,8 +266,8 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
         {steps.map((step, i) => (
           <div key={`step-${i}`} style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ ...growLabel(colors), width: 16 }}>{i + 1}</span>
-            <select
-              className={FIELD_CLASS}
+            <Select
+              size="small"
               aria-label={`Step ${i + 1} type`}
               value={step.type}
               onChange={(e) => updateStep(i, { type: e.target.value as BuilderStep['type'], value: '' })}
@@ -276,13 +275,14 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
             >
               <option value="event">event</option>
               <option value="path">page</option>
-            </select>
-            <select
-              className={FIELD_CLASS}
+            </Select>
+            <Select
+              size="small"
               aria-label={`Step ${i + 1}`}
               value={step.value}
               onChange={(e) => updateStep(i, { value: e.target.value })}
-              style={{ ...controlStyle, flex: '1 1 220px', minWidth: 0 }}
+              style={controlStyle}
+              wrapperStyle={{ flex: '1 1 220px', minWidth: 0 }}
             >
               <option value="">— pick {step.type === 'event' ? 'an event' : 'a page'} —</option>
               {(step.type === 'event' ? options?.events : options?.paths)?.map((o) => (
@@ -294,7 +294,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
                 && !(step.type === 'event' ? options?.events : options?.paths)?.some((o) => o.name === step.value)
                 ? <option value={step.value}>{step.value} (no events in {DAYS}d)</option>
                 : null}
-            </select>
+            </Select>
             <Button colors={colors} aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => moveStep(i, -1)} size="medium" style={buttonVars}>↑</Button>
             <Button colors={colors} aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => moveStep(i, 1)} size="medium" style={buttonVars}>↓</Button>
             <Button colors={colors} aria-label={`Remove step ${i + 1}`} onClick={() => removeStep(i)} size="medium" style={buttonVars}>✕</Button>
@@ -304,8 +304,8 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
 
       <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button colors={colors} onClick={addStep} disabled={steps.length >= MAX_STEPS} size="medium" style={buttonVars}>+ Add step</Button>
-        <select
-          className={FIELD_CLASS}
+        <Select
+          size="small"
           aria-label="Count each step by"
           value={identity}
           onChange={(e) => setIdentity(e.target.value as FunnelIdentity)}
@@ -313,7 +313,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
         >
           <option value="session">count sessions</option>
           <option value="visitor">count visitors</option>
-        </select>
+        </Select>
         {/* `run` fires and forgets into state, so the in-flight phase comes from
             that state rather than from an awaited click. No pending floor: this
             is also the button you press to re-run, and holding it disabled after

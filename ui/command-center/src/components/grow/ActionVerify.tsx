@@ -14,8 +14,9 @@ import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { growSmall } from './growStyles';
-import { FIELD_CLASS, growField, growLabel } from './growChrome';
+import { growLabel } from './growChrome';
 import { CARD_INNER_R } from './growGeometry';
 import {
   FINAL_WINDOW_DAYS,
@@ -104,13 +105,11 @@ export function ActionVerify({
   // Set through `--pa-btn-*`: an inline `background`/`color` would outrank
   // `.pa-btn:hover`, and the dimming these carried by hand is now what
   // `.pa-btn:disabled` and `[data-pending]` say for themselves.
+  // Box: size="medium" at each caller (C6). The pickers are the Field
+  // primitive's Select, small (their 11px label as before), the corner
+  // concentric with the card.
   const button = growSmall(colors);
-  const select: CSSProperties = {
-    ...growField(colors),
-    borderRadius: CARD_INNER_R,
-    padding: `${space.xs}px ${space.sm}px`,
-    fontSize: textSize.micro,
-  };
+  const select: CSSProperties = { borderRadius: CARD_INNER_R };
 
   // On the shelf there is nothing to say unless a check actually confirmed
   // something: the controls are gone, so "this can't be verified" would be a
@@ -260,6 +259,7 @@ export function ActionVerify({
               onClick={() => verify(targetBody())}
               disabled={busy}
               pending={busy}
+              size="medium"
               style={{ ...button, alignSelf: 'flex-start' }}
             >{busy ? 'Re-checking…' : 'Re-check'}</Button>
           )}
@@ -317,6 +317,7 @@ export function ActionVerify({
                   onClick={() => verify(targetBody())}
                   disabled={busy}
                   pending={busy}
+                  size="medium"
                   style={button}
                 >{busy ? 'Checking…' : 'I did this — start measuring'}</Button>
               </div>
@@ -329,9 +330,9 @@ export function ActionVerify({
                   : 'Say what this should move before checking it — a metric picked after the result is known can’t be wrong.'}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
-                <select
+                <Select
+                  size="small"
                   aria-label="Target metric"
-                  className={FIELD_CLASS}
                   value={metric}
                   onChange={(e) => setMetric(e.target.value)}
                   style={select}
@@ -340,10 +341,10 @@ export function ActionVerify({
                   {TARGET_METRICS.map((m) => (
                     <option key={m.value} value={m.value}>{m.label}</option>
                   ))}
-                </select>
-                <select
+                </Select>
+                <Select
+                  size="small"
                   aria-label="Target direction"
-                  className={FIELD_CLASS}
                   value={dir}
                   onChange={(e) => setDir(e.target.value)}
                   style={select}
@@ -351,12 +352,13 @@ export function ActionVerify({
                   <option value="">which way…</option>
                   <option value="up">should go up</option>
                   <option value="down">should go down</option>
-                </select>
+                </Select>
                 <Button
                   colors={colors}
                   onClick={() => verify({ targetMetric: metric, targetDir: dir })}
                   disabled={busy || !metric || !dir}
                   pending={busy}
+                  size="medium"
                   style={button}
                 >{busy ? 'Checking…' : 'Verify change'}</Button>
               </div>
@@ -408,6 +410,7 @@ export function ActionVerify({
               onClick={() => verify({ ...targetBody(), selfAttested: true })}
               disabled={busy}
               pending={busy}
+              size="medium"
               style={{ ...button, alignSelf: 'flex-start' }}
             >It did land — record my word</Button>
           )}

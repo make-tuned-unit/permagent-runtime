@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
@@ -261,15 +261,14 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             onClick={() => generate(project.id)}
             disabled={busyGenerating}
             pending={busyGenerating}
+            size="medium"
             style={{
               '--pa-btn-bg': colors.surface,
               '--pa-btn-fg': colors.text,
               '--pa-btn-border': colors.border,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-              '--pa-btn-radius': `${radius.md}px`,
-              fontFamily: font.body, fontSize: textSize.caption, gap: space.sm,
+              fontFamily: font.body, gap: space.sm,
             } as CSSProperties}
           >
             {busyGenerating

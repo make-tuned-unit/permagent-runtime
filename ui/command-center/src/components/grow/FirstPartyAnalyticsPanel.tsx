@@ -9,16 +9,17 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { dailyAnalyticsSeries, drainFreshness, evenTileColumns } from './analyticsFormat';
 import { DailyPageviewsChart } from './DailyPageviewsChart';
 import { ErrorState } from './GrowStateBlocks';
-import { FIELD_CLASS, growCard, growField, growLabel } from './growChrome';
+import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import type { FirstPartySetup, FirstPartyStats, LoadState, VerifyResponse } from './growTypes';
 
@@ -219,15 +220,13 @@ export function FirstPartyAnalyticsPanel({
   // declaration outranks `.pa-btn:hover` and would kill the state this is
   // being migrated for. The per-button `opacity` dimming is gone with it —
   // `.pa-btn:disabled` and `[data-pending]` say that for themselves now.
+  // Colours only (C6): the box is size="medium" at each caller.
   const buttonStyle: React.CSSProperties = {
     '--pa-btn-bg': colors.bgDeeper,
     '--pa-btn-fg': colors.text,
     '--pa-btn-border': colors.border,
     '--pa-btn-bg-hover': colors.surfaceHi,
     '--pa-btn-border-hover': colors.borderHi,
-    '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-    '--pa-btn-radius': `${radius.md}px`,
-    fontSize: textSize.caption,
   } as React.CSSProperties;
 
   if (setupState === 'error' && !stats?.receiving) {
@@ -258,6 +257,7 @@ export function FirstPartyAnalyticsPanel({
             </div>
             <Button
               colors={colors}
+              size="medium"
               style={buttonStyle}
               disabled={setupState === 'loading' || saving}
               pending={saving}
@@ -291,6 +291,7 @@ export function FirstPartyAnalyticsPanel({
         <Tooltip content="Pull from the site now, then reload. The daily schedule lets the site's database sleep; this is how you get the last few hours on demand." placement="bottom">
           <Button
             colors={colors}
+            size="medium"
             style={buttonStyle}
             disabled={drainingNow}
             pending={drainingNow}
@@ -315,15 +316,16 @@ export function FirstPartyAnalyticsPanel({
           <div style={{ display: 'flex', gap: space.md }}>
             {/* Each already says "Copied ✓" for itself, so the primitive's tick
                 would be the same confirmation twice. */}
-            <Button colors={colors} style={buttonStyle} flashSuccess={false} onClick={() => copy('prompt', setup?.agentPrompt)}>
+            <Button colors={colors} size="medium" style={buttonStyle} flashSuccess={false} onClick={() => copy('prompt', setup?.agentPrompt)}>
               {copied === 'prompt' ? 'Copied ✓' : 'Copy install brief'}
             </Button>
-            <Button colors={colors} style={buttonStyle} flashSuccess={false} onClick={() => copy('snippet', setup?.snippet)}>
+            <Button colors={colors} size="medium" style={buttonStyle} flashSuccess={false} onClick={() => copy('snippet', setup?.snippet)}>
               {copied === 'snippet' ? 'Copied ✓' : 'Copy snippet only'}
             </Button>
             <Tooltip content="Mint a new drain key — the old one stops working immediately">
               <Button
                 colors={colors}
+                size="medium"
                 style={buttonStyle}
                 disabled={rotating}
                 pending={rotating}
@@ -332,15 +334,15 @@ export function FirstPartyAnalyticsPanel({
             </Tooltip>
           </div>
           <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
+            <TextField
               value={ingestBase}
               onChange={(e) => setIngestBase(e.target.value)}
               placeholder="https://yoursite.com/api/permagent-analytics/drain"
-              className={FIELD_CLASS}
-              style={{ ...growField(colors, { mono: true }), flex: '1 1 260px', borderRadius: CARD_INNER_R }}
+              style={{ fontFamily: font.mono, flex: '1 1 260px', borderRadius: CARD_INNER_R }}
             />
             <Button
               colors={colors}
+              size="medium"
               style={buttonStyle}
               disabled={saving}
               pending={saving}
@@ -349,6 +351,7 @@ export function FirstPartyAnalyticsPanel({
             <Tooltip content="Fetch the deployed site and assert the install actually works">
               <Button
                 colors={colors}
+                size="medium"
                 style={buttonStyle}
                 disabled={verifying}
                 pending={verifying}

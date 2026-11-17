@@ -164,6 +164,7 @@ function MoveCard({ move, colors, projectName }: {
           type="button"
           data-testid="move-discuss"
           onClick={discuss}
+          size="medium"
           style={growChip()}
         >
           Discuss with {agentName}
