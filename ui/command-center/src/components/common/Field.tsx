@@ -200,17 +200,22 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
   );
 });
 
-export type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size'> & Pick<FieldExtras, 'invalid' | 'size'>;
+export type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size'> & Pick<FieldExtras, 'invalid' | 'size'> & {
+  /** Layout for the wrapper that holds the select and its chevron — `style`
+   *  goes on the <select> itself, so a select that must fill its row (C5:
+   *  `{ display: 'flex', width: '100%' }`) or flex in it says so here. */
+  wrapperStyle?: CSSProperties;
+};
 
 /** A native `<select>` in the field recipe, with a token chevron instead of
  *  the platform arrow (the old ones were an SVG data URI in `%23888`). */
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
-  { size = 'medium', invalid, className, style, children, ...rest },
+  { size = 'medium', invalid, className, style, wrapperStyle, children, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
   return (
-    <span style={{ position: 'relative', display: 'inline-flex', minWidth: 0 }}>
+    <span style={{ position: 'relative', display: 'inline-flex', minWidth: 0, ...wrapperStyle }}>
       <select
         {...rest}
         ref={ref}

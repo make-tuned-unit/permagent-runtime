@@ -121,3 +121,21 @@ it('FieldGroup: a multi-line field that draws the ring for the textarea it holds
   expect(css).toMatch(/\.pa-field--group:focus-within\s*{[^}]*outline:/);
   expect(css).toMatch(/\.pa-field--group > \.pa-field__input:focus-visible\s*{\s*outline-color:\s*transparent/);
 });
+
+it('Select: layout for its wrapper goes through wrapperStyle (C5)', () => {
+  act(() => {
+    root.render(
+      <Select aria-label="Model" wrapperStyle={{ display: 'flex', width: '100%' }} style={{ fontWeight: 600 }}>
+        <option>a</option>
+      </Select>,
+    );
+  });
+  const select = q<HTMLSelectElement>('select');
+  const wrapper = select.parentElement as HTMLElement;
+  expect(wrapper.style.width).toBe('100%');
+  expect(wrapper.style.display).toBe('flex');
+  expect(wrapper.style.position).toBe('relative');
+  // `style` still lands on the control, beside its full-width default.
+  expect(select.style.fontWeight).toBe('600');
+  expect(select.style.width).toBe('100%');
+});
