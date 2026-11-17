@@ -15,7 +15,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  THEME_GLASS, THEME_GRADIENTS, space, radius, concentric, ease, duration, SPRING_LINEAR,
+  THEME_GLASS, THEME_GRADIENTS, GLASS_TIERS, space, radius, concentric, ease, duration, SPRING_LINEAR,
   getThemedColors, setTheme, getTheme, type ThemeId,
 } from './tokens';
 
@@ -23,28 +23,35 @@ const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 
 describe('glass tokens', () => {
   it('is the dark theme, verbatim', () => {
+    // A5 (Liquid Glass spec §2.5, "medium" column; §2.4 rim and shadows).
+    // Was: glass rgba(30,36,51,0.82) blur(20px) saturate(180%), 1px rim,
+    // 0 8px 32px ambient; glassHi 0.9 / blur(24px) saturate(170%).
+    const rim = [
+      'inset 0 0.5px 0 rgba(255,255,255,0.28)',
+      'inset 0 -0.5px 0 rgba(0,0,0,0.30)',
+      'inset 0 0 0 0.5px rgba(255,255,255,0.14)',
+    ];
+    const panelDepth = ['0 0 0 0.5px rgba(0,0,0,0.40)', '0 10px 30px rgba(0,0,0,0.40)'];
+    const panel = {
+      background: 'rgba(30,36,51,0.86)',
+      backdropFilter: 'blur(24px) saturate(150%)',
+      boxShadow: [...rim, ...panelDepth].join(', '),
+      opaque: '#1E2433',
+    };
     expect(THEME_GLASS.dark).toEqual({
-      glass: {
-        background: 'rgba(30,36,51,0.82)',
-        backdropFilter: 'blur(20px) saturate(180%)',
-        boxShadow: [
-          'inset 0 1px 0 rgba(255,255,255,0.14)',
-          'inset 0 -1px 0 rgba(0,0,0,0.22)',
-          'inset 0 0 0 1px rgba(255,255,255,0.07)',
-          '0 8px 32px rgba(0,0,0,0.28)',
-        ].join(', '),
+      glass: panel,
+      panel,
+      glassHi: { ...panel, background: 'rgba(30,36,51,0.94)' },
+      control: {
+        background: 'rgba(30,36,51,0.76)',
+        backdropFilter: 'blur(12px) saturate(180%)',
+        boxShadow: [...rim, '0 1px 2px rgba(0,0,0,0.20)', '0 4px 12px rgba(0,0,0,0.28)'].join(', '),
         opaque: '#1E2433',
       },
-      glassHi: {
-        // 0.9, not 0.90 — the alpha is computed, and JS does not keep the zero.
-        background: 'rgba(30,36,51,0.9)',
-        backdropFilter: 'blur(24px) saturate(170%)',
-        boxShadow: [
-          'inset 0 1px 0 rgba(255,255,255,0.14)',
-          'inset 0 -1px 0 rgba(0,0,0,0.22)',
-          'inset 0 0 0 1px rgba(255,255,255,0.07)',
-          '0 16px 48px rgba(0,0,0,0.28)',
-        ].join(', '),
+      bar: {
+        background: 'rgba(30,36,51,0.84)',
+        backdropFilter: 'blur(20px) saturate(160%)',
+        boxShadow: rim.join(', '),
         opaque: '#1E2433',
       },
     });
@@ -61,13 +68,19 @@ describe('glass tokens', () => {
     }
   });
 
-  it('sits at Tinted opacity, not at the June-2025 launch transparency', () => {
-    // Apple spent 26.1, 26.2 and 26.4 making its own material less transparent
-    // and shipped a switch to turn the effect down. Designing to the launch
-    // beta would be designing to a look its author already retreated from.
+  it('orders the tiers by how much text they carry', () => {
+    // A5 replaced the blanket ">= 0.8" floor (which predates the tiers) with
+    // the spec's tiers. A control carries no body copy and is the thinnest; a
+    // bar, then a panel, then a large panel get progressively more opaque.
+    // Whether each tier is LEGIBLE is a contrast question, and it is answered
+    // against this app's own text colours in semanticContrast.test.ts.
     for (const theme of THEMES) {
-      const alpha = (bg: string) => Number(/,\s*([\d.]+)\)$/.exec(bg)?.[1]);
-      expect(alpha(THEME_GLASS[theme].glass.background), theme).toBeGreaterThanOrEqual(0.8);
+      const a = (bg: string) => Number(/,\s*([\d.]+)\)$/.exec(bg)?.[1]);
+      const g = THEME_GLASS[theme];
+      expect(a(g.control.background), theme).toBeLessThan(a(g.bar.background));
+      expect(a(g.bar.background), theme).toBeLessThan(a(g.panel.background));
+      expect(a(g.panel.background), theme).toBeLessThan(a(g.glassHi.background));
+      expect(g.glass, theme).toEqual(g.panel);
     }
   });
 
@@ -127,7 +140,8 @@ describe('glass tokens', () => {
         setTheme(theme);
         const surface = getThemedColors().surface.replace('#', '');
         const rgb = [0, 2, 4].map(i => parseInt(surface.substring(i, i + 2), 16)).join(',');
-        expect(THEME_GLASS[theme].glass.background, theme).toBe(`rgba(${rgb},0.82)`);
+        const alpha = theme === 'silver' ? GLASS_TIERS.panel.light : GLASS_TIERS.panel.dark;
+        expect(THEME_GLASS[theme].glass.background, theme).toBe(`rgba(${rgb},${alpha})`);
       }
     } finally {
       setTheme(before);
@@ -138,7 +152,7 @@ describe('glass tokens', () => {
     // A white-alpha specular edge is invisible on a white surface, and a black
     // ambient shadow is invisible on a pearl ground. This is the same class of
     // bug as the fill tokens below, in the material rather than in the fill.
-    expect(THEME_GLASS.silver.glass.boxShadow).toContain('inset 0 1px 0 rgba(255,255,255,0.90)');
+    expect(THEME_GLASS.silver.glass.boxShadow).toContain('inset 0 0.5px 0 rgba(255,255,255,0.80)');
     expect(THEME_GLASS.silver.glass.boxShadow).toContain('rgba(30,37,48,0.12)');
     expect(THEME_GLASS.silver.glass.boxShadow).not.toContain('rgba(0,0,0');
   });

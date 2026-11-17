@@ -602,28 +602,53 @@ export interface GlassSurface {
 }
 
 /**
- * The glass token set — two surfaces, and that is the whole vocabulary.
+ * The glass token set — the spec's three tiers, plus the two names the app
+ * already speaks (Liquid Glass spec §2.5, step A5).
  *
- * `glass` is the default floating-control material: toolbars, popovers,
- * toasts, floating buttons, menu chrome. `glassHi` is for LARGE floating
- * surfaces — sidebars, inspectors — and is MORE opaque, which is the rule
- * people find backwards. It is Apple's: large glass "uses increased opacity to
- * preserve legibility over complex backgrounds" and refuses the polarity flip
- * because at that size the flip is distracting (WWDC25/219). Bigger surface,
- * more opaque.
+ *   control  floating buttons and toolbar groups over content. Thinnest
+ *            tint, smallest blur. Never carries body copy or secondary text.
+ *   bar      the toolbar band once content scrolls beneath it (hard edge).
+ *   panel    menus, popovers, sheets, tooltips, toasts, HUD panels — anything
+ *            that carries text, so Apple's "regular" glass at a higher tint.
+ *   glass    = panel. The default floating material the existing 28 call
+ *            sites spread; they carry text, so they get the text tier.
+ *   glassHi  LARGE floating surfaces (inspectors, the rail's opaque fallback)
+ *            — panel at the spec's "tinted" column. MORE opaque, the rule
+ *            people find backwards and Apple states: large glass "appears
+ *            more opaque" (HIG Materials) and refuses the polarity flip.
  *
- * Both sit at Tinted-appearance opacity, not at the June-2025 launch
- * transparency. Apple spent 26.1, 26.2 and 26.4 walking that transparency back
- * and shipped a user-facing switch to turn it down; starting where they
- * started would be starting a year behind.
+ * Tints are the spec's default "medium" column — it mirrors macOS 27's
+ * default Liquid Glass slider notch — and are checked against THIS app's
+ * text, not Apple's: `semanticContrast.test.ts` composites each tier over
+ * pure black and pure white and requires `text` at 4.5:1 on every tier and
+ * `textMuted` at 3:1 worst case (4.5:1 over the theme's own content) on the
+ * text tiers. That is the spec's own floor for secondary text on glass.
  *
- * There is no `clear` variant here. Apple's Clear is for controls over
- * media-rich content, and the one place we could justify it — HUD chrome over
- * the 3D world view — is a screen this change deliberately does not touch. A
- * third glass token with no caller is a third thing to keep honest; the world
- * lane can add it against a real backdrop.
+ * There is still no `clear` tier: Apple's Clear is for controls over rich
+ * media, and the one candidate (HUD over the 3D world) is a surface pass's
+ * call, against a real backdrop.
  */
-export interface ThemeGlass { glass: GlassSurface; glassHi: GlassSurface; }
+export interface ThemeGlass {
+  glass: GlassSurface;
+  glassHi: GlassSurface;
+  control: GlassSurface;
+  bar: GlassSurface;
+  panel: GlassSurface;
+}
+
+/**
+ * Per-tier material, light (silver) / dark polarity. Spec §2.5 values, all (D)
+ * in the spec, with one deliberate deviation: the spec's panel blur is 28px;
+ * it is 24px here because `glass` (= panel) is also worn by PERSISTENT
+ * surfaces, and 24px is the performance ceiling `glassTokens.test.ts` holds.
+ * At an 82–86% tint the difference does not read.
+ */
+export const GLASS_TIERS = {
+  control: { light: 0.64, dark: 0.76, blur: 12, saturate: 180 },
+  bar:     { light: 0.80, dark: 0.84, blur: 20, saturate: 160 },
+  panel:   { light: 0.82, dark: 0.86, blur: 24, saturate: 150 },
+  glassHi: { light: 0.92, dark: 0.94, blur: 24, saturate: 150 },
+} as const;
 
 const DARK_COLORS: ThemeColors = {
   bg: color.bg, bgDeeper: color.bgDeeper, surface: color.surface, surfaceHi: color.surfaceHi,
@@ -796,53 +821,74 @@ function _rgba(hex: string, alpha: number): string {
  * but on a pearl ground the bottom edge softens instead of darkening, and the
  * ambient shadow is cool graphite, because black is invisible on white.
  */
-/** Specular top edge, then shaded bottom edge — the two halves of the rim. */
-function _rim(light: boolean): [string, string] {
+/**
+ * The rim, spec §2.4/§6.2: a bright specular top edge, a darker bottom edge
+ * (the macOS 27 look) and a 0.5px hairline all round — one device pixel at
+ * 2x. CSS cannot draw the spec's masked-gradient `::before` from an inline
+ * style, so the two edges are inset shadows: the cheap stand-in for lensing.
+ * Silver keeps graphite (30,37,48) where the spec writes black, as the light
+ * theme's shadows always have.
+ */
+function _rim(light: boolean): [specular: string, shaded: string, hairline: string] {
   return light
-    ? ['inset 0 1px 0 rgba(255,255,255,0.90)', 'inset 0 -1px 0 rgba(30,37,48,0.06)']
-    : ['inset 0 1px 0 rgba(255,255,255,0.14)', 'inset 0 -1px 0 rgba(0,0,0,0.22)'];
+    ? ['inset 0 0.5px 0 rgba(255,255,255,0.80)', 'inset 0 -0.5px 0 rgba(30,37,48,0.07)', 'inset 0 0 0 0.5px rgba(255,255,255,0.50)']
+    : ['inset 0 0.5px 0 rgba(255,255,255,0.28)', 'inset 0 -0.5px 0 rgba(0,0,0,0.30)', 'inset 0 0 0 0.5px rgba(255,255,255,0.14)'];
 }
 
-function _ambient(light: boolean, spread: string): string {
-  return light ? `0 ${spread} rgba(30,37,48,0.12)` : `0 ${spread} rgba(0,0,0,0.28)`;
+/** Ambient depth per tier (spec §2.4): a control floats a little, a panel
+ *  floats further; a bar is docked and casts nothing. */
+function _ambient(light: boolean, tier: 'control' | 'bar' | 'panel'): string[] {
+  const ink = light ? '30,37,48' : '0,0,0';
+  if (tier === 'bar') return [];
+  if (tier === 'control') {
+    return light
+      ? [`0 1px 2px rgba(${ink},0.08)`, `0 4px 12px rgba(${ink},0.10)`]
+      : [`0 1px 2px rgba(${ink},0.20)`, `0 4px 12px rgba(${ink},0.28)`];
+  }
+  return light
+    ? [`0 0 0 0.5px rgba(${ink},0.12)`, `0 10px 30px rgba(${ink},0.18)`]
+    : [`0 0 0 0.5px rgba(${ink},0.40)`, `0 10px 30px rgba(${ink},0.40)`];
 }
 
-/** Each variant's ambient spread — it floats further, so it throws further. */
-const _GLASS_SPREAD: Record<keyof ThemeGlass, string> = { glass: '8px 32px', glassHi: '16px 48px' };
-
-function _glass(surface: string, border: string, light: boolean): ThemeGlass {
-  const rim = _rim(light);
-  const ambient = (spread: string) => _ambient(light, spread);
-  const shell = (spread: string) => [...rim, `inset 0 0 0 1px ${border}`, ambient(spread)].join(', ');
+/**
+ * Build a theme's glass tiers from its own opaque surface colour.
+ *
+ * Derived, not hand-written: glass must read as the same material family as
+ * the flat surfaces beside it, so a theme that retunes `surface` takes its
+ * glass with it. (Aurora shares dark's surface, so it shares dark's glass.)
+ * `opaque` — the Reduce Transparency fill — is the flat surface for every tier:
+ * under that setting the distinction between tiers was a distinction in
+ * translucency, and it goes.
+ */
+function _glass(surface: string, light: boolean): ThemeGlass {
+  const tier = (key: keyof typeof GLASS_TIERS, depth: 'control' | 'bar' | 'panel'): GlassSurface => {
+    const t = GLASS_TIERS[key];
+    return {
+      background: _rgba(surface, light ? t.light : t.dark),
+      backdropFilter: `blur(${t.blur}px) saturate(${t.saturate}%)`,
+      boxShadow: [..._rim(light), ..._ambient(light, depth)].join(', '),
+      opaque: surface,
+    };
+  };
+  const panel = tier('panel', 'panel');
   return {
-    // Default floating control layer — toolbars, popovers, toasts, launchers.
-    glass: {
-      background: _rgba(surface, 0.82),
-      backdropFilter: 'blur(20px) saturate(180%)',
-      boxShadow: shell(_GLASS_SPREAD.glass),
-      opaque: surface,
-    },
-    // Large floating surfaces — sidebars, inspectors. More opaque (D6), and a
-    // wider blur and deeper ambient because it floats further off the content.
-    glassHi: {
-      background: _rgba(surface, 0.90),
-      backdropFilter: 'blur(24px) saturate(170%)',
-      boxShadow: shell(_GLASS_SPREAD.glassHi),
-      opaque: surface,
-    },
+    glass: panel,
+    glassHi: tier('glassHi', 'panel'),
+    control: tier('control', 'control'),
+    bar: tier('bar', 'bar'),
+    panel,
   };
 }
 
 /**
- * `saturate()` is doing real work in both filters and is not decoration:
+ * `saturate()` is doing real work in every filter and is not decoration:
  * `blur()` alone averages the backdrop toward grey haze, and it is the
  * saturation boost that makes the result read as glass rather than as fog.
- * Dropping it is the single most common way a web recreation looks wrong.
  */
 export const THEME_GLASS: Record<ThemeId, ThemeGlass> = {
-  dark: _glass(DARK_COLORS.surface, DARK_COLORS.border, false),
-  aurora: _glass(AURORA_COLORS.surface, AURORA_COLORS.border, false),
-  silver: _glass(SILVER_COLORS.surface, SILVER_COLORS.border, true),
+  dark: _glass(DARK_COLORS.surface, false),
+  aurora: _glass(AURORA_COLORS.surface, false),
+  silver: _glass(SILVER_COLORS.surface, true),
 };
 
 export function getThemedGlass(): ThemeGlass { return THEME_GLASS[_activeTheme]; }
@@ -869,13 +915,16 @@ export type GlassSeam = 'right' | 'bottom';
  * stays only when the bottom IS the seam. Same colours as `THEME_GLASS`, so it
  * is still the same material, just cut to fit where it is mounted.
  */
-export function glassSeamShadow(theme: ThemeId, variant: keyof ThemeGlass, seam: GlassSeam): string {
+export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi', seam: GlassSeam): string {
   const { border } = THEME_COLORS[theme];
   const light = theme === 'silver';
   const [specular, shaded] = _rim(light);
   const hairline = seam === 'right' ? `inset -1px 0 0 0 ${border}` : `inset 0 -1px 0 0 ${border}`;
   const parts = seam === 'bottom' ? [specular, shaded, hairline] : [specular, hairline];
-  return [...parts, _ambient(light, _GLASS_SPREAD[variant])].join(', ');
+  // Both variants are panel-depth since A5 (the parameter stays so callers
+  // keep saying which material they mean); a docked bar keeps its ambient so
+  // the rail and header still lift off the content column as they did.
+  return [...parts, ..._ambient(light, 'panel')].join(', ');
 }
 
 /**
@@ -1105,9 +1154,17 @@ function _syncCssVars() {
   // The non-colour scales (A1). Theme-independent today, but written on every
   // sync so a scale that later varies with a preference needs no new wiring.
   for (const [name, value] of Object.entries(cssScaleVars())) root.setProperty(name, value);
+  // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
+  // already collapsed to the flat surface with no filter under Reduce
+  // Transparency — a CSS file cannot call getReduceTransparency().
+  const glass = getThemedGlass();
+  const flat = getReduceTransparency();
+  for (const tier of ['control', 'bar', 'panel'] as const) {
+    root.setProperty(`--pa-glass-${tier}-bg`, flat ? glass[tier].opaque : glass[tier].background);
+    root.setProperty(`--pa-glass-${tier}-filter`, flat ? 'none' : glass[tier].backdropFilter);
+    root.setProperty(`--pa-glass-${tier}-shadow`, glass[tier].boxShadow);
+  }
 }
-_syncCssVars(); // initial sync
-_listeners.add(_syncCssVars); // re-sync on theme change
 
 // Cross-window theme sync: listen for localStorage changes from other windows
 // (e.g., chat window picks up theme change made in main window's Settings)
@@ -1187,3 +1244,10 @@ export function getReduceTransparency(): boolean {
 export function setReduceTransparency(v: boolean) { _set('permagent-reduce-transparency', String(v)); }
 
 export function onThemeChange(fn: () => void) { _listeners.add(fn); return () => { _listeners.delete(fn); }; }
+
+// Initial CSS-variable sync, and re-sync on every theme/preference change.
+// At the END of the module: the sync reads preference state declared above
+// (Reduce Transparency, and later Increase Contrast), which is in its
+// temporal dead zone until the module has finished evaluating its lets.
+_syncCssVars();
+_listeners.add(_syncCssVars);

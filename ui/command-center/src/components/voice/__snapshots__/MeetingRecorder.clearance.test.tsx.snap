@@ -3,7 +3,7 @@
 exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
 <div
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(30, 36, 51, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(0,0,0,0.22), inset 0 0 0 1px rgba(255,255,255,0.07), 0 8px 32px rgba(0,0,0,0.28); border: 1px solid rgb(255, 180, 162); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border: 1px solid rgb(255, 180, 162); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
 >
   <style>
     @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
@@ -222,7 +222,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
 exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
 <div
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 -1px 0 rgba(30,37,48,0.06), inset 0 0 0 1px rgba(167,176,190,0.35), 0 8px 32px rgba(30,37,48,0.12); border: 1px solid rgb(220, 38, 38); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border: 1px solid rgb(220, 38, 38); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
 >
   <style>
     @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
@@ -441,7 +441,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
 exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
 <div
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(30, 36, 51, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(0,0,0,0.22), inset 0 0 0 1px rgba(255,255,255,0.07), 0 8px 32px rgba(0,0,0,0.28); border: 1px solid rgb(255, 180, 162); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border: 1px solid rgb(255, 180, 162); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
 >
   <style>
     @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
@@ -660,7 +660,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
 exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
 <div
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 -1px 0 rgba(30,37,48,0.06), inset 0 0 0 1px rgba(167,176,190,0.35), 0 8px 32px rgba(30,37,48,0.12); border: 1px solid rgb(220, 38, 38); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border: 1px solid rgb(220, 38, 38); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
 >
   <style>
     @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { getThemedColors, getThemePref, setTheme, type ThemeId } from './tokens';
+import { getThemedColors, getThemePref, setTheme, THEME_GLASS, type ThemeId } from './tokens';
 
 const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
@@ -76,3 +76,62 @@ describe('semantic text contrast', () => {
     }
   });
 });
+
+/** `rgba(r,g,b,a)` composited over a solid `#RRGGBB` backdrop -> `#RRGGBB`. */
+function over(rgba: string, backdrop: string): string {
+  const m = /^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$/.exec(rgba);
+  expect(m, rgba).not.toBeNull();
+  const [r, g, b, a] = m!.slice(1).map(Number);
+  const [br, bg, bb] = rgb(backdrop);
+  const mix = (f: number, k: number) => Math.round(f * a + k * (1 - a));
+  return '#' + [mix(r, br), mix(g, bg), mix(b, bb)].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Text on glass (Liquid Glass spec §2.5, §7 "Contrast"; step A5).
+ *
+ * Translucency means the backdrop is part of the colour, so each tier is
+ * composited over the worst cases — pure black and pure white content
+ * scrolled underneath — and over the theme's own content surfaces. The
+ * spec's floors were computed for Apple's label colours; these are this
+ * app's, so the check is re-run here rather than trusted.
+ *
+ *   - `text` must reach 4.5:1 on EVERY tier, over black and over white.
+ *   - `textMuted` on the text-bearing tiers (bar, panel = glass, glassHi):
+ *     3:1 worst case — the spec's own floor for secondary text on glass —
+ *     and 4.5:1 over the theme's own bg/surface, where it actually sits.
+ *   - The control tier carries no secondary text by rule (spec §2.5).
+ */
+describe('text on glass', () => {
+  const TEXT_TIERS = ['bar', 'panel', 'glass', 'glassHi'] as const;
+  const ALL_TIERS = ['control', ...TEXT_TIERS] as const;
+
+  it.each(THEMES)('keeps primary text at 4.5:1 on every tier over black and white in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const tier of ALL_TIERS) {
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        const fill = over(THEME_GLASS[theme][tier].background, backdrop);
+        expect(contrastRatio(colors.text, fill), `${theme} text on ${tier} over ${backdrop}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it.each(THEMES)('keeps secondary text legible on the text-bearing tiers in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const tier of TEXT_TIERS) {
+      const fill = THEME_GLASS[theme][tier].background;
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        expect(contrastRatio(colors.textMuted, over(fill, backdrop)), `${theme} textMuted on ${tier} over ${backdrop}`)
+          .toBeGreaterThanOrEqual(3);
+      }
+      for (const surface of READABLE_SURFACES) {
+        expect(contrastRatio(colors.textMuted, over(fill, colors[surface])), `${theme} textMuted on ${tier} over ${surface}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+

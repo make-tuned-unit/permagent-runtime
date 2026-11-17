@@ -59,11 +59,14 @@ function filtered(): HTMLElement[] {
     .filter(el => Boolean(el.style.backdropFilter));
 }
 
+// A5 (Liquid Glass spec §2.5): `glass` is the panel tier — dark 0.86,
+// blur(24px) saturate(150%); `glassHi` the tinted panel at 0.94. Silver
+// glass stays 0.82. Values derived in tokens.ts GLASS_TIERS.
 describe('glassSurface', () => {
   it('carries a translucent fill alongside the filter', () => {
     const style = glassSurface(THEME_GLASS.dark.glass, false);
-    expect(style.background).toBe('rgba(30,36,51,0.82)');
-    expect(style.backdropFilter).toBe('blur(20px) saturate(180%)');
+    expect(style.background).toBe('rgba(30,36,51,0.86)');
+    expect(style.backdropFilter).toBe('blur(24px) saturate(150%)');
   });
 
   it('ships the -webkit- twin', () => {
@@ -72,7 +75,7 @@ describe('glassSurface', () => {
     // material is what stops a detail like this going missing on the
     // thirtieth hand-rolled copy.
     const style = glassSurface(THEME_GLASS.dark.glass, false) as Record<string, unknown>;
-    expect(style.WebkitBackdropFilter).toBe('blur(20px) saturate(180%)');
+    expect(style.WebkitBackdropFilter).toBe('blur(24px) saturate(150%)');
   });
 
   it('drops the filter entirely under Reduce Transparency, not just the alpha', () => {
@@ -97,8 +100,8 @@ describe('<Glass>', () => {
     draw(<Glass><span id="child">inner</span></Glass>);
     const child = container.querySelector<HTMLElement>('#child')!;
     const box = child.parentElement!;
-    expect(box.style.backdropFilter).toBe('blur(20px) saturate(180%)');
-    expect(box.style.background).toBe('rgba(30, 36, 51, 0.82)');
+    expect(box.style.backdropFilter).toBe('blur(24px) saturate(150%)');
+    expect(box.style.background).toBe('rgba(30, 36, 51, 0.86)');
     expect(child.style.backdropFilter).toBeFalsy();
     expect(filtered()).toHaveLength(1);
   });
@@ -106,8 +109,8 @@ describe('<Glass>', () => {
   it('takes the more opaque step for large surfaces', () => {
     draw(<Glass variant="glassHi"><span id="hi">inner</span></Glass>);
     const box = container.querySelector<HTMLElement>('#hi')!.parentElement!;
-    expect(box.style.background).toBe('rgba(30, 36, 51, 0.9)');
-    expect(box.style.backdropFilter).toBe('blur(24px) saturate(170%)');
+    expect(box.style.background).toBe('rgba(30, 36, 51, 0.94)');
+    expect(box.style.backdropFilter).toBe('blur(24px) saturate(150%)');
   });
 
   it('follows the theme', () => {
@@ -143,10 +146,10 @@ describe('the notification tray and toast — the reference conversion', () => {
     const glass = filtered();
     expect(glass.length).toBeGreaterThan(0);
     for (const el of glass) {
-      expect(el.style.backdropFilter).toBe('blur(20px) saturate(180%)');
+      expect(el.style.backdropFilter).toBe('blur(24px) saturate(150%)');
       // The half that was missing before: the fill underneath the filter has
       // to let something through, or the blur is decoration on an invoice.
-      expect(el.style.background).toBe('rgba(30, 36, 51, 0.82)');
+      expect(el.style.background).toBe('rgba(30, 36, 51, 0.86)');
     }
   });
 
@@ -158,8 +161,8 @@ describe('the notification tray and toast — the reference conversion', () => {
     expect(glass.length).toBeGreaterThan(0);
     expect(container.textContent).toContain('Build finished');
     for (const el of glass) {
-      expect(el.style.backdropFilter).toBe('blur(20px) saturate(180%)');
-      expect(el.style.background).toBe('rgba(30, 36, 51, 0.82)');
+      expect(el.style.backdropFilter).toBe('blur(24px) saturate(150%)');
+      expect(el.style.background).toBe('rgba(30, 36, 51, 0.86)');
     }
   });
 
