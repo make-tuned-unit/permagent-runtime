@@ -2361,6 +2361,46 @@ pub(crate) async fn apply_native_review_approval(
     ))
 }
 
+/// Shown when the owner approves a NATIVE goal: its landing needs an actual
+/// Approved independent native review, which the desktop app cannot run yet
+/// (P0 is undecided). Refused before answering, so the decision stays open.
+pub const NATIVE_APPROVAL_UNAVAILABLE: &str = "this goal needs an independent review before it \
+     can land, and that is not available in the desktop app yet. The approval is still open; \
+     you can send the goal back instead.";
+
+/// Shown when the chat relay is asked to approve a goal in the execution
+/// journal: nothing yet binds the relayed call to text the owner typed.
+pub const CHAT_APPROVAL_UNAVAILABLE: &str = "approve this goal in the Inbox: chat cannot \
+     approve a goal from the execution journal yet. The approval is still open.";
+
+/// Why an `approve` of this `approve_review` must be refused BEFORE it is
+/// recorded, if it must, so a refused approval never consumes the decision:
+/// a native goal (any channel) cannot land without an Approved native review,
+/// and the chat relay (`from_chat`) may approve no goal with an execution
+/// binding row. Rejecting (sending back) is never refused here.
+pub async fn approval_refused_before_answering(
+    pool: &Pool<Sqlite>,
+    kind: &str,
+    goal_id: Option<&str>,
+    answer: &str,
+    from_chat: bool,
+) -> Result<Option<&'static str>, String> {
+    if kind != "approve_review" || answer != "approve" {
+        return Ok(None);
+    }
+    let Some(goal_id) = goal_id else {
+        return Ok(None);
+    };
+    let authority = crate::goal_candidates::execution_binding_authority(pool, goal_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(match authority.as_deref() {
+        Some("native") => Some(NATIVE_APPROVAL_UNAVAILABLE),
+        Some(_) if from_chat => Some(CHAT_APPROVAL_UNAVAILABLE),
+        _ => None,
+    })
+}
+
 /// A refused `approve_review` answer has already consumed its decision. When
 /// the goal is still in Review with no open `approve_review`, open a fresh one
 /// with the same headline, detail and payload, so the owner is not left
@@ -5457,6 +5497,57 @@ mod tests {
         assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
         assert_eq!(goal_state_of(&pool, &goal).await, "review");
         assert_review_reopened(&pool, &goal, &decision).await;
+    }
+
+    /// Landing rule: which approvals are refused BEFORE they are recorded (so
+    /// the decision stays open). A native goal's approval, from any channel;
+    /// a journal goal's approval from chat. Never a reject, never another
+    /// kind, never a goal outside the journal.
+    #[tokio::test]
+    async fn approvals_refused_before_answering() {
+        let (_native_repo, _h, pool, native, _d) = landing_rule_review_goal("native").await;
+        let check = |kind: &'static str, goal: Option<String>, answer: &'static str, chat: bool| {
+            let pool = pool.clone();
+            async move {
+                approval_refused_before_answering(&pool, kind, goal.as_deref(), answer, chat)
+                    .await
+                    .unwrap()
+            }
+        };
+        for chat in [false, true] {
+            assert_eq!(
+                check("approve_review", Some(native.clone()), "approve", chat).await,
+                Some(NATIVE_APPROVAL_UNAVAILABLE)
+            );
+            assert_eq!(
+                check("approve_review", Some(native.clone()), "reject", chat).await,
+                None
+            );
+            assert_eq!(check("unblock", Some(native.clone()), "approve", chat).await, None);
+            assert_eq!(
+                check("approve_review", Some("no-row".into()), "approve", chat).await,
+                None
+            );
+        }
+        let (_repo, _head, pool, tracked, _decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        let tracked_from = |chat: bool| {
+            let pool = pool.clone();
+            let tracked = tracked.clone();
+            async move {
+                approval_refused_before_answering(
+                    &pool,
+                    "approve_review",
+                    Some(&tracked),
+                    "approve",
+                    chat,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(tracked_from(false).await, None);
+        assert_eq!(tracked_from(true).await, Some(CHAT_APPROVAL_UNAVAILABLE));
     }
 
     /// Landing rule: headless auto-land's own answer (`ACTOR_AUTO_LAUNCH`)

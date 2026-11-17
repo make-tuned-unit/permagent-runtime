@@ -272,8 +272,8 @@ impl InboxClient {
         for id in &params.decision_ids {
             // Live-channel kinds are refused BEFORE answering: their effect
             // cannot ride the outbox, so answering here would strand them.
-            let (kind, tier) = match decisions::get_decision(&pool, id).await? {
-                Some(d) => (d.kind, d.tier),
+            let (kind, tier, goal_id) = match decisions::get_decision(&pool, id).await? {
+                Some(d) => (d.kind, d.tier, d.goal_id),
                 None => {
                     refused.push(format!("{id}: not found"));
                     continue;
@@ -291,6 +291,21 @@ impl InboxClient {
                 refused.push(format!(
                     "{id}: kind '{kind}' needs a live channel — tap Approve in this chat or say yes on voice"
                 ));
+                continue;
+            }
+            // Landing rule: an approval the effect would refuse (a native
+            // goal, or any goal in the execution journal approved from chat)
+            // is refused here, before answering, so the decision stays open.
+            if let Some(why) = crate::decisions_effects::approval_refused_before_answering(
+                &pool,
+                &kind,
+                goal_id.as_deref(),
+                &params.answer,
+                true,
+            )
+            .await?
+            {
+                refused.push(format!("{id}: {why}"));
                 continue;
             }
             let answer = decisions::DecisionAnswer {
@@ -806,5 +821,110 @@ mod tests {
         assert_eq!(text.matches("- id: ").count(), 5);
         assert!(text.starts_with("5 open decisions"));
         assert!(!text.contains("- id: d00 "));
+    }
+
+    /// Landing rule: until the chat relay is bound to text the owner typed,
+    /// `answer_decisions` refuses to APPROVE a goal with an execution binding
+    /// row BEFORE answering (the decision stays open and the owner is sent to
+    /// the Inbox); a native goal gets the "needs an independent review"
+    /// message. Rejecting still answers.
+    #[tokio::test]
+    async fn chat_refuses_to_approve_a_journal_goal_but_can_reject_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let session = sm
+            .create_session(
+                tmp.path().to_path_buf(),
+                "owner chat".to_string(),
+                SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        crate::cards::seed_goal_columns(&pool, project).await.unwrap();
+        let review = crate::cards::get_goal_column(&pool, project, "review")
+            .await
+            .unwrap()
+            .unwrap();
+        let client = InboxClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm.clone(),
+            session: None,
+        })
+        .unwrap();
+        for (authority, expected) in [
+            ("legacy_unverified", "approve this goal in the Inbox"),
+            ("native", "needs an independent review"),
+        ] {
+            let card = crate::cards::create_card(
+                &pool,
+                crate::cards::CreateCard {
+                    project_id: project.to_string(),
+                    title: format!("Journal goal ({authority})"),
+                    description: Some("test".to_string()),
+                    card_type: Some("goal".to_string()),
+                    column_id: Some(review.id.clone()),
+                    created_by: None,
+                    metadata_json: Some(serde_json::json!({"goal_state": "review"})),
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+                 VALUES(?,?,?)",
+            )
+            .bind(&card.id)
+            .bind(project)
+            .bind(authority)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let decision = decisions::create_decision(
+                &pool,
+                decisions::NewDecision {
+                    kind: "approve_review".to_string(),
+                    goal_id: Some(card.id.clone()),
+                    project_id: Some(project.to_string()),
+                    headline: Some("Review the finished work".to_string()),
+                    detail: Some("evidence".to_string()),
+                    payload: serde_json::json!({}),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let args = |answer: &str| {
+                serde_json::json!({"decision_ids": [decision.id], "answer": answer})
+                    .as_object()
+                    .cloned()
+            };
+
+            let out = client
+                .handle_answer(&session.id, args("approve"))
+                .await
+                .unwrap();
+            let text = format!("{out:?}");
+            assert!(text.contains(expected), "{authority}: {text}");
+            let still = decisions::get_decision(&pool, &decision.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(still.status, "open", "{authority}");
+
+            client
+                .handle_answer(&session.id, args("reject"))
+                .await
+                .unwrap();
+            let rejected = decisions::get_decision(&pool, &decision.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(rejected.status, "open", "{authority}: reject still answers");
+        }
     }
 }
