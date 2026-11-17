@@ -193,8 +193,189 @@ fn is_expected_moim_issue(issue: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cost_router::cache::{is_turn_context_only_text, MOIM_CLOSE, MOIM_OPEN, MOIM_PREAMBLE};
     use rmcp::model::CallToolRequestParams;
     use std::path::PathBuf;
+
+    async fn moim_text() -> String {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let em = ExtensionManager::new_without_provider(temp_dir.path().to_path_buf());
+        em.collect_moim("s", Path::new("/test/dir"))
+            .await
+            .expect("MOIM for a model with no window limit")
+    }
+
+    /// 2026-11-17 (app E2E, S3/S12): after a tool result the MOIM block is
+    /// the newest user-role content, and unlabelled it was answered as a user
+    /// message. The envelope: the opening tag, the preamble naming its
+    /// author, the closing tag last (the formatters key on both tags).
+    #[tokio::test]
+    async fn moim_envelope_names_its_author_20261117() {
+        let moim = moim_text().await;
+        let head = format!("{MOIM_OPEN}\n{MOIM_PREAMBLE}\n");
+        assert!(moim.starts_with(&head), "{moim}");
+        assert!(moim.ends_with(MOIM_CLOSE), "{moim}");
+        assert!(is_turn_context_only_text(&moim), "{moim}");
+        assert_eq!(moim.matches(MOIM_OPEN).count(), 1, "{moim}");
+    }
+
+    /// Nothing the block says asks for a tool call. The empty-todo line
+    /// ("immediately update your todo") provoked an unrequested
+    /// `todo_write` in S3. The value lines (paths, user, host) are facts
+    /// about this machine, so they are left out of the check.
+    #[tokio::test]
+    async fn moim_asks_for_no_tool_call_20261117() {
+        const VALUE_LINES: [&str; 4] = ["Working directory: ", "Home: ", "User: ", "Host: "];
+        let moim = moim_text().await;
+        let authored: Vec<&str> = moim
+            .lines()
+            .filter(|line| !VALUE_LINES.iter().any(|prefix| line.starts_with(prefix)))
+            .collect();
+        let authored = authored.join("\n").to_lowercase();
+        for imperative in [
+            "call ",
+            "update your",
+            "todo_write",
+            "use the ",
+            "immediately",
+        ] {
+            assert!(!authored.contains(imperative), "{imperative:?} in {moim}");
+        }
+        assert!(!authored.contains("tool"), "{moim}");
+    }
+
+    /// The user's own message stays the last message: MOIM rides inside it
+    /// as its final block, never as a message after it. Only tool results
+    /// are followed by a MOIM-only message. Includes the E2E shape where a
+    /// cancelled request was kept and the next one followed it.
+    #[tokio::test]
+    async fn moim_never_follows_the_users_own_message_20261117() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let em = ExtensionManager::new_without_provider(temp_dir.path().to_path_buf());
+        let working_dir = PathBuf::from("/test/dir");
+        let shapes = [
+            vec![Message::user().with_text("Reply OK.")],
+            vec![
+                Message::user().with_text("Hello"),
+                Message::assistant().with_text("Hi"),
+                Message::user().with_text("Reply OK."),
+            ],
+            vec![
+                Message::user().with_text("Write 600 words about lighthouses."),
+                Message::user().with_text("Reply OK."),
+            ],
+        ];
+        for shape in shapes {
+            let before = shape.len();
+            let conv = Conversation::new_unvalidated(shape);
+            let result = inject_moim("s", conv, &em, &working_dir).await;
+            let msgs = result.messages();
+            let last = msgs.last().expect("a message");
+            assert_eq!(last.role, Role::User, "{msgs:?}");
+            assert!(!last.is_tool_response(), "{msgs:?}");
+            let texts: Vec<&str> = last.content.iter().filter_map(|c| c.as_text()).collect();
+            assert!(texts.contains(&"Reply OK."), "{msgs:?}");
+            assert!(
+                texts.last().is_some_and(|t| t.starts_with(MOIM_OPEN)),
+                "{msgs:?}"
+            );
+            assert!(msgs.len() <= before, "MOIM added a message: {msgs:?}");
+        }
+    }
+
+    /// The labelled block still keeps Anthropic's message breakpoints off
+    /// itself, so turn N's request minus its MOIM tail replays byte for byte
+    /// (cache markers aside) as the head of turn N+1's.
+    #[tokio::test]
+    async fn labelled_moim_keeps_the_anthropic_cached_prefix_20261117() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let em = ExtensionManager::new_without_provider(temp_dir.path().to_path_buf());
+        let working_dir = PathBuf::from("/test/dir");
+        let tool_round = |id: &str| {
+            vec![
+                Message::assistant()
+                    .with_tool_request(id, Ok(CallToolRequestParams::new("search"))),
+                Message::user().with_tool_response(
+                    id,
+                    Ok(rmcp::model::CallToolResult::success(vec![
+                        rmcp::model::Content::text(format!("result {id}")),
+                    ])),
+                ),
+            ]
+        };
+        let mut history = vec![Message::user().with_text("Search")];
+        history.extend(tool_round("s1"));
+        let turn_n = inject_moim(
+            "s",
+            Conversation::new_unvalidated(history.clone()),
+            &em,
+            &working_dir,
+        )
+        .await;
+        history.extend(tool_round("s2"));
+        let turn_n1 = inject_moim(
+            "s",
+            Conversation::new_unvalidated(history.clone()),
+            &em,
+            &working_dir,
+        )
+        .await;
+
+        let a = crate::providers::formats::anthropic::format_messages(turn_n.messages());
+        let b = crate::providers::formats::anthropic::format_messages(turn_n1.messages());
+        for wire in [&a, &b] {
+            assert_eq!(moim_blocks_with_a_marker(wire), 0, "{wire:#?}");
+            // Both rolling breakpoints still land, on blocks turn N+1 replays.
+            assert_eq!(cache_markers(wire), 2, "{wire:#?}");
+        }
+        let (a, b) = (without_cache_markers(a), without_cache_markers(b));
+        let tail = a.last().expect("a tail message");
+        assert!(is_moim_block(&tail["content"][0]), "{a:#?}");
+        let shared = &a[..a.len() - 1];
+        assert_eq!(&b[..shared.len()], shared);
+    }
+
+    fn message_blocks(messages: &[serde_json::Value]) -> Vec<&serde_json::Value> {
+        messages
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .collect()
+    }
+
+    fn cache_markers(messages: &[serde_json::Value]) -> usize {
+        message_blocks(messages)
+            .into_iter()
+            .filter(|block| block.get("cache_control").is_some())
+            .count()
+    }
+
+    fn is_moim_block(block: &serde_json::Value) -> bool {
+        block["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with(MOIM_OPEN))
+    }
+
+    fn moim_blocks_with_a_marker(messages: &[serde_json::Value]) -> usize {
+        message_blocks(messages)
+            .into_iter()
+            .filter(|block| block.get("cache_control").is_some())
+            .filter(|block| is_moim_block(block))
+            .count()
+    }
+
+    fn without_cache_markers(mut messages: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+        for message in &mut messages {
+            if let Some(blocks) = message.get_mut("content").and_then(|c| c.as_array_mut()) {
+                for block in blocks {
+                    if let Some(block) = block.as_object_mut() {
+                        block.remove("cache_control");
+                    }
+                }
+            }
+        }
+        messages
+    }
 
     /// The shape the 2026-08-24 health review saw in session 20260823_4.
     ///

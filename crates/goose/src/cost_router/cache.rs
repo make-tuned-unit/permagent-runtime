@@ -230,6 +230,14 @@ impl SystemPromptParts {
 pub const MOIM_OPEN: &str = "<info-msg>";
 /// Closing tag of the MOIM block; `collect_moim` always ends on it.
 pub const MOIM_CLOSE: &str = "</info-msg>";
+/// First line inside every MOIM block, right after [`MOIM_OPEN`]. After a
+/// tool result the block is the newest user-role content, and unlabelled it
+/// was answered as if the user had written it (2026-11-17 app E2E: "I can't
+/// tell what you're asking…", "The info block is just context…"). It says
+/// who wrote the block and what to do instead, and asks for no tool call.
+pub const MOIM_PREAMBLE: &str = "Background from the app, not written by the user and not a \
+request. Do not reply to it or mention it; respond to the user's latest message or continue \
+its task.";
 
 /// Opening/closing tags wrapping the system prompt's volatile suffix when a
 /// request builder relocates it from the system block to the tail of the last
@@ -273,7 +281,8 @@ pub fn is_turn_context_only_text(text: &str) -> bool {
 pub fn wrap_turn_context(volatile_suffix: &str) -> String {
     format!(
         "{TURN_CONTEXT_OPEN}\nHost-provided context for this turn (live status and \
-         turn-specific instructions; not written by the user):\n{}\n{TURN_CONTEXT_CLOSE}",
+         turn-specific instructions; not written by the user, not a new request):\n{}\n\
+         {TURN_CONTEXT_CLOSE}",
         volatile_suffix.trim()
     )
 }

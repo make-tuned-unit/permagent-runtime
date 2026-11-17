@@ -2601,7 +2601,8 @@ impl ExtensionManager {
         // Use minute-level granularity to prevent conversation changes every second
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:00").to_string();
         let mut content = format!(
-            "<info-msg>\nIt is currently {}\nWorking directory: {}\n{}",
+            "<info-msg>\n{}\nIt is currently {}\nWorking directory: {}\n{}",
+            crate::cost_router::cache::MOIM_PREAMBLE,
             timestamp,
             working_dir.display(),
             Self::machine_identity_lines(),
