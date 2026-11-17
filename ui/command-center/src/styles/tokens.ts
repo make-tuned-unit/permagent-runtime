@@ -65,17 +65,40 @@ export const font = {
 
 /**
  * Fixed type ramp (design audit: "no arbitrary sizes"). Role-based — each style
- * bundles size + line-height + weight + tracking, so callers spread one token
- * (`style={{ ...type.body }}`) instead of setting the four ad hoc. Tracking
- * tightens as size grows, per the audit. Sizes in px.
+ * bundles size + line-height + weight (+ tracking where it is a role's voice),
+ * so callers spread one token (`style={{ ...type.body }}`) instead of setting
+ * them ad hoc. Sizes in px, which equal pt at 100% zoom (macOS has no Dynamic
+ * Type, so px is the native unit).
+ *
+ * Liquid Glass phase 2 (step A3) re-seated each role on the macOS text style
+ * of the same size, from the HIG macOS table (spec §3.2; identical on 26.2 via
+ * `NSFont.preferredFont(forTextStyle:)`):
+ *
+ *   display  Large Title 26/32  (was 32/38)   heading  Title 3  15/20 (was 16/22)
+ *   title    Title 1     22/26  (was 20/26)   small    Body     13/16 (was 13/19)
+ *   caption  Callout     12/15  (was 12/16)   micro    Subheadline 11/14 (unchanged)
+ *
+ * `body` stays 14/21: macOS has no 14pt style (Body is 13, which is `small`),
+ * and 14 is this app's prose-reading size — chat, notes, documents. Folding it
+ * into 13 would make two roles one; that is a product call, not a token one.
+ * `label` keeps its size, tracking and uppercase (the HIG prefers title-case
+ * section headers — a copy decision for the surface passes, not a token).
+ * 10px Footnote/Caption are not adopted: below the spec's own on-glass minimum
+ * and blocked by the 10px ruling in textScale.test.ts.
+ *
+ * Headings keep weight 600 (Title 3's emphasized weight; Apple's 700 for the
+ * two largest was not adopted — heavier headings are a visible shift with no
+ * legibility gain). The old negative tracking (-0.02/-0.01/-0.005em) is gone:
+ * it was tuned for Manrope, and SF tracks itself per size in `system-ui`
+ * (spec §3.2 ships manual tracking opt-in only).
  */
 export const type = {
-  display: { fontSize: 32, lineHeight: '38px', fontWeight: 600, letterSpacing: '-0.02em' },
-  title:   { fontSize: 20, lineHeight: '26px', fontWeight: 600, letterSpacing: '-0.01em' },
-  heading: { fontSize: 16, lineHeight: '22px', fontWeight: 600, letterSpacing: '-0.005em' },
+  display: { fontSize: 26, lineHeight: '32px', fontWeight: 600 },
+  title:   { fontSize: 22, lineHeight: '26px', fontWeight: 600 },
+  heading: { fontSize: 15, lineHeight: '20px', fontWeight: 600 },
   body:    { fontSize: 14, lineHeight: '21px', fontWeight: 400 },
-  small:   { fontSize: 13, lineHeight: '19px', fontWeight: 400 },
-  caption: { fontSize: 12, lineHeight: '16px', fontWeight: 400 },
+  small:   { fontSize: 13, lineHeight: '16px', fontWeight: 400 },
+  caption: { fontSize: 12, lineHeight: '15px', fontWeight: 400 },
   micro:   { fontSize: 11, lineHeight: '14px', fontWeight: 500 },
   label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase' },
 } as const;

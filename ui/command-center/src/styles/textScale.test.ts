@@ -59,19 +59,23 @@ const TOKENS_FILE = 'styles/tokens.ts';
  * no 3D `<Text>` in this app sizes itself in px anyway.
  */
 const OFF_RAMP_BUDGET: Record<string, number> = {
-  'components/automate': 33,
+  // 2026-11-17 (Liquid Glass phase 2, A3): every entry lowered to the live
+  // count. Several had drifted above it (these are ceilings, so a shed size
+  // never forced the number down); A3 itself moved six 26/22/15px literals
+  // onto the re-seated display/title/heading roles.
+  'components/automate': 26,
   'components/awareness': 8,
-  'components/brain': 27,
-  'components/browser': 5,
+  'components/brain': 25,
+  'components/browser': 1,
   // 5, up from 4, and voice 8, up from 6: drift that landed BEFORE the
   // Liquid Glass phase-2 branch (already over budget at 35f2a7013 —
   // ProjectChip.tsx and MeetingRecorder.tsx/VoiceButton.tsx 10px labels).
   // Recorded so the gate is green again at the branch point, not endorsed:
   // the 10px cohort is still the product ruling's (U2 J1) to settle.
   'components/build': 5,
-  'components/chat': 9,
-  'components/common': 3,
-  'components/dashboard': 33,
+  'components/chat': 6,
+  'components/common': 2,
+  'components/dashboard': 26,
   'components/finance': 1,
   // components/grow: 52 → 0 in R9; components/inbox: 4 → 0 in R17 (fontSize
   // 18/10 migrated to type.title / type.label / textSize.micro). Both entries
@@ -79,7 +83,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   'components/inspection': 10,
   'components/notifications': 1,
   'components/people': 4,
-  'components/projects': 51,
+  'components/projects': 43,
   'components/sessions': 1,
   // components/settings is GONE from this table, not lowered to zero: lane R8
   // took its 18 off-ramp sizes to zero while rebuilding the pane language on
@@ -95,7 +99,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // product call about density, not a screen lane's to make. Now 8 — see the
   // pre-branch drift note on `components/build` above.
   'components/voice': 8,
-  'components/world': 32,
+  'components/world': 10,
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -142,8 +146,11 @@ function offRampByDir(): Map<string, string[]> {
 
 describe('type ramp', () => {
   it('exposes the size of every role and invents none', () => {
+    // A3 (Liquid Glass spec §3.2): display/title/heading re-seated on the
+    // macOS Large Title 26, Title 1 22 and Title 3 15 (were 32/20/16). The
+    // sizes the HIG table shares with the old ramp (14 kept, 13, 12, 11) stay.
     expect(textSize).toEqual({
-      display: 32, title: 20, heading: 16, body: 14, small: 13, caption: 12, micro: 11,
+      display: 26, title: 22, heading: 15, body: 14, small: 13, caption: 12, micro: 11,
     });
     // Derived, so it cannot drift: change `type` and this moves with it.
     for (const [role, px] of Object.entries(textSize)) {

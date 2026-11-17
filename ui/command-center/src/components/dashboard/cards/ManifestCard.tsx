@@ -393,7 +393,7 @@ export function ManifestCard({ manifest }: Props) {
             {hero.label || manifest.name}
           </span>
           <span style={{
-            fontFamily: font.display, fontSize: 15, fontWeight: 600, lineHeight: 1.2,
+            fontFamily: font.display, fontSize: textSize.heading, fontWeight: 600, lineHeight: 1.2,
             color: hero.accent ? colors.cyan : colors.text,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
             fontVariantNumeric: 'tabular-nums',
@@ -417,7 +417,7 @@ export function ManifestCard({ manifest }: Props) {
         </div>
 
         <div style={{
-          fontFamily: font.display, fontSize: 22, fontWeight: 600, lineHeight: 1.1,
+          fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, lineHeight: 1.1,
           color: hero.accent ? colors.cyan : colors.text,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           fontVariantNumeric: 'tabular-nums',

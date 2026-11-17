@@ -49,7 +49,9 @@ describe('ViewHeader', () => {
     const title = container.querySelector('[data-testid="view-title"]') as HTMLElement;
     expect(title.textContent).toBe('Projects');
     expect(title.style.fontSize).toBe(`${type.title.fontSize}px`);
-    expect(title.style.letterSpacing).toBe(type.title.letterSpacing);
+    // A3: the title role carries no manual tracking any more — SF tracks
+    // itself per size under system-ui (spec §3.2), so none is written.
+    expect(title.style.letterSpacing).toBe('');
   });
 
   it('renders a subtitle when given', () => {

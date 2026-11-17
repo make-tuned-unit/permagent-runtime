@@ -16,7 +16,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -204,7 +204,7 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -392,7 +392,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -580,7 +580,7 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -768,7 +768,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -942,7 +942,7 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -1116,7 +1116,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -1290,7 +1290,7 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -1464,7 +1464,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -1628,7 +1628,7 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -1792,7 +1792,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -1956,7 +1956,7 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Choose a model
@@ -2120,7 +2120,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -2341,7 +2341,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -2562,7 +2562,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -2783,7 +2783,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -3004,7 +3004,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -3225,7 +3225,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -3446,7 +3446,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -3667,7 +3667,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -3888,7 +3888,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -4109,7 +4109,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -4330,7 +4330,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(255, 255, 255); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are
@@ -4551,7 +4551,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
       >
         <h1
           data-step-heading=""
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; line-height: 32px; font-weight: 600; color: rgb(30, 37, 48); margin: 0px; text-align: center; outline: none;"
           tabindex="-1"
         >
           Ready when you are

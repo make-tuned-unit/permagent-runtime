@@ -62,18 +62,18 @@ export default {
         '2xl': 'var(--pa-radius-xl, 16px)',
       },
       fontSize: {
-        // text-xs was 12/16 = type.caption exactly. text-sm was 14/20 against
+        // text-xs was 12/16 = type.caption exactly (A1); caption is 12/15 now. text-sm was 14/20 against
         // type.body's 14/21 — the one value the bridge does move (1px of
         // leading), because two "body" leadings is the drift it exists to end.
-        xs: ['var(--pa-text-caption, 12px)', { lineHeight: 'var(--pa-leading-caption, 16px)' }],
+        xs: ['var(--pa-text-caption, 12px)', { lineHeight: 'var(--pa-leading-caption, 15px)' }],
         sm: ['var(--pa-text-body, 14px)', { lineHeight: 'var(--pa-leading-body, 21px)' }],
         // Role names, for the text-[Npx] codemod (Step D) to land on.
-        'pa-display': ['var(--pa-text-display, 32px)', { lineHeight: 'var(--pa-leading-display, 38px)' }],
-        'pa-title': ['var(--pa-text-title, 20px)', { lineHeight: 'var(--pa-leading-title, 26px)' }],
-        'pa-heading': ['var(--pa-text-heading, 16px)', { lineHeight: 'var(--pa-leading-heading, 22px)' }],
+        'pa-display': ['var(--pa-text-display, 26px)', { lineHeight: 'var(--pa-leading-display, 32px)' }],
+        'pa-title': ['var(--pa-text-title, 22px)', { lineHeight: 'var(--pa-leading-title, 26px)' }],
+        'pa-heading': ['var(--pa-text-heading, 15px)', { lineHeight: 'var(--pa-leading-heading, 20px)' }],
         'pa-body': ['var(--pa-text-body, 14px)', { lineHeight: 'var(--pa-leading-body, 21px)' }],
-        'pa-small': ['var(--pa-text-small, 13px)', { lineHeight: 'var(--pa-leading-small, 19px)' }],
-        'pa-caption': ['var(--pa-text-caption, 12px)', { lineHeight: 'var(--pa-leading-caption, 16px)' }],
+        'pa-small': ['var(--pa-text-small, 13px)', { lineHeight: 'var(--pa-leading-small, 16px)' }],
+        'pa-caption': ['var(--pa-text-caption, 12px)', { lineHeight: 'var(--pa-leading-caption, 15px)' }],
         'pa-micro': ['var(--pa-text-micro, 11px)', { lineHeight: 'var(--pa-leading-micro, 14px)' }],
       },
       transitionDuration: {

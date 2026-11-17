@@ -52,7 +52,7 @@ export class ErrorBoundary extends Component<Props, State> {
           background: 'radial-gradient(ellipse 80% 60% at 50% 40%, rgba(0,213,255,0.04) 0%, #0A0E1A 70%)',
         }}
       >
-        <div style={{ fontSize: 26 }}>◇</div>
+        <div style={{ fontSize: textSize.display }}>◇</div>
         <div style={{ fontSize: textSize.body, fontWeight: 600, color: '#E8E4DD' }}>
           {what} hit a snag
         </div>

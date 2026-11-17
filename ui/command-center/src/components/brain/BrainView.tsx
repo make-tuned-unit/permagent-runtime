@@ -496,7 +496,7 @@ export function BrainView() {
           alignItems: 'center', justifyContent: 'center', zIndex: 11, gap: space.xl,
           background: cyanWash,
         }}>
-          <div style={{ fontSize: 26, color: colors.textMuted }}>◇</div>
+          <div style={{ fontSize: textSize.display, color: colors.textMuted }}>◇</div>
           <h2 style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: colors.text }}>
             Can't reach the Brain
           </h2>
@@ -546,7 +546,7 @@ export function BrainView() {
           background: cyanWash,
         }}>
           <Mobius size={200} state="idle" />
-          <h2 style={{ fontFamily: font.display, fontSize: 22, fontWeight: 700, color: colors.text, marginTop: space.huge }}>
+          <h2 style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 700, color: colors.text, marginTop: space.huge }}>
             Your agent's memory grows here.
           </h2>
           <p style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.textMuted, marginTop: space.md }}>

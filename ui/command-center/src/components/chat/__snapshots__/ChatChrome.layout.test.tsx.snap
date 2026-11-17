@@ -1160,7 +1160,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                        style="font-size: 12px; line-height: 15px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -1200,7 +1200,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 22px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -2577,7 +2577,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                        style="font-size: 12px; line-height: 15px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -2617,7 +2617,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 22px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -4015,7 +4015,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                        style="font-size: 12px; line-height: 15px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -4055,7 +4055,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 22px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -5453,7 +5453,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                        style="font-size: 12px; line-height: 15px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -5493,7 +5493,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 22px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
