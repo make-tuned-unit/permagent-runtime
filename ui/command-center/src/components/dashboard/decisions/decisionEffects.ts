@@ -14,8 +14,8 @@
  * Roles: exactly one `primary` at most (D8), destructive/irreversible actions
  * are `danger` (leading edge, ellipsis, ConfirmDialog, no key, never default).
  */
-import type { AnswerBody, Decision } from './types';
-import { checkApprovalOf, choiceOptions, draftText, recommendedChoiceId } from './types';
+import type { AnswerBody, Decision, OwnerReviewView } from './types';
+import { checkApprovalOf, choiceOptions, draftText, recommendedChoiceId, reviewDidNotApprove, reviewIsActive } from './types';
 import { scheduledJobId } from './decisionEvidence';
 
 export type ActionRole = 'primary' | 'ghost' | 'danger';
@@ -104,7 +104,10 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
   switch (d.kind) {
     case 'approve_review':
       return [
-        primary('approve', 'Accept work', 'Marks the goal done and lands or hands off the work.', APPROVE, { doneLabel: 'Accepted' }),
+        // Approve-then-review (T11): label the OUTCOME. Approving runs a paid
+        // independent review of the change first; the goal lands only if
+        // that review approves.
+        primary('approve', 'Approve & Land', 'Runs an independent review of the change first; lands it only if the review approves.', APPROVE, { doneLabel: 'Approved' }),
         ghost('reject', 'Send back', 'Sends the work back for another attempt with your reason.', '3', REJECT, {
           field: 'reason', fieldSubmitLabel: 'Send back', fieldPlaceholder: 'Why? (optional — the worker sees this)', doneLabel: 'Sent back',
         }),
@@ -424,4 +427,22 @@ export function pushedRejectWarning(
     `This work is already on ${pushTarget} — sending it back won't un-ship it. ` +
     'Rework lands as new commits; undoing the pushed commit needs a revert.'
   );
+}
+
+/**
+ * Approve-then-review: what the plan offers once a goal approval has an
+ * independent review. While one runs, "Approve & Land" would start nothing
+ * new, so it is not offered (Send back stays, and is the cancel path). After
+ * a review that did not approve, it comes back only when the server says
+ * `canReviewAgain`; otherwise only Send back remains.
+ */
+export function planForReview(plan: DecisionPlan, review: OwnerReviewView | null | undefined): DecisionPlan {
+  if (!review) return plan;
+  const blocked = reviewIsActive(review) || (reviewDidNotApprove(review) && !review.canReviewAgain);
+  if (!blocked) return plan;
+  const isLand = (a: VerdictAction) => a.id === 'approve' && a.body?.answer === 'approve';
+  if (!plan.actions.some(isLand)) return plan;
+  const actions = plan.actions.filter(a => !isLand(a));
+  // The first remaining action takes over Return only if nothing else did.
+  return { ...plan, actions };
 }

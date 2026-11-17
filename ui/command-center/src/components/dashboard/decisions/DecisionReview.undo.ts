@@ -48,6 +48,11 @@ export interface HeldAnswerCallbacks {
   /** 409: someone else resolved it first, or the daemon refused it for
    *  `reason` (its own sentence; null when it sent none). */
   onConflict?: (id: string, label: string, reason: string | null) => void;
+  /** 202: the answer started an independent review; the decision is back in
+   *  the queue (still open) and the card shows the review. */
+  onReviewing?: (id: string, result: Extract<AnswerResult, { reviewing: true }>, label: string) => void;
+  /** 422: refused with the daemon's reason; back in the queue. */
+  onRefused?: (id: string, reason: string | null, label: string) => void;
   /** The send failed; the decision is back in the queue. */
   onFailed?: (id: string, error: unknown, label: string) => void;
 }
@@ -78,6 +83,12 @@ export function useHeldAnswers(callbacks: HeldAnswerCallbacks) {
       forgetHold(id);
       if (result.ok) {
         cb.current.onSent?.(id, result, entry.label);
+      } else if ('reviewing' in result) {
+        unhide(id);
+        cb.current.onReviewing?.(id, result, entry.label);
+      } else if ('refused' in result) {
+        unhide(id);
+        cb.current.onRefused?.(id, result.reason, entry.label);
       } else {
         cb.current.onConflict?.(id, entry.label, result.reason ?? null);
       }

@@ -117,7 +117,10 @@ export function nextOrphanDueIn(now = Date.now()): number | null {
 export type OrphanOutcome =
   | { hold: StoredHold; kind: 'landed' }
   | { hold: StoredHold; kind: 'sent'; result: Extract<AnswerResult, { ok: true }> }
-  | { hold: StoredHold; kind: 'refused' }
+  | { hold: StoredHold; kind: 'refused'; reason?: string | null }
+  /** Approve-then-review (202): the answer started an independent review;
+   *  the decision is still open and nothing has landed. */
+  | { hold: StoredHold; kind: 'reviewing' }
   | { hold: StoredHold; kind: 'failed'; error: unknown; stillOpen: boolean };
 
 /** What the user is told about an answer a gone page left held. */
@@ -134,7 +137,10 @@ export function reportOrphan(outcome: OrphanOutcome): void {
       }
       return;
     case 'refused':
-      toast("Your earlier answer wasn't accepted", `${hold.title}: ${hold.label}. It is back in your queue.`, undefined, { force: true });
+      toast("Your earlier answer wasn't accepted", `${hold.title}: ${outcome.reason ?? hold.label}. It is back in your queue.`, undefined, { force: true });
+      return;
+    case 'reviewing':
+      toast('Independent review started', `${hold.title}: your earlier approval started a review. The decision stays open until it finishes.`, undefined, { force: true });
       return;
     case 'failed': {
       const why = outcome.error instanceof Error && outcome.error.message ? `${outcome.error.message}. ` : '';
@@ -171,9 +177,13 @@ export async function sendOrphanedHolds(
     try {
       const result = await send(hold.id, hold.body);
       outcome = result.ok ? { hold, kind: 'sent', result }
-        // 409: it was resolved already (most likely by this very answer)
-        // unless the queue still listed it as open.
-        : stillOpen ? { hold, kind: 'refused' } : { hold, kind: 'landed' };
+        // 202: approving started a review — still open, nothing landed.
+        : 'reviewing' in result ? { hold, kind: 'reviewing' }
+          // 422: refused with the daemon's reason — still open.
+          : 'refused' in result ? { hold, kind: 'refused', reason: result.reason }
+            // 409: it was resolved already (most likely by this very answer)
+            // unless the queue still listed it as open.
+            : stillOpen ? { hold, kind: 'refused', reason: result.reason ?? null } : { hold, kind: 'landed' };
     } catch (error) {
       outcome = { hold, kind: 'failed', error, stillOpen };
     }

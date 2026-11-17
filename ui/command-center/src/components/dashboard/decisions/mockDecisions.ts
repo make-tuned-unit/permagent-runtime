@@ -19,6 +19,7 @@ import type {
   DispatchEvidenceData,
   EvidenceDigestData,
   HistoryItem,
+  OwnerReviewView,
 } from './types';
 import { DecisionConflictError } from './types';
 
@@ -371,6 +372,28 @@ const resolved: HistoryItem[] = [...HISTORY];
 
 const LIST_CAP = 10;
 
+/** Approve-then-review in the mock: approving a goal starts a review that
+ *  runs for MOCK_REVIEW_MS and then approves (the goal lands on the next
+ *  approve). Latest job per decision. */
+const MOCK_REVIEW_MS = 20_000;
+const reviews = new Map<string, OwnerReviewView>();
+function mockReview(decisionId: string, goalId: string | null): OwnerReviewView {
+  const now = new Date().toISOString();
+  return {
+    jobId: `mock-review-${decisionId}-${Date.now()}`, decisionId, goalId, state: 'running', outcome: null,
+    reason: null, findings: [], candidateHead: 'a1b2c3d', trunkHead: '9f8e7d6', createdAt: now, startedAt: now,
+    finishedAt: null, elapsedSecs: 0, timeLimitSecs: 600, currentReviewer: 'Independent reviewer (mock)',
+    spentUsd: 0, heldUsd: 0.05, commitSpentUsd: 0, reviewsOfThisCommit: 1, maxReviewsPerCommit: 3,
+    canReviewAgain: false, cancelNote: 'Sending back stops the review. Money already spent on it is not refunded.',
+  };
+}
+function advance(r: OwnerReviewView): OwnerReviewView {
+  if (r.state !== 'running' || !r.startedAt) return r;
+  const ms = Date.now() - Date.parse(r.startedAt);
+  if (ms < MOCK_REVIEW_MS) return { ...r, elapsedSecs: Math.floor(ms / 1000), spentUsd: Math.round((ms / MOCK_REVIEW_MS) * 3) / 100 };
+  return { ...r, state: 'approved', outcome: 'approved', elapsedSecs: Math.floor(MOCK_REVIEW_MS / 1000), finishedAt: new Date().toISOString(), spentUsd: 0.03 };
+}
+
 export const mockDecisionsClient: DecisionsClient = {
   async list(opts?: { all?: boolean }): Promise<DecisionsResponse> {
     await sleep(LATENCY_MS);
@@ -394,6 +417,7 @@ export const mockDecisionsClient: DecisionsClient = {
       goals_needing_attention: 0,
       attention_goals: [],
       oldest_pending_at: oldest,
+      owner_reviews: [...reviews.values()].map(advance),
     };
   },
 
@@ -401,6 +425,22 @@ export const mockDecisionsClient: DecisionsClient = {
     await sleep(LATENCY_MS);
     const idx = pending.findIndex(d => d.id === id);
     if (idx === -1) throw new DecisionConflictError();
+    // Approve-then-review: approving a goal first starts (or finds running)
+    // an independent review — 202, the decision stays open. Once that review
+    // has approved, the next approve lands it (200, below).
+    if (pending[idx].kind === 'approve_review' && body.answer === 'approve') {
+      const existing = reviews.get(id);
+      const current = existing ? advance(existing) : null;
+      if (!current || (current.state !== 'approved')) {
+        const review = current && current.state === 'running' ? current : mockReview(id, pending[idx].goal_id);
+        reviews.set(id, review);
+        return { kind: 'review', decision: { ...pending[idx] }, effect: null, effect_error: null, review };
+      }
+    }
+    if (pending[idx].kind === 'approve_review' && body.answer === 'reject') {
+      const existing = reviews.get(id);
+      if (existing && existing.state === 'running') reviews.set(id, { ...advance(existing), state: 'cancelled', outcome: 'owner_rejected', finishedAt: new Date().toISOString() });
+    }
     // 409 path: this fixture was "answered in another window" — resolve it
     // out from under the caller and report the conflict.
     if (id === 'dec-002-conflict') {
@@ -442,7 +482,13 @@ export const mockDecisionsClient: DecisionsClient = {
           : d.kind === 'automation_proposal' && body.answer === 'approve'
             ? 'automation proposal approved'
             : null;
-    return { decision: done, effect, effect_error: null };
+    return { kind: 'answered', decision: done, effect, effect_error: null };
+  },
+
+  async review(id: string): Promise<OwnerReviewView | null> {
+    await sleep(LATENCY_MS);
+    const r = reviews.get(id);
+    return r ? advance(r) : null;
   },
 
   async history(): Promise<DecisionHistoryResponse> {

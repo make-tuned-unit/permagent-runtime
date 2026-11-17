@@ -37,7 +37,7 @@ import { DecisionActionBar } from './DecisionItem';
 import { DiscussionPane } from './DiscussionPane';
 import { EvidenceDigest, type LeadFacts } from './EvidenceDigest';
 import {
-  decisionPlan, effectRows, pushedRejectWarning, recommendedLabel, returnTarget, stagedCommit, toolArgumentsText,
+  decisionPlan, effectRows, planForReview, pushedRejectWarning, recommendedLabel, returnTarget, stagedCommit, toolArgumentsText,
   type VerdictAction,
 } from './decisionEffects';
 import {
@@ -51,7 +51,8 @@ import { useHeldAnswers } from './DecisionReview.undo';
 import { useDecisionQueue } from './useDecisionQueue';
 import type { useDecisions } from './useDecisions';
 import type { AnswerBody, Decision } from './types';
-import { checkApprovalOf, draftText, stagedSummary } from './types';
+import { checkApprovalOf, draftText, reviewIsActive, stagedSummary } from './types';
+import { OwnerReviewPanel, ApprovalNote } from './OwnerReviewPanel';
 
 /** Horizontal body padding; the technical block's corner is concentric with it. */
 export const REVIEW_PAD_X = space.xxxl;
@@ -115,6 +116,13 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
       if (reason) { refuse(id, reason); return; }
       toast("That answer wasn't accepted", `${titleOf(id)}: it may have been answered elsewhere, or verification isn't ready yet. The inbox has been refreshed.`, undefined, { force: true });
     },
+    onReviewing: (id) => {
+      setRefocus(id);
+      setAnnouncement(`Independent review started: ${titleOf(id)}.`);
+    },
+    onRefused: (id, reason) => {
+      refuse(id, reason ?? "The daemon refused this answer and didn't say why.");
+    },
     onFailed: (id, error) => {
       setRefocus(id);
       const why = error instanceof Error && error.message ? `${error.message}. ` : '';
@@ -149,7 +157,12 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const askRef = useRef<HTMLTextAreaElement>(null);
 
-  const plan = useMemo(() => (d ? decisionPlan(d, agentName) : null), [d, agentName]);
+  // Approve-then-review: the decision's latest independent review, if any —
+  // from the list's ownerReviews (survives a reload), a 202 answer, or a
+  // decision_review_changed event (useDecisions).
+  const review = d ? inbox.reviews?.[d.id] ?? null : null;
+  const [starting, setStarting] = useState<string | null>(null);
+  const plan = useMemo(() => (d ? planForReview(decisionPlan(d, agentName), review) : null), [d, agentName, review]);
   const fieldAction = d && plan && field?.decisionId === d.id
     ? plan.actions.find(a => a.id === field.actionId) ?? null
     : null;
@@ -199,9 +212,65 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   };
 
   /** A verdict was chosen (click, key or Return). */
+  /**
+   * Approve & Land on a goal: sent at once, not held for Undo — the decision
+   * stays where it is and the review that starts is itself the pending state,
+   * with Send back as its cancel. Nothing is shown as landed until a 200 (or
+   * the review's `approved`) arrives.
+   */
+  const startReview = async (target: Decision, action: VerdictAction, body: AnswerBody) => {
+    setStarting(target.id);
+    setField(null);
+    if (refusal?.id === target.id) setRefusal(null);
+    setAnnouncement(`Starting the independent review: ${decisionTitle(target)}.`);
+    try {
+      const result = await inbox.answer(target.id, body);
+      if (result.ok) {
+        resolvedHere.current.add(target.id);
+        setAnnouncement(`${action.doneLabel}: ${decisionTitle(target)}.`);
+        if (result.effect_error) toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
+        else toast(action.doneLabel, decisionTitle(target), undefined, { force: true });
+      } else if ('reviewing' in result) {
+        setAnnouncement(`Independent review running: ${decisionTitle(target)}.`);
+      } else if ('refused' in result) {
+        refuse(target.id, result.reason ?? "The daemon refused this approval and didn't say why.");
+      } else if (result.reason) {
+        refuse(target.id, result.reason);
+      } else {
+        await inbox.refresh();
+        toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
+      }
+    } catch (error) {
+      const why = error instanceof Error && error.message ? `${error.message}. ` : '';
+      toast("Couldn't send your answer", `${why}${decisionTitle(target)} is still in your queue.`, undefined, { tone: 'danger', force: true });
+    } finally {
+      setStarting(null);
+    }
+  };
+
   const choose = (action: VerdictAction, text?: string) => {
     if (!d) return;
     if (action.id === 'cancel_goal') { setConfirm({ decision: d, action, body: null }); return; }
+    if (d.kind === 'approve_review' && action.body?.answer === 'approve') {
+      if (starting === d.id || reviewIsActive(review)) return;
+      void startReview(d, action, { ...action.body });
+      return;
+    }
+    // Send back while a review runs is its cancel: confirmed, saying what
+    // stopping costs (the server's cancelNote), and sent as it is.
+    if (d.kind === 'approve_review' && action.body?.answer === 'reject' && reviewIsActive(review)) {
+      const note = review?.cancelNote ?? 'Money already spent on the review is not refunded.';
+      const stopping: VerdictAction = {
+        ...action,
+        confirm: {
+          title: 'Send back and stop the review?',
+          consequence: `Sends the work back and stops the independent review. ${note}`,
+          confirmLabel: 'Send back',
+        },
+      };
+      setConfirm({ decision: d, action: stopping, body: { ...action.body } });
+      return;
+    }
     if (action.field && text === undefined) {
       setField({ decisionId: d.id, actionId: action.id, text: action.field === 'edit' ? draftText(d) ?? '' : '' });
       return;
@@ -251,7 +320,15 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
         toast('Goal cancelled', decisionTitle(target), undefined, { force: true });
       } else if (body) {
         const result = await inbox.answer(target.id, body);
-        if (!result.ok) {
+        if (!result.ok && 'reviewing' in result) {
+          // 202 on a confirmed answer: a review started; the card stays.
+          resolvedHere.current.delete(target.id);
+          setAnnouncement(`Independent review running: ${decisionTitle(target)}.`);
+        } else if (!result.ok && 'refused' in result) {
+          // 422: refused with a reason; still open, no refetch needed.
+          resolvedHere.current.delete(target.id);
+          refuse(target.id, result.reason ?? "The daemon refused this answer and didn't say why.");
+        } else if (!result.ok) {
           // Refused: the daemon's own reason goes on the card; without one,
           // someone else did resolve it and the refresh may say so.
           resolvedHere.current.delete(target.id);
@@ -289,7 +366,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   const complete = (inbox.data?.total_pending ?? 0) <= all.length;
   return {
-    all, queue, d, plan, complete, announcement, held, undo, refusal,
+    all, queue, d, plan, complete, announcement, held, undo, refusal, review, starting,
     field, setField, fieldAction, fieldRef, askRef,
     confirm, setConfirm, runConfirm,
     shortcutsOpen, setShortcutsOpen,
@@ -631,6 +708,11 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
           <strong style={{ fontWeight: 600 }}>That answer wasn&apos;t accepted</strong>
           <span>{state.refusal.reason}</span>
         </div>
+      )}
+
+      {d.kind === 'approve_review' && <ApprovalNote />}
+      {d.kind === 'approve_review' && (
+        <OwnerReviewPanel review={state.review} starting={state.starting === d.id} />
       )}
 
       {staged && commit && (

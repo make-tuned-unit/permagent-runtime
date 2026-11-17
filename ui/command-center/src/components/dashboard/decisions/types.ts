@@ -175,6 +175,9 @@ export interface DecisionsResponse {
   /** Windowed agent-only handled count; absent on older daemons (then the UI
    *  says "N handled" from `handled_count` and never names a window). */
   handled?: HandledWindow | null;
+  /** The latest independent review per open approve_review decision, so a
+   *  running review survives a reload. Absent on older daemons. */
+  owner_reviews?: OwnerReviewView[];
 }
 
 // 'edit' = approve-with-edits: an acceptance that carries the user's revised
@@ -195,12 +198,75 @@ export interface AnswerBody {
 }
 
 /** POST answer result (routes/decisions.rs:62-71; effectError → effect_error). */
-export interface AnswerOutcome {
-  decision: Decision;
-  /** What the gated effect did, e.g. "goal approved: Review → Complete". */
-  effect: string | null;
-  /** Answer committed but the effect failed (also audit-logged). */
-  effect_error: string | null;
+/**
+ * What answering returned (POST /api/decisions/{id}/answer, by status):
+ *   200 `answered` — the answer committed (the decision is resolved);
+ *   202 `review`   — approving started (or found running) a paid independent
+ *                    review; the decision is STILL OPEN and nothing landed;
+ *   422 `refused`  — refused with the daemon's reason; still open.
+ * 409 (resolved elsewhere / conflict) throws DecisionConflictError instead.
+ */
+export type AnswerOutcome =
+  | {
+    kind: 'answered';
+    decision: Decision;
+    /** What the gated effect did, e.g. "goal approved: Review → Complete". */
+    effect: string | null;
+    /** Answer committed but the effect failed (also audit-logged). */
+    effect_error: string | null;
+  }
+  | { kind: 'review'; decision: Decision; effect: string | null; effect_error: null; review: OwnerReviewView }
+  | { kind: 'refused'; decision: Decision; reason: string | null };
+
+export type OwnerReviewState =
+  | 'pending' | 'running' | 'approved' | 'not_approved' | 'uncertain' | 'failed' | 'cancelled' | 'interrupted';
+export type OwnerReviewOutcome =
+  | 'approved' | 'request_changes' | 'uncertain' | 'unreachable' | 'budget' | 'diff_too_large' | 'refused'
+  | 'timeout' | 'candidate_changed' | 'verification_changed' | 'landing_refused' | 'recovery_required'
+  | 'owner_rejected' | 'abandoned' | 'restart';
+
+/**
+ * The independent review that approving a goal starts (approve-then-review;
+ * the server's OwnerReviewView, camelCase as sent). One per job; the inbox
+ * lists the latest job per open approve_review decision (`ownerReviews`).
+ */
+export interface OwnerReviewView {
+  jobId: string;
+  decisionId: string;
+  goalId: string | null;
+  state: OwnerReviewState;
+  outcome: OwnerReviewOutcome | null;
+  /** The reviewer's (or the system's) reason, <= 600 chars, plain text. */
+  reason: string | null;
+  /** Up to 10 findings, each <= 400 chars, plain text. */
+  findings: string[];
+  candidateHead: string | null;
+  trunkHead: string | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  elapsedSecs: number | null;
+  /** An UPPER BOUND on how long it may run — a limit, not an estimate. */
+  timeLimitSecs: number | null;
+  currentReviewer: string | null;
+  spentUsd: number | null;
+  heldUsd: number | null;
+  commitSpentUsd: number | null;
+  reviewsOfThisCommit: number;
+  maxReviewsPerCommit: number;
+  canReviewAgain: boolean;
+  /** What stopping it means (e.g. money already spent is not refunded). */
+  cancelNote: string | null;
+}
+
+/** pending/running: the review is still working. */
+export function reviewIsActive(r: OwnerReviewView | null | undefined): boolean {
+  return !!r && (r.state === 'pending' || r.state === 'running');
+}
+/** A review that ended without approving (including one stopped) — its
+ *  reason goes on the card and a new one is gated on `canReviewAgain`. */
+export function reviewDidNotApprove(r: OwnerReviewView | null | undefined): boolean {
+  return !!r && (r.state === 'not_approved' || r.state === 'uncertain' || r.state === 'failed' || r.state === 'interrupted' || r.state === 'cancelled');
 }
 
 /** History row: audit join + flattened decision (decisions.rs:451-459). */
@@ -523,6 +589,8 @@ export interface DecisionsClient {
   cancelGoal(projectId: string, goalId: string): Promise<void>;
   /** Throw away a staged (spoken, uncommitted) verdict — D29's discard. */
   discardStaged(id: string): Promise<void>;
+  /** The decision's latest independent review; null when it has none (404). */
+  review(id: string): Promise<OwnerReviewView | null>;
 }
 
 /**

@@ -45,7 +45,8 @@ const fixture = (id: string) => ({ ...MOCK_PENDING_DECISIONS.find(d => d.id === 
 function inbox(rows: Decision[], extra: Partial<DecisionsResponse> = {}): ReturnType<typeof useDecisions> {
   return { data: { decisions: rows, total_pending: rows.length, handled_count: 0, goals_in_flight: 0,
     goals_needing_attention: 0, attention_goals: [], oldest_pending_at: null, ...extra }, loading: false, error: false,
-    answer: mocks.answer, refresh: mocks.refresh, showAll: mocks.showAll, discardStaged: mocks.discard, loadHistory: mocks.history };
+    answer: mocks.answer, refresh: mocks.refresh, showAll: mocks.showAll, discardStaged: mocks.discard, loadHistory: mocks.history,
+    reviews: {}, refreshReview: async () => null };
 }
 function render(rows: Decision[], placement: 'center' | 'contained' = 'center', extra: Partial<DecisionsResponse> = {}) {
   act(() => root.render(<DecisionInbox inbox={inbox(rows, extra)} onClose={onClose} placement={placement} />));
@@ -448,12 +449,12 @@ describe('Return and keys do what their keycap-marked control does', () => {
   const host = () => document.body.querySelector('[data-testid="decision-review"]')!;
   const field = () => document.body.querySelector('textarea[id^="field-"]') as HTMLTextAreaElement;
 
-  it('with Send back open, Return sends the reason — not the demoted Accept work', async () => {
+  it('with Send back open, Return sends the reason — not the demoted Approve & Land', async () => {
     render([fixture('dec-001')]);
     key('3');
     act(() => Simulate.change(field(), { target: { value: 'Missing tests' } } as never));
     expect(button('Send back').getAttribute('aria-keyshortcuts')).toBe('3 Enter');
-    expect(button('Accept work').getAttribute('aria-keyshortcuts')).toBe('1');
+    expect(button('Approve & Land').getAttribute('aria-keyshortcuts')).toBe('1');
     key('Enter', {}, host());
     await elapse(UNDO_MS);
     expect(mocks.answer).toHaveBeenCalledTimes(1);

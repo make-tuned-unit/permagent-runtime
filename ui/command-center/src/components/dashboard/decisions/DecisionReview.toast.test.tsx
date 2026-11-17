@@ -56,7 +56,7 @@ function decision(id: string): Decision {
 function render(rows: Decision[]) {
   const inbox = { data: { decisions: rows, total_pending: rows.length, handled_count: 0, goals_in_flight: 0,
     goals_needing_attention: 0, attention_goals: [], oldest_pending_at: null }, loading: false, error: false,
-    answer: mocks.answer, refresh: mocks.refresh, showAll: mocks.showAll, discardStaged: mocks.discard, loadHistory: mocks.history,
+    answer: mocks.answer, refresh: mocks.refresh, showAll: mocks.showAll, discardStaged: mocks.discard, loadHistory: mocks.history, reviews: {}, refreshReview: async () => null,
   } as ReturnType<typeof useDecisions>;
   act(() => root.render(<><DecisionInbox inbox={inbox} onClose={() => {}} /><Probe /></>));
 }
