@@ -476,6 +476,48 @@ pub async fn write_note_export(
     }
 }
 
+/// Remove a deleted note's markdown export: the one file
+/// [`with_export_path`] names for it. Best-effort; failures are logged.
+pub async fn remove_note_export(project_slug: &str, note: &ProjectNote) {
+    remove_note_export_in(&Paths::in_state_dir("notes"), project_slug, note).await
+}
+
+/// [`remove_note_export`] under an explicit export root. The file is removed
+/// only when it resolves inside `notes_root`, so a slug or a symlink cannot
+/// point the delete anywhere else.
+pub(crate) async fn remove_note_export_in(
+    notes_root: &Path,
+    project_slug: &str,
+    note: &ProjectNote,
+) {
+    // Held so a save writing this note's export cannot finish after the
+    // removal and leave the file behind.
+    let _guard = NOTE_EXPORT_GATE.lock().await;
+    let path = existing_note_export_path_in(notes_root, project_slug, note);
+    let Ok(root) = tokio::fs::canonicalize(notes_root).await else {
+        return;
+    };
+    let Ok(file) = tokio::fs::canonicalize(&path).await else {
+        return;
+    };
+    if file == root || !file.starts_with(&root) {
+        tracing::warn!(
+            note = %note.id,
+            path = %path.display(),
+            "note export resolves outside the notes export root; left in place"
+        );
+        return;
+    }
+    if let Err(error) = tokio::fs::remove_file(&file).await {
+        tracing::warn!(
+            note = %note.id,
+            path = %path.display(),
+            %error,
+            "could not remove a deleted note's markdown export"
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) async fn write_note_export_to_root(
     notes_root: &Path,
@@ -913,6 +955,51 @@ mod tests {
         crate::session::spectral_schema::migrate_v24_to_v25(&pool)
             .await
             .unwrap();
+    }
+
+    fn export_fixture_note(id: &str) -> ProjectNote {
+        ProjectNote {
+            id: id.to_string(),
+            project_id: "proj-1".to_string(),
+            title: Some("Plan".to_string()),
+            body: "body".to_string(),
+            memory_key: None,
+            created_at: "2026-11-17T00:00:00Z".to_string(),
+            updated_at: "2026-11-17T00:00:00Z".to_string(),
+            export_path: None,
+        }
+    }
+
+    /// Live E2E 2026-11-17: deleting a note left its markdown export on disk.
+    /// The delete removes that note's file only, and never a file the path
+    /// resolves to outside the export root.
+    #[tokio::test]
+    async fn removing_a_note_export_deletes_only_that_notes_file() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("notes");
+        let note = export_fixture_note("note-1");
+        let neighbour = export_fixture_note("note-2");
+        let path = write_note_export_to_root(&root, "proj", "Project", &note, None, None)
+            .await
+            .unwrap();
+        let kept = write_note_export_to_root(&root, "proj", "Project", &neighbour, None, None)
+            .await
+            .unwrap();
+
+        remove_note_export_in(&root, "proj", &note).await;
+        assert!(!path.exists(), "the deleted note's export is removed");
+        assert!(kept.exists(), "a neighbour with the same title stays");
+
+        // A slug that climbs out of the root is refused.
+        let out = base.path().join("outside");
+        let outside = write_note_export_to_root(&out, "proj", "Project", &note, None, None)
+            .await
+            .unwrap();
+        remove_note_export_in(&root, "../outside/proj", &note).await;
+        assert!(outside.exists(), "a file outside the export root is never removed");
+
+        // Nothing to remove is not an error.
+        remove_note_export_in(&root, "proj", &note).await;
     }
 
     #[tokio::test]

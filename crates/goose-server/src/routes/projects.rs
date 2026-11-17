@@ -1454,10 +1454,17 @@ async fn delete_project_note_handler(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
 
+    // Read first: the export's path is derived from the note row.
+    let note = project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let deleted = project_notes::delete_note(&pool, &project.id, &note_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Note not found".to_string()))?;
+    if let Some(note) = note {
+        project_notes::remove_note_export(&project.slug, &note).await;
+    }
 
     // Best-effort: drop the project↔memory association for the note's memory.
     // The memory itself stays in the Brain (recall is content-addressed and the
