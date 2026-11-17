@@ -1454,10 +1454,15 @@ export function setNativeIncreaseContrast(v: boolean) {
   _notify();
 }
 
+let _contrastQuery: MediaQueryList | null | undefined;
 function _prefersMoreContrast(): boolean {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-contrast: more)').matches;
+  // One MediaQueryList, created on first use — this runs on every useTheme().
+  if (_contrastQuery === undefined) {
+    _contrastQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-contrast: more)')
+      : null;
+  }
+  return Boolean(_contrastQuery?.matches);
 }
 
 export function getIncreaseContrast(): boolean {

@@ -575,7 +575,12 @@ a[href]:active,
   background: transparent;
   transition: none;
 }
-.pa-menuitem:hover:not([aria-disabled='true']),
+.pa-menuitem:hover:not([aria-disabled='true']) {
+  background: var(--pa-menu-hl, transparent);
+  color: var(--pa-menu-hl-fg, inherit);
+}
+/* Separate rule on purpose: before WebKit 15.4 `:focus-visible` is unknown,
+   and an unknown selector drops the WHOLE list — hover included. */
 .pa-menuitem:focus-visible {
   background: var(--pa-menu-hl, transparent);
   color: var(--pa-menu-hl-fg, inherit);

@@ -115,3 +115,26 @@ it('goes opaque under Reduce Transparency, and skips the motion under Reduce Mot
   expect(panel()!.className).toBe('');
   expect(panel()!.style.borderRadius).toBe(`${shape.popover}px`);
 });
+
+it('takes Escape before an enclosing modal does: one key closes only the menu', async () => {
+  const { DetailModal } = await import('./DetailModal');
+  const modalClose = vi.fn();
+  function InModal() {
+    const [open, setOpen] = useState(true);
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <DetailModal title="Dialog" onClose={modalClose}>
+        <button ref={ref}>anchor</button>
+        <Menu open={open} onClose={() => setOpen(false)} anchorRef={ref}>
+          <MenuItem onSelect={() => {}}>Item</MenuItem>
+        </Menu>
+      </DetailModal>
+    );
+  }
+  act(() => { root.render(<InModal />); });
+  act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(modalClose).not.toHaveBeenCalled();
+  act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(modalClose).toHaveBeenCalledTimes(1);
+});
+

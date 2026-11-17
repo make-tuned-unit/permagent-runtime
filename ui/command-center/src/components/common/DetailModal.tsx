@@ -299,13 +299,19 @@ export function DetailModal({
       ghost.classList.remove('pa-scrim-in');
       const ghostPanel = ghost.firstElementChild as HTMLElement | null;
       ghostPanel?.classList.remove('pa-modal-in');
-      document.body.appendChild(ghost);
-      const timing = { duration: duration.base, easing: ease.in, fill: 'forwards' as const };
-      const runs = [ghost.animate([{ opacity: 1 }, { opacity: 0 }], timing)];
-      if (ghostPanel) runs.push(ghostPanel.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.98)' }], timing));
-      const done = () => ghost.remove();
-      Promise.all(runs.map(r => r.finished)).then(done, done);
-      setTimeout(done, duration.base + 100);
+      // StrictMode (main.tsx) runs this cleanup once at MOUNT in development
+      // and re-runs the effect on the same nodes; only a real unmount leaves
+      // the scrim detached, so the ghost is appended only then.
+      queueMicrotask(() => {
+        if (scrim.isConnected) return;
+        document.body.appendChild(ghost);
+        const timing = { duration: duration.base, easing: ease.in, fill: 'forwards' as const };
+        const runs = [ghost.animate([{ opacity: 1 }, { opacity: 0 }], timing)];
+        if (ghostPanel) runs.push(ghostPanel.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.98)' }], timing));
+        const done = () => ghost.remove();
+        Promise.all(runs.map(r => r.finished)).then(done, done);
+        setTimeout(done, duration.base + 100);
+      });
     };
   }, [modal]);
 

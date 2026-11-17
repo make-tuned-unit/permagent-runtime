@@ -111,6 +111,8 @@ export function Popover({
       if (panelRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
       onClose();
     };
+    // Capture phase: a menu opened inside a DetailModal must take the Escape
+    // before the modal's own document listener (bubble phase) closes both.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
@@ -120,7 +122,7 @@ export function Popover({
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', reposition, true);
     document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     // Focus in: the first item for a menu, the panel itself otherwise.
     const first = panelRef.current?.querySelector<HTMLElement>(
       role === 'menu' ? '[role="menuitem"]:not([aria-disabled="true"])' : '[autofocus]',
@@ -130,7 +132,7 @@ export function Popover({
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
       document.removeEventListener('pointerdown', onDown, true);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
   }, [open, onClose, anchorRef, panelRef, reposition, role]);
 

@@ -115,7 +115,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
           position: 'absolute', top: '100%', left: 0, marginTop: space.xs,
           minWidth: 280, maxHeight: 360, overflowY: 'auto',
           background: colors.surface, border: `1px solid ${colors.border}`,
-          borderRadius: radius.md, boxShadow: colors.cardShadow,
+          borderRadius: radius.md, boxShadow: colors.elevationOverlay,
           zIndex: 50, padding: '4px 0',
         }}>
           {loading && (

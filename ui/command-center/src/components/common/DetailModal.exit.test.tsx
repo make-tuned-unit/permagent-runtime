@@ -20,8 +20,11 @@ beforeEach(() => {
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   localStorage.setItem('permagent-reduce-motion', 'false');
 });
-afterEach(() => {
-  act(() => root.unmount()); container.remove(); vi.useRealTimers();
+afterEach(async () => {
+  // Unmount, then let the exit snapshot (queued in a microtask) land, so a
+  // ghost from one test is removed here rather than leaking into the next.
+  await act(async () => { root.unmount(); await Promise.resolve(); });
+  container.remove(); vi.useRealTimers();
   proto.animate = realAnimate;
   localStorage.removeItem('permagent-reduce-motion');
   document.querySelectorAll('[inert]').forEach(n => n.remove());
@@ -46,7 +49,7 @@ it('plays its exit on an inert snapshot after the owner removes it, then cleans 
   };
   const onClose = vi.fn();
   act(() => { root.render(<DetailModal title="Ghost test" onClose={onClose}><input id="field" /></DetailModal>); });
-  act(() => { root.render(<></>); });
+  await act(async () => { root.render(<></>); await Promise.resolve(); });
   // The real dialog is gone at once — nothing a test or a screen reader can find.
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   const ghost = document.querySelector<HTMLElement>('[inert]')!;
@@ -58,10 +61,21 @@ it('plays its exit on an inert snapshot after the owner removes it, then cleans 
   expect(document.querySelector('[inert]')).toBeNull();
 });
 
-it('skips the snapshot under Reduce Motion', () => {
+it('does not ghost a modal StrictMode merely re-mounts', async () => {
+  proto.animate = () => ({ finished: Promise.resolve() });
+  const { StrictMode } = await import('react');
+  await act(async () => {
+    root.render(<StrictMode><DetailModal title="Strict" onClose={() => {}}>b</DetailModal></StrictMode>);
+    await Promise.resolve();
+  });
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(document.querySelector('[inert]')).toBeNull();
+});
+
+it('skips the snapshot under Reduce Motion', async () => {
   localStorage.setItem('permagent-reduce-motion', 'true');
   proto.animate = () => ({ finished: Promise.resolve() });
   act(() => { root.render(<DetailModal title="T" onClose={() => {}}>b</DetailModal>); });
-  act(() => { root.render(<></>); });
+  await act(async () => { root.render(<></>); await Promise.resolve(); });
   expect(document.querySelector('[inert]')).toBeNull();
 });

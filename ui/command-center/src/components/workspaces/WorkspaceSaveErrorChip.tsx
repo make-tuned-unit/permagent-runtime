@@ -34,7 +34,7 @@ export function WorkspaceSaveErrorChip() {
             zIndex: z.toast, display: 'flex', alignItems: 'center', gap: space.lg,
             padding: `${space.sm}px ${space.xl}px`, borderRadius: radius.md,
             background: colors.surface, border: `1px solid ${colors.border}`,
-            boxShadow: colors.cardShadow, fontFamily: font.body, fontSize: textSize.micro,
+            boxShadow: colors.elevationRaised, fontFamily: font.body, fontSize: textSize.micro,
           }}
         >
           <span style={{ color: colors.danger, fontWeight: 500 }}>{label}</span>

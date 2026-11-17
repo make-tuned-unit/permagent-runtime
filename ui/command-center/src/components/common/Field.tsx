@@ -28,7 +28,7 @@ import type {
 } from 'react';
 import { FiChevronDown, FiSearch } from 'react-icons/fi';
 
-import { icon, metrics, textSize } from '../../styles/tokens';
+import { alpha, icon, metrics, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
@@ -41,7 +41,10 @@ export function fieldVars(colors: ThemeColors, size: FieldSize = 'medium'): CSSP
     '--pa-field-font': `${size === 'small' ? textSize.micro : textSize.small}px`,
     '--pa-field-bg': colors.inputBg,
     '--pa-field-fg': colors.text,
-    '--pa-field-rim': colors.border,
+    // The spec's field rim (§6.1: label colour at 16%). `colors.border` was
+    // too faint: on the dark themes inputBg equals `surface`, so on a card
+    // the field had no visible edge at all.
+    '--pa-field-rim': alpha(colors.text, 0.16),
     '--pa-field-rim-hover': colors.borderHi,
     '--pa-field-invalid': colors.danger,
     '--pa-field-placeholder': colors.textMuted,

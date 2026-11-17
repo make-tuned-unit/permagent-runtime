@@ -95,7 +95,8 @@ export function Segmented<K extends string>({
         position: 'relative',
         display: 'grid',
         gridTemplateColumns: `repeat(${n}, 1fr)`,
-        height: c.height + 2 * SEGMENT_INSET,
+        // border-box: the 1px border on each side is inside this height.
+        height: c.height + 2 * SEGMENT_INSET + 2,
         padding: SEGMENT_INSET,
         borderRadius: shape.control,
         background: colors.bgDeeper,

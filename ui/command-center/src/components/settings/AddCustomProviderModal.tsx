@@ -146,7 +146,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
         aria-modal="true"
         aria-labelledby={titleId}
         className="rounded-xl w-full max-w-md p-5"
-        style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}`, boxShadow: colors.cardShadow }}
+        style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}`, boxShadow: colors.elevationFloating }}
         onClick={e => e.stopPropagation()}
       >
         <style>{`.provider-modal-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
