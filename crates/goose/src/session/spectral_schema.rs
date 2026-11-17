@@ -895,6 +895,10 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // no-op there and fills it in on older DBs that never ran the version step.
     apply_session_parent_schema(pool).await?;
 
+    // Per-day session-id high-water mark: a deleted session's id is never
+    // minted again. New table only; also applied on every boot.
+    apply_session_id_high_water_schema(pool).await?;
+
     // RLM control-plane store (schema v52). Fresh installs never run the
     // version ladder, and a missing table silently costs every worker its
     // recovered state after a restart.
@@ -1913,6 +1917,28 @@ pub async fn apply_session_parent_schema(pool: &Pool<Sqlite>) -> Result<()> {
         .await?;
 
     tx.commit().await?;
+    Ok(())
+}
+
+/// Apply `session_id_high_water`: per UTC day, the last number minted into a
+/// session id (`<YYYYMMDD>_<n>`), so a deleted session's id is never minted
+/// again. Session delete keeps the rows keyed by a session id (`cost_ledger`,
+/// `cost_reservations`, `goal_attempts`), and a new session given that id
+/// again would inherit them. `SessionStorage::create_session` reads and advances
+/// the mark in the transaction that inserts the session.
+///
+/// New table only, idempotent, base-version independent: applied by
+/// `init_spectral_db` and on every boot, so an existing database gets it on
+/// its first boot. A day without a row is seeded lazily at first use.
+pub async fn apply_session_id_high_water_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS session_id_high_water (
+            day  TEXT PRIMARY KEY,
+            last INTEGER NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

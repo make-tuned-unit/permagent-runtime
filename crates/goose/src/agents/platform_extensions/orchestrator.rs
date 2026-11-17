@@ -85953,10 +85953,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .unwrap();
 
         // Session ids are `YYYYMMDD_N`, and `N` is numbered PER DATABASE
-        // (`session_manager`'s INSERT derives it from `MAX(SUBSTR(id, 10))
-        // + 1` inside the one file), so every fixture in this binary that
-        // stands up a fresh tempdir DB mints the very same id -- typically
-        // `20260916_1`. `GOAL_WORKERS` is process-global and keyed by CARD id,
+        // (`session_manager`'s `next_session_id` counts within the one file),
+        // so every fixture in this binary that stands up a fresh tempdir DB
+        // mints the very same id -- typically `20260916_1`. `GOAL_WORKERS` is
+        // process-global and keyed by CARD id,
         // so two such fixtures put the identical session id under two
         // different cards and `live_goal_worker_card_for_session` answers with
         // whichever the map iterates first. The `goal_workers` serial key

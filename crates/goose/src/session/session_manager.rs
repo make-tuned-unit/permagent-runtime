@@ -1312,6 +1312,63 @@ async fn table_exists(conn: &mut sqlx::SqliteConnection, table: &str) -> Result<
     Ok(exists)
 }
 
+/// The next session id for `day`: `<YYYYMMDD>_<n>`, one past the day's
+/// high-water mark, which it then records. Called inside the `BEGIN
+/// IMMEDIATE` transaction that inserts the session, so creations from any
+/// process are serialised and each gets its own number.
+///
+/// No id is ever minted twice. Session delete keeps the rows keyed by a
+/// session id (`cost_ledger`, `cost_reservations`, `goal_attempts`), and a
+/// new session under a deleted id would inherit its spend and its goal. A day
+/// with no mark yet (its first session, or a database from before the mark)
+/// is seeded from the largest number those kept rows carry for the day, so an
+/// id deleted under the old `MAX + 1` rule is not reissued either. The largest
+/// number in `sessions` is always counted too, so a session row inserted by
+/// other means cannot collide. Numbers only grow; the format is unchanged.
+async fn next_session_id(conn: &mut sqlx::SqliteConnection, day: &str) -> Result<String> {
+    let high_water: Option<i64> =
+        sqlx::query_scalar("SELECT last FROM session_id_high_water WHERE day = ?")
+            .bind(day)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let floor = match high_water {
+        Some(last) => last,
+        None => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT MAX(
+                     COALESCE((SELECT MAX(CAST(SUBSTR(session_id, 10) AS INTEGER))
+                               FROM cost_ledger WHERE session_id LIKE ? || '_%'), 0),
+                     COALESCE((SELECT MAX(CAST(SUBSTR(session_id, 10) AS INTEGER))
+                               FROM cost_reservations WHERE session_id LIKE ? || '_%'), 0),
+                     COALESCE((SELECT MAX(CAST(SUBSTR(worker_session_id, 10) AS INTEGER))
+                               FROM goal_attempts WHERE worker_session_id LIKE ? || '_%'), 0))",
+            )
+            .bind(day)
+            .bind(day)
+            .bind(day)
+            .fetch_one(&mut *conn)
+            .await?
+        }
+    };
+    let next: i64 = sqlx::query_scalar(
+        "SELECT MAX(?, COALESCE((SELECT MAX(CAST(SUBSTR(id, 10) AS INTEGER))
+                                 FROM sessions WHERE id LIKE ? || '_%'), 0)) + 1",
+    )
+    .bind(floor)
+    .bind(day)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO session_id_high_water (day, last) VALUES (?, ?)
+         ON CONFLICT(day) DO UPDATE SET last = MAX(last, excluded.last)",
+    )
+    .bind(day)
+    .bind(next)
+    .execute(&mut *conn)
+    .await?;
+    Ok(format!("{day}_{next}"))
+}
+
 /// Whether a `sub_agent` child of a deleted session has a life of its own and
 /// must be kept (detached) rather than deleted with it. Conservative: any
 /// sign of a goal worker or a Council seat keeps it. A goal worker's marker
@@ -3632,6 +3689,10 @@ impl SessionStorage {
                     // silently drops parent attribution on every child spawn.
                     spectral_schema::apply_session_parent_schema(&self.pool).await?;
 
+                    // Per-day session-id high-water mark: a deleted session's
+                    // id is never minted again. New table only, idempotent.
+                    spectral_schema::apply_session_id_high_water_schema(&self.pool).await?;
+
                     // Durable provider-spend reservations are an additive
                     // authorization adjunct to the existing cost ledger. Run
                     // the idempotent table/index apply on every boot: databases
@@ -3815,15 +3876,12 @@ impl SessionStorage {
         };
 
         let today = chrono::Utc::now().format("%Y%m%d").to_string();
+        let id = next_session_id(&mut *tx, &today).await?;
         let session = sqlx::query_as(
             r#"
                 INSERT INTO sessions (id, user_id, name, user_set_name, session_type, working_dir, extension_data, goose_mode, parent_session_id)
                 VALUES (
-                    ? || '_' || CAST(COALESCE((
-                        SELECT MAX(CAST(SUBSTR(id, 10) AS INTEGER))
-                        FROM sessions
-                        WHERE id LIKE ? || '_%'
-                    ), 0) + 1 AS TEXT),
+                    ?,
                     ?,
                     ?,
                     FALSE,
@@ -3836,8 +3894,7 @@ impl SessionStorage {
                 RETURNING *
                 "#,
         )
-            .bind(&today)
-            .bind(&today)
+            .bind(&id)
             .bind(DEFAULT_USER_ID)
             .bind(&name)
             .bind(session_type.to_string())
@@ -7040,8 +7097,8 @@ mod tests {
         let none = HashSet::new();
         let sm = SessionManager::new(dir.to_path_buf());
         let worker = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
-        // Created before `worker` is deleted: a deleted session's id is
-        // reissued, and the attempt fixture keys its row on the session id.
+        // The attempt fixture keys its row on the session id. Ids are never
+        // reissued (`next_session_id`), so `prep` never shares `worker`'s.
         let prep = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
         let pool = sm.pool_clone().await.unwrap();
         insert_goal_attempt(&pool, &worker, "started").await;
@@ -7065,9 +7122,185 @@ mod tests {
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 0);
 
         insert_goal_attempt(&pool, &prep, "claimed").await;
+        assert!(sm.session_delete_refusal(&prep).await.unwrap().is_some());
         let result = sm.delete_session_with_uploads_root(&prep, &uploads).await;
         result.unwrap();
         assert_eq!(count_rows(&pool, SESSION_ROWS, &prep).await, 0);
+    }
+
+    const LEDGER_ROW: &str = "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+        VALUES (?, '2026-11-17T00:00:00Z', ?, 0.5)";
+    const LEDGER_ROWS: &str = "SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?";
+    const HOLD_ROW: &str = "INSERT INTO cost_reservations (reservation_id, invocation_id,
+            session_id, amount_usd, state, lease_until, created_at, updated_at)
+        VALUES (?, ?, ?, 0.05, 'settled', '2026-11-17T00:00:00Z', '2026-11-17T00:00:00Z',
+                '2026-11-17T00:00:00Z')";
+    const CLEAR_HIGH_WATER: &str = "DELETE FROM session_id_high_water";
+
+    /// `(day, number)` of a session id `<YYYYMMDD>_<n>`. Compares in creation
+    /// order, across a day boundary too.
+    fn id_parts(id: &str) -> (String, u64) {
+        let (day, number) = id.split_once('_').expect("`<day>_<n>`");
+        (day.to_string(), number.parse().expect("a decimal number"))
+    }
+
+    /// One id from the generator, in its own `BEGIN IMMEDIATE` transaction.
+    async fn mint_id(pool: &Pool<Sqlite>, day: &str) -> String {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let id = next_session_id(&mut *tx, day).await.unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    /// A deleted session's id is never minted again: delete keeps the rows
+    /// keyed by it. Under `MAX + 1`, the next chat after deleting the newest
+    /// one got its id, and with it the deleted chat's spend (counted against
+    /// the per-chat image cap and the session budget), or the goal attempt of
+    /// a worker the goal engine dropped, so the session route refused to
+    /// delete the new chat as that goal's worker.
+    #[tokio::test]
+    async fn a_deleted_session_id_is_never_reissued() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let none = HashSet::new();
+        let sm = SessionManager::new(dir.to_path_buf());
+        let pool = sm.pool_clone().await.unwrap();
+
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        exec_fixture(&pool, LEDGER_ROW, &["call-chat", chat.as_str()]).await;
+        let deleted = sm.delete_session_with_uploads_root(&chat, &uploads).await;
+        deleted.unwrap();
+        let next = fixture_session(&sm, dir, None, SessionType::User).await;
+        assert_ne!(next, chat);
+        assert!(id_parts(&next) > id_parts(&chat), "{next} after {chat}");
+        assert_eq!(count_rows(&pool, LEDGER_ROWS, &next).await, 0, "{next}");
+
+        // The goal engine drops the empty worker of a failed preparation; its
+        // attempt row stays, still naming the worker.
+        let prep = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
+        insert_goal_attempt(&pool, &prep, "claimed").await;
+        let deleted = sm.delete_session_with_uploads_root(&prep, &uploads).await;
+        deleted.unwrap();
+        let after = fixture_session(&sm, dir, None, SessionType::User).await;
+        assert_ne!(after, prep);
+        assert!(id_parts(&after) > id_parts(&prep), "{after} after {prep}");
+        assert!(sm.session_delete_refusal(&after).await.unwrap().is_none());
+        let result = sm.delete_session_in(&after, &uploads, &none, true).await;
+        assert_eq!(result.unwrap(), [after]);
+    }
+
+    /// A database from before the high-water mark has no mark for today, and
+    /// may hold kept rows of an id deleted under the old `MAX + 1` rule. The
+    /// every-boot schema apply adds the table, and each kept-row table seeds a
+    /// day that has no mark on its own.
+    #[tokio::test]
+    async fn an_id_deleted_before_the_high_water_mark_is_not_reissued() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let sm = SessionManager::new(dir.to_path_buf());
+        let pool = sm.pool_clone().await.unwrap();
+        exec_fixture(&pool, "DROP TABLE session_id_high_water", &[]).await;
+        drop(pool);
+        drop(sm);
+
+        let sm = SessionManager::new(dir.to_path_buf());
+        let pool = sm.pool_clone().await.unwrap();
+        let today = chrono::Utc::now().format("%Y%m%d").to_string();
+        let kept = format!("{today}_5");
+        exec_fixture(&pool, LEDGER_ROW, &["call-kept", kept.as_str()]).await;
+        let created = fixture_session(&sm, dir, None, SessionType::User).await;
+        let (day, number) = id_parts(&created);
+        assert!(day != today || number == 6, "{created} after {kept}");
+
+        // Each kept-row table on its own, on a day with no mark.
+        let day = "20991231";
+        let spent = format!("{day}_4");
+        exec_fixture(&pool, LEDGER_ROW, &["call-4", spent.as_str()]).await;
+        assert_eq!(mint_id(&pool, day).await, format!("{day}_5"));
+        exec_fixture(&pool, CLEAR_HIGH_WATER, &[]).await;
+        let held = format!("{day}_7");
+        exec_fixture(&pool, HOLD_ROW, &["res-7", "call-7", held.as_str()]).await;
+        assert_eq!(mint_id(&pool, day).await, format!("{day}_8"));
+        exec_fixture(&pool, CLEAR_HIGH_WATER, &[]).await;
+        let worker = format!("{day}_9");
+        insert_goal_attempt(&pool, &worker, "failed").await;
+        assert_eq!(mint_id(&pool, day).await, format!("{day}_10"));
+        // Once marked, the day goes on from its mark.
+        assert_eq!(mint_id(&pool, day).await, format!("{day}_11"));
+    }
+
+    /// Creations racing on one database, through one store or through a
+    /// second one (as another process would), get distinct, gapless ids.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_creations_get_distinct_session_ids() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path().to_path_buf();
+        let stores = [
+            Arc::new(SessionManager::new(dir.clone())),
+            Arc::new(SessionManager::new(dir.clone())),
+        ];
+        // Open both first: the race is over ids, not schema setup.
+        for store in &stores {
+            store.pool_clone().await.unwrap();
+        }
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let store = Arc::clone(&stores[i % 2]);
+            let dir = dir.clone();
+            handles.push(tokio::spawn(async move {
+                let name = format!("race {i}");
+                let session = store
+                    .create_session(dir, name, SessionType::User, GooseMode::Auto)
+                    .await;
+                session.unwrap().id
+            }));
+        }
+        let mut ids = Vec::new();
+        for handle in handles {
+            ids.push(handle.await.unwrap());
+        }
+        let distinct: HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+        let mut numbered: Vec<_> = ids.iter().map(String::as_str).map(id_parts).collect();
+        numbered.sort();
+        if numbered[0].0 == numbered[7].0 {
+            let numbers: Vec<u64> = numbered.iter().map(|(_, n)| *n).collect();
+            assert_eq!(numbers, (1..=8).collect::<Vec<u64>>(), "{ids:?}");
+        }
+    }
+
+    /// Ids keep their shape, so whatever parses or sorts them is unaffected:
+    /// `<YYYYMMDD>_<n>`, the UTC creation day and a plain decimal number that
+    /// grows with every creation, across deletes too.
+    #[tokio::test]
+    async fn session_ids_keep_their_day_and_number_format() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let sm = SessionManager::new(dir.to_path_buf());
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            ids.push(fixture_session(&sm, dir, None, SessionType::User).await);
+        }
+        let newest = &ids[2];
+        let deleted = sm.delete_session_with_uploads_root(newest, &uploads).await;
+        deleted.unwrap();
+        ids.push(fixture_session(&sm, dir, None, SessionType::User).await);
+
+        let mut previous: Option<(String, u64)> = None;
+        for id in &ids {
+            let (day, number) = id.split_once('_').unwrap();
+            let date = chrono::NaiveDate::parse_from_str(day, "%Y%m%d");
+            assert!(date.is_ok() && day.len() == 8, "{id}");
+            assert!(number.bytes().all(|b| b.is_ascii_digit()), "{id}");
+            assert!(!number.starts_with('0'), "{id}");
+            let parts = id_parts(id);
+            if let Some(previous) = &previous {
+                assert!(parts > *previous, "{id} after {previous:?}");
+            }
+            previous = Some(parts);
+        }
     }
 
     /// An open decision that can only act on the deleted session is
@@ -8561,6 +8794,7 @@ mod tests {
             "provider_inventory_entries",
             "provider_inventory_models",
             "schema_version",
+            "session_id_high_water",
             "sessions",
             "skill_executions",
             "skill_triggers",

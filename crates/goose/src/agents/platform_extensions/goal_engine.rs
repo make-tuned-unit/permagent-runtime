@@ -8057,8 +8057,10 @@ mod tests {
     #[tokio::test]
     async fn failed_prepare_on_id_collision_leaves_the_existing_dir_alone_20261019() {
         let (_tmp, pool, _goal, root, _baseline, engine, task) = failing_prepare_fixture().await;
-        // Session ids are `<YYYYMMDD>_<max+1>`; predict the one the engine's
-        // `create_worker_session` is about to mint and occupy its worktree path.
+        // Session ids are `<YYYYMMDD>_<n>`, one past the day's high-water mark:
+        // `max+1` in this fresh database, where nothing was deleted. Predict
+        // the one the engine's `create_worker_session` is about to mint and
+        // occupy its worktree path.
         let today = chrono::Utc::now().format("%Y%m%d").to_string();
         let max: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(CAST(SUBSTR(id, 10) AS INTEGER)) FROM sessions WHERE id LIKE ? || '_%'",

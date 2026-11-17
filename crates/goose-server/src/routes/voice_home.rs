@@ -453,8 +453,9 @@ mod tests {
         manager.delete_session(&first.session_id).await.unwrap();
         let replaced = resolve(manager, &file).await.unwrap();
         assert!(replaced.created);
-        // Session ids are per-day counters, so the replacement may reuse the
-        // deleted id; what matters is that a live plain chat now stands behind it.
+        // Session ids are never reissued, so the replacement has a new id;
+        // what matters is that a live plain chat now stands behind it.
+        assert_ne!(replaced.session_id, first.session_id);
         let live = manager
             .get_session(&replaced.session_id, false)
             .await
