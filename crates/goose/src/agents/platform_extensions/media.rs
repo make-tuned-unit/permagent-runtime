@@ -21,7 +21,10 @@
 //! 3. **Key** — the OpenAI key the chat provider already uses; never sent to
 //!    any host but api.openai.com.
 //! 4. **Session**: only a `User` chat (nobody sees an image made in a
-//!    gateway, sub-agent, scheduled, hidden, ACP or terminal session).
+//!    gateway, sub-agent, scheduled, hidden, ACP or terminal session), and
+//!    only the chat the user is in: a child chat (a parent link, or the
+//!    durable `start_agent` marker once a delete has cleared that link) is
+//!    refused, since nobody watches it and it would get a fresh per-chat cap.
 //! 5. **Per-chat cap** (`media_image_session_max_usd`, default
 //!    [`DEFAULT_SESSION_MAX_USD`]) over this chat's settled image spend plus
 //!    open image holds, then **reserve** the margin-inclusive estimate against
@@ -57,7 +60,9 @@ use crate::config::Config;
 use crate::cost_router::budget::BudgetConfig;
 use crate::providers::base::Usage;
 use crate::providers::canonical::{cache_savings_of, cost_breakdown, maybe_get_pricing, Pricing};
-use crate::session::session_manager::{CallProvenance, ProviderReservationIdentity};
+use crate::session::session_manager::{
+    is_start_agent_child, CallProvenance, ProviderReservationIdentity,
+};
 use crate::session::{
     budget_task_id, CostLedgerRow, CostReservationOutcome, CostTier, Session, SessionManager,
     SessionType,
@@ -646,8 +651,10 @@ pub async fn generate_image(
     }
     // A child chat (orchestrator `start_agent`, fan-out) is a User session with
     // a parent: nobody is watching it, and each one would get a fresh per-chat
-    // cap. Only the chat the user is actually in may generate.
-    if session.parent_session_id.is_some() {
+    // cap. Only the chat the user is actually in may generate. Session delete
+    // clears the parent link of a child it keeps, so a `start_agent` child is
+    // also known by its durable marker.
+    if session.parent_session_id.is_some() || is_start_agent_child(&session.extension_data) {
         return refuse(
             "NOT GENERATED — image generation runs only in the chat the user is in, not in a \
              child session started from it. Nothing was sent.",
@@ -924,30 +931,32 @@ async fn session_image_exposure(
     provider: ImageProvider,
 ) -> anyhow::Result<f64> {
     let pool = sessions.pool_clone().await?;
-    // One literal statement per sum, run once per supported model: sqlx only
-    // takes static SQL, and a model list of any length must not build a query.
+    // One literal statement per supported model: sqlx only takes static SQL,
+    // and a model list of any length must not build a query. One statement
+    // reads one snapshot, and a settle moves a hold into the ledger in one
+    // transaction, so a hold settling meanwhile is counted exactly once (two
+    // reads, spent first, could miss it altogether).
     let mut settled = 0.0_f64;
     let mut held = 0.0_f64;
     for model in provider.supported_models() {
-        settled += sqlx::query_scalar::<_, f64>(
-            "SELECT CAST(COALESCE(SUM(cost_usd), 0.0) AS REAL) FROM cost_ledger
-             WHERE session_id = ? AND provider = ? AND model = ?",
+        let (model_settled, model_held): (f64, f64) = sqlx::query_as(
+            "SELECT
+                 (SELECT CAST(COALESCE(SUM(cost_usd), 0.0) AS REAL) FROM cost_ledger
+                  WHERE session_id = ? AND provider = ? AND model = ?),
+                 (SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
+                  WHERE session_id = ? AND provider = ? AND model = ?
+                    AND state IN ('pending', 'unknown'))",
         )
+        .bind(session_id)
+        .bind(provider.id())
+        .bind(*model)
         .bind(session_id)
         .bind(provider.id())
         .bind(*model)
         .fetch_one(&pool)
         .await?;
-        held += sqlx::query_scalar::<_, f64>(
-            "SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
-             WHERE session_id = ? AND provider = ? AND model = ?
-               AND state IN ('pending', 'unknown')",
-        )
-        .bind(session_id)
-        .bind(provider.id())
-        .bind(*model)
-        .fetch_one(&pool)
-        .await?;
+        settled += model_settled;
+        held += model_held;
     }
     anyhow::ensure!(
         settled.is_finite() && held.is_finite() && settled >= 0.0 && held >= 0.0,
@@ -1164,9 +1173,10 @@ impl MediaClient {
         Ok(Self { info, context })
     }
 
-    /// `_meta.ui.visibility: ["model"]`: refused on `POST /agent/call_tool`,
-    /// which skips tool confirmation — a paid call must not be reachable that
-    /// way (the `configure_app` hardening).
+    /// `_meta.ui.visibility: ["model"]`: refused by any app-facing tool path
+    /// (`is_tool_visible_to_app`), which would skip tool confirmation — a paid
+    /// call must not be reachable that way (the `configure_app` hardening).
+    /// `POST /agent/call_tool` was such a path until it was removed.
     fn model_only() -> Meta {
         Meta(
             serde_json::json!({ "ui": { "visibility": ["model"] } })
@@ -1646,7 +1656,7 @@ mod tests {
         assert_eq!(tool.name.as_ref(), GENERATE_IMAGE_TOOL);
         assert!(
             !is_tool_visible_to_app(tool),
-            "a paid call must not be reachable through POST /agent/call_tool"
+            "a paid call must not be reachable through an app-facing tool path"
         );
         assert!(is_tool_visible_to_model(tool));
         let ann = tool.annotations.as_ref().expect("annotated");
@@ -1995,6 +2005,106 @@ mod tests {
         assert!(text.contains("only in the chat the user is in"), "{text}");
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         assert!(reservation_states(&manager).await.is_empty());
+    }
+
+    /// Session delete keeps a `User` child of a deleted chat and clears its
+    /// parent link. A `start_agent` child is still refused, by its durable
+    /// marker: otherwise it would pass, with a fresh per-chat cap.
+    #[tokio::test]
+    async fn a_detached_former_child_is_still_refused() {
+        let (temp, manager, parent) = fixture().await;
+        let uploads = temp.path().join("uploads");
+        let child = manager
+            .create_session_with_parent(
+                Some(&parent),
+                temp.path().to_path_buf(),
+                "child".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        manager
+            .mark_start_agent_child(&child.id, Some(&parent))
+            .await
+            .unwrap();
+        manager
+            .delete_session_with_uploads_root(&parent, &uploads)
+            .await
+            .unwrap();
+        let detached = manager.get_session(&child.id, false).await.unwrap();
+        assert!(detached.parent_session_id.is_none(), "detached");
+
+        let transport = FakeTransport::ok(&success_body(1, 1));
+        let gate = gate(true);
+        let env = env(&manager, &transport, &gate, uploads, 0.15);
+        let result = run(&env, &child.id, serde_json::json!({ "prompt": "a fox" })).await;
+        let text = text_of(&result);
+        assert!(text.contains("only in the chat the user is in"), "{text}");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        assert!(reservation_states(&manager).await.is_empty());
+    }
+
+    /// The exposure the per-chat cap checks: for every supported model, the
+    /// chat's settled spend plus its open (`pending` or `unknown`) holds. A
+    /// hold on the second model counts; a settled or released hold (its spend
+    /// is in the ledger, or was never made), another model and another chat
+    /// do not.
+    #[tokio::test]
+    async fn image_exposure_sums_spend_and_open_holds_over_every_model() {
+        let (_temp, manager, sid) = fixture().await;
+        let pool = manager.pool_clone().await.unwrap();
+        let sunburst = openai_images::SUPPORTED_MODELS[1];
+        assert_eq!(sunburst, "gpt-image-2.6-sunburst");
+        for (id, session, model, amount, state) in [
+            ("hold-pending", sid.as_str(), sunburst, 0.07, "pending"),
+            ("hold-unknown", sid.as_str(), sunburst, 0.02, "unknown"),
+            ("hold-settled", sid.as_str(), sunburst, 0.5, "settled"),
+            ("hold-released", sid.as_str(), sunburst, 0.6, "released"),
+            ("hold-text", sid.as_str(), "gpt-5", 0.8, "pending"),
+            ("hold-other-chat", "other-chat", sunburst, 0.9, "pending"),
+        ] {
+            sqlx::query(
+                "INSERT INTO cost_reservations (reservation_id, invocation_id, session_id,
+                     provider, model, amount_usd, state, lease_until, created_at, updated_at)
+                 VALUES (?, ?, ?, 'openai', ?, ?, ?, '2999-01-01T00:00:00Z',
+                         '2026-11-17T00:00:00Z', '2026-11-17T00:00:00Z')",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(session)
+            .bind(model)
+            .bind(amount)
+            .bind(state)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let held = session_image_exposure(&manager, &sid, ImageProvider::OpenAi)
+            .await
+            .unwrap();
+        assert!((held - 0.09).abs() < 1e-9, "held: {held}");
+
+        for (call, model, cost) in [
+            ("call-flare", openai_images::DEFAULT_MODEL, 0.04),
+            ("call-sunburst", sunburst, 0.03),
+        ] {
+            sqlx::query(
+                "INSERT INTO cost_ledger (call_id, ts, session_id, provider, model, cost_usd)
+                 VALUES (?, '2026-11-17T00:00:00Z', ?, 'openai', ?, ?)",
+            )
+            .bind(call)
+            .bind(&sid)
+            .bind(model)
+            .bind(cost)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let total = session_image_exposure(&manager, &sid, ImageProvider::OpenAi)
+            .await
+            .unwrap();
+        assert!((total - 0.16).abs() < 1e-9, "total: {total}");
     }
 
     /// The per-chat cap counts settled image spend plus open image holds:

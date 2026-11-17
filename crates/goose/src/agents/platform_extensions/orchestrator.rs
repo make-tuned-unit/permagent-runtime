@@ -13352,6 +13352,13 @@ impl OrchestratorClient {
             )
             .await
             .map_err(|e| format!("Failed to create session: {}", e))?;
+        // Durable, unlike the parent link (a delete of the parent clears it):
+        // image generation refuses a child chat by this marker.
+        self.context
+            .session_manager
+            .mark_start_agent_child(&session.id, parent.map(|p| p.id.as_str()))
+            .await
+            .map_err(|e| format!("Failed to mark the agent session: {e}"))?;
 
         let agent = manager
             .get_or_create_agent(session.id.clone())

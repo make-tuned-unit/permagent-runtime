@@ -48,6 +48,24 @@ pub fn budget_task_contract(extension_data: &ExtensionData) -> Option<&serde_jso
 pub const GOAL_ID_EXTENSION_NAME: &str = "goal_worker";
 pub const GOAL_ID_EXTENSION_VERSION: &str = "v1";
 
+/// Extension-data key marking a session the orchestrator's `start_agent`
+/// created: a `User` session nobody is watching. Durable, unlike
+/// `parent_session_id`, which session delete clears on a child it keeps. The
+/// value names the parent session (null when there was none).
+pub const START_AGENT_CHILD_EXTENSION_NAME: &str = "start_agent_child";
+pub const START_AGENT_CHILD_EXTENSION_VERSION: &str = "v1";
+
+/// Whether `start_agent` created this session
+/// ([`START_AGENT_CHILD_EXTENSION_NAME`]).
+pub fn is_start_agent_child(extension_data: &ExtensionData) -> bool {
+    extension_data
+        .get_extension_state(
+            START_AGENT_CHILD_EXTENSION_NAME,
+            START_AGENT_CHILD_EXTENSION_VERSION,
+        )
+        .is_some()
+}
+
 /// Extension-data key for X-verify-1's reviewer-mutation receipts: durable,
 /// append-only evidence that a `worker_persona: "reviewer"` subagent mutated
 /// the working tree despite its READ-ONLY mandate (F2/H1). Kept on the
@@ -1584,6 +1602,20 @@ impl SessionManager {
                 goose_mode,
             )
             .await
+    }
+
+    /// Mark `id` as a session `start_agent` created, durably
+    /// ([`START_AGENT_CHILD_EXTENSION_NAME`]). Call it right after creating
+    /// the session, before anything else writes its extension data.
+    pub async fn mark_start_agent_child(&self, id: &str, parent: Option<&str>) -> Result<()> {
+        let session = self.get_session(id, false).await?;
+        let mut extension_data = session.extension_data;
+        extension_data.set_extension_state(
+            START_AGENT_CHILD_EXTENSION_NAME,
+            START_AGENT_CHILD_EXTENSION_VERSION,
+            serde_json::json!({ "parent_session_id": parent }),
+        );
+        self.update(id).extension_data(extension_data).apply().await
     }
 
     #[allow(clippy::too_many_arguments)]
