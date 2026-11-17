@@ -2591,6 +2591,19 @@ export const api = {
   getAttachmentUrl: (sessionId: string, attachmentId: string): string =>
     `${API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`,
 
+  /** An attachment's bytes (authed) as a Blob. The route is behind the bearer
+   *  token, which an `<img src>` cannot carry, so callers wrap this in an
+   *  object URL (the PostMedia pattern). */
+  fetchAttachmentBlob: async (sessionId: string, attachmentId: string): Promise<Blob> => {
+    await requireCredential('/api/sessions/attachments');
+    const response = await fetch(
+      `${API_BASE_URL}/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { headers: authHeaders() },
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.blob();
+  },
+
   deleteAttachment: (sessionId: string, attachmentId: string) =>
     sendAuthed(
       `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`,

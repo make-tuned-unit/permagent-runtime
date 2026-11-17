@@ -11,6 +11,7 @@ import { GmailReadResult } from './GmailReadResult';
 import { FileReadResult } from './FileReadResult';
 import { BashOutputResult } from './BashOutputResult';
 import { JsonResult } from './JsonResult';
+import { ToolResultImages } from './ToolResultImages';
 
 function parseResult(result: string | undefined): unknown {
   if (!result) return undefined;
@@ -134,6 +135,10 @@ export function ToolResult({ call }: { call: ToolCall }) {
             : <FiX size={11} className="shrink-0" style={{ color: colors.danger }} />
         )}
       </button>
+
+      {call.images && call.images.length > 0 && (
+        <ToolResultImages images={call.images} alt={`Image from ${toolLabel(call.name)}`} />
+      )}
 
       {expanded && (
         <div id={bodyId} className="px-3 py-2 space-y-2" style={{ borderTop: `1px solid ${colors.border}` }}>
