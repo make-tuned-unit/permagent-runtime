@@ -4463,6 +4463,19 @@ impl Agent {
                     }
                 };
 
+                // The daemon stops polling a cancelled reply and drops this
+                // stream, so nothing after the stream loop runs. This guard
+                // settles or concludes the paid hold in that case; it is
+                // disarmed once the accounting after the loop has run.
+                let mut stream_reservation_guard =
+                    crate::agents::reply_parts::StreamReservationGuard::new(
+                        Arc::clone(&session_manager),
+                        &session_config.id,
+                        session_config.schedule_id.clone(),
+                        recognition_retrieval_id.clone(),
+                        &invocation,
+                    );
+
                 // N3 (B0 run 2026-09-29): every session in this process draws
                 // from one pacer per provider + model. It is off until that
                 // key's first rate-limit refusal, then paces to the limit the
@@ -4743,6 +4756,20 @@ impl Agent {
                 while let Some(next) = stream.next().await {
                     turn_timing.record_first_token();
                     if is_token_cancelled(&cancel_token) || exit_chat {
+                        // The frame in hand may carry the call's final usage.
+                        // Keep it, so the accounting below settles from it
+                        // instead of leaving the hold unknown.
+                        if let Ok((_, Some(usage))) = &next {
+                            let usage = usage.clone().with_invocation_id(invocation_id.clone());
+                            stream_reservation_guard.observe_usage(
+                                &usage,
+                                retain_shared_hold_after_stream_settlement(
+                                    &attempt_evidence,
+                                    first_byte_stall_retried,
+                                ),
+                            );
+                            terminal_usage = Some(usage);
+                        }
                         break;
                     }
 
@@ -4770,6 +4797,13 @@ impl Agent {
                             let usage = usage.map(|usage| usage.with_invocation_id(invocation_id.clone()));
                             if let Some(ref usage) = usage {
                                 terminal_usage = Some(usage.clone());
+                                stream_reservation_guard.observe_usage(
+                                    usage,
+                                    retain_shared_hold_after_stream_settlement(
+                                        &attempt_evidence,
+                                        first_byte_stall_retried,
+                                    ),
+                                );
                                 if let Some(reason) = usage.incomplete_reason.as_ref() {
                                     incomplete_reason_this_turn = Some(reason.clone());
                                 }
@@ -6179,6 +6213,7 @@ impl Agent {
                                     .mark_provider_invocation_unknown(reservation_id)
                                     .await?;
                             }
+                            stream_reservation_guard.disarm();
                             let message = Message::assistant().with_text(format!(
                                 "Provider usage was received, but durable accounting failed: {error}."
                             ));
@@ -6221,6 +6256,7 @@ impl Agent {
                     )
                     .await?;
                 }
+                stream_reservation_guard.disarm();
                 // 2026-11-06 (growth-actions-review GL-1 attempt 1): a stream
                 // that completed normally with no text and no tool call is a
                 // truncated provider response, not the model's turn. Drop it

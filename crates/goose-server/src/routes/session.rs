@@ -11,11 +11,12 @@ use axum::{
 };
 use permagent::agents::ExtensionConfig;
 use permagent::recipe::Recipe;
-use permagent::session::session_manager::{SessionInsights, SessionType};
+use permagent::session::session_manager::{SessionDeleteRefused, SessionInsights, SessionType};
 use permagent::session::{EnabledExtensionsState, ParentSessionCost, Session, SessionSummary};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use utoipa::ToSchema;
 
 #[derive(Serialize, ToSchema)]
@@ -396,6 +397,7 @@ async fn update_session_user_recipe_values(
         (status = 200, description = "Session deleted successfully"),
         (status = 401, description = "Unauthorized - missing or invalid bearer token"),
         (status = 404, description = "Session not found"),
+        (status = 409, description = "A live goal's worker, or a turn that did not stop in time"),
         (status = 500, description = "Internal server error")
     ),
     security(
@@ -406,30 +408,109 @@ async fn update_session_user_recipe_values(
 async fn delete_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
-) -> Result<StatusCode, StatusCode> {
-    state
+) -> Result<StatusCode, ErrorResponse> {
+    // Refuse before stopping anything: a live goal's worker keeps running.
+    let refusal = state
         .session_manager()
-        .delete_session(&session_id)
+        .session_delete_refusal(&session_id)
         .await
-        .map_err(|e| {
-            if e.to_string().contains("not found") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-        })?;
-
-    // Cancel any in-flight replies before dropping the bus, so spawned
-    // agent tasks stop consuming tokens for a deleted session.
-    if let Some(bus) = state.get_event_bus(&session_id).await {
-        bus.cancel_all_requests().await;
+        .map_err(|e| delete_session_error(&session_id, &e))?;
+    if let Some(reason) = refusal {
+        return Err(ErrorResponse::conflict(reason));
     }
-    state.remove_event_bus(&session_id).await;
 
-    // #629 multi-client liveness: the other client's sessions list re-reads.
-    permagent::events::emit(permagent::events::session_changed(&session_id, "deleted"));
+    let deleted = match stop_and_delete(&state, &session_id).await {
+        Ok(deleted) => deleted,
+        Err(error) => {
+            // The session stays: let it take replies again.
+            if let Some(bus) = state.get_event_bus(&session_id).await {
+                bus.reopen();
+            }
+            return Err(error);
+        }
+    };
+
+    for id in &deleted {
+        state.remove_event_bus(id).await;
+        // A deleted session's resident agent must not be reused.
+        let _ = state.agent_manager.remove_session(id).await;
+        // #629 multi-client liveness: the other client's sessions list re-reads.
+        permagent::events::emit(permagent::events::session_changed(id, "deleted"));
+    }
 
     Ok(StatusCode::OK)
+}
+
+/// Stop the session's turns first and wait for their tasks to end, so none
+/// of them writes rows for a session that is gone and a dropped stream's
+/// paid hold is concluded while its session still exists; then delete.
+async fn stop_and_delete(state: &AppState, session_id: &str) -> Result<Vec<String>, ErrorResponse> {
+    stop_session_turns(state, session_id, DELETE_STOP_WAIT).await?;
+    let live = live_descendants(state, session_id).await?;
+    state
+        .session_manager()
+        .delete_session_tree(session_id, &live)
+        .await
+        .map_err(|e| delete_session_error(session_id, &e))
+}
+
+/// How long a delete waits for the session's reply tasks to end. A
+/// cancelled task only runs its short tail now, so this is a safety net.
+const DELETE_STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// Cancel the session's running turns and wait, at most `limit`, until their
+/// tasks have ended. The event-bus cancel is the primary stop and closes the
+/// bus to new replies. The agent manager's cancel covers a turn driven
+/// outside the bus and may refuse; the wait below, not that call, decides.
+async fn stop_session_turns(
+    state: &AppState,
+    session_id: &str,
+    limit: Duration,
+) -> Result<(), ErrorResponse> {
+    let bus = state.get_event_bus(session_id).await;
+    if let Some(bus) = bus.as_ref() {
+        bus.cancel_all_requests_for_delete().await;
+    }
+    let _ = state.agent_manager.cancel_session(session_id).await;
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        let bus_idle = match bus.as_ref() {
+            Some(bus) => !bus.has_unfinished_requests().await,
+            None => true,
+        };
+        if bus_idle && !state.agent_manager.is_session_busy(session_id).await {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(ErrorResponse::conflict(format!(
+                "Session {session_id} is still stopping its running turn; retry the delete"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Descendants with a running turn of their own: the delete keeps them.
+async fn live_descendants(
+    state: &AppState,
+    session_id: &str,
+) -> Result<HashSet<String>, ErrorResponse> {
+    let descendants = state
+        .session_manager()
+        .descendant_session_ids(session_id)
+        .await
+        .map_err(|e| delete_session_error(session_id, &e))?;
+    let mut live = HashSet::new();
+    for id in descendants {
+        let bus_busy = match state.get_event_bus(&id).await {
+            Some(bus) => bus.has_unfinished_requests().await,
+            None => false,
+        };
+        if bus_busy || state.agent_manager.is_session_busy(&id).await {
+            live.insert(id);
+        }
+    }
+    Ok(live)
 }
 
 #[utoipa::path(
@@ -854,6 +935,221 @@ async fn search_sessions(
         .collect();
 
     Ok(Json(matching_sessions))
+}
+
+/// The response for a failed session delete. It carries the cause, and
+/// `ErrorResponse` logs a 5xx at ERROR, so a failure is never a bare,
+/// unlogged 500.
+fn delete_session_error(session_id: &str, error: &anyhow::Error) -> ErrorResponse {
+    if let Some(refused) = error.downcast_ref::<SessionDeleteRefused>() {
+        return ErrorResponse::conflict(refused.to_string());
+    }
+    if error.to_string().contains("not found") {
+        ErrorResponse::not_found(format!("Session {session_id} not found"))
+    } else {
+        ErrorResponse::internal(format!("Session {session_id} delete failed: {error:#}"))
+    }
+}
+
+#[cfg(test)]
+mod delete_session_error_tests {
+    use super::delete_session_error;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn a_missing_session_is_a_404_naming_it() {
+        let error = delete_session_error("s-1", &anyhow::anyhow!("Session not found"));
+        assert_eq!(error.status, StatusCode::NOT_FOUND);
+        assert!(error.message.contains("s-1"), "{}", error.message);
+    }
+
+    #[test]
+    fn any_other_failure_is_a_500_carrying_the_cause() {
+        let cause = anyhow::anyhow!("FOREIGN KEY constraint failed");
+        let error = delete_session_error("s-1", &cause);
+        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.message.contains("s-1"), "{}", error.message);
+        assert!(
+            error.message.contains("FOREIGN KEY constraint failed"),
+            "{}",
+            error.message
+        );
+    }
+}
+
+#[cfg(test)]
+mod delete_route_tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use permagent::config::GooseMode;
+    use serial_test::serial;
+    use tower::ServiceExt;
+
+    async fn chat_session(state: &AppState) -> String {
+        let root = crate::test_support::test_root();
+        state
+            .session_manager()
+            .create_session(
+                root,
+                "delete route".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    fn delete_request(session_id: &str) -> Request<Body> {
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/sessions/{session_id}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn session_exists(state: &AppState, session_id: &str) -> bool {
+        state
+            .session_manager()
+            .get_session(session_id, false)
+            .await
+            .is_ok()
+    }
+
+    /// Live E2E 2026-11-17: a chat that had run a tool answered DELETE with a
+    /// bare 500 (`tasks.session_id` has no ON DELETE).
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_chat_that_ran_tools_succeeds() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session_id = chat_session(&state).await;
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, session_id, description, status)
+             VALUES (?, 'default', ?, 'tool call', 'completed')",
+        )
+        .bind(format!("task-{session_id}"))
+        .bind(&session_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let response = routes(state.clone())
+            .oneshot(delete_request(&session_id))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!session_exists(&state, &session_id).await);
+    }
+
+    /// A running turn is cancelled first, marked as cancelled by a delete,
+    /// and waited for; only then is the session deleted.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_busy_session_stops_its_turn_first() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session_id = chat_session(&state).await;
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let token = bus.try_register_request("turn-1".to_string()).await.unwrap();
+        // The reply task: it ends a moment after its cancel, as a real one does.
+        let ender = {
+            let bus = Arc::clone(&bus);
+            let token = token.clone();
+            tokio::spawn(async move {
+                token.cancelled().await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                bus.cleanup_request("turn-1").await;
+            })
+        };
+
+        let response = routes(state.clone())
+            .oneshot(delete_request(&session_id))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(token.is_cancelled());
+        assert!(bus.is_cancelled_for_delete("turn-1").await);
+        assert!(!session_exists(&state, &session_id).await);
+        ender.await.unwrap();
+    }
+
+    /// A turn that does not stop in time makes the delete a 409 and leaves
+    /// the session in place.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_turn_that_will_not_stop_makes_the_delete_a_conflict() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session_id = chat_session(&state).await;
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let _token = bus.try_register_request("stuck".to_string()).await.unwrap();
+
+        let stopped = stop_session_turns(&state, &session_id, Duration::from_millis(200)).await;
+        let error = stopped.unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(session_exists(&state, &session_id).await);
+        bus.cleanup_request("stuck").await;
+    }
+
+    /// A live goal's worker is refused before anything is cancelled.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_live_goal_worker_stops_nothing() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session_id = chat_session(&state).await;
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let card_id = format!("card-{session_id}");
+        let mut conn = pool.acquire().await.unwrap();
+        // An open goal card naming this session as its worker; the card's
+        // project and column do not exist in this fixture.
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO cards (id, project_id, title, column_id, metadata_json)
+             VALUES (?, 'project-delete-route', 'goal', 'column-delete-route',
+                     json_object('worker_session_id', ?))",
+        )
+        .bind(&card_id)
+        .bind(&session_id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let bus = state.get_or_create_event_bus(&session_id).await;
+        let token = bus
+            .try_register_request("worker-turn".to_string())
+            .await
+            .unwrap();
+
+        let response = routes(state.clone())
+            .oneshot(delete_request(&session_id))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!token.is_cancelled(), "a refused delete stops nothing");
+        assert!(session_exists(&state, &session_id).await);
+
+        bus.cleanup_request("worker-turn").await;
+        sqlx::query("DELETE FROM cards WHERE id = ?")
+            .bind(&card_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        state
+            .session_manager()
+            .delete_session(&session_id)
+            .await
+            .unwrap();
+    }
 }
 
 #[cfg(test)]

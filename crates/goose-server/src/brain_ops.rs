@@ -555,6 +555,12 @@ struct ChatMemoryJob {
 
 /// Enqueue a chat turn durably before returning to the route. Spectral
 /// ingestion is asynchronous and retryable; the transcript remains evidence.
+///
+/// `require_live_session`: enqueue only while the session row exists, in the
+/// same statement. The chat and voice routes pass `true`, so a turn still
+/// winding down when its session is deleted cannot queue the deleted chat
+/// for the Brain. A harness turn may name a session this database does not
+/// hold.
 #[allow(clippy::too_many_arguments)]
 pub async fn persist_chat_turn(
     brain: permagent::brain_handle::SafeBrain,
@@ -565,25 +571,34 @@ pub async fn persist_chat_turn(
     user_text: String,
     assistant_text: String,
     tool_text: String,
+    require_live_session: bool,
 ) -> anyhow::Result<()> {
     let pool = pool.ok_or_else(|| anyhow::anyhow!("session database unavailable"))?;
     let turn_ordinal = i64::try_from(turn_idx)
         .map_err(|_| anyhow::anyhow!("turn ordinal exceeds database range"))?;
     let dedupe_key = format!("chat-{session_id}-{turn_ordinal}");
-    sqlx::query(
+    let sql = if require_live_session {
         "INSERT OR IGNORE INTO chat_memory_outbox
          (dedupe_key, session_id, turn_ordinal, event_at, user_text, assistant_text, tool_text)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&dedupe_key)
-    .bind(&session_id)
-    .bind(turn_ordinal)
-    .bind(normalize_event_at(event_at))
-    .bind(user_text)
-    .bind(assistant_text)
-    .bind(bounded_tool_text(tool_text))
-    .execute(&pool)
-    .await?;
+         SELECT ?, ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?)"
+    } else {
+        "INSERT OR IGNORE INTO chat_memory_outbox
+         (dedupe_key, session_id, turn_ordinal, event_at, user_text, assistant_text, tool_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?)"
+    };
+    let mut query = sqlx::query(sql)
+        .bind(&dedupe_key)
+        .bind(&session_id)
+        .bind(turn_ordinal)
+        .bind(normalize_event_at(event_at))
+        .bind(user_text)
+        .bind(assistant_text)
+        .bind(bounded_tool_text(tool_text));
+    if require_live_session {
+        query = query.bind(&session_id);
+    }
+    query.execute(&pool).await?;
 
     spawn_chat_memory_outbox_drain(brain, pool);
     Ok(())
