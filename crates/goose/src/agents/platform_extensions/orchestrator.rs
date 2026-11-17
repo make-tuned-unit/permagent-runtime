@@ -42709,15 +42709,21 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             reason: "review input does not match the protected original native candidate".into(),
         });
     }
-    let native_diff = match git_in_worktree(
+    // What the reviewer is SHOWN: the bound candidate's whole trunk..head
+    // change, with generated artefacts and lockfiles left out of the text by
+    // the one list every review already uses
+    // (`goal_engine::is_review_excluded_artefact_path`, via
+    // `review_diff_excluding_artefacts`) and each of them named, with its
+    // size, in the trailer. What the binding approves and lands is still the
+    // exact candidate commit `lineage.candidate.head`: every path that commit
+    // changes is either in the diff shown here or named in that trailer (the
+    // context stage can read any of them), so nothing it lands is unnamed.
+    let native_diff = match review_diff_excluding_artefacts(
         &lineage.candidate.worktree,
-        &[
-            "diff",
-            &format!(
-                "{}..{}",
-                lineage.candidate.trunk_head, lineage.candidate.head
-            ),
-        ],
+        &format!(
+            "{}..{}",
+            lineage.candidate.trunk_head, lineage.candidate.head
+        ),
     )
     .await
     {
@@ -91732,10 +91738,17 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     /// P4 follow-up: the salvage review measures the same diff an ordinary
-    /// review does — the lockfile no longer makes it "too large".
+    /// review does — the lockfile no longer makes it "too large". On a native
+    /// candidate, the diff the reviewer is shown is re-read from the bound
+    /// worktree; it leaves the lockfile out the same way.
     #[tokio::test]
     async fn p4f_the_salvage_review_diff_excludes_artefacts() {
         let (dir, base) = p4f_repo_with_fix_and_lockfile();
+        // The reviewer reads only a native candidate: the fix-plus-lockfile
+        // commit is the candidate, worked from `main` at the base.
+        let candidate = review_fix_git(dir.path(), &["rev-parse", "HEAD"]);
+        review_fix_git(dir.path(), &["branch", "candidate"]);
+        review_fix_git(dir.path(), &["reset", "-q", "--hard", &base]);
         let pool = test_pool().await;
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
         cards::set_goal_dispatch_evidence(
@@ -91753,11 +91766,36 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         )
         .await
         .unwrap();
+        let session_id = format!("p4f-worker-{}", uuid::Uuid::new_v4());
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(&session_id)
+            .bind(dir.path().to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (binding, _worktree_owner) =
+            crate::goal_candidates::test_support::seed_native_review_binding(
+                &pool,
+                &card.id,
+                &card.project_id,
+                dir.path(),
+                &candidate,
+                &session_id,
+            )
+            .await;
+        // Stop past the size check, before any live reviewer: the reviewer
+        // session refuses a contract bound to a different task.
+        sqlx::query("UPDATE goal_execution_bindings SET contract_json=? WHERE goal_id=?")
+            .bind("{\"task_id\":\"another-task\",\"text\":\"Original frozen requirements\"}")
+            .bind(&card.id)
+            .execute(&pool)
+            .await
+            .unwrap();
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let outcome = dispatch_cross_family_reviewer_for_salvage(
             &pool,
             &card,
-            dir.path(),
+            &binding.lineage.candidate.worktree,
             &base,
             "no automated checks ran; review the diff on its merits",
             None,
@@ -91767,12 +91805,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ReviewerGateOutcome::DiffTooLarge { reason } => {
                 panic!("the lockfile must not make the salvage diff too large: {reason}")
             }
-            // Past the size check, it stops at reviewer selection (no worker
-            // session recorded in this fixture).
+            // Past the size check, it stops at the native reviewer session.
             ReviewerGateOutcome::Refused { reason } => {
-                assert!(reason.contains("worker session"), "{reason}")
+                assert!(reason.contains("not bound to the original task"), "{reason}")
             }
-            other => panic!("expected a refusal at reviewer selection, got {other:?}"),
+            other => panic!("expected a refusal at the reviewer session, got {other:?}"),
         }
     }
 
