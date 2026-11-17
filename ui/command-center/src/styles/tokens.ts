@@ -268,7 +268,65 @@ export const space = {
  * 9 is between them and within the measurement error of both, so the spike's
  * provisional 9 stands unchanged. Recorded, not adjusted.
  */
-export const radius = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, glass: 9, pill: 999 } as const;
+export const radius = { xxs: 2, xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24, glass: 8, pill: 999 } as const;
+
+/**
+ * Liquid Glass phase 2 (step A4) — what changed in the scale above, and why:
+ *
+ * `glass` 9 -> 8. The spec measured the corner AppKit gives exactly our kind
+ * of window — titled, no NSToolbar, which is what a Tauri `Overlay` window is
+ * — on macOS 26.2 through the window's own `_cornerRadius`: 16pt (spec §2.1,
+ * (M)). That agrees with the 15.63pt best-fit arc recorded above, and retires
+ * the superellipse-vs-arc split that made 9 a compromise:
+ * `concentric(WINDOW_RADIUS, GLASS_INSET) = concentric(16, 8) = 8`.
+ *
+ * `xxl: 24` is the sheet radius (spec §2.3, (D)): a sheet is the one surface
+ * large enough to need a step above the window's own corner.
+ *
+ * `xxs: 2` is for glyph-scale MARKS only — the 9px stop square, a 3px-wide
+ * active-rail bar, a keycap — never for a container (containers floor at 4,
+ * the spec's r_min). Five sites were writing 2 by hand; a mark that size with
+ * a 4px corner stops reading as a square, so the step is named rather than the
+ * marks being rounded off.
+ */
+/** The corner macOS draws on our window (spec §2.1, measured on 26.2). macOS
+ *  27 uses one radius for every window and has not published it; when it is
+ *  measured, this — and the `--pa-shape-window` variable — is the one place. */
+export const WINDOW_RADIUS = 16;
+/** How far the outermost floating glass sits in from the window edge. */
+export const GLASS_INSET = 8;
+
+/**
+ * Corner radii by ROLE (spec §2.3). Primitives pick a role, never a size name,
+ * so a role can be retuned without hunting for every `radius.md` that happened
+ * to mean "a button". Values are (D) in the spec except `window` (M).
+ *
+ *   control       medium push / segmented controls, 24px tall   8
+ *   controlSmall  small controls, 20px tall                       6
+ *   capsule       large / xl controls, switches, toolbar groups  height/2
+ *   field         text and search fields                          6
+ *   card          content-layer cards                            12
+ *   menu          menus, listboxes                               12
+ *   popover       popovers                                       16
+ *   sheet         sheets / modals                                24
+ *   selection     sidebar selection pill (rows aren't corners)    8
+ *   glass         outermost floating glass in the window corner   8
+ *   mark          glyph-scale marks only                           2
+ */
+export const shape = {
+  window: WINDOW_RADIUS,
+  glass: radius.glass,
+  control: radius.md,
+  controlSmall: radius.sm,
+  capsule: radius.pill,
+  field: radius.sm,
+  card: radius.lg,
+  menu: radius.lg,
+  popover: radius.xl,
+  sheet: radius.xxl,
+  selection: radius.md,
+  mark: radius.xxs,
+} as const;
 
 /**
  * Concentric corner radius: `r_inner = max(0, r_outer - padding)`.
@@ -286,9 +344,16 @@ export const radius = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, glass: 9, pill: 999
  *
  * Rounded to whole px: a fractional border-radius antialiases into a soft
  * corner, and the whole point of concentricity is that the curves line up.
+ *
+ * `min` is AppKit's `.containerConcentric(minimum)` (macOS 27, spec §2.3:
+ * `r_inner = max(r_outer − inset, r_min)`). The spec floors nested shapes at
+ * 4 rather than squaring them; the default stays 0 so the 47 existing
+ * derivations keep their square corners, and the newer primitives (Card,
+ * ListRow, Menu rows) pass `CONCENTRIC_MIN` where the spec's examples apply.
  */
-export function concentric(outer: number, padding: number): number {
-  return Math.max(0, Math.round(outer - padding));
+export const CONCENTRIC_MIN = radius.xs;
+export function concentric(outer: number, padding: number, min = 0): number {
+  return Math.max(min, Math.round(outer - padding));
 }
 
 /**
@@ -435,7 +500,7 @@ export const shadow = {
   card: '0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04)',
 } as const;
 
-export const tokens = { color, font, type, textSize, tabularNums, ease, duration, space, radius, shadow, shell } as const;
+export const tokens = { color, font, type, textSize, tabularNums, ease, duration, space, radius, shape, shadow, shell } as const;
 export type DesignTokens = typeof tokens;
 
 // ── Theme gradients + colors ────────────────────────────────────────
@@ -987,6 +1052,7 @@ function _kebab(k: string): string {
 export function cssScaleVars(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, px] of Object.entries(radius)) out[`--pa-radius-${_kebab(k)}`] = `${px}px`;
+  for (const [k, px] of Object.entries(shape)) out[`--pa-shape-${_kebab(k)}`] = `${px}px`;
   for (const [k, px] of Object.entries(space)) out[`--pa-space-${_kebab(k)}`] = `${px}px`;
   for (const [k, t] of Object.entries(type)) {
     out[`--pa-text-${_kebab(k)}`] = `${t.fontSize}px`;

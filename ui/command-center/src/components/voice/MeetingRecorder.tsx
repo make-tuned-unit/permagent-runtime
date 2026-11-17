@@ -32,7 +32,7 @@ import { createPortal } from 'react-dom';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
 import { toast } from '../../lib/notifications';
-import { duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage,
@@ -448,10 +448,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.cyan,
             '--pa-btn-bg-active': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
-            // 10px, deliberately not `radius.md`: this row IS a SidebarRow
-            // visually, and that radius is written at Sidebar.tsx:129. It moves
-            // when the rail moves, not before.
-            '--pa-btn-radius': '10px',
+            // This row IS a SidebarRow visually, so it takes the same role
+            // radius the rail rows do (shape.selection, Sidebar.tsx).
+            '--pa-btn-radius': `${shape.selection}px`,
             '--pa-btn-weight': active ? 600 : 500,
             width: open ? `calc(100% - ${space.xxl}px)` : 40,
             height: 40,

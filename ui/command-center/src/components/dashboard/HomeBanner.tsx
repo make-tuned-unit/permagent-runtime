@@ -9,7 +9,7 @@
  */
 
 import { type CSSProperties, type ReactNode } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -48,7 +48,7 @@ export function HomeBanner({
         gap: 18,
         marginBottom: space.xxxl,
         padding: `14px ${space.xxl}px`,
-        borderRadius: 14,
+        borderRadius: shape.card,
         background: colors.surface,
         border: `1px solid ${colors.borderHi}`,
         boxShadow: colors.cardShadow,
@@ -110,7 +110,7 @@ export function bannerPrimaryBtn(colors: ReturnType<typeof useTheme>['colors']):
     '--pa-btn-border-hover': colors.cyan,
     '--pa-btn-bg-active': colors.cyanGlow,
     '--pa-btn-pad': '7px 14px',
-    '--pa-btn-radius': '9px',
+    '--pa-btn-radius': `${shape.control}px`,
     '--pa-btn-weight': 600,
     fontFamily: font.body,
     fontSize: textSize.caption,
@@ -128,7 +128,7 @@ export function bannerGhostBtn(colors: ReturnType<typeof useTheme>['colors']): C
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-active': colors.surface,
     '--pa-btn-pad': '7px 12px',
-    '--pa-btn-radius': '9px',
+    '--pa-btn-radius': `${shape.control}px`,
     fontFamily: font.body,
     fontSize: textSize.caption,
     whiteSpace: 'nowrap',

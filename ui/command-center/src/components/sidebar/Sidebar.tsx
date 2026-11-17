@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
-import { RAIL_FILL_OVER_VIBRANCY, ease, font, glassSeamShadow, radius, space, shell, textSize } from '../../styles/tokens';
+import { RAIL_FILL_OVER_VIBRANCY, ease, font, glassSeamShadow, radius, space, shell, textSize, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
@@ -190,7 +190,7 @@ function SidebarRow({
         '--pa-btn-border-hover': active ? colors.borderHi : 'transparent',
         '--pa-btn-bg-active': active ? colors.cyanSoft : colors.borderHi,
         '--pa-btn-pad': open ? '0 12px' : '0',
-        '--pa-btn-radius': '10px',
+        '--pa-btn-radius': `${shape.selection}px`,
         '--pa-btn-weight': active ? 600 : 500,
         position: 'relative',
         width: open ? 'calc(100% - 16px)' : 40,
@@ -210,7 +210,7 @@ function SidebarRow({
           position: 'absolute', left: -8, top: '50%',
           width: 3, height: active ? 18 : 0,
           marginTop: active ? -9 : 0,
-          borderRadius: 2, background: colors.cyan,
+          borderRadius: shape.mark, background: colors.cyan,
           opacity: active ? 1 : 0,
           transition: reduceMotion ? 'none' : `height 180ms ${ease.out}, opacity 180ms ${ease.out}, margin-top 180ms ${ease.out}`,
         }}

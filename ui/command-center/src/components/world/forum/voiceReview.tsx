@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ForumView } from './ForumView';
 import { useCommandCenter } from '../../../lib/store';
-import { space } from '../../../styles/tokens';
+import { space, radius } from '../../../styles/tokens';
 import '../../../index.css';
 import { beginPlayback, clearPlayback, makeSegment } from '../../../lib/voicePlaybackClock';
 import { FIXTURE_RATE, FIXTURE_TEXT, speechPcm } from './speechFixture';
@@ -29,6 +29,6 @@ function VoiceReview() {
     }
     window.setTimeout(stop, Math.max(0, at - performance.now()));
   }
-  return <><ForumView/><div style={{position:'fixed',top:space.xl,right:space.xl,zIndex:9999,background:'#342340',color:'white',padding:space.xl,borderRadius:8,fontSize:12}}><b>DEVELOPMENT CHECK</b><p>{status}</p><button onClick={()=>void play()}>Play speech fixture</button><button onClick={()=>{clearPlayback();useCommandCenter.getState().setVoiceEngine(null);setStatus('Stopped · mouth should rest');}}>Stop fixture</button></div></>;
+  return <><ForumView/><div style={{position:'fixed',top:space.xl,right:space.xl,zIndex:9999,background:'#342340',color:'white',padding:space.xl,borderRadius:radius.md,fontSize:12}}><b>DEVELOPMENT CHECK</b><p>{status}</p><button onClick={()=>void play()}>Play speech fixture</button><button onClick={()=>{clearPlayback();useCommandCenter.getState().setVoiceEngine(null);setStatus('Stopped · mouth should rest');}}>Stop fixture</button></div></>;
 }
 if(import.meta.env.DEV)createRoot(document.getElementById('root')!).render(<VoiceReview/>);

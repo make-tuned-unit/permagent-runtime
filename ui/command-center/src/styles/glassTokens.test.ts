@@ -212,11 +212,13 @@ describe('space scale', () => {
 
 describe('radius', () => {
   it('carries the measured glass step', () => {
-    // See the derivation in tokens.ts: a screencapture of the live window at
-    // 2x, fitted, gives a superellipse R = 18.07pt (n = 2.42) and a best
-    // circular arc of 15.63pt. concentric() of those at our 8px inset gives 10
-    // and 8; 9 is between them and inside the error of both.
-    expect(radius.glass).toBe(9);
+    // A4 (Liquid Glass spec §2.1): AppKit's own corner for a titled window
+    // without NSToolbar — our Overlay window — measured on macOS 26.2 is 16pt,
+    // which matches the 15.63pt arc fitted from our screencapture (tokens.ts).
+    // concentric(16, 8) = 8, retiring the 9 that split the arc (8) and the
+    // superellipse (10) derivations.
+    expect(radius.glass).toBe(8);
+    expect(radius.glass).toBe(concentric(16, 8));
   });
 
   it('subtracts padding from the parent, and squares off rather than going negative', () => {
@@ -224,7 +226,10 @@ describe('radius', () => {
     // the container shape's corner radius minus the distance between corners";
     // if the result would be negative, "the corner is square".
     expect(concentric(16, 12)).toBe(4);
-    expect(concentric(radius.glass, 8)).toBe(1);
+    expect(concentric(radius.glass, 8)).toBe(0);
+    // The spec's floor (AppKit .containerConcentric(minimum)) is opt-in.
+    expect(concentric(12, 12, 4)).toBe(4);
+    expect(concentric(16, 8, 4)).toBe(8);
     expect(concentric(16, 20)).toBe(0);
     expect(concentric(8, 8)).toBe(0);
     // A square corner is the right answer here, not a bug to clamp away from.

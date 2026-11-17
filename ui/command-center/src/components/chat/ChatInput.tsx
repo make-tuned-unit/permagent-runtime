@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, useImperativeHandle, forwardR
 import { FiSend, FiLoader, FiPaperclip } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
 import { CHAT_SETUP_INTENT_EVENT, CHAT_SETUP_INTENT_KEY, adoptChatSetupIntentRecord, discardChatSetupIntent, peekChatSetupIntentRecord, peekWizardIntent, takeChatSetupIntent, takeWizardIntent, type ChatSetupIntentRecord } from '../../lib/wizardIntent';
-import { ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { ease, font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AttachmentChip } from './AttachmentChip';
 import { Button } from '../common/Button';
@@ -416,7 +416,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
               >
                 {stopping
                   ? <FiLoader size={12} className="animate-spin" style={{ display: 'block' }} />
-                  : <span style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: colors.danger, display: 'block' }} />}
+                  : <span style={{ width: 9, height: 9, borderRadius: shape.mark, backgroundColor: colors.danger, display: 'block' }} />}
               </Button>
             </span>
           </Tooltip>

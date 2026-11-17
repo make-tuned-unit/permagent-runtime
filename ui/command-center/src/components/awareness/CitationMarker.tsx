@@ -56,7 +56,7 @@ export function CitationMarker({ probed, recalled }: Props) {
           '--pa-btn-border-hover': colors.purpleGlow,
           '--pa-btn-bg-active': colors.purpleSoft,
           '--pa-btn-pad': '2px 8px',
-          '--pa-btn-radius': '10px',
+          '--pa-btn-radius': `${radius.pill}px`,
           gap: space.xs,
           fontSize: 10, fontFamily: font.body,
         } as CSSProperties}
@@ -98,7 +98,7 @@ export function CitationMarker({ probed, recalled }: Props) {
                     {m.relevance.toFixed(2)}
                   </span>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: 3, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
+                    <span style={{ padding: '0 4px', borderRadius: radius.xs, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
                       {m.wing}
                     </span>
                   )}

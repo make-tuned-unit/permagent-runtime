@@ -7,7 +7,7 @@ import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import { navigateToTool } from '../../lib/store';
 import { useTheme } from '../../styles/useTheme';
-import { space, textSize } from '../../styles/tokens';
+import { space, textSize, radius } from '../../styles/tokens';
 
 // The Financier — market research and the Finance tab ledger. Reports numbers;
 // never sizes a position and cannot place an order. Live state comes from the
@@ -94,7 +94,7 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
             '--pa-btn-border-hover': FINANCIER_TRIM,
             '--pa-btn-bg-active': 'transparent',
             '--pa-btn-pad': '6px 10px',
-            '--pa-btn-radius': '3px',
+            '--pa-btn-radius': `${radius.xs}px`,
             '--pa-btn-weight': 600,
             fontSize: textSize.micro,
             letterSpacing: '0.04em',

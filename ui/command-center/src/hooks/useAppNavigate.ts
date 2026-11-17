@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { eventsWsUrl } from '../lib/api';
-import { textSize, font } from '../styles/tokens';
+import { textSize, font, radius } from '../styles/tokens';
 import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
@@ -511,7 +511,7 @@ function showNavigationCue(reason: string) {
     background: 'rgba(0, 213, 255, 0.15)',
     color: '#00D5FF', // canonical neon accent (tokens NEON_ACCENT, issue #193)
     border: '1px solid #0891B2',
-    borderRadius: '8px',
+    borderRadius: `${radius.md}px`,
     padding: '8px 16px',
     fontSize: `${textSize.small}px`,
     fontFamily: font.mono,

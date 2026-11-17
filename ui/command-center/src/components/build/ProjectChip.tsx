@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { FiChevronDown, FiFolder } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, shape } from '../../styles/tokens';
 import { useProjects, Project } from './useProjects';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -363,7 +363,7 @@ label, disabled, tooltip, onClick }: {
           '--pa-btn-border-hover': disabled ? colors.border : colors.cyan,
           '--pa-btn-bg-active': disabled ? colors.border : colors.cyanSoft,
           '--pa-btn-pad': '0 8px',
-          '--pa-btn-radius': '5px',
+          '--pa-btn-radius': `${shape.control}px`,
           height: 24,
           fontFamily: font.body,
           fontSize: 10,

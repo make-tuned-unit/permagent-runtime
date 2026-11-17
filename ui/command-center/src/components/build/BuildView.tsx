@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { FiGlobe, FiTerminal } from 'react-icons/fi';
-import { font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/tokens';
 import { useDashboard } from '../dashboard/useDashboard';
@@ -209,7 +209,7 @@ export function BuildView() {
                     const step = progressRailStep(activeTask?.progress);
                     return (
                       <span key={n} style={{
-                        width: 26, height: 4, borderRadius: 2,
+                        width: 26, height: 4, borderRadius: shape.mark,
                         background: n < step ? colors.success : n === step ? colors.cyan : colors.border,
                         boxShadow: n === step ? `0 0 6px ${colors.cyanGlow}` : 'none',
                       }} />

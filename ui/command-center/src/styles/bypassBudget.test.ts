@@ -127,9 +127,8 @@ const BUDGET = {
     'hooks/useAppNavigate.ts': 1,
   } as Record<string, number>,
   cssRadiusPx: {
-    'components/projects/projectsCollection.css': 7,
     'components/world/forum/forum.css': 21,
-    'index.css': 3,
+    'index.css': 2,
   } as Record<string, number>,
   cssFontPx: {
     'components/projects/projectsCollection.css': 9,

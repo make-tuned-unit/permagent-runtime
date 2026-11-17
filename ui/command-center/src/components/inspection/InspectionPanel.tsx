@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronRight, FiX } from 'react-icons/fi';
-import { ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { ease, font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { api } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
@@ -245,7 +245,7 @@ export function InspectionPanel({ onClose }: Props) {
             <span style={{ color: colors.textMuted }}>Project:</span>
             <span style={{ color: colors.text, fontWeight: 500 }}>{status.active_project.project_name}</span>
             <span style={{
-              padding: `${space.xxs}px ${space.sm}px`, borderRadius: 3, fontSize: 10, fontWeight: 600,
+              padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs, fontSize: 10, fontWeight: 600,
               background: colors.cyanSoft, color: colors.cyan,
             }}>
               {status.active_project.wing}
@@ -272,7 +272,7 @@ export function InspectionPanel({ onClose }: Props) {
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
               '--pa-btn-pad': '2px 8px',
-              '--pa-btn-radius': '3px',
+              '--pa-btn-radius': `${radius.xs}px`,
               fontSize: 10,
             } as CSSProperties}
           >
@@ -306,7 +306,7 @@ export function InspectionPanel({ onClose }: Props) {
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                 <span style={{ color: colors.textDim, fontFamily: font.mono, fontSize: 10, width: 56, flexShrink: 0 }}>{ts}</span>
                 <span style={{
-                  padding: '0 4px', borderRadius: 2, fontSize: 10, fontWeight: 600,
+                  padding: '0 4px', borderRadius: shape.mark, fontSize: 10, fontWeight: 600,
                   background: surfaceColor(surface, colors), color: colors.textOnAccent,
                 }}>
                   {surface.replace(/Picker$/, '')}
@@ -370,7 +370,7 @@ export function InspectionPanel({ onClose }: Props) {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: 2, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
+                    <span style={{ padding: '0 4px', borderRadius: shape.mark, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
                       {m.wing}
                     </span>
                   )}
