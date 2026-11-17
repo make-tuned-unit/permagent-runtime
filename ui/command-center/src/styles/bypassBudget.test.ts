@@ -129,7 +129,7 @@ const BUDGET = {
   cssFontPx: {
     'components/projects/projectsCollection.css': 9,
     'components/world/forum/forum.css': 90,
-    'index.css': 4,
+    'index.css': 3,
   } as Record<string, number>,
   cssBackdrop: {
     'components/world/forum/forum.css': 10,

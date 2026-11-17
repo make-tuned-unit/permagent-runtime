@@ -869,6 +869,48 @@ function _hex(h: string): string {
   return `${parseInt(s.substring(0, 2), 16)} ${parseInt(s.substring(2, 4), 16)} ${parseInt(s.substring(4, 6), 16)}`;
 }
 
+/** `controlSmall` -> `control-small`, for CSS custom-property names. */
+function _kebab(k: string): string {
+  return k.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`);
+}
+
+/**
+ * The CSS half of the token system (Liquid Glass phase 2, step A1).
+ *
+ * Until this existed only COLOURS reached CSS: radius, space, type, font and
+ * motion were JS numbers, so `index.css`, the component stylesheets and every
+ * Tailwind `rounded-*` / `text-*` / `font-*` class carried their own copies
+ * and never moved when a token did. Every scale is now also written to
+ * `<html>` as a custom property, named `--pa-<scale>-<key>`:
+ *
+ *   --pa-radius-md: 8px        --pa-space-xl: 12px
+ *   --pa-text-body: 14px       --pa-leading-body: 21px   --pa-weight-body: 400
+ *   --pa-font-mono: …          --pa-dur-fast: 160ms      --pa-ease-out: …
+ *
+ * Generated from the token objects, not listed, so a key added to a scale is
+ * bridged by adding it. `tailwind.config.js` and `index.css` read these with
+ * a literal fallback for the frame before this module runs;
+ * `cssBridge.test.ts` fails if a fallback ever disagrees with the token.
+ *
+ * The spring easings are not here: `index.css` defines `--pa-ease-smooth`
+ * and friends itself, with the bezier rung for WebKit before `linear()`.
+ */
+export function cssScaleVars(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, px] of Object.entries(radius)) out[`--pa-radius-${_kebab(k)}`] = `${px}px`;
+  for (const [k, px] of Object.entries(space)) out[`--pa-space-${_kebab(k)}`] = `${px}px`;
+  for (const [k, t] of Object.entries(type)) {
+    out[`--pa-text-${_kebab(k)}`] = `${t.fontSize}px`;
+    out[`--pa-leading-${_kebab(k)}`] = t.lineHeight;
+    out[`--pa-weight-${_kebab(k)}`] = String(t.fontWeight);
+  }
+  for (const [k, stack] of Object.entries(font)) out[`--pa-font-${_kebab(k)}`] = stack;
+  for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
+  out['--pa-ease-out'] = ease.out;
+  out['--pa-ease-in-out'] = ease.inOut;
+  return out;
+}
+
 // Sync CSS custom properties for Tailwind theme-aware colors.
 // Solid colors are stored as RGB channel triplets so Tailwind /NN alpha modifiers
 // compose correctly: rgb(var(--tw-dark-muted) / 0.5). Colors with intrinsic alpha
@@ -905,6 +947,9 @@ function _syncCssVars() {
   // Sync color-scheme + body background so macOS native title bar matches theme
   const scheme = _activeTheme === 'silver' ? 'light' : 'dark';
   root.setProperty('color-scheme', scheme);
+  // The non-colour scales (A1). Theme-independent today, but written on every
+  // sync so a scale that later varies with a preference needs no new wiring.
+  for (const [name, value] of Object.entries(cssScaleVars())) root.setProperty(name, value);
 }
 _syncCssVars(); // initial sync
 _listeners.add(_syncCssVars); // re-sync on theme change

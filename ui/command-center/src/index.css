@@ -39,7 +39,7 @@ body,
 
 body {
   margin: 0;
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--pa-font-body, "Inter", -apple-system, BlinkMacSystemFont, sans-serif);
   background: rgb(var(--tw-dark-bg, 11 18 32));
 }
 
@@ -244,8 +244,8 @@ select:focus-visible {
   justify-content: center;
   gap: 5px;
   font-family: inherit;
-  font-size: 11px;
-  line-height: 14px;
+  font-size: var(--pa-text-micro, 11px);
+  line-height: var(--pa-leading-micro, 14px);
   font-weight: var(--pa-btn-weight, 500);
   padding: var(--pa-btn-pad, 6px 10px);
   border-radius: var(--pa-btn-radius, 6px);

@@ -10,7 +10,7 @@
    it on focus — it is in the tab order whether or not it is visible. */
 .pa-home-cell .pa-home-expand {
   opacity: 0;
-  transition: opacity var(--pa-dur-fast, 120ms) ease-out;
+  transition: opacity var(--pa-dur-fast, 160ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .pa-home-cell:hover .pa-home-expand,
 .pa-home-cell:focus-within .pa-home-expand,
