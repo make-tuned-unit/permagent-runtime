@@ -1805,6 +1805,7 @@ impl ProjectManagerClient {
         )
         .await?;
         crate::project_notes::write_note_export(
+            &pool,
             &project.slug,
             &project.name,
             &note,

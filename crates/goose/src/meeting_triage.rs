@@ -1229,6 +1229,7 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
             project_notes::get_note(input.pool, &input.project.id, &input.row.note_id).await
         {
             project_notes::write_note_export(
+                input.pool,
                 &input.project.slug,
                 &input.project.name,
                 &updated,

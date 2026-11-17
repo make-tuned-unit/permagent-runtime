@@ -1335,6 +1335,7 @@ async fn create_project_note_handler(
     if is_meeting {
         if triage.as_ref().is_some_and(|t| t.created) {
             project_notes::write_note_export(
+                &pool,
                 &project.slug,
                 &project.name,
                 &note,
@@ -1346,6 +1347,7 @@ async fn create_project_note_handler(
         permagent::meeting_triage::spawn_drain(pool.clone(), state.brain.clone());
     } else {
         project_notes::write_note_export(
+            &pool,
             &project.slug,
             &project.name,
             &note,
