@@ -268,6 +268,7 @@ pub fn test_config_root() -> PathBuf {
 /// loud and immediate, not silent corruption.
 #[doc(hidden)]
 pub fn pin_config_to_temp_root_for_tests() {
+    REAL_SIDE_EFFECTS_FORBIDDEN.store(true, Ordering::SeqCst);
     preserve_real_toolchain_homes();
     let root = test_config_root();
     // A pid can be reused; start from an empty directory so a previous run's
@@ -276,6 +277,19 @@ pub fn pin_config_to_temp_root_for_tests() {
     std::fs::create_dir_all(&root).expect("test config root");
     env::set_var("PERMAGENT_PATH_ROOT", &root);
     Config::init_for_tests(&root);
+}
+
+/// Set by [`pin_config_to_temp_root_for_tests`], which every dependent test
+/// binary's config pin runs (their `cfg(test)` never reaches this crate).
+static REAL_SIDE_EFFECTS_FORBIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// True in a test binary: this crate's own `cfg(test)` build, or any binary
+/// that pinned its config for tests. Code that would act on real machine state
+/// outside the test root (launchd jobs, LaunchAgent plists, `pip` installs, the
+/// user's trading-bot checkout) checks this and refuses, whatever a test has
+/// configured.
+pub fn real_side_effects_forbidden() -> bool {
+    cfg!(test) || REAL_SIDE_EFFECTS_FORBIDDEN.load(Ordering::SeqCst)
 }
 
 /// Pin the toolchain managers to their real homes, before any test points

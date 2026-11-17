@@ -724,6 +724,10 @@ pub async fn trades() -> Result<Vec<serde_json::Value>, String> {
 /// our own child would tie its life to ours, which is exactly wrong for a
 /// service the user runs independently.
 pub async fn ensure_running() -> Result<String, String> {
+    // A test binary never installs a LaunchAgent, runs `launchctl` or `pip`.
+    if crate::config::base::real_side_effects_forbidden() {
+        return Err("real scanner control is disabled in test builds".into());
+    }
     let already = status().await;
     if already.reachable {
         return Ok("the scanner was already running".into());

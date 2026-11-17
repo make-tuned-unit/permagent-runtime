@@ -7786,12 +7786,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_approved_polybot_start_reaches_its_own_arm_and_is_not_retried() {
-        // The arm calls the real `polybot::start_approved`; with Polybot off in
-        // the test config it refuses before resolving any checkout.
-        assert!(
-            !crate::polybot::is_enabled(),
-            "the test config must not enable Polybot"
-        );
+        // The arm calls the real `polybot::start_approved`, which refuses in
+        // every test build before reading config, resolving a checkout or
+        // touching launchd (`polybot::TEST_GATE`). The starter itself is
+        // exercised with a stub in `polybot::tests`.
         let pool = test_pool().await;
         let decision = decisions::create_decision(
             &pool,
@@ -7830,6 +7828,7 @@ mod tests {
             .expect("a refused start resolves the outbox instead of retrying");
         let effect = effect.unwrap_or_default();
         assert!(effect.starts_with("Polybot was not started"), "{effect}");
+        assert!(effect.contains(crate::polybot::TEST_GATE), "{effect}");
         assert!(warning.is_none());
     }
 

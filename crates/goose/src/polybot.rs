@@ -25,6 +25,21 @@ pub const POLYBOT_VAULT_KEY: &str = "polybot_vault";
 /// disclaimer. The card and Start path stay dark without this.
 pub const POLYBOT_ENABLED_KEY: &str = "polybot_enabled";
 
+/// Why real Polybot control refuses in a test binary. Every path that writes
+/// the LaunchAgent plist or the secrets sidecar, touches `PAUSED`, runs
+/// `launchctl` or `pip`, or resolves the user's real checkout checks this
+/// first, so no test can start, stop or reconfigure a real bot, whatever the
+/// test config or the environment says.
+pub const TEST_GATE: &str = "real Polybot control is disabled in test builds";
+
+fn refuse_in_tests() -> Result<(), String> {
+    if crate::config::base::real_side_effects_forbidden() {
+        Err(TEST_GATE.to_string())
+    } else {
+        Ok(())
+    }
+}
+
 /// True only when the user has opted in. Missing key is off.
 pub fn is_enabled() -> bool {
     crate::config::Config::global()
@@ -63,6 +78,9 @@ const WALLET_KEYS: &[&str] = &["POLYMARKET_WALLET_PRIVATE_KEY", "POLYMARKET_PRIV
 /// does not silently empty the card. APFS is case-insensitive; we still
 /// try both spellings so a case-sensitive disk finds `polybot`.
 pub fn polybot_root() -> Option<PathBuf> {
+    if crate::config::base::real_side_effects_forbidden() {
+        return None;
+    }
     if let Ok(configured) = crate::config::Config::global().get_param::<String>(POLYBOT_ROOT_KEY) {
         let p = PathBuf::from(shellexpand::tilde(&configured).into_owned());
         if looks_like_polybot(&p) {
@@ -307,7 +325,9 @@ fn vault_candidates(root: &Path) -> Vec<PathBuf> {
             out.push(p);
         }
     }
-    if let Some(home) = dirs::home_dir() {
+    // A test binary never looks at the real home's credential files.
+    let forbidden = crate::config::base::real_side_effects_forbidden();
+    if let Some(home) = dirs::home_dir().filter(|_| !forbidden) {
         out.push(root.join("credentials.env"));
         out.push(home.join(".permagent/polymarket.env"));
         out.push(home.join(".openclaw/vault/config/polymarket/credentials.env"));
@@ -433,6 +453,7 @@ fn is_quiet_hours() -> bool {
 
 /// Clear the kill switch and bring the bot up through launchd.
 pub async fn start() -> Result<String, String> {
+    refuse_in_tests()?;
     if !is_enabled() {
         return Err(
             "Polybot is off — turn it on from the Finance tab (risk disclaimer) first".into(),
@@ -448,6 +469,7 @@ pub async fn start() -> Result<String, String> {
 
 /// Write `PAUSED` so the running loop exits, then ask launchd to stop.
 pub fn pause() -> Result<String, String> {
+    refuse_in_tests()?;
     let root = require_root()?;
     std::fs::write(root.join("PAUSED"), b"").map_err(|e| format!("could not write PAUSED: {e}"))?;
     if let Some(pid) = live_pid(&root) {
@@ -572,14 +594,22 @@ async fn request_start_approval_at(
 /// at effect time and never clears `PAUSED`: if the owner set the kill switch
 /// after the card was filed, the approval starts nothing.
 pub async fn start_approved() -> Result<String, String> {
+    refuse_in_tests()?;
     if !is_enabled() {
         return Err("Polybot is off — turn it on from the Finance tab first".into());
     }
     let root = require_root()?;
-    start_approved_at(&root).await
+    start_approved_with(&root, |root| async move { ensure_running(&root).await }).await
 }
 
-async fn start_approved_at(root: &Path) -> Result<String, String> {
+/// [`start_approved`] for a resolved checkout, with the step that brings the
+/// bot up injected, so the approval path is testable with a stub starter.
+/// Never clears `PAUSED`: while it is set, the starter is not called.
+pub async fn start_approved_with<F, Fut>(root: &Path, starter: F) -> Result<String, String>
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
     if root.join("PAUSED").is_file() {
         return Err(
             "the PAUSED kill switch is set and an approval never clears it; resume Polybot \
@@ -587,7 +617,7 @@ async fn start_approved_at(root: &Path) -> Result<String, String> {
                 .into(),
         );
     }
-    ensure_running(root).await
+    starter(root.to_path_buf()).await
 }
 
 /// The agent's `polybot_scan`: a scan for a bot that is ALREADY running.
@@ -656,6 +686,7 @@ fn write_full_scan_trigger(root: &Path) -> Result<(), String> {
 }
 
 async fn ensure_running(root: &Path) -> Result<String, String> {
+    refuse_in_tests()?;
     if let Some(pid) = live_pid(root) {
         return Ok(format!("Polybot is already running (pid {pid})"));
     }
@@ -773,6 +804,7 @@ fn launch_plist_body(
 /// so launchd can point `POLYBOT_VAULT` at a path that is not the keychain
 /// JSON blob and is not the LaunchAgent plist.
 fn materialize_runtime_env(root: &Path) -> Result<PathBuf, String> {
+    refuse_in_tests()?;
     let dest = dirs::home_dir()
         .ok_or("no home directory")?
         .join(".permagent/runtime/polybot.env");
@@ -833,6 +865,7 @@ async fn ensure_python_for_bot(root: &Path) -> Result<PathBuf, String> {
 }
 
 async fn install_bot_venv(root: &Path) -> Result<(), String> {
+    refuse_in_tests()?;
     let req = root.join("requirements.txt");
     if !req.is_file() {
         return Err(format!(
@@ -901,6 +934,7 @@ async fn run(bin: &str, args: &[&str]) -> Result<String, String> {
 }
 
 fn launchctl_kill() -> Result<(), String> {
+    refuse_in_tests()?;
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
@@ -918,6 +952,7 @@ fn launchctl_kill() -> Result<(), String> {
 }
 
 fn require_root() -> Result<PathBuf, String> {
+    refuse_in_tests()?;
     polybot_root().ok_or_else(|| {
         format!(
             "no Polybot checkout found (looked for polybot under {}). \
@@ -1273,13 +1308,57 @@ mod tests {
 
     #[tokio::test]
     async fn an_approved_start_never_clears_the_kill_switch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         let dir = tempdir().unwrap();
         write_checkout(dir.path());
         fs::write(dir.path().join("PAUSED"), "").unwrap();
 
-        let err = start_approved_at(dir.path()).await.unwrap_err();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let err = start_approved_with(dir.path(), move |_| async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok("stub started".to_string())
+        })
+        .await
+        .unwrap_err();
         assert!(err.contains("never clears"), "{err}");
         assert!(dir.path().join("PAUSED").is_file(), "PAUSED must survive");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "PAUSED blocks the start");
+
+        // Kill switch clear: the injected starter, and only it, runs.
+        fs::remove_file(dir.path().join("PAUSED")).unwrap();
+        let seen = calls.clone();
+        let root = dir.path().to_path_buf();
+        let started = start_approved_with(dir.path(), move |got| async move {
+            assert_eq!(got, root);
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok("stub started".to_string())
+        })
+        .await
+        .unwrap();
+        assert_eq!(started, "stub started");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn every_real_control_path_refuses_in_a_test_build() {
+        assert!(crate::config::base::real_side_effects_forbidden());
+        assert!(polybot_root().is_none(), "never the user's real checkout");
+        assert_eq!(require_root().unwrap_err(), TEST_GATE);
+        assert_eq!(start().await.unwrap_err(), TEST_GATE);
+        assert_eq!(pause().unwrap_err(), TEST_GATE);
+        assert_eq!(start_approved().await.unwrap_err(), TEST_GATE);
+        assert_eq!(launchctl_kill().unwrap_err(), TEST_GATE);
+
+        // Even handed a real-looking checkout, nothing is written or launched.
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+        assert_eq!(ensure_running(dir.path()).await.unwrap_err(), TEST_GATE);
+        assert_eq!(install_bot_venv(dir.path()).await.unwrap_err(), TEST_GATE);
+        assert_eq!(materialize_runtime_env(dir.path()).unwrap_err(), TEST_GATE);
+        assert!(!dir.path().join("PAUSED").exists());
+        assert!(!dir.path().join(".venv").exists());
     }
 
     #[test]
