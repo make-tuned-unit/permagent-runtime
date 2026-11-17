@@ -16,6 +16,7 @@ import { ViewHeader } from '../common/ViewHeader';
 import { AsOf } from '../common/AsOf';
 import { Button, SUCCESS_FLASH_MS } from '../common/Button';
 import { Chip } from '../common/Chip';
+import { Select, TextArea, TextField } from '../common/Field';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, pollingRunner, type LongRunningJob } from '../../hooks/useLongRunningJob';
 import { useCommandCenter } from '../../lib/store';
@@ -572,7 +573,7 @@ export function FinanceView() {
               fx={fx}
               onChange={setCurrency}
             />
-            <Button colors={colors} type="button" onClick={() => load()}>
+            <Button colors={colors} size="medium" type="button" onClick={() => load()}>
               Refresh
             </Button>
           </>
@@ -599,7 +600,7 @@ export function FinanceView() {
         {view && (
           <div className="pa-fin-layout" style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
             <nav aria-label="Finance views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors}
+              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="medium"
                 variant={area === value ? 'ghostOn' : 'ghost'} aria-pressed={area === value}
                 aria-controls={`finance-view-${value}`} onClick={() => setArea(value)}>
                 {{ household: 'Household', holdings: 'Holdings', research: 'Research' }[value]}
@@ -666,17 +667,19 @@ function CurrencyControl({
       <label style={{ display: 'flex', alignItems: 'center', gap: space.sm, ...type.label, color: colors.textMuted }}>
         Show in
         <Tooltip content={GLOSSARY.displayCurrency}>
-          <select
+          {/* C6: the Field primitive's Select (24px, rim, hover rim, the
+              ring; the token chevron). The tooltip attaches to the select
+              element itself (Select forwards its ref and handlers). */}
+          <Select
             data-testid="finance-currency"
             aria-label="Display currency"
             value={money.requested}
             onChange={(e) => onChange(e.target.value)}
-            style={{ ...inputStyle(colors), ...type.caption, padding: `${space.xs}px ${space.md}px`, minWidth: 0 }}
           >
             {DISPLAY_CURRENCIES.map((c) => (
               <option key={c.code} value={c.code}>{c.code}</option>
             ))}
-          </select>
+          </Select>
         </Tooltip>
       </label>
       {money.requested !== BASE_CURRENCY && (
@@ -891,6 +894,7 @@ function LabsRow({
         {!polybotOn && (
           <Button
             colors={colors}
+            size="medium"
             type="button"
             data-testid="finance-enable-polybot"
             disabled={busy}
@@ -902,6 +906,7 @@ function LabsRow({
         {!pickerOn && (
           <Button
             colors={colors}
+            size="medium"
             type="button"
             data-testid="finance-enable-picker"
             disabled={busy}
@@ -986,6 +991,7 @@ function DisclaimerDialog({
       <div style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
         <Button
           colors={colors}
+          size="medium"
           variant="primary"
           type="button"
           pending={busy}
@@ -994,7 +1000,7 @@ function DisclaimerDialog({
         >
           {confirmLabel}
         </Button>
-        <Button colors={colors} type="button" disabled={busy} onClick={onCancel}>
+        <Button colors={colors} size="medium" type="button" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -1017,6 +1023,7 @@ function PolybotControls({
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button
           colors={colors}
+          size="medium"
           variant={polybot.running && !polybot.paused ? 'ghost' : 'primary'}
           type="button"
           data-testid="polybot-start"
@@ -1029,6 +1036,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           data-testid="polybot-pause"
           disabled={busy || !polybot.running || polybot.paused}
@@ -1040,6 +1048,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           data-testid="polybot-scan"
           disabled={busy || polybot.paused || polybot.scanRequested}
@@ -1051,6 +1060,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           aria-expanded={showKeys}
           onClick={() => setShowKeys((v) => !v)}
@@ -1059,6 +1069,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           disabled={busy}
           onClick={() => setLab(POLYBOT_ENABLED_KEY, false)}
@@ -1100,6 +1111,7 @@ function PickerControls({
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           data-testid="picker-start"
           disabled={busy || picker.reachable}
@@ -1111,6 +1123,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           data-testid="picker-scan"
           disabled={busy || picker.scanInProgress || scanJob.running}
@@ -1124,6 +1137,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           variant={showAdd ? 'ghostOn' : 'ghost'}
           type="button"
           id="picker-add-ticker"
@@ -1135,6 +1149,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           disabled={busy}
           onClick={() => setLab(PICKER_ENABLED_KEY, false)}
@@ -1196,14 +1211,15 @@ function PickerControls({
           }}
           style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}
         >
-          <input
+          <TextField
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="AAPL, SHOP.TO — names you want ranked"
-            style={{ ...inputStyle(colors), flex: 1, minWidth: 140 }}
+            style={{ flex: 1, minWidth: 140 }}
           />
           <Button
             colors={colors}
+            size="medium"
             variant="primary"
             type="submit"
             data-testid="picker-universe-add"
@@ -1250,30 +1266,30 @@ function TradeFormFields({
     <>
       <div style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap' }}>
         <Field colors={colors} label="Ticker">
-          <input value={draft.ticker} onChange={(e) => setDraft({ ...draft, ticker: e.target.value })} placeholder="SHOP.TO" style={inputStyle(colors)} required />
+          <TextField value={draft.ticker} onChange={(e) => setDraft({ ...draft, ticker: e.target.value })} placeholder="SHOP.TO" style={FIELD_MIN} required />
         </Field>
         <Field colors={colors} label="Company">
-          <input value={draft.company} onChange={(e) => setDraft({ ...draft, company: e.target.value })} placeholder="defaults to ticker" style={inputStyle(colors)} />
+          <TextField value={draft.company} onChange={(e) => setDraft({ ...draft, company: e.target.value })} placeholder="defaults to ticker" style={FIELD_MIN} />
         </Field>
         <Field colors={colors} label="Entry date">
-          <input value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} placeholder="YYYY-MM-DD" style={inputStyle(colors)} required />
+          <TextField value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} placeholder="YYYY-MM-DD" style={FIELD_MIN} required />
         </Field>
         <Field colors={colors} label={money.converting ? `Entry price (${BASE_CURRENCY})` : 'Entry price'}>
-          <input value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} placeholder="0.00" style={inputStyle(colors)} required />
+          <TextField value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} placeholder="0.00" style={FIELD_MIN} required />
         </Field>
         <Field colors={colors} label="Shares">
-          <input value={draft.shares} onChange={(e) => setDraft({ ...draft, shares: e.target.value })} placeholder="0" style={inputStyle(colors)} required />
+          <TextField value={draft.shares} onChange={(e) => setDraft({ ...draft, shares: e.target.value })} placeholder="0" style={FIELD_MIN} required />
         </Field>
       </div>
       <div style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap' }}>
         <Field colors={colors} label="Exit date">
-          <input value={draft.exitDate} onChange={(e) => setDraft({ ...draft, exitDate: e.target.value })} placeholder="YYYY-MM-DD" style={inputStyle(colors)} />
+          <TextField value={draft.exitDate} onChange={(e) => setDraft({ ...draft, exitDate: e.target.value })} placeholder="YYYY-MM-DD" style={FIELD_MIN} />
         </Field>
         <Field colors={colors} label={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}>
-          <input value={draft.exitPrice} onChange={(e) => setDraft({ ...draft, exitPrice: e.target.value })} placeholder="0.00" style={inputStyle(colors)} />
+          <TextField value={draft.exitPrice} onChange={(e) => setDraft({ ...draft, exitPrice: e.target.value })} placeholder="0.00" style={FIELD_MIN} />
         </Field>
         <Field colors={colors} label="Notes" wide>
-          <input value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="Why you took it" style={{ ...inputStyle(colors), minWidth: 220 }} />
+          <TextField value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="Why you took it" style={{ minWidth: 220 }} />
         </Field>
       </div>
     </>
@@ -1351,6 +1367,7 @@ function HoldingsSection({
         <SectionTitle colors={colors}>Lots</SectionTitle>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           aria-expanded={showForm || editing}
           onClick={() => {
@@ -1379,7 +1396,7 @@ function HoldingsSection({
           <div style={{ ...type.label, color: colors.textMuted }}>Record a trade already made</div>
           <TradeFormFields draft={draft} setDraft={setDraft} money={money} colors={colors} />
           <div style={{ display: 'flex', gap: space.md }}>
-            <Button colors={colors} variant="primary" type="submit" pending={busy} disabled={busy}>
+            <Button colors={colors} size="medium" variant="primary" type="submit" pending={busy} disabled={busy}>
               Record trade
             </Button>
           </div>
@@ -1392,10 +1409,10 @@ function HoldingsSection({
       ) : (
         <>
           <div style={{ display: 'flex', gap: space.sm, marginBottom: space.lg }}>
-            <Button colors={colors} variant={filter === 'open' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>
+            <Button colors={colors} size="medium" variant={filter === 'open' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>
               Open ({holdings.openCount})
             </Button>
-            <Button colors={colors} variant={filter === 'all' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+            <Button colors={colors} size="medium" variant={filter === 'all' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
               All ({holdings.rows.length})
             </Button>
           </div>
@@ -1501,10 +1518,10 @@ function HoldingsSection({
                           <div style={{ ...type.label, color: colors.textMuted }}>Edit trade</div>
                           <TradeFormFields draft={draft} setDraft={setDraft} money={money} colors={colors} />
                           <div style={{ display: 'flex', gap: space.md }}>
-                            <Button colors={colors} variant="primary" type="submit" pending={busy} disabled={busy}>
+                            <Button colors={colors} size="medium" variant="primary" type="submit" pending={busy} disabled={busy}>
                               Save trade
                             </Button>
-                            <Button colors={colors} type="button" disabled={busy} onClick={() => { setDraft(emptyDraft()); setShowForm(false); }}>
+                            <Button colors={colors} size="medium" type="button" disabled={busy} onClick={() => { setDraft(emptyDraft()); setShowForm(false); }}>
                               Cancel
                             </Button>
                           </div>
@@ -1588,19 +1605,19 @@ function LotActions({
           }}
           style={{ display: 'flex', gap: space.sm }}
         >
-          <input value={exitDate} onChange={(e) => setExitDate(e.target.value)} aria-label="Exit date" style={{ ...inputStyle(colors), minWidth: 110 }} required />
+          <TextField value={exitDate} onChange={(e) => setExitDate(e.target.value)} aria-label="Exit date" style={{ minWidth: 110 }} required />
           {/* The journal is recorded, not converted — the number typed here is
               the one that gets stored, so the field says which currency it is
               in whenever the board around it is showing another. */}
-          <input
+          <TextField
             value={exitPrice}
             onChange={(e) => setExitPrice(e.target.value)}
             aria-label={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}
             placeholder={money.converting ? `Exit price (${BASE_CURRENCY})` : 'Exit price'}
-            style={{ ...inputStyle(colors), minWidth: 80 }}
+            style={{ minWidth: 80 }}
             required
           />
-          <Button colors={colors} variant="primary" type="submit" pending={busy} disabled={busy}>Mark closed</Button>
+          <Button colors={colors} size="medium" variant="primary" type="submit" pending={busy} disabled={busy}>Mark closed</Button>
         </form>
       )}
     </div>
@@ -1622,7 +1639,7 @@ function NoPrice({ reason, colors }: { reason: string; colors: ThemeColors }) {
       <span
         tabIndex={0}
         data-testid="quote-no-price"
-        style={{ color: colors.textMuted, cursor: 'help', borderBottom: `1px dotted ${colors.border}`, outline: 'none', whiteSpace: 'nowrap' }}
+        style={{ color: colors.textMuted, cursor: 'help', borderBottom: `1px dotted ${colors.border}`, whiteSpace: 'nowrap' }}
       >
         No price
         <span className="sr-only">: {reason}</span>
@@ -1655,6 +1672,7 @@ function PicksSection({
         <Tooltip content="Open the World view, where the Financier's panel lives">
           <Button
             colors={colors}
+            size="medium"
             type="button"
             data-testid="picks-world-link"
             onClick={() => useCommandCenter.getState().focusWorldAgent('financier')}
@@ -1705,6 +1723,7 @@ function PicksSection({
           {hidden > 0 && (
             <Button
               colors={colors}
+              size="medium"
               type="button"
               style={{ alignSelf: 'flex-start', marginTop: space.md }}
               onClick={() => setShowAll(true)}
@@ -1800,7 +1819,7 @@ function PickRow({
         </button>
         {approved && (
           <Tooltip content={GLOSSARY.financierApproved}>
-            <span tabIndex={0} style={{ outline: 'none' }}>
+            <span tabIndex={0}>
               <span
                 data-testid="pick-financier-badge"
                 style={{
@@ -1851,6 +1870,7 @@ function PickRow({
         </span>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           onClick={() => onPrefill({
             ticker: pick.ticker,
@@ -1888,7 +1908,7 @@ function PickRow({
                   precisely what the filter above it acted on. */}
               <span style={{ opacity: 0.75 }} data-testid="pick-loop-metrics">
                 <Tooltip content={GLOSSARY.icir}>
-                  <span tabIndex={0} style={{ outline: 'none' }}>
+                  <span tabIndex={0}>
                     <span style={{ cursor: 'help', borderBottom: `1px dotted ${colors.border}` }}>
                       ICIR
                     </span>
@@ -1896,7 +1916,7 @@ function PickRow({
                 </Tooltip>
                 {' '}{fmtNum(loop.icir)} ·{' '}
                 <Tooltip content={GLOSSARY.halfLife}>
-                  <span tabIndex={0} style={{ outline: 'none' }}>
+                  <span tabIndex={0}>
                     <span style={{ cursor: 'help', borderBottom: `1px dotted ${colors.border}` }}>
                       half-life
                     </span>
@@ -1983,7 +2003,7 @@ function HouseholdSection({
           Drop a CSV, OFX, QFX, or a PDF/screenshot
         </span>
         {' '}
-        <Button colors={colors} type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
+        <Button colors={colors} size="medium" type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
           Choose file
         </Button>
         <input
@@ -2026,7 +2046,7 @@ function HouseholdSection({
                   {money.signed(t.amount)}
                 </td>
                 <td style={td(colors)}>
-                  <select
+                  <Select
                     value={t.category}
                     disabled={busy}
                     onChange={(e) => void mutate(() =>
@@ -2036,12 +2056,12 @@ function HouseholdSection({
                         body: JSON.stringify({ category: e.target.value }),
                       }),
                     )}
-                    style={inputStyle(colors)}
+                    wrapperStyle={FIELD_MIN}
                   >
                     {CATEGORIES.map((c) => (
                       <option key={c} value={c}>{c}</option>
                     ))}
-                  </select>
+                  </Select>
                 </td>
               </tr>
             ))}
@@ -2120,6 +2140,7 @@ function WatchlistSection({
                   <td style={{ ...td(colors), textAlign: 'right' }}>
                     <Button
                       colors={colors}
+                      size="medium"
                       type="button"
                       disabled={busy}
                       flashSuccess={false}
@@ -2141,9 +2162,9 @@ function WatchlistSection({
           disabled Add crammed onto its own line under two full-width inputs
           (QA 2026-09-25) read as a text link rather than the row's control. */}
       <form onSubmit={onAdd} style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
-        <input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" style={{ ...inputStyle(colors), flex: '1 1 80px', minWidth: 0 }} />
-        <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" style={{ ...inputStyle(colors), flex: '1 1 80px', minWidth: 0 }} />
-        <Button colors={colors} type="submit" pending={busy} disabled={busy || !symbol.trim()} style={{ flexShrink: 0 }}>Add</Button>
+        <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" style={{ flex: '1 1 80px', minWidth: 0 }} />
+        <TextField value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" style={{ flex: '1 1 80px', minWidth: 0 }} />
+        <Button colors={colors} size="medium" type="submit" pending={busy} disabled={busy || !symbol.trim()} style={{ flexShrink: 0 }}>Add</Button>
       </form>
     </Card>
   );
@@ -2188,6 +2209,7 @@ function NotesSection({
               </div>
               <Button
                 colors={colors}
+                size="medium"
                 type="button"
                 disabled={busy}
                 flashSuccess={false}
@@ -2204,11 +2226,11 @@ function NotesSection({
       </div>
       <form onSubmit={onAdd} style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginTop: space.xl }}>
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" style={inputStyle(colors)} required />
-          <input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" style={inputStyle(colors)} />
+          <TextField value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" style={FIELD_MIN} required />
+          <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" style={FIELD_MIN} />
         </div>
-        <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" style={{ ...inputStyle(colors), minHeight: 64 }} required />
-        <Button colors={colors} type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
+        <TextArea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" style={{ ...FIELD_MIN, minHeight: 64 }} required />
+        <Button colors={colors} size="medium" type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
       </form>
     </Card>
   );
@@ -2412,16 +2434,9 @@ function th(colors: ThemeColors): CSSProperties {
 function td(colors: ThemeColors): CSSProperties {
   return { ...type.body, padding: '10px 10px 10px 0', borderBottom: `1px solid ${colors.border}`, verticalAlign: 'top' };
 }
-function inputStyle(colors: ThemeColors): CSSProperties {
-  return {
-    ...type.body,
-    background: colors.inputBg,
-    color: colors.text,
-    border: `1px solid ${colors.border}`,
-    borderRadius: radius.sm,
-    padding: `${space.sm}px ${space.lg}px`,
-    fontFamily: font.body,
-    minWidth: 100,
-  };
-}
+/** C6: every field here is the Field primitive (24px, 13px, rim, hover rim,
+ *  the global ring hard on its edge) — the hand-set `inputStyle()` box (a
+ *  14px, 1px-bordered recipe) is retired. What it carried for layout stays:
+ *  a field never narrower than this. */
+const FIELD_MIN: CSSProperties = { minWidth: 100 };
 
