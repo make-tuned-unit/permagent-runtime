@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import { getReduceMotion, radius, space, textSize } from '../../../styles/tokens';
+import { getReduceMotion, radius, space, textSize, font } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useGlass } from '../../common/Glass';
 import { ENV, type AgentHudState } from '../shared/palette';
@@ -513,7 +513,7 @@ export function AgentCharacterV2({
               padding: `${space.xs}px ${space.xl}px`,
               borderRadius: radius.sm,
               fontSize: `${textSize.small}px`,
-              fontFamily: 'monospace',
+              fontFamily: font.mono,
               border: `1px solid ${colors.borderHi}`,
               whiteSpace: 'nowrap',
             }}
@@ -533,7 +533,7 @@ export function AgentCharacterV2({
             style={{
               color: `${ENV.marble}B3`,
               fontSize: '10px',
-              fontFamily: 'monospace',
+              fontFamily: font.mono,
               letterSpacing: '0.08em',
               textShadow: `0 0 6px ${ENV.deepVoid}`,
               whiteSpace: 'nowrap',

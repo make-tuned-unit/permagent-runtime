@@ -29,7 +29,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiActivity, FiClock, FiDollarSign, FiInbox } from 'react-icons/fi';
 import { api, type IncidentView } from '../../lib/api';
-import { radius, space, textSize, type } from '../../styles/tokens';
+import { radius, space, textSize, type, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useNotifications } from '../../lib/notifications';
 import { Button } from '../common/Button';
@@ -123,7 +123,7 @@ function IncidentsStrip() {
               [{i.surface}] {i.observation}
             </span>
           </Tooltip>
-          <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: 'monospace' }}>{i.mechanism}</span>
+          <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{i.mechanism}</span>
           <Button
             colors={colors}
             variant="ghostOn"

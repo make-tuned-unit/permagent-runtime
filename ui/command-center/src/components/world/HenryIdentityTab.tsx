@@ -3,7 +3,7 @@ import { Section, StatRow } from './HudShell';
 import { useIdentityStore } from '../../stores/identityStore';
 import { computePortalEligibility } from '../../utils/portalEligibility';
 import { IdentityUnlinked } from './IdentityUnlinked';
-import { duration, ease, radius, space, textSize, alpha } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { pressable } from '../common/pressable';
@@ -330,7 +330,7 @@ function ActionButton({ label, disabled, onClick }: {
         '--pa-btn-weight': 600,
         flex: 1,
         fontSize: textSize.micro,
-        fontFamily: 'monospace',
+        fontFamily: font.mono,
         letterSpacing: '0.04em',
       } as CSSProperties}
     >

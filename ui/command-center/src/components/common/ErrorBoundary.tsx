@@ -5,7 +5,7 @@
 // shell down with it.
 
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { radius, space, textSize } from '../../styles/tokens';
+import { radius, space, textSize, font } from '../../styles/tokens';
 
 interface Props {
   /** Human label for what failed, e.g. "the World View". */
@@ -47,7 +47,7 @@ export class ErrorBoundary extends Component<Props, State> {
           gap: 14,
           padding: 32,
           textAlign: 'center',
-          fontFamily: 'Inter, system-ui, sans-serif',
+          fontFamily: font.body,
           color: '#8A94A6',
           background: 'radial-gradient(ellipse 80% 60% at 50% 40%, rgba(0,213,255,0.04) 0%, #0A0E1A 70%)',
         }}

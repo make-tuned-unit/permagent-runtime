@@ -39,7 +39,7 @@ body,
 
 body {
   margin: 0;
-  font-family: var(--pa-font-body, "Inter", -apple-system, BlinkMacSystemFont, sans-serif);
+  font-family: var(--pa-font-body, system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif);
   background: rgb(var(--tw-dark-bg, 11 18 32));
 }
 

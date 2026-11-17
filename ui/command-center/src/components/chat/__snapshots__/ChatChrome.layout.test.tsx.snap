@@ -23,7 +23,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
+              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -305,7 +305,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -375,7 +375,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -385,7 +385,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -448,13 +448,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(138, 148, 166);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -468,13 +468,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           1
            tab
@@ -491,7 +491,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(0,0,0,0.22), inset 0 0 0 1px rgba(255,255,255,0.07), 0 8px 32px rgba(0,0,0,0.28); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(0,0,0,0.22), inset 0 0 0 1px rgba(255,255,255,0.07), 0 8px 32px rgba(0,0,0,0.28); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -539,7 +539,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
+              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -821,7 +821,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -891,7 +891,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -901,7 +901,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -964,13 +964,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(138, 148, 166);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -984,13 +984,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           1
            tab
@@ -1010,7 +1010,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 10px; color: rgb(90, 100, 120); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(90, 100, 120); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -1116,7 +1116,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   aria-expanded="false"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -1160,7 +1160,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -1192,15 +1192,15 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 aria-label="Chat model setup"
                 data-state="needs-model"
                 data-testid="chat-setup-card"
-                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; background: rgb(30, 36, 51); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; background: rgb(30, 36, 51); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
               >
                 <p
-                  style="margin: 0px; color: rgb(138, 148, 166); font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; letter-spacing: 0.08em;"
+                  style="margin: 0px; color: rgb(138, 148, 166); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
                 >
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -1254,7 +1254,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 >
                   <div
                     class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
+                    style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
                   >
                     <svg
                       class="shrink-0"
@@ -1364,7 +1364,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                       aria-label="Message Agent"
                       class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
                       rows="1"
-                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                      style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
                       Keep my unsent draft
                     </textarea>
@@ -1440,7 +1440,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
+              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -1722,7 +1722,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -1792,7 +1792,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -1802,7 +1802,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -1865,13 +1865,13 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(75, 85, 99);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -1885,13 +1885,13 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
            tab
@@ -1908,7 +1908,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 -1px 0 rgba(30,37,48,0.06), inset 0 0 0 1px rgba(167,176,190,0.35), 0 8px 32px rgba(30,37,48,0.12); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 191, 239); cursor: pointer; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 -1px 0 rgba(30,37,48,0.06), inset 0 0 0 1px rgba(167,176,190,0.35), 0 8px 32px rgba(30,37,48,0.12); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 191, 239); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -1956,7 +1956,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
+              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -2238,7 +2238,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -2308,7 +2308,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -2318,7 +2318,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -2381,13 +2381,13 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(75, 85, 99);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -2401,13 +2401,13 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
            tab
@@ -2427,7 +2427,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 10px; color: rgb(107, 117, 133); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(107, 117, 133); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -2533,7 +2533,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                   aria-expanded="false"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -2577,7 +2577,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -2609,15 +2609,15 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                 aria-label="Chat model setup"
                 data-state="needs-model"
                 data-testid="chat-setup-card"
-                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 12px; background: rgb(255, 255, 255); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 12px; background: rgb(255, 255, 255); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
               >
                 <p
-                  style="margin: 0px; color: rgb(75, 85, 99); font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; letter-spacing: 0.08em;"
+                  style="margin: 0px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
                 >
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -2671,7 +2671,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                 >
                   <div
                     class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
+                    style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
                   >
                     <svg
                       class="shrink-0"
@@ -2781,7 +2781,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                       aria-label="Message Agent"
                       class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
                       rows="1"
-                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                      style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
                       Keep my unsent draft
                     </textarea>
@@ -2857,7 +2857,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
+              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -3139,7 +3139,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -3209,7 +3209,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -3219,7 +3219,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -3282,13 +3282,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(138, 148, 166);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -3302,13 +3302,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           1
            tab
@@ -3325,7 +3325,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(0,0,0,0.22), inset 0 0 0 1px rgba(255,255,255,0.07), 0 8px 32px rgba(0,0,0,0.28); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 -1px 0 rgba(0,0,0,0.22), inset 0 0 0 1px rgba(255,255,255,0.07), 0 8px 32px rgba(0,0,0,0.28); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -3373,7 +3373,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
+              style="--pa-btn-bg: rgba(255,255,255,0.04); --pa-btn-fg: #00D5FF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.04); --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-active: rgba(255,255,255,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -3655,7 +3655,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -3725,7 +3725,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(138, 148, 166); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -3735,7 +3735,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -3798,13 +3798,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(255, 255, 255);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(138, 148, 166);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -3818,13 +3818,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(138, 148, 166);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(138, 148, 166);"
         >
           1
            tab
@@ -3865,7 +3865,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 10px; color: rgb(90, 100, 120); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(90, 100, 120); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -3971,7 +3971,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   aria-expanded="false"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -4015,7 +4015,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -4047,15 +4047,15 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 aria-label="Chat model setup"
                 data-state="needs-model"
                 data-testid="chat-setup-card"
-                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; background: rgb(30, 36, 51); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; background: rgb(30, 36, 51); box-shadow: 0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
               >
                 <p
-                  style="margin: 0px; color: rgb(138, 148, 166); font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; letter-spacing: 0.08em;"
+                  style="margin: 0px; color: rgb(138, 148, 166); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
                 >
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -4109,7 +4109,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 >
                   <div
                     class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
+                    style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
                   >
                     <svg
                       class="shrink-0"
@@ -4219,7 +4219,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                       aria-label="Message Agent"
                       class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
                       rows="1"
-                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                      style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
                       Keep my unsent draft
                     </textarea>
@@ -4295,7 +4295,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
+              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -4577,7 +4577,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -4647,7 +4647,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -4657,7 +4657,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -4720,13 +4720,13 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(75, 85, 99);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -4740,13 +4740,13 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
            tab
@@ -4763,7 +4763,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 -1px 0 rgba(30,37,48,0.06), inset 0 0 0 1px rgba(167,176,190,0.35), 0 8px 32px rgba(30,37,48,0.12); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 191, 239); cursor: pointer; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 1px 0 rgba(255,255,255,0.90), inset 0 -1px 0 rgba(30,37,48,0.06), inset 0 0 0 1px rgba(167,176,190,0.35), 0 8px 32px rgba(30,37,48,0.12); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 191, 239); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -4811,7 +4811,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           >
             <div
               class="pa-btn group shrink-0"
-              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
+              style="--pa-btn-bg: rgba(30,37,48,0.04); --pa-btn-fg: #00BFEF; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.04); --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-active: rgba(30,37,48,0.04); --pa-btn-pad: 6px 12px; --pa-btn-radius: 0px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; gap: 4px; border-right: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <button
                 aria-label="Switch to tab: New Tab"
@@ -5093,7 +5093,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               list="browser-history-main"
               placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
@@ -5163,7 +5163,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -5173,7 +5173,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -5236,13 +5236,13 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
             </svg>
             <h3
               class="text-lg mb-2"
-              style="font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-weight: 600; color: rgb(30, 37, 48);"
             >
               Desktop App Required
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(75, 85, 99);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -5256,13 +5256,13 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
       >
         <span
           class="text-[10px] flex-1 truncate"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
           class="text-[10px]"
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(75, 85, 99);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
            tab
@@ -5303,7 +5303,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 10px; color: rgb(107, 117, 133); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(107, 117, 133); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -5409,7 +5409,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                   aria-expanded="false"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #00BFEF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -5453,7 +5453,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                     >
                       <span
                         class="truncate"
-                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                        style="font-size: 12px; line-height: 16px; font-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                       >
                         Change model
                       </span>
@@ -5485,15 +5485,15 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                 aria-label="Chat model setup"
                 data-state="needs-model"
                 data-testid="chat-setup-card"
-                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 12px; background: rgb(255, 255, 255); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;"
+                style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 12px; background: rgb(255, 255, 255); box-shadow: 0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
               >
                 <p
-                  style="margin: 0px; color: rgb(75, 85, 99); font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; font-size: 11px; letter-spacing: 0.08em;"
+                  style="margin: 0px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
                 >
                   CHAT SETUP
                 </p>
                 <h2
-                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
+                  style="margin: 8px 0px 6px; color: rgb(30, 37, 48); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 20px; font-weight: 600; line-height: 1.25;"
                 >
                   Choose a model for Chat
                 </h2>
@@ -5547,7 +5547,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                 >
                   <div
                     class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
+                    style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
                   >
                     <svg
                       class="shrink-0"
@@ -5657,7 +5657,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                       aria-label="Message Agent"
                       class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
                       rows="1"
-                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                      style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
                       Keep my unsent draft
                     </textarea>

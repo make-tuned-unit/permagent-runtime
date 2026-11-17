@@ -25,7 +25,7 @@ import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { ENV } from '../shared/palette';
-import { getReduceMotion, radius, space } from '../../../styles/tokens';
+import { getReduceMotion, radius, space, font } from '../../../styles/tokens';
 import { navigateToTool } from '../../../lib/store';
 import { InstancedProp, type InstanceTransform } from '../shared/instancing';
 import { unitBox } from './geometries';
@@ -162,7 +162,7 @@ export function Horologium() {
               border: `1px solid ${model.runningName ? ENV.neonAmber : ENV.bronze}55`,
               boxShadow: model.runningName ? `0 0 12px ${ENV.neonAmber}33` : 'none',
               color: '#E8E4DD',
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: font.mono,
               fontSize: 10,
               letterSpacing: '0.14em',
               whiteSpace: 'nowrap',

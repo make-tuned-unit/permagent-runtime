@@ -49,9 +49,9 @@ export default {
         },
       },
       fontFamily: {
-        sans: ['var(--pa-font-body, "Inter", -apple-system, BlinkMacSystemFont, sans-serif)'],
-        display: ['var(--pa-font-display, "Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif)'],
-        mono: ['var(--pa-font-mono, "JetBrains Mono", ui-monospace, SFMono-Regular, monospace)'],
+        sans: ['var(--pa-font-body, system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif)'],
+        display: ['var(--pa-font-display, system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif)'],
+        mono: ['var(--pa-font-mono, ui-monospace, "SF Mono", Menlo, monospace)'],
       },
       // Tailwind's own px values, re-pointed at the token that has that value.
       borderRadius: {

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { CyborgCharacterModel } from './components/world/agents/CyborgCharacter';
 import { AGENT_TRIM } from './components/world/shared/palette';
 import { Button } from './components/common/Button';
-import { radius, space, textSize } from './styles/tokens';
+import { radius, space, textSize, font } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 
 // Developer-only harness (main.tsx mounts it in dev builds only). Trim colors
@@ -99,7 +99,7 @@ export default function CyborgTest() {
               '--pa-btn-bg-active': `${p.trimColor}33`,
               '--pa-btn-pad': '6px 14px',
               '--pa-btn-radius': `${radius.sm}px`,
-              fontFamily: 'monospace',
+              fontFamily: font.mono,
               fontSize: textSize.small,
             } as CSSProperties}
           >
@@ -111,7 +111,7 @@ export default function CyborgTest() {
       {/* Info */}
       <div style={{
         position: 'absolute', bottom: space.xxl, left: space.xxl,
-        color: '#666', fontFamily: 'monospace', fontSize: textSize.caption,
+        color: '#666', fontFamily: font.mono, fontSize: textSize.caption,
       }}>
         B1 Cyborg Character Test — orbit with mouse, switch presets above
       </div>

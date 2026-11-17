@@ -39,10 +39,28 @@ export const color = {
   dangerStrong: '#EF4444',
 } as const;
 
+/**
+ * Font stacks — the macOS system faces (Liquid Glass spec §3.1, step A3).
+ *
+ * `system-ui` is SF Pro inside WKWebView; `-apple-system` is its legacy alias
+ * and `BlinkMacSystemFont` the Chromium one, so the same stack reaches SF in
+ * every engine the dev harnesses use. SF has no separate "display" family to
+ * name: it merges Text and Display into one design with dynamic optical
+ * sizes (`font-optical-sizing: auto`, the default), so `display` is the same
+ * stack and headings get the Display cut by being large. The key stays so the
+ * 88 `font.display` call sites keep saying what they mean.
+ *
+ * `mono` is SF Mono (`ui-monospace`, WebKit-only) with Menlo for Chromium.
+ *
+ * Replaces Inter / Manrope / JetBrains Mono, which were fetched from Google
+ * Fonts at startup — a network dependency for a desktop app's own chrome,
+ * and a face that never matched the native controls beside it.
+ */
+const SYSTEM_UI = 'system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
 export const font = {
-  display: '"Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif',
-  body: '"Inter", -apple-system, BlinkMacSystemFont, sans-serif',
-  mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+  display: SYSTEM_UI,
+  body: SYSTEM_UI,
+  mono: 'ui-monospace, "SF Mono", Menlo, monospace',
 } as const;
 
 /**

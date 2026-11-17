@@ -29,7 +29,7 @@ import { AgentPicker } from './AgentPicker';
 import { PerfProbe, perfProbeEnabled, devDprOverride } from './shared/PerfProbe';
 import { useWorldVisibility } from './atmosphere/useWorldVisibility';
 import { installDevHarness } from './atmosphere/devHarness';
-import { textSize } from '../../styles/tokens';
+import { textSize, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -74,7 +74,7 @@ function LoadingShimmer() {
         width: '100%',
         height: '100%',
         background: COLORS.deepVoid,
-        fontFamily: 'monospace',
+        fontFamily: font.mono,
         color: COLORS.neonCyan,
         fontSize: textSize.body,
       }}
@@ -591,7 +591,7 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
               '--pa-btn-bg-active': themeColors.fillActive,
               '--pa-btn-pad': '9px 20px',
               '--pa-btn-radius': '0',
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: font.mono,
               fontSize: textSize.micro,
               letterSpacing: '0.18em',
             } as CSSProperties}

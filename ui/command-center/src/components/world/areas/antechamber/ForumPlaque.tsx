@@ -9,7 +9,7 @@
 import { Html } from '@react-three/drei';
 import { useMeshStatus } from '../../shared/meshStatus';
 import { ENV } from '../../shared/palette';
-import { radius, space, alpha } from '../../../../styles/tokens';
+import { radius, space, alpha, font } from '../../../../styles/tokens';
 
 export function ForumPlaque() {
   const mesh = useMeshStatus();
@@ -26,7 +26,7 @@ export function ForumPlaque() {
           border: `1px solid ${alpha(accent, 0.4)}`,
           boxShadow: online ? `0 0 14px ${alpha(accent, 0.267)}` : 'none',
           color: '#E8E4DD',
-          fontFamily: 'JetBrains Mono, monospace',
+          fontFamily: font.mono,
           fontSize: 10,
           letterSpacing: '0.14em',
           textAlign: 'center',

@@ -3,7 +3,7 @@ import { COLORS } from './constants';
 import { api, eventsWsUrl } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
 import { HudShell, Section, StatRow } from './HudShell';
-import { duration, ease, radius, space, textSize, alpha } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -395,7 +395,7 @@ const actionBtnVars = {
   '--pa-btn-weight': 600,
   width: '100%',
   fontSize: textSize.micro,
-  fontFamily: 'monospace',
+  fontFamily: font.mono,
   letterSpacing: '0.05em',
 } as CSSProperties;
 
