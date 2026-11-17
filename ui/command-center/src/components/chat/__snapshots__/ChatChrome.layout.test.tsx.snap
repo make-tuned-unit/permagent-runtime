@@ -71,7 +71,8 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -139,7 +140,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -170,7 +171,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -201,7 +202,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -238,7 +239,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -339,7 +340,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -587,7 +588,8 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -655,7 +657,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -686,7 +688,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -717,7 +719,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -754,7 +756,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -855,7 +857,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -1491,7 +1493,8 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #007897;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #007897; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -1559,7 +1562,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -1590,7 +1593,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -1621,7 +1624,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -1658,7 +1661,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -1759,7 +1762,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -2007,7 +2010,8 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #007897;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #007897; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -2075,7 +2079,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -2106,7 +2110,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -2137,7 +2141,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -2174,7 +2178,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -2275,7 +2279,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -2911,7 +2915,8 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -2979,7 +2984,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3010,7 +3015,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3041,7 +3046,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3078,7 +3083,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3179,7 +3184,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -3427,7 +3432,8 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -3495,7 +3501,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3526,7 +3532,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3557,7 +3563,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3594,7 +3600,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -3695,7 +3701,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -4352,7 +4358,8 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #007897;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #007897; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -4420,7 +4427,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -4451,7 +4458,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -4482,7 +4489,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -4519,7 +4526,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -4620,7 +4627,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button
@@ -4868,7 +4875,8 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           <button
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #007897;"
+            data-icon-size="large"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #007897; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -4936,7 +4944,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
             style="gap: 4px;"
           >
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -4967,7 +4975,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -4998,7 +5006,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -5035,7 +5043,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               </button>
             </span>
             <span
-              style="display: inline-flex; outline: none;"
+              style="display: inline-flex;"
               tabindex="0"
             >
               <button
@@ -5136,7 +5144,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <span
-            style="display: inline-flex; outline: none;"
+            style="display: inline-flex;"
             tabindex="0"
           >
             <button

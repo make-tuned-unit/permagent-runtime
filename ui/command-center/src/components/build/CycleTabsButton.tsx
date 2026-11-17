@@ -1,27 +1,25 @@
 import { type CSSProperties } from 'react';
 import { FiChevronRight } from 'react-icons/fi';
 import { useTheme } from '../../styles/useTheme';
-import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 
 import { Tooltip } from '../common/Tooltip';
 export function CycleTabsButton({ pane, onCycle }: { pane: 'terminal' | 'browser'; onCycle: () => void }) {
   const { colors } = useTheme();
   return (
     <Tooltip content={`Cycle ${pane} tabs (Tab when pane is selected)`}>
-      <Button
+      {/* C7: a glyph button — IconButton large (28x28 capsule; was a
+          '6px 10px' bare box), its accent hover ink kept. */}
+      <IconButton
         colors={colors}
-        variant="bare"
+        size="large"
         type="button"
         onClick={onCycle}
-        aria-label={`Cycle ${pane} tabs`}
-        style={{
-          '--pa-btn-fg': colors.textMuted,
-          '--pa-btn-fg-hover': colors.accentText,
-          '--pa-btn-pad': '6px 10px',
-        } as CSSProperties}
+        label={`Cycle ${pane} tabs`}
+        style={{ '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
       >
         <FiChevronRight size={13} aria-hidden="true" />
-      </Button>
+      </IconButton>
     </Tooltip>
   );
 }

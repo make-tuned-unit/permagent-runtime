@@ -193,7 +193,9 @@ export function BookmarksBar({
             : starred
               ? 'Remove bookmark'
               : 'Bookmark this page'}>
-        <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+        {/* C7: shows the ring; a tab stop only while the star is disabled
+            (keeps the tip reachable), never a second stop before it (R2). */}
+        <span tabIndex={canStar ? -1 : 0} style={{ display: 'inline-flex' }}>
           <Button
             colors={colors}
             variant="bare"

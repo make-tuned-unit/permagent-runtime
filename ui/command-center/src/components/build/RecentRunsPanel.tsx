@@ -240,10 +240,11 @@ export function RecentRunsPanel() {
                       colors={colors} variant="bare" type="button" flashSuccess={false}
                       aria-expanded={isOpen}
                       onClick={() => setExpanded(isOpen ? null : run.runId)}
+                      // C7: the small box (as C2's EvidenceDigest '0 4px').
+                      size="small"
                       style={{
                         '--pa-btn-fg': colors.textDim, '--pa-btn-fg-hover': colors.text,
-                        '--pa-btn-pad': '0 4px', '--pa-btn-radius': `${radius.xs}px`,
-                        fontSize: textSize.micro, fontFamily: font.body,
+                        fontFamily: font.body,
                       } as CSSProperties}
                     >
                       {isOpen ? 'Hide evidence' : 'Evidence'}
@@ -252,10 +253,10 @@ export function RecentRunsPanel() {
                   <Button
                     colors={colors} variant="bare" type="button" flashSuccess={false}
                     onClick={() => openTranscript(run.sessionId)}
+                    size="small"
                     style={{
                       '--pa-btn-fg': colors.accentText, '--pa-btn-fg-hover': colors.accentText,
-                      '--pa-btn-pad': '0 4px', '--pa-btn-radius': `${radius.xs}px`,
-                      fontSize: textSize.micro, fontFamily: font.body,
+                      fontFamily: font.body,
                     } as CSSProperties}
                   >
                     Open transcript

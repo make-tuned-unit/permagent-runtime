@@ -1455,8 +1455,11 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               URL list we keep ourselves — that is the "real history" the 2026-07
               audit was waiting for before restoring these. */}
           <div className="flex items-center" style={{ gap: CHROME_GEOM.bookmarksGap }}>
+            {/* C7: each tooltip span shows the ring (no inline suppression)
+                and is a tab stop only while its button is disabled — to keep
+                the tip reachable — never a second stop in front of it (R2). */}
             <Tooltip content="Back">
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+              <span tabIndex={navState.canGoBack ? -1 : 0} style={{ display: 'inline-flex' }}>
                 <Button
                   colors={colors}
                   variant="bare"
@@ -1470,7 +1473,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               </span>
             </Tooltip>
             <Tooltip content="Forward">
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+              <span tabIndex={navState.canGoForward ? -1 : 0} style={{ display: 'inline-flex' }}>
                 <Button
                   colors={colors}
                   variant="bare"
@@ -1484,7 +1487,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               </span>
             </Tooltip>
             <Tooltip content="Reload (Cmd+R)">
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+              <span tabIndex={activeTab?.webviewId ? -1 : 0} style={{ display: 'inline-flex' }}>
                 <Button
                   colors={colors}
                   variant="bare"
@@ -1504,7 +1507,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                   : savingToInbox === 'failed'
                     ? 'Could not save this tab — see the console for why'
                     : 'Save this page or document to your Downloads inbox'}>
-              <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+              <span tabIndex={!activeTab?.webviewId || savingToInbox === 'busy' ? 0 : -1} style={{ display: 'inline-flex' }}>
                 <Button
                   colors={colors}
                   variant="bare"

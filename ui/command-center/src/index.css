@@ -632,6 +632,17 @@ a[href]:active,
    neighbours (spec §4.2: no press scale on a full-width row). */
 .pa-btn.pa-btn--row:active:not(:disabled) { transform: none; }
 
+/* C7: a panel separator (react-resizable-panels' <Separator>) lights its 1px
+   rule from the library's own state attribute — data-separator = hover |
+   focus | active (dragging) | inactive — instead of four JS mouse handlers
+   writing the rule's style. Keyboard focus lights it as hover does (the
+   global ring marks the separator itself); the colours arrive per instance
+   (--pa-sep-*), so the theme reaches them. */
+.pa-separator > .pa-separator__rule { background-color: var(--pa-sep-rest, transparent); }
+.pa-separator[data-separator='hover'] > .pa-separator__rule,
+.pa-separator[data-separator='focus'] > .pa-separator__rule { background-color: var(--pa-sep-hover, currentColor); }
+.pa-separator[data-separator='active'] > .pa-separator__rule { background-color: var(--pa-sep-active, currentColor); }
+
 /* ── Hover groups (C2) ─────────────────────────────────────────────────────
    An element that is NOT itself one control — a row whose title is a button
    and which carries a dismiss, a drag handle that is a tab stop only for its

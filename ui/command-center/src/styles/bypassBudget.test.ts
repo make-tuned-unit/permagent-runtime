@@ -121,8 +121,7 @@ const BUDGET = {
   // World's identity-trim constants (FINANCIER_TRIM, AGENT_TRIM, COLORS, ENV).
   hexAlpha: {} as Record<string, number>,
   inlineOutlineNone: {
-    'components/browser': 6,
-    'components/build': 3,
+    'components/browser': 1,
     'components/chat': 1,
     'components/dashboard': 3,
     'components/finance': 8,
@@ -142,7 +141,7 @@ const BUDGET = {
     'components/awareness': 1,
     'components/brain': 1,
     'components/browser': 3,
-    'components/build': 9,
+    'components/build': 1,
     'components/chat': 1,
     'components/common': 5,
     'components/dashboard': 1,
@@ -165,7 +164,6 @@ const BUDGET = {
     'components/awareness': 2,
     'components/brain': 1,
     'components/browser': 2,
-    'components/build': 1,
     'components/chat': 1,
     'components/common': 3,
     'components/notifications': 1,
@@ -174,7 +172,6 @@ const BUDGET = {
     'components/sidebar': 1,
     'components/skills': 7,
     'components/wizard': 4,
-    'components/workspaces': 1,
     'components/world': 1,
   } as Record<string, number>,
   rawInput: {
@@ -200,7 +197,7 @@ const BUDGET = {
     'components/automate': 8,
     'components/brain': 8,
     'components/browser': 18,
-    'components/build': 13,
+    'components/build': 6,
     'components/chat': 18,
     'components/common': 5,
     'components/dashboard': 36,

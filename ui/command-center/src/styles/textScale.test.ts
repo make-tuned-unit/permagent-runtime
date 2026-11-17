@@ -72,7 +72,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // ProjectChip.tsx and MeetingRecorder.tsx/VoiceButton.tsx 10px labels).
   // Recorded so the gate is green again at the branch point, not endorsed:
   // the 10px cohort is still the product ruling's (U2 J1) to settle.
-  'components/build': 5,
+  'components/build': 3,
   'components/chat': 6,
   // components/common: 2 -> 0 in Liquid Glass phase 2 (B8 DetailModal badge,
   // B10 Chip: 10px -> textSize.micro). Entry deleted per the stale-budget gate.

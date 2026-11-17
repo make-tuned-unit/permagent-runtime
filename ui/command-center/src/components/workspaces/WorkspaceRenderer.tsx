@@ -1,5 +1,5 @@
 import { loadForumModule } from '../world/forum/forumStartup';
-import { useCallback, lazy, Suspense, createContext, useContext, useEffect, useState } from 'react';
+import { useCallback, lazy, Suspense, createContext, useContext, useEffect, useState, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { useCommandCenter } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
@@ -147,19 +147,21 @@ function LayoutChildPanel({
     <>
       {index > 0 && (
         <Separator
-          className={`relative flex items-center justify-center ${
+          className={`pa-separator relative flex items-center justify-center ${
             orientation === 'horizontal' ? 'w-1' : 'h-1'
           }`}
-          onMouseEnter={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = alpha(colors.cyan, 0.502); }}
-          onMouseLeave={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.border; }}
-          onMouseDown={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.cyan; }}
-          onMouseUp={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = alpha(colors.cyan, 0.502); }}
+          // C7: the rule lights from the separator's own data-separator state
+          // in CSS (.pa-separator, index.css) instead of four mouse handlers.
+          style={{
+            '--pa-sep-rest': colors.border,
+            '--pa-sep-hover': alpha(colors.cyan, 0.502),
+            '--pa-sep-active': colors.cyan,
+          } as CSSProperties}
         >
           <div
-            className={`transition-colors ${
+            className={`pa-separator__rule transition-colors ${
               orientation === 'horizontal' ? 'w-px h-full' : 'h-px w-full'
             }`}
-            style={{ backgroundColor: colors.border }}
           />
         </Separator>
       )}
