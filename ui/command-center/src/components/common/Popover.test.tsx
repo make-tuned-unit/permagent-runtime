@@ -171,3 +171,102 @@ it('lets a dialog popover opened inside a modal keep focus past its first contro
   act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); });
   expect(document.activeElement?.id).toBe('p2');
 });
+
+// R2-M2: Tab / Shift+Tab that would leave the panel closes it and returns
+// focus to the anchor; Tab between a dialog popover's own controls does not.
+function tab(shift = false) {
+  const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: shift, bubbles: true, cancelable: true });
+  act(() => { document.activeElement!.dispatchEvent(e); });
+  return e;
+}
+
+it('closes a menu on Tab and returns focus to the trigger (R2-M2)', () => {
+  act(() => { root.render(<MenuHarness onPick={() => {}} />); });
+  act(() => { document.getElementById('trigger')!.click(); });
+  expect(document.activeElement?.getAttribute('role')).toBe('menuitem');
+  const e = tab();
+  expect(e.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(document.getElementById('trigger'));
+  expect(panel()?.dataset.leaving === 'true' || panel() === null).toBe(true);
+});
+
+it('lets Tab move between a dialog popover’s controls, closing only when it would leave (R2-M2)', () => {
+  const onClose = vi.fn();
+  function P() {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={ref} id="anchor">a</button>
+        <Popover open onClose={onClose} anchorRef={ref}>
+          <button id="p1">one</button><button id="p2">two</button>
+        </Popover>
+      </>
+    );
+  }
+  act(() => { root.render(<P />); });
+  expect(document.activeElement?.id).toBe('p1');
+  expect(tab().defaultPrevented).toBe(false); // p1 -> p2 is the browser's to do
+  expect(onClose).not.toHaveBeenCalled();
+  act(() => { document.getElementById('p2')!.focus(); });
+  expect(tab().defaultPrevented).toBe(true); // past the last control
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(document.activeElement?.id).toBe('anchor');
+  act(() => { document.getElementById('p1')!.focus(); });
+  expect(tab(true).defaultPrevented).toBe(true); // before the first
+  expect(onClose).toHaveBeenCalledTimes(2);
+});
+
+// R2-M3: the first focus is never a destructive or mutating control.
+it('opens on [data-autofocus] when a caller marks one', () => {
+  function P() {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={ref}>a</button>
+        <Popover open onClose={() => {}} anchorRef={ref}>
+          <button id="p1">one</button><button id="p2" data-autofocus>two</button>
+        </Popover>
+      </>
+    );
+  }
+  act(() => { root.render(<P />); });
+  expect(document.activeElement?.id).toBe('p2');
+});
+
+it('skips destructive menu items and data-no-autofocus controls for the first focus', () => {
+  function P({ onlyDestructive }: { onlyDestructive?: boolean }) {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={ref}>a</button>
+        <Menu open onClose={() => {}} anchorRef={ref} label="m">
+          <MenuItem destructive onSelect={() => {}}>Delete</MenuItem>
+          {!onlyDestructive && <MenuItem onSelect={() => {}}>Rename</MenuItem>}
+        </Menu>
+      </>
+    );
+  }
+  act(() => { root.render(<P />); });
+  expect(document.activeElement?.textContent).toBe('Rename');
+  act(() => { root.render(<></>); });
+  act(() => { root.render(<P onlyDestructive />); });
+  // Nothing safe to land on: the panel itself (↓ then reaches the item).
+  expect(document.activeElement).toBe(panel());
+  key('ArrowDown');
+  expect(document.activeElement?.textContent).toBe('Delete');
+
+  function D() {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button ref={ref}>a</button>
+        <Popover open onClose={() => {}} anchorRef={ref}>
+          <button id="new" data-no-autofocus>+ New</button><button id="row">row</button>
+        </Popover>
+      </>
+    );
+  }
+  act(() => { root.render(<></>); });
+  act(() => { root.render(<D />); });
+  expect(document.activeElement?.id).toBe('row');
+});

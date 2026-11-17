@@ -1236,6 +1236,13 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
       }}
       onPointerUp={e => { (e.currentTarget as HTMLElement).style.cursor = 'grab'; lift(e.currentTarget as HTMLElement); }}
       onKeyDown={e => {
+        // R2-H1: only keys aimed at the card itself. React bubbles keydown
+        // from the portalled card menu (and from the menu trigger, the
+        // due-date editor) through this element, so Enter on "Delete card"
+        // ran the action AND opened the card. Not stopPropagation on the
+        // menu wrapper: that would also stop Popover's document-level
+        // Escape listener.
+        if (e.target !== e.currentTarget) return;
         if (onOpen && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpen(); }
         if (e.key === 'Escape') setShowMenu(false);
       }}
@@ -1377,7 +1384,8 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
           raw .pa-btn rows. The wrapper keeps a press inside the portalled
           menu from reaching the card's drag handler (React bubbles portal
           events through it). */}
-      <span onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+      <span onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}
+        onContextMenu={e => e.stopPropagation()}>
         <Menu open={showMenu} onClose={closeMenu} anchorRef={menuTriggerRef} placement="bottom-end"
           label={`Card actions for ${card.title}`} minWidth={140}>
           {onCancel && (

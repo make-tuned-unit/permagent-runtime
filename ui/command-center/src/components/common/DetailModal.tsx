@@ -238,6 +238,9 @@ export function DetailModal({
         return;
       }
       if (e.key !== 'Tab' || !modal) return;
+      // A popover inside this modal already took this Tab (R2-M2: it closed
+      // and put focus back on its anchor) — don't move focus a second time.
+      if (e.defaultPrevented) return;
 
       // Tab containment. A modal that lets focus walk out to the page behind it
       // is operating a screen the user cannot see. A DOCK is the opposite case:

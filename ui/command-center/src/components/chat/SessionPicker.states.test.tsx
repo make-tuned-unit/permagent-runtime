@@ -105,4 +105,21 @@ describe('SessionPicker states', () => {
     expect(document.body.textContent).toContain("Couldn't start a new session");
     expect(container.querySelector('[aria-label="Choose chat session"]')?.getAttribute('aria-expanded')).toBe('true');
   });
+  it('opens with focus on the current session, never on "+ New session" (R2-M3)', async () => {
+    let resolve!: (v: unknown) => void;
+    getSessions.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+    act(() => { root.render(<SessionPicker />); });
+    openPicker();
+    // Still loading: the bare panel holds focus, not the mutating action.
+    expect(document.activeElement?.hasAttribute('data-popover')).toBe(true);
+    await act(async () => {
+      resolve([
+        { id: 's2', name: 'Other', message_count: 3, updated_at: new Date().toISOString() },
+        { id: 'sess-1', name: 'Current one', message_count: 5, updated_at: new Date().toISOString() },
+      ]);
+      await flush();
+    });
+    expect(document.activeElement?.textContent).toContain('Current one');
+    expect(document.activeElement?.getAttribute('aria-current')).toBe('true');
+  });
 });

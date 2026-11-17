@@ -244,3 +244,42 @@ it('hides terminal work by default and reveals it when a canonical deep link arr
     expect(apiFetchMock.mock.calls.every(([, opts]) => !opts?.method || opts.method === 'GET')).toBe(true);
   } finally { HTMLElement.prototype.scrollIntoView = original; }
 });
+
+describe('the card menu keeps its own keys (R2-H1, R2-M3)', () => {
+  const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const press = (k: string) => act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  });
+  const flush = async () => { for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); }); };
+
+  it('opens with focus on a non-destructive item, never on "Delete card"', async () => {
+    await renderBoard();
+    await act(async () => { container.querySelector<HTMLElement>('[data-testid="card-menu-c1"]')!.click(); });
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.getAttribute('role')).toBe('menuitem');
+    expect(focused.dataset.destructive).toBeUndefined();
+    expect(focused.textContent).not.toBe('Delete card');
+  });
+
+  it('Enter on a menu item runs that item only — the card behind it does not open', async () => {
+    await renderBoard();
+    await act(async () => { container.querySelector<HTMLElement>('[data-testid="card-menu-c1"]')!.click(); });
+    await press('End');
+    expect(document.activeElement?.textContent).toBe('Delete card');
+    expect(menuItems().length).toBeGreaterThan(0);
+    await press('Enter');
+    await flush();
+    expect(apiFetchMock.mock.calls.some(([url, options]) =>
+      url === '/api/projects/p1/cards/c1' && (options as RequestInit | undefined)?.method === 'DELETE')).toBe(true);
+    expect(detailIsOpen()).toBe(false);
+  });
+
+  it('Enter on the card itself still opens it', async () => {
+    await renderBoard();
+    const el = cardEl();
+    await act(async () => { el.focus(); });
+    await press('Enter');
+    await flush();
+    expect(detailIsOpen()).toBe(true);
+  });
+});

@@ -30,6 +30,7 @@ export function SessionPicker() {
   const [loading, setLoading] = useState(false);
   const [createError, setCreateError] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
 
   useEffect(() => {
@@ -37,6 +38,17 @@ export function SessionPicker() {
     setLoading(true);
     void loadSessions().finally(() => setLoading(false));
   }, [open, loadSessions]);
+
+  // R2-M3: the first focus is the CURRENT session's row (data-autofocus),
+  // never "+ New session" — that switches the current chat on every device.
+  // The rows usually arrive after the panel opened (they load on open), so
+  // while focus still rests on the bare panel, hand it to the row once it
+  // renders.
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || loading || !panel || document.activeElement !== panel) return;
+    panel.querySelector<HTMLElement>('[data-autofocus]')?.focus();
+  }, [open, loading, sessions, chatSessionId]);
 
   const handleSelectSession = async (sessionId: string) => {
     setOpen(false);
@@ -103,13 +115,18 @@ export function SessionPicker() {
         kind="menu"
         label="Chat sessions"
         minWidth={260}
+        panelRef={panelRef}
       >
-        <div style={{ width: 260 - 2 * space.sm, maxHeight: 300, overflow: 'auto' }}>
+        {/* The scroller clips at its edge, and the action's ring sits outside
+            its box (3px + 1px offset): a 4px pad gives the ring room, and the
+            matching negative margin keeps the footprint it had (R2-M3). */}
+        <div style={{ width: 260 - 2 * space.sm, maxHeight: 300, overflow: 'auto', padding: space.xs, margin: -space.xs }}>
           <Button
             colors={colors}
             variant="bare"
             type="button"
             size="medium"
+            data-no-autofocus
             onClick={handleNewSession}
             style={{
               '--pa-btn-fg': colors.accentText,
@@ -167,6 +184,7 @@ export function SessionPicker() {
                 key={session.id}
                 variant="plain"
                 selected={isCurrent}
+                data-autofocus={isCurrent ? true : undefined}
                 onOpen={() => { void handleSelectSession(session.id); }}
                 style={{ padding: `${space.sm}px ${space.xl}px` }}
               >

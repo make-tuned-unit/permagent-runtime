@@ -81,6 +81,9 @@ export function EventPopover({ event, anchor, onClose }: {
       anchorRef={anchorRef}
       label={event.title}
       minWidth={POPOVER_W}
+      // R2-L: open on the panel (named by the event title), not on Close —
+      // focusing Close first popped its tooltip on every open.
+      initialFocus="panel"
       data-testid="calendar-popover"
     >
       <div style={{

@@ -195,9 +195,15 @@ select:focus-visible {
 .pa-btn--primary:focus-visible,
 [data-segmented] [role='tab']:focus-visible,
 [data-segmented] [role='radio']:focus-visible,
-[data-popover] :focus-visible:not([role='menuitem']):not(.pa-field):not(.pa-field__input) {
+[data-popover] :focus-visible:not([role='menuitem']):not(.pa-field):not(.pa-field__input):not(.pa-row[data-selected='true']) {
   box-shadow: 0 0 0 var(--pa-focus-offset, 1px) var(--pa-focus-halo, transparent);
 }
+/* R2-M3: a popover's panel is a tabIndex −1 focus SINK — it holds focus only
+   while nothing inside is a safe first stop (a menu whose items are all
+   destructive, until ↓ reaches one; the event popover, whose first control is
+   Close). Its ring would outline the whole glass panel; the panel's content
+   and its arrow keys are the indicator, and the next stop rings as usual. */
+[data-popover]:focus-visible { outline-color: transparent; }
 /* A selected row draws its ring inside (offset −2px), over the accent fill:
    the hairline goes just inside the ring. */
 .pa-row[data-selected='true']:focus-visible {

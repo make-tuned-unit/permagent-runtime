@@ -15,7 +15,12 @@
  *     ease-in) instead of vanishing — it stays mounted for the exit (spec
  *     §4.2). Reduce Motion: no scale, no delay;
  *   - Escape and an outside press close it and return focus to the anchor;
- *     focus moves into it on open.
+ *     focus moves into it on open — to `[data-autofocus]` if a caller marks
+ *     one, else the first control that is not destructive (R2-M3: a menu
+ *     never opens with its highlight on "Delete"), else the panel itself;
+ *   - Tab or Shift+Tab that would leave the panel closes it and puts focus
+ *     back on the anchor (R2-M2), instead of letting focus walk on to
+ *     whatever follows the portal at the end of <body>.
  *
  * `Menu` adds role="menu", ↑/↓/Home/End between enabled items, and the macOS
  * highlight: hover and keyboard focus are the SAME instant accent fill
@@ -51,6 +56,10 @@ export interface PopoverProps {
   /** Ref to the panel, for callers that manage focus inside it. */
   panelRef?: RefObject<HTMLDivElement>;
   onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
+  /** `panel`: focus the panel itself on open (R2-M3) — for a popover whose
+   *  first control would be the wrong first stop (EventPopover's Close pops
+   *  its tooltip on every open). Default `auto`: see initialFocus(). */
+  initialFocus?: 'auto' | 'panel';
   'data-testid'?: string;
 }
 
@@ -67,6 +76,25 @@ const FOCUSABLE = [
   'a[href]', 'button:not([disabled])', 'textarea:not([disabled])', 'input:not([disabled])',
   'select:not([disabled])', '[tabindex]:not([tabindex="-1"])', '[role="menuitem"]:not([aria-disabled="true"])',
 ].join(',');
+
+/** Never the first focus on open (R2-M3): destructive menu items carry
+ *  data-destructive, and a caller can mark any other mutating control (a
+ *  "New session" that switches the current chat) with data-no-autofocus. */
+const NOT_INITIAL = ':not([data-destructive="true"]):not([data-no-autofocus])';
+
+/** The first focus when a popover opens (R2-M3). React never renders an
+ *  `autofocus` attribute, so a caller's choice is `data-autofocus`. */
+function initialFocus(panel: HTMLElement, role: string): HTMLElement | null {
+  const marked = panel.querySelector<HTMLElement>('[data-autofocus]');
+  if (marked) return marked;
+  if (role === 'menu') {
+    return panel.querySelector<HTMLElement>(`[role="menuitem"]:not([aria-disabled="true"])${NOT_INITIAL}`);
+  }
+  for (const el of Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE))) {
+    if (el.matches(`*${NOT_INITIAL}`)) return el;
+  }
+  return null;
+}
 
 /** Gap between anchor and panel, and the viewport margin it keeps. */
 const GAP = space.sm;
@@ -88,7 +116,7 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
 
 export function Popover({
   open, onClose, anchorRef, placement = 'bottom-start', kind = 'popover', role = 'dialog',
-  label, minWidth = 200, children, panelRef: externalRef, onKeyDown, ...rest
+  label, minWidth = 200, children, panelRef: externalRef, onKeyDown, initialFocus: focusMode = 'auto', ...rest
 }: PopoverProps) {
   const { colors, glass, reduceTransparency, reduceMotion } = useTheme();
   const ownRef = useRef<HTMLDivElement>(null);
@@ -148,10 +176,9 @@ export function Popover({
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('keydown', onKey);
     panel?.addEventListener('focusout', onFocusOut);
-    // Focus in: the first item for a menu, the first control otherwise (M4).
-    const first = panel?.querySelector<HTMLElement>(
-      role === 'menu' ? '[role="menuitem"]:not([aria-disabled="true"])' : `[autofocus], ${FOCUSABLE}`,
-    );
+    // Focus in (M4, R2-M3): the caller's [data-autofocus], else the first
+    // non-destructive item / control, else the panel itself.
+    const first = panel && focusMode === 'auto' ? initialFocus(panel, role) : null;
     (first ?? panel)?.focus();
     return () => {
       const at = openStack.indexOf(me);
@@ -162,7 +189,27 @@ export function Popover({
       document.removeEventListener('keydown', onKey);
       panel?.removeEventListener('focusout', onFocusOut);
     };
-  }, [open, onClose, anchorRef, panelRef, reposition, role]);
+  }, [open, onClose, anchorRef, panelRef, reposition, role, focusMode]);
+
+  // R2-M2: Tab / Shift+Tab that would carry focus OUT of the panel closes it
+  // and returns focus to the anchor (the panel is portalled to the end of
+  // <body>, so the browser's next stop would be unrelated chrome). Tab
+  // between a dialog popover's own controls is untouched. Runs after the
+  // caller's handler, and not when that handler already took the key.
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    onKeyDown?.(e);
+    if (e.defaultPrevented || e.key !== 'Tab') return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const stops = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => el.tabIndex >= 0);
+    const active = document.activeElement;
+    const leaving = stops.length === 0
+      || (e.shiftKey ? active === stops[0] || active === panel : active === stops[stops.length - 1]);
+    if (!leaving) return;
+    e.preventDefault();
+    anchorRef.current?.focus();
+    onClose();
+  };
 
   if (!present) return null;
   const radius = kind === 'menu' ? shape.menu : shape.popover;
@@ -180,7 +227,7 @@ export function Popover({
         data-leaving={leaving ? 'true' : undefined}
         data-testid={rest['data-testid']}
         className={motionClass}
-        onKeyDown={onKeyDown}
+        onKeyDown={handleKeyDown}
         style={{
           position: 'fixed',
           top: pos?.top ?? -9999,
@@ -228,10 +275,11 @@ export function Menu({ onClose, children, ...rest }: MenuProps) {
     const i = items.indexOf(document.activeElement as HTMLElement);
     let next: number | null = null;
     if (e.key === 'ArrowDown') next = (i + 1) % items.length;
-    else if (e.key === 'ArrowUp') next = (i - 1 + items.length) % items.length;
+    // From the bare panel (no item focused, R2-M3), ↑ goes to the last item.
+    else if (e.key === 'ArrowUp') next = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
     else if (e.key === 'Home') next = 0;
     else if (e.key === 'End') next = items.length - 1;
-    else if (e.key === 'Tab') { onClose(); return; }
+    // Tab: Popover closes the menu and returns focus to the trigger (R2-M2).
     if (next === null) return;
     e.preventDefault();
     items[next].focus();
@@ -279,6 +327,7 @@ export function MenuItem({ children, onSelect, icon, shortcut, destructive, disa
       role="menuitem"
       tabIndex={-1}
       aria-disabled={disabled || undefined}
+      data-destructive={destructive ? 'true' : undefined}
       data-testid={rest['data-testid']}
       className="pa-menuitem"
       onClick={run}
