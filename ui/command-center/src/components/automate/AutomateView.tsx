@@ -22,7 +22,9 @@ import {
 import { usePersona } from '../settings/useSettings';
 import { RunRoster } from './RunRoster';
 import { ModelReviewFindings } from './ModelReviewFindings';
-import { Button, SUCCESS_FLASH_MS } from '../common/Button';
+import { Button, SUCCESS_FLASH_MS, sizeVars } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { Select, TextArea, TextField } from '../common/Field';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, type LongRunningJob } from '../../hooks/useLongRunningJob';
 import { FormModal } from '../common/FormModal';
@@ -262,10 +264,11 @@ function withAlpha(hex: string, alpha: number): string {
 // no CSS-custom-property equivalent, so each tone names a real hover fill: the
 // same tint one step stronger, matching the danger house style already used in
 // FinanceView.
+//
+// Colours only (C6): the box — height, pad, corner, label — is the caller's
+// `size` (medium for the action rows, small for the compact finding rows).
 function actionVars(colors: ThemeColors, tone: 'plain' | 'danger' = 'plain'): CSSProperties {
   const base = {
-    '--pa-btn-pad': '4px 10px',
-    '--pa-btn-radius': `${radius.sm}px`,
     fontFamily: font.body,
   };
   if (tone === 'danger') {
@@ -289,9 +292,9 @@ function actionVars(colors: ThemeColors, tone: 'plain' | 'danger' = 'plain'): CS
   } as CSSProperties;
 }
 
-/** `Btn ... primary` was the `primary` variant with a wider pad. */
+/** `Btn ... primary` was the `primary` variant with a wider pad; the box is
+ *  now the caller's `size="medium"` (C6). */
 const PRIMARY_ACTION_VARS = {
-  '--pa-btn-pad': '6px 16px',
   fontFamily: font.body,
 } as CSSProperties;
 
@@ -787,41 +790,32 @@ export function AutomateView() {
           title="Automate"
           actions={<>
             {showSearch && (
-              <input
+              <TextField
                 autoFocus
                 id="automate-filter"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 placeholder="Filter..."
-                style={{
-                  width: 180, padding: `${space.xs}px ${space.lg}px`, borderRadius: radius.sm,
-                  background: colors.surface, border: `1px solid ${colors.border}`,
-                  color: colors.text, fontSize: textSize.caption, fontFamily: font.mono, outline: 'none',
-                }}
+                style={{ width: 180, fontFamily: font.mono }}
                 onKeyDown={e => { if (e.key === 'Escape') { setSearch(''); setShowSearch(false); } }}
               />
             )}
             {/* Disclosure, not action: its whole job is to show/hide the filter
-                box beside it, so it keeps the element (and the aria-expanded /
-                aria-controls pairing that describes it) and takes only the
-                shared `.pa-btn` interaction rules. */}
-            <button
+                box beside it, so it keeps the aria-expanded / aria-controls
+                pairing that describes it. A glyph button: IconButton large
+                (28x28 capsule, beside the large Create button) — its click
+                returns nothing, so no pending/success phase ever shows. */}
+            <IconButton
+              colors={colors}
+              size="large"
               type="button"
-              className="pa-btn"
+              label={`Filter ${AUTOMATION.many}`}
               aria-expanded={showSearch}
               aria-controls="automate-filter"
-              aria-label={`Filter ${AUTOMATION.many}`}
               onClick={() => setShowSearch(!showSearch)}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.border,
-                '--pa-btn-pad': '4px',
-                '--pa-btn-radius': `${radius.xs}px`,
-              } as CSSProperties}
             >
               <FiSearch size={16} />
-            </button>
+            </IconButton>
             <Button size="large"
               colors={colors}
               variant="primary"
@@ -846,7 +840,7 @@ export function AutomateView() {
             reachable only by scrolling past everything above it. */}
         <nav aria-label="Automate views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginBottom: space.xxl }}>
           {(['automations', 'activity', 'skills'] as const).map(value => (
-            <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'}
+            <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'} size="medium"
               aria-pressed={area === value} aria-controls={`automate-view-${value}`}
               onClick={() => { setArea(value); if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0; }}>
               {{ automations: 'Automations', activity: 'Activity', skills: 'Skills' }[value]}
@@ -884,31 +878,22 @@ export function AutomateView() {
               colors={colors}
               variant="primary"
               onClick={() => reviewCompleted(completionToast.jobId, completionToast.name)}
+              size="medium"
               style={{
                 '--pa-btn-bg': colors.success,
                 '--pa-btn-bg-hover': colors.success,
                 '--pa-btn-bg-active': colors.success,
-                '--pa-btn-pad': '5px 12px',
-                '--pa-btn-radius': `${radius.md}px`,
                 fontFamily: font.body,
-                fontSize: textSize.caption,
                 flexShrink: 0,
               } as CSSProperties}
             >Review result</Button>
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               onClick={() => setCompletionToast(null)}
-              aria-label="Dismiss this notice"
-              style={{
-                '--pa-btn-fg': colors.textDim,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': '0',
-                fontSize: textSize.heading,
-                lineHeight: 1.5,
-              } as CSSProperties}
-            >&times;</Button>
+              label="Dismiss this notice"
+              style={{ fontSize: textSize.heading, lineHeight: 1 }}
+            >&times;</IconButton>
           </div>
         )}
 
@@ -920,20 +905,13 @@ export function AutomateView() {
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           }}>
             <span style={{ fontSize: textSize.small, color: colors.danger }}>{runError}</span>
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               onClick={() => setRunError(null)}
-              aria-label="Dismiss this error"
-              style={{
-                '--pa-btn-fg': colors.textDim,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': '0',
-                fontSize: textSize.heading,
-                lineHeight: 1.5,
-              } as CSSProperties}
-            >&times;</Button>
+              label="Dismiss this error"
+              style={{ fontSize: textSize.heading, lineHeight: 1 }}
+            >&times;</IconButton>
           </div>
         )}
 
@@ -955,12 +933,8 @@ export function AutomateView() {
                 colors={colors}
                 variant="primary"
                 onClick={() => setShowModal(true)}
-                style={{
-                  '--pa-btn-pad': '8px 20px',
-                  '--pa-btn-radius': `${radius.md}px`,
-                  fontFamily: font.body,
-                  fontSize: textSize.small,
-                } as CSSProperties}
+                size="large"
+                style={{ fontFamily: font.body }}
               >Schedule a task</Button>
             </div>
             <Button
@@ -1014,8 +988,8 @@ export function AutomateView() {
                       style={{
                         '--pa-btn-fg': colors.text,
                         '--pa-btn-bg-hover': colors.border,
-                        '--pa-btn-pad': '8px 12px',
-                        '--pa-btn-radius': `${radius.sm}px`,
+                        // The large control box (C2 mapping for an 8px pad).
+                        ...sizeVars('large'),
                         fontFamily: font.body,
                         gap: space.lg,
                         width: '100%',
@@ -1317,28 +1291,29 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       aria-pressed={selected}
       aria-label={unacknowledged ? `${name} failed — open the failing run` : `Open details for ${name}`}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } }}
-      // D10: hover/press get a real fill, not just the border tint the card
-      // already had — `selected`'s own cyan tint takes priority and is never
-      // overwritten by the pointer state.
-      onMouseEnter={e => { if (!selected) { e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.background = colors.fillHover; } }}
-      onMouseLeave={e => { if (!selected) { e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.background = colors.surface; } }}
-      onMouseDown={e => { if (!selected) e.currentTarget.style.background = colors.fillActive; }}
-      onMouseUp={e => { if (!selected) e.currentTarget.style.background = colors.fillHover; }}
-      onFocus={e => { if (!selected) e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.boxShadow = `0 0 0 2px ${colors.cyanGlow}`; }}
-      onBlur={e => { if (!selected) e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.boxShadow = 'none'; }}
+      // D10: hover/press get a real fill — `selected`'s own cyan tint takes
+      // priority and is never overwritten by the pointer state. C6: those
+      // states are the row recipe's (.pa-row, index.css) instead of six JS
+      // handlers writing the element's style: instant fills layered over the
+      // card's own fill, no press scale, and the global focus ring drawn
+      // inside the card in place of the 2px cyanGlow halo that stood in for
+      // it (the ring was suppressed inline).
+      className="pa-row"
+      data-interactive="true"
       style={{
-      padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg, cursor: 'pointer', outline: 'none',
-      background: selected ? withAlpha(colors.cyan, 0.04) : colors.surface,
+      padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg, cursor: 'pointer',
+      '--pa-row-bg': selected ? withAlpha(colors.cyan, 0.04) : colors.surface,
+      '--pa-row-hover': selected ? 'transparent' : colors.fillHover,
+      '--pa-row-active': selected ? 'transparent' : colors.fillActive,
       border: `1px solid ${selected ? colors.borderHi : colors.border}`,
-      transition: springTransition('border-color', 'background', 'box-shadow'),
-    }}>
+    } as CSSProperties}>
       {/* A1: the title owns its row. It shared one line with three chips and
           lost — "Nightly …", "Moni…" at 1456px. It now wraps to two lines and
           the chips sit on a meta row beneath it. */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, marginBottom: space.sm }}>
+        {/* No glow (A7/D13): the RUNNING chip beside the title pulses. */}
         <div style={{
           width: 8, height: 8, borderRadius: '50%', background: statusColor, flexShrink: 0, marginTop: space.sm,
-          boxShadow: job.currently_running ? `0 0 8px ${statusColor}` : 'none',
         }} />
         <div
           data-testid="automation-title"
@@ -1378,7 +1353,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       </div>}
       <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
         {cronHint ? (
-          <Tooltip content={cronHint}><span tabIndex={0} style={{ outline: 'none' }}>{schedule}</span></Tooltip>
+          <Tooltip content={cronHint}><span tabIndex={0}>{schedule}</span></Tooltip>
         ) : schedule}
         {' '}&middot; {runStateWords(job)}
         {!!job.run_count && <> &middot; {job.run_count} run{job.run_count === 1 ? '' : 's'}</>}
@@ -1396,19 +1371,19 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
         {job.currently_running ? (
           // No tick on Stop: the run leaving "RUNNING" is the confirmation.
-          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} style={actionVars(colors, 'danger')}>Stop</Button>
+          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="medium" style={actionVars(colors, 'danger')}>Stop</Button>
         ) : (
           <>
             {approvalPending
-              ? <Button colors={colors} variant="primary" onClick={onSelect} style={PRIMARY_ACTION_VARS}>Review to enable</Button>
-              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} style={PRIMARY_ACTION_VARS}>Run Now</Button>}
+              ? <Button colors={colors} variant="primary" onClick={onSelect} size="medium" style={PRIMARY_ACTION_VARS}>Review to enable</Button>
+              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="medium" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
             {approvalPending ? null : job.paused
-              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} style={actionVars(colors)}>Resume</Button>
-              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} style={actionVars(colors)}>Pause</Button>}
+              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Resume</Button>
+              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Pause</Button>}
           </>
         )}
         {((job.user_customized && job.starter_id) || actionStates[`${job.id}:reset`]) && (
-          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} style={actionVars(colors)}>Reset to default</Button>
+          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Reset to default</Button>
         )}
         <DeleteAutomationControl name={name} onDelete={() => onDelete(job.id)} />
       </div>
@@ -1467,23 +1442,16 @@ detail, lastStatus, starterId, onClose, onRunNow, onPause, onUnpause, onDelete, 
     }}>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: space.xl }}>
         <Tooltip content="Close (Esc)">
-          <Button
+          {/* This × is the only thing in its row, so its box height sets the
+              gap above the panel: IconButton large's 28px box is the ~29px the
+              18px glyph at 1.5 leading drew. */}
+          <IconButton
             colors={colors}
-            variant="bare"
+            size="large"
             onClick={onClose}
-            aria-label="Close"
-            style={{
-              '--pa-btn-fg': colors.textDim,
-              '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-bg-hover': 'transparent',
-              '--pa-btn-pad': '0',
-              fontSize: 18,
-              // This × is the only thing in its row, so its box height sets the
-              // gap above the panel. `.pa-btn`'s 14px line-height would close
-              // that gap by half; keep the 1.5 the raw button inherited.
-              lineHeight: 1.5,
-            } as CSSProperties}
-          >&times;</Button>
+            label="Close"
+            style={{ fontSize: 18, lineHeight: 1 }}
+          >&times;</IconButton>
         </Tooltip>
       </div>
 
@@ -1531,7 +1499,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.xxl }}>
-        <div style={{ width: 10, height: 10, borderRadius: '50%', background: statusColor, boxShadow: job.currently_running ? `0 0 8px ${statusColor}` : 'none' }} />
+        <div style={{ width: 10, height: 10, borderRadius: '50%', background: statusColor }} />
         <div style={{ fontSize: 18, fontWeight: 600, fontFamily: font.display }}>{name}</div>
         {job.version && <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim }}>v{job.version}</span>}
       </div>
@@ -1620,19 +1588,19 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
       )}
       <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
         {job.currently_running ? (
-          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} style={actionVars(colors, 'danger')}>Stop</Button>
+          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="medium" style={actionVars(colors, 'danger')}>Stop</Button>
         ) : (
           <>
             {approvalPending
-              ? <Button colors={colors} variant="primary" onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} style={PRIMARY_ACTION_VARS}>Enable schedule</Button>
-              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} style={PRIMARY_ACTION_VARS}>Run Now</Button>}
+              ? <Button colors={colors} variant="primary" onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="medium" style={PRIMARY_ACTION_VARS}>Enable schedule</Button>
+              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="medium" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
             {approvalPending ? null : job.paused
-              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} style={actionVars(colors)}>Resume</Button>
-              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} style={actionVars(colors)}>Pause</Button>}
+              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Resume</Button>
+              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Pause</Button>}
           </>
         )}
         {((job.user_customized && job.starter_id) || actionStates[`${job.id}:reset`]) && (
-          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} style={actionVars(colors)}>Reset to default</Button>
+          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Reset to default</Button>
         )}
         <DeleteAutomationControl name={name} onDelete={() => onDelete(job.id)} />
       </div>
@@ -1928,15 +1896,13 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
           colors={colors}
           variant="ghostOn"
           onClick={openConversation}
+          size="medium"
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-bg-hover': colors.cyanGlow,
-            '--pa-btn-pad': '5px 12px',
-            '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
             fontFamily: font.body,
-            fontSize: textSize.caption,
             gap: space.sm,
             marginBottom: space.xxxl,
           } as CSSProperties}
@@ -1957,7 +1923,8 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
             type="button"
             disabled={recovering}
             onClick={() => { void recoverSavedScan(); }}
-            style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600 }}
+            size="medium"
+            style={{ fontFamily: font.body, fontWeight: 600 }}
           >
             {recovering ? 'Recovering saved scan results…' : 'Recover saved scan results'}
           </Button>
@@ -2089,7 +2056,7 @@ function MetaField({ label, value, mono, hint }: { label: string; value: string;
       <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>{label}</div>
       {/* A2: the human summary is what's shown; the raw cron (when there is
           one) is one hover/focus away, never printed alongside it. */}
-      {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ outline: 'none', display: 'block' }}>{body}</span></Tooltip> : body}
+      {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ display: 'block' }}>{body}</span></Tooltip> : body}
     </div>
   );
 }
@@ -2130,7 +2097,7 @@ export function DeleteAutomationControl({ name, onDelete }: {
       <Button
         colors={colors}
         onClick={() => { setError(null); setConfirming(true); }}
-        style={actionVars(colors, 'danger')}
+        size="medium" style={actionVars(colors, 'danger')}
       >
         Delete
       </Button>
@@ -2168,11 +2135,11 @@ export function DeleteAutomationControl({ name, onDelete }: {
       <Button
         colors={colors}
         onClick={() => { setConfirming(false); setError(null); }}
-        style={actionVars(colors)}
+        size="medium" style={actionVars(colors)}
       >
         Cancel
       </Button>
-      <Button colors={colors} onClick={run} style={actionVars(colors, 'danger')}>
+      <Button colors={colors} onClick={run} size="medium" style={actionVars(colors, 'danger')}>
         {deleting ? 'Deleting…' : 'Delete automation'}
       </Button>
       <div style={{ ...line, color: colors.textMuted }}>
@@ -2516,12 +2483,10 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
                     colors={colors}
                     variant="primary"
                     onClick={() => openCleanup(groupName)}
+                    size="large"
                     style={{
-                      '--pa-btn-pad': '10px 22px',
-                      '--pa-btn-radius': `${radius.md}px`,
                       '--pa-btn-weight': 700,
                       fontFamily: font.body,
-                      fontSize: textSize.small,
                     } as CSSProperties}
                   >Review cleanup options</Button>
                 )}
@@ -2616,13 +2581,15 @@ export function BulkConfirmDialog({
         </label>
       </div>
       {renderItems('Excluded — will not be removed', excluded)}
-      {onRecheck && <Button colors={colors} disabled={checking || sweep.running} onClick={onRecheck} style={actionVars(colors)}>Recheck availability</Button>}
+      {onRecheck && <Button colors={colors} disabled={checking || sweep.running} onClick={onRecheck} size="medium" style={actionVars(colors)}>Recheck availability</Button>}
       {sweep.phase !== 'idle' && <JobProgress job={sweep} label="Cleanup sweep" />}
       <div style={{ padding: space.xl, display: 'flex', flexWrap: 'wrap', gap: space.md, justifyContent: 'flex-end' }}>
-        <Button colors={colors} disabled={sweep.running} onClick={onCancel} style={actionVars(colors)}>Cancel</Button>
+        <Button colors={colors} disabled={sweep.running} onClick={onCancel} size="medium" style={actionVars(colors)}>Cancel</Button>
         <Button colors={colors} variant="primary" disabled={checking || !!checkError || sweep.running || completedProfiles.length > 0 || eligible.length === 0}
           minPendingMs={0} flashSuccess={false} onClick={() => onConfirm(eligible)}
-          style={{ ...PRIMARY_ACTION_VARS, maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' } as CSSProperties}>
+          // Unsized on purpose: its label wraps at narrow widths, and a
+          // sized box has a fixed height. Keeps the action pad it had.
+          style={{ ...PRIMARY_ACTION_VARS, '--pa-btn-pad': '6px 16px', maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' } as CSSProperties}>
           {checking ? 'Checking availability…' : sweep.running ? 'Moving to Trash…' : `Move ${eligible.length} items to Trash — ${formatBytes(sum(eligible))}`}
         </Button>
       </div>
@@ -2654,12 +2621,12 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
           </div>
           <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs }}>{held}</div>
         </div>
-        <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} style={{ ...actionVars(colors), '--pa-btn-pad': '3px 8px', fontSize: textSize.micro } as CSSProperties}>Keep</Button>
+        <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} size="small" style={actionVars(colors)}>Keep</Button>
       </div>
     );
   }
 
-  if (finding.action_taken === 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.06), border: `1px solid ${withAlpha(colors.danger, 0.15)}` }}><span style={{ fontSize: textSize.caption, color: colors.danger, fontWeight: 600, flexShrink: 0 }}>Failed</span><Tooltip content={finding.error_message || undefined}><span tabIndex={0} style={{ outline: 'none' }}><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{finding.error_message || fileName}</span></span></Tooltip><Button colors={colors} onClick={() => onAction('trash')} disabled={loading || finding.available === false || category === 'in_use' || category === 'managed_by_macos'} style={{ ...actionVars(colors, 'danger'), '--pa-btn-pad': '2px 6px', fontSize: textSize.micro, flexShrink: 0 } as CSSProperties}>Retry</Button></div>;
+  if (finding.action_taken === 'error') return <div style={{ display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm, background: withAlpha(colors.danger, 0.06), border: `1px solid ${withAlpha(colors.danger, 0.15)}` }}><span style={{ fontSize: textSize.caption, color: colors.danger, fontWeight: 600, flexShrink: 0 }}>Failed</span><Tooltip content={finding.error_message || undefined}><span tabIndex={0}><span style={{ fontSize: textSize.micro, color: colors.textDim, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{finding.error_message || fileName}</span></span></Tooltip><Button colors={colors} onClick={() => onAction('trash')} disabled={loading || finding.available === false || category === 'in_use' || category === 'managed_by_macos'} size="small" style={{ ...actionVars(colors, 'danger'), flexShrink: 0 } as CSSProperties}>Retry</Button></div>;
 
   const handleTrashClick = () => {
     onAction('trash');
@@ -2679,8 +2646,8 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
           )}
         </div>
         <div style={{ display: 'flex', gap: space.xs, flexShrink: 0 }}>
-          <Button colors={colors} onClick={category === 'in_use' ? onRecheck : handleTrashClick} disabled={loading || category === 'managed_by_macos' || (category === 'in_use' && !onRecheck)} style={{ ...actionVars(colors, 'danger'), '--pa-btn-pad': '3px 8px', '--pa-btn-weight': 600, fontSize: textSize.micro } as CSSProperties}>{loading ? 'Checking availability…' : category === 'in_use' ? 'Recheck availability' : category === 'managed_by_macos' ? 'Managed by macOS' : 'Trash'}</Button>
-          <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} style={{ ...actionVars(colors), '--pa-btn-pad': '3px 8px', fontSize: textSize.micro } as CSSProperties}>Keep</Button>
+          <Button colors={colors} onClick={category === 'in_use' ? onRecheck : handleTrashClick} disabled={loading || category === 'managed_by_macos' || (category === 'in_use' && !onRecheck)} size="small" style={{ ...actionVars(colors, 'danger'), '--pa-btn-weight': 600 } as CSSProperties}>{loading ? 'Checking availability…' : category === 'in_use' ? 'Recheck availability' : category === 'managed_by_macos' ? 'Managed by macOS' : 'Trash'}</Button>
+          <Button colors={colors} onClick={() => onAction('keep')} disabled={loading} size="small" style={actionVars(colors)}>Keep</Button>
         </div>
       </div>
 
@@ -2751,11 +2718,9 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
     { id: 'once', label: 'One-time' },
     { id: 'interval', label: 'Interval' },
   ];
-  const fieldStyle = {
-    width: '100%', padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface,
-    border: `1px solid ${colors.border}`, color: colors.text, fontSize: textSize.small, fontFamily: font.body,
-    outline: 'none', boxSizing: 'border-box' as const,
-  };
+  // C6: the fields are the Field primitive (24px, rim, hover rim, the global
+  // ring hard on the edge) — the hand-set 1px-border box suppressed its ring.
+  const fieldStyle: CSSProperties = { width: '100%' };
 
   return (
     // The form people type into had the worst floor in the app: no Escape, no
@@ -2773,43 +2738,47 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
       <>
 
         <label htmlFor={`${fieldId}-name`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should we call this?</label>
-        <input id={`${fieldId}-name`} value={name} onChange={e => setName(e.target.value)} placeholder="e.g., Weekly Cleanup" style={{
-          width: '100%', padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface,
-          border: `1px solid ${colors.border}`, color: colors.text, fontSize: textSize.small, fontFamily: font.body,
-          outline: 'none', marginBottom: space.xxl, boxSizing: 'border-box',
-        }} />
+        <TextField id={`${fieldId}-name`} value={name} onChange={e => setName(e.target.value)} placeholder="e.g., Weekly Cleanup"
+          style={{ ...fieldStyle, marginBottom: space.xxl }} />
 
         <label htmlFor={`${fieldId}-task`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>What should the agent do?</label>
-        <textarea id={`${fieldId}-task`} value={prompt} onChange={e => setPrompt(e.target.value)}
-          placeholder="Scan my Downloads folder for files older than 30 days..." rows={4} style={{
-            width: '100%', padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface,
-            border: `1px solid ${colors.border}`, color: colors.text, fontSize: textSize.small, fontFamily: font.body,
-            outline: 'none', resize: 'vertical', marginBottom: space.xxl, boxSizing: 'border-box',
-          }} />
+        <TextArea id={`${fieldId}-task`} value={prompt} onChange={e => setPrompt(e.target.value)}
+          placeholder="Scan my Downloads folder for files older than 30 days..." rows={4}
+          style={{ ...fieldStyle, marginBottom: space.xxl }} />
 
         <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>When should it run?</label>
         <div style={{ display: 'flex', gap: space.xs, marginBottom: space.xl, background: colors.surface, borderRadius: radius.sm, padding: space.xxs, border: `1px solid ${colors.border}` }}>
           {/* D4: the one legitimately concentric pair on this screen — a tab
               sits flush inside the segmented control's own padding, so its
               radius is DERIVED from the container's, not a second number
-              picked by eye. concentric(radius.sm, 3) = 3px. */}
+              picked by eye. concentric(radius.sm, 3) = 3px. C6: the medium
+              control box (24px, 13px), the corner kept concentric; the
+              chosen kind is the segmented selection model (segmentedTab(),
+              R1-H2) — the raised thumb with its label in `text` — not an
+              accent fill. Still three Buttons: SegmentedControl would add
+              roving tabindex and arrow keys inside this form. */}
           {kindTabs.map(t => (
             <Button
               key={t.id}
               colors={colors}
+              size="medium"
               // Inside a `<form>` a button with no type IS a submit button, so
               // picking a schedule kind would have submitted the form.
               type="button"
-              variant={kind === t.id ? 'primary' : 'bare'}
+              variant="bare"
               onClick={() => setKind(t.id)}
               style={{
-                '--pa-btn-fg': kind === t.id ? colors.textOnCyan : colors.textMuted,
-                '--pa-btn-fg-hover': kind === t.id ? colors.textOnCyan : colors.text,
-                '--pa-btn-pad': '6px 0',
+                '--pa-btn-bg': kind === t.id ? colors.selectionThumb : 'transparent',
+                '--pa-btn-fg': kind === t.id ? colors.text : colors.textMuted,
+                '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': kind === t.id ? colors.selectionThumb : colors.fillHover,
+                '--pa-btn-fg-hover': colors.text,
+                '--pa-btn-border-hover': 'transparent',
+                '--pa-btn-bg-active': kind === t.id ? colors.selectionThumb : colors.fillActive,
                 '--pa-btn-radius': `${concentric(radius.sm, 3)}px`,
                 '--pa-btn-weight': kind === t.id ? 600 : 400,
+                boxShadow: kind === t.id ? colors.cardShadow : 'none',
                 fontFamily: font.body,
-                fontSize: textSize.caption,
                 flex: 1,
               } as CSSProperties}
             >{t.label}</Button>
@@ -2828,7 +2797,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
             </div>
             {selectedPreset === CRON_PRESETS.length - 1 && (
               <div style={{ marginBottom: space.xl }}>
-                <input aria-label="Custom cron expression" value={customCron} onChange={e => setCustomCron(e.target.value)} placeholder="0 9 * * 1-5" style={{ ...fieldStyle, fontFamily: font.mono }} />
+                <TextField aria-label="Custom cron expression" value={customCron} onChange={e => setCustomCron(e.target.value)} placeholder="0 9 * * 1-5" style={{ ...fieldStyle, fontFamily: font.mono }} />
                 {customCron.trim() && <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs, fontFamily: font.mono }}>Preview: {cronToEnglish(customCron)}</div>}
               </div>
             )}
@@ -2837,7 +2806,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
 
         {kind === 'once' && (
           <div style={{ marginBottom: space.xl }}>
-            <input aria-label="Run date and time" aria-describedby={`${fieldId}-local-time`} type="datetime-local" value={atLocal} onChange={e => setAtLocal(e.target.value)} style={{ ...fieldStyle, fontFamily: font.mono }} />
+            <TextField aria-label="Run date and time" aria-describedby={`${fieldId}-local-time`} type="datetime-local" value={atLocal} onChange={e => setAtLocal(e.target.value)} style={{ ...fieldStyle, fontFamily: font.mono }} />
             <div id={`${fieldId}-local-time`} style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.sm }}>
               Uses this device's local time ({Intl.DateTimeFormat().resolvedOptions().timeZone}).
             </div>
@@ -2846,24 +2815,24 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
 
         {kind === 'interval' && (
           <div style={{ display: 'flex', gap: space.md, marginBottom: space.xl }}>
-            <input aria-label="Interval amount" type="number" min={1} value={intervalValue} onChange={e => setIntervalValue(e.target.value)} style={{ ...fieldStyle, width: 100 }} />
-            <select aria-label="Interval unit" value={intervalUnit} onChange={e => setIntervalUnit(e.target.value as typeof intervalUnit)} style={{ ...fieldStyle, flex: 1 }}>
+            <TextField aria-label="Interval amount" type="number" min={1} value={intervalValue} onChange={e => setIntervalValue(e.target.value)} style={{ width: 100 }} />
+            <Select aria-label="Interval unit" value={intervalUnit} onChange={e => setIntervalUnit(e.target.value as typeof intervalUnit)} wrapperStyle={{ flex: 1 }}>
               <option value="minutes">minutes</option>
               <option value="hours">hours</option>
               <option value="days">days</option>
-            </select>
+            </Select>
           </div>
         )}
 
         {kind === 'cron' && (
           <div style={{ marginBottom: space.xl }}>
             <label htmlFor={`${fieldId}-timezone`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>Timezone (optional)</label>
-            <input id={`${fieldId}-timezone`} value={tz} onChange={e => setTz(e.target.value)} placeholder="UTC, +05:30, -08:00" style={{ ...fieldStyle, fontFamily: font.mono }} />
+            <TextField id={`${fieldId}-timezone`} value={tz} onChange={e => setTz(e.target.value)} placeholder="UTC, +05:30, -08:00" style={{ ...fieldStyle, fontFamily: font.mono }} />
           </div>
         )}
 
         <label htmlFor={`${fieldId}-retries`} style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>Retries on failure</label>
-        <input id={`${fieldId}-retries`} type="number" min={0} max={10} value={maxRetries} onChange={e => setMaxRetries(e.target.value)} style={{ ...fieldStyle, marginBottom: space.xs }} />
+        <TextField id={`${fieldId}-retries`} type="number" min={0} max={10} value={maxRetries} onChange={e => setMaxRetries(e.target.value)} style={{ ...fieldStyle, marginBottom: space.xs }} />
         <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xxl }}>0 = no retry. If retries are exhausted, the job is escalated to your Decision Inbox.</div>
 
       </>

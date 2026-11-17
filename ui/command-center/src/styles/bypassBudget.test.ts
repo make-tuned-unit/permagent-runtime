@@ -121,7 +121,6 @@ const BUDGET = {
   // World's identity-trim constants (FINANCIER_TRIM, AGENT_TRIM, COLORS, ENV).
   hexAlpha: {} as Record<string, number>,
   inlineOutlineNone: {
-    'components/automate': 13,
     'components/browser': 6,
     'components/build': 3,
     'components/chat': 1,
@@ -139,7 +138,7 @@ const BUDGET = {
     'components/skills': 3,
   } as Record<string, number>,
   btnPadLiteral: {
-    'components/automate': 25,
+    'components/automate': 6,
     'components/awareness': 1,
     'components/brain': 1,
     'components/browser': 3,
@@ -163,7 +162,6 @@ const BUDGET = {
     'components/world': 7,
   } as Record<string, number>,
   jsHover: {
-    'components/automate': 18,
     'components/awareness': 2,
     'components/brain': 1,
     'components/browser': 2,
@@ -181,7 +179,7 @@ const BUDGET = {
     'components/world': 1,
   } as Record<string, number>,
   rawInput: {
-    'components/automate': 13,
+    'components/automate': 4,
     'components/brain': 2,
     'components/browser': 3,
     'components/chat': 1,
@@ -201,7 +199,7 @@ const BUDGET = {
   unsizedButton: {
     'App.tsx': 2,
     'ChatApp.tsx': 3,
-    'components/automate': 54,
+    'components/automate': 8,
     'components/brain': 8,
     'components/browser': 18,
     'components/build': 13,

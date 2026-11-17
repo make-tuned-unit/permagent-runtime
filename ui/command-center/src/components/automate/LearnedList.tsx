@@ -82,12 +82,13 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                   {human.raw && <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, overflowWrap: 'anywhere' }}>{human.raw}</div>}
                 </div>
                 <div style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Button colors={colors} variant="primary" onClick={() => onSaveProposal(proposal)} style={{ '--pa-btn-pad': '6px 16px', fontFamily: font.body } as CSSProperties}>Save</Button>
+                  <Button colors={colors} variant="primary" size="medium" onClick={() => onSaveProposal(proposal)} style={{ fontFamily: font.body }}>Save</Button>
                   <Button
                     colors={colors}
                     onClick={() => onDismissProposal(proposal.argument_shape_hash)}
+                    size="medium"
                     style={{
-                      '--pa-btn-pad': '4px 10px', '--pa-btn-radius': `${radius.sm}px`, fontFamily: font.body,
+                      fontFamily: font.body,
                       '--pa-btn-bg': colors.border, '--pa-btn-fg': colors.textMuted, '--pa-btn-border': colors.border,
                       '--pa-btn-bg-hover': colors.surfaceHi, '--pa-btn-fg-hover': colors.text, '--pa-btn-border-hover': colors.borderHi,
                     } as CSSProperties}
@@ -123,7 +124,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                 {!single && <span style={count}>{group.items.length} patterns</span>}
                 {archived && <span style={count}>archived</span>}
                 <Tooltip content={MATCHES_HINT}>
-                  <span tabIndex={0} style={{ ...count, outline: 'none' }}>{matchesLabel(group.matches)}</span>
+                  <span tabIndex={0} style={count}>{matchesLabel(group.matches)}</span>
                 </Tooltip>
               </>
             );
@@ -182,9 +183,10 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
               variant="bare"
               aria-expanded={showAll}
               onClick={() => setShowAll(v => !v)}
+              size="medium"
               style={{
                 '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': `${space.sm}px ${space.xl}px`, fontFamily: font.body, fontSize: textSize.caption,
+                fontFamily: font.body,
               } as CSSProperties}
             >{showAll ? 'Show fewer' : `Show all ${groups.length} groups`}</Button>
           )}
