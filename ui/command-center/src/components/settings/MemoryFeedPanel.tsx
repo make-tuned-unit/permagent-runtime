@@ -44,6 +44,7 @@ import { toast } from '../../lib/notifications';
 import { navigateToTool, useCommandCenter, type ToolType } from '../../lib/store';
 import { space, radius, font, textSize, tabularNums } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { SearchField } from '../common/Field';
 import { AsOf } from '../common/AsOf';
 import { Chip } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
@@ -269,9 +270,8 @@ export function MemoryFeedPanel() {
 
   return (
     <div data-testid="memory-feed-panel">
-      <input type="search" aria-label="Search memory sources" value={query} placeholder="Search memory sources"
-        onChange={e => setQuery(e.target.value)} style={{ padding: space.md, marginBottom: space.lg,
-          color: colors.text, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: radius.md }} />
+      <SearchField aria-label="Search memory sources" value={query} placeholder="Search memory sources"
+        onChange={e => setQuery(e.target.value)} style={{ marginBottom: space.lg }} />
       <div style={{
         display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap',
         fontFamily: font.body, fontSize: textSize.caption, color: colors.textMuted,

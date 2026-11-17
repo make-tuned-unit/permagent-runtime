@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import type { SecretSourcesResponse } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import type { ProviderInfo } from '../../lib/store';
-import { font, radius, space, alpha } from '../../styles/tokens';
+import { font, space, alpha } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -115,7 +115,7 @@ export function ProvidersSection() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="text-xs flex-1 basis-60" style={{ fontFamily: font.body, color: colors.textMuted }}>Configure LLM providers and API keys. Connected keys sit on their own tab so the catalogue does not bury them. The default provider is used for new chat sessions.</p>
-        <Button
+        <Button size="medium"
           colors={colors}
           variant="ghostOn"
           type="button"
@@ -125,8 +125,6 @@ export function ProvidersSection() {
             '--pa-btn-border': alpha(colors.cyan, 0.302),
             '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
             '--pa-btn-bg-hover': colors.cyanSoft,
-            '--pa-btn-pad': '6px 12px',
-            '--pa-btn-radius': `${radius.xs}px`,
           } as CSSProperties}
         >
           {/* `.pa-btn__label` is a plain span and Tailwind's preflight makes
@@ -165,7 +163,7 @@ export function ProvidersSection() {
       {providers.length === 0 && !loading && providersError && (
         <div className="rounded-lg p-4 text-center space-y-2" style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}>
           <div className="text-xs" style={{ fontFamily: font.body, color: colors.danger }}>Couldn't load providers. Check that the daemon is running.</div>
-          <Button
+          <Button size="medium"
             colors={colors}
             variant="ghostOn"
             type="button"
@@ -174,8 +172,6 @@ export function ProvidersSection() {
               '--pa-btn-border': alpha(colors.cyan, 0.302),
               '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
               '--pa-btn-bg-hover': colors.cyanSoft,
-              '--pa-btn-pad': '6px 12px',
-              '--pa-btn-radius': `${radius.xs}px`,
             } as CSSProperties}
           >
             Retry
@@ -302,7 +298,7 @@ export function ProvidersSection() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 mt-3">
-            <Button
+            <Button size="medium"
               colors={colors}
               type="button"
               onClick={() => setConfiguring(p)}
@@ -312,8 +308,6 @@ export function ProvidersSection() {
                 '--pa-btn-border': colors.border,
                 '--pa-btn-border-hover': colors.border,
                 '--pa-btn-bg-hover': colors.fillHover,
-                '--pa-btn-pad': '6px 12px',
-                '--pa-btn-radius': `${radius.xs}px`,
               } as CSSProperties}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
@@ -321,7 +315,7 @@ export function ProvidersSection() {
               </span>
             </Button>
             {p.isConfigured && !p.isDefault && (
-              <Button
+              <Button size="medium"
                 colors={colors}
                 variant="ghostOn"
                 type="button"
@@ -335,8 +329,6 @@ export function ProvidersSection() {
                   '--pa-btn-border': alpha(colors.cyan, 0.302),
                   '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
                   '--pa-btn-bg-hover': colors.cyanSoft,
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                 } as CSSProperties}
               >
                 Set as default
@@ -346,7 +338,7 @@ export function ProvidersSection() {
               // Wave A's inline two-step: this arms the confirmation on the
               // card, it does not remove anything, so there is nothing to await
               // and a tick here would claim a removal that has not happened.
-              <Button
+              <Button size="medium"
                 colors={colors}
                 type="button"
                 className="ml-auto"
@@ -358,8 +350,6 @@ export function ProvidersSection() {
                   '--pa-btn-border-hover': alpha(colors.danger, 0.302),
                   '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
                   '--pa-btn-bg-active': alpha(colors.danger, 0.149),
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                 } as CSSProperties}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
@@ -369,7 +359,7 @@ export function ProvidersSection() {
             )}
             {p.providerType === 'Custom' && confirmRemove === p.name && (
               <div className="flex items-center gap-2 ml-auto">
-                <Button
+                <Button size="medium"
                   colors={colors}
                   type="button"
                   onClick={() => { setConfirmRemove(null); setRemoveError(null); }}
@@ -379,13 +369,11 @@ export function ProvidersSection() {
                     '--pa-btn-fg-hover': colors.text,
                     '--pa-btn-border': colors.border,
                     '--pa-btn-border-hover': colors.border,
-                    '--pa-btn-pad': '6px 12px',
-                    '--pa-btn-radius': `${radius.xs}px`,
                   } as CSSProperties}
                 >
                   Cancel
                 </Button>
-                <Button
+                <Button size="medium"
                   colors={colors}
                   type="button"
                   onClick={() => handleRemove(p)}
@@ -396,8 +384,6 @@ export function ProvidersSection() {
                     '--pa-btn-border-hover': alpha(colors.danger, 0.302),
                     '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
                     '--pa-btn-bg-active': alpha(colors.danger, 0.149),
-                    '--pa-btn-pad': '6px 12px',
-                    '--pa-btn-radius': `${radius.xs}px`,
                   } as CSSProperties}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>

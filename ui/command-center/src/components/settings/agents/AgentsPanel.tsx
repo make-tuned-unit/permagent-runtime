@@ -36,6 +36,7 @@ import {
 } from '../agentsPanel';
 import { font, radius, space, textSize, type, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
+import { SearchField } from '../../common/Field';
 import { api } from '../../../lib/api';
 import { useCommandCenter } from '../../../lib/store';
 import { timeAgo } from '../format';
@@ -231,7 +232,7 @@ function SecretsEditor({
               <span style={{ color: colors.text, fontFamily: font.mono }}>{item.name}</span>
               <span style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
                 <StatusText text={label.text} tone={label.tone} />
-                <Button
+                <Button size="small"
                   colors={colors}
                   type="button"
                   disabled={busy}
@@ -242,8 +243,6 @@ function SecretsEditor({
                     '--pa-btn-border-hover': alpha(colors.danger, 0.302),
                     '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
                     '--pa-btn-bg-active': alpha(colors.danger, 0.149),
-                    '--pa-btn-pad': '2px 8px',
-                    '--pa-btn-radius': `${radius.sm}px`,
                   } as CSSProperties}
                 >
                   Remove
@@ -379,7 +378,7 @@ function GrantsEditor({
           )}
         </div>
       )}
-      <Button
+      <Button size="large"
         colors={colors}
         type="button"
         disabled={busy || listTruncated}
@@ -391,10 +390,8 @@ function GrantsEditor({
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-hover': colors.surfaceHi,
           '--pa-btn-bg-active': colors.surface,
-          '--pa-btn-pad': '7px 14px',
-          '--pa-btn-radius': `${radius.sm}px`,
           '--pa-btn-weight': 600,
-          fontSize: textSize.caption, fontFamily: font.body,
+          fontFamily: font.body,
         } as CSSProperties}
       >
         {busy ? 'Saving…' : 'Save grants'}
@@ -928,9 +925,8 @@ export function AgentsPanel({ goto }: PanelProps) {
         Agents
       </H1>
 
-      <input type="search" aria-label="Search agents" placeholder="Search agents" value={query}
-        onChange={e => setQuery(e.target.value)} style={{ padding: space.md, marginBottom: space.xl,
-          color: colors.text, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: radius.md }} />
+      <SearchField aria-label="Search agents" placeholder="Search agents" value={query}
+        onChange={e => setQuery(e.target.value)} style={{ marginBottom: space.xl }} />
       {unknownFocus && (
         <div
           data-testid="unknown-agent"

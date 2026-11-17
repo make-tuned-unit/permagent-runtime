@@ -22,7 +22,7 @@ import { Details, Row, Section, Block, ModelStateBadge } from '../atoms';
 import { Select, TextField } from '../../common/Field';
 import { Button } from '../../common/Button';
 import { Toggle } from '../../common/Toggle';
-import { font, radius, space, textSize } from '../../../styles/tokens';
+import { font, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { api, type CouncilMembers, type CouncilSeat } from '../../../lib/api';
 import { conciergePreconditionCopy, gmailTokenPresent, type IntegrationStatus } from '../workerGates';
@@ -39,12 +39,10 @@ import { conciergePreconditionCopy, gmailTokenPresent, type IntegrationStatus } 
  */
 export const AGENTS_WITH_SETTINGS = new Set(['strix', 'watcher', 'librarian', 'council', 'concierge']);
 
-const inputStyle = (colors: ReturnType<typeof useTheme>['colors']): CSSProperties => ({
-  // A cap, not a width: a fixed 260 ran past a narrow row's edge.
-  width: '100%', maxWidth: 260, fontFamily: font.body, fontSize: textSize.caption, color: colors.text,
-  background: colors.inputBg, border: `1px solid ${colors.border}`,
-  borderRadius: radius.sm, padding: `${space.sm}px ${space.lg}px`, outline: 'none',
-});
+/** Layout for the Watcher's text fields; the look is the Field primitive's
+ *  (C5 — was a hand-set box with its focus ring suppressed inline).
+ *  A cap, not a width: a fixed 260 ran past a narrow row's edge. */
+const FIELD_LAYOUT: CSSProperties = { width: '100%', maxWidth: 260 };
 
 // ── The Guard ───────────────────────────────────────────────────────────────
 
@@ -171,25 +169,25 @@ export function WatcherTopicSettings() {
         needed.
       </Details>
       <Row label="Topics to follow" hint="Comma-separated. Treated as relevant by your say-so, alongside subjects inferred from your active projects.">
-        <input
+        <TextField
           value={topics}
           data-testid="watcher-topics"
           onChange={e => setTopics(e.target.value)}
           onBlur={() => save('watcher_topics', topics)}
           onKeyDown={e => { if (e.key === 'Enter') save('watcher_topics', topics); }}
           placeholder="e.g. local-first software, prediction markets"
-          style={inputStyle(colors)}
+          style={FIELD_LAYOUT}
         />
       </Row>
       <Row label="Muted subjects" hint="Comma-separated. The Watcher never nudges about these again.">
-        <input
+        <TextField
           value={muted}
           data-testid="watcher-muted"
           onChange={e => setMuted(e.target.value)}
           onBlur={() => save('watcher_muted_subjects', muted)}
           onKeyDown={e => { if (e.key === 'Enter') save('watcher_muted_subjects', muted); }}
           placeholder="e.g. crypto prices"
-          style={inputStyle(colors)}
+          style={FIELD_LAYOUT}
         />
       </Row>
     </Section>
@@ -378,7 +376,7 @@ export function LibrarianScheduleSettings() {
       </Row>
       {reviewContext && <LibrarianAwaiting onCount={setAwaitingContext} />}
       <Row label="Run now" hint="Manually warm-load the model and trigger a Librarian run.">
-        <Button
+        <Button size="large"
           colors={colors}
           onClick={runNow}
           disabled={runningNow || modelState(schedule.model) === 'missing'}
@@ -389,10 +387,8 @@ export function LibrarianScheduleSettings() {
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-bg-active': colors.cyanGlow,
-            '--pa-btn-pad': '0 14px',
-            '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
-            height: 30, fontSize: textSize.caption, fontFamily: font.body,
+            fontFamily: font.body,
           } as CSSProperties}
         >
           {runningNow ? 'Warming...' : 'Run Librarian now'}

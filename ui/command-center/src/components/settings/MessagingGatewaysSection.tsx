@@ -88,14 +88,13 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
           ? `${gateway.paired_users.length} paired user${gateway.paired_users.length === 1 ? '' : 's'}`
           : 'No bot connected yet.'}
         trailing={gateway.running && (
-          <Button
+          <Button size="small"
             colors={colors}
             onClick={() => setConfirmStop(true)}
             style={{
               '--pa-btn-fg': colors.danger, '--pa-btn-border': colors.border,
               '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
-              '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
-              fontSize: textSize.micro, fontFamily: font.body,
+              fontFamily: font.body,
             } as CSSProperties}
           >
             Stop
@@ -107,12 +106,11 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
           {gateway.paired_users.map(u => (
             <div key={`${u.platform}:${u.user_id}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.lg, fontSize: textSize.caption, color: colors.textMuted }}>
               <span>{u.display_name ?? u.user_id}</span>
-              <Button
+              <Button size="small"
                 colors={colors}
                 onClick={() => setConfirmUnpair({ platform: u.platform, userId: u.user_id })}
                 style={{
-                  '--pa-btn-fg': colors.danger, '--pa-btn-pad': '2px 8px', '--pa-btn-radius': `${radius.sm}px`,
-                  fontSize: textSize.micro, fontFamily: font.body,
+                  '--pa-btn-fg': colors.danger, fontFamily: font.body,
                 } as CSSProperties}
               >
                 Unpair

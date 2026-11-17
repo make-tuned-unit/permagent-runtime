@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { FiCheck, FiChevronDown, FiLoader, FiSearch } from 'react-icons/fi';
+import { FiCheck, FiChevronDown, FiLoader } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { font, radius, space, type as typeScale, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
+import { sizeVars } from '../common/Button';
+import { SearchField } from '../common/Field';
 import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
 
@@ -274,35 +276,17 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           go: it drew over the panel's own rounded edge and out past it, which
           is the cyan line the user photographed cutting across the menu. Given a
           margin and its own radius, the same ring lands inside the panel. */}
-      <div
-        className="flex items-center gap-2"
-        style={{
-          margin: space.md,
-          padding: `0 ${space.lg}px`,
-          borderRadius: radius.md,
-          background: colors.inputBg,
-          border: `1px solid ${colors.border}`,
-        }}
-      >
-        <FiSearch size={12} style={{ color: colors.textDim, flexShrink: 0 }} />
-        <input
-          autoFocus
-          type="search"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="Search models…"
-          aria-label="Search providers or models"
-          className="w-full bg-transparent"
-          style={{
-            ...typeScale.caption,
-            fontFamily: font.body,
-            color: colors.text,
-            padding: `${space.md}px 0`,
-            outline: 'none',
-            border: 'none',
-          }}
-        />
-      </div>
+      {/* C5: the Field primitive's SearchField (glyph prefix, rim, hover rim;
+          the group draws the ring) — it was a hand-drawn group whose input
+          suppressed its ring inline. Still inset, for the reason above. */}
+      <SearchField
+        autoFocus
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        placeholder="Search models…"
+        aria-label="Search providers or models"
+        style={{ margin: space.md, flexShrink: 0 }}
+      />
 
       <div role="menu" className="overflow-y-auto py-1" style={{ flex: 1, minHeight: 0 }}>
         {onUseSession && <button
@@ -313,10 +297,11 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           style={{
             '--pa-btn-fg': sessionActive ? colors.accentText : colors.text,
             '--pa-btn-bg-hover': colors.surfaceHi,
-            '--pa-btn-pad': '8px 12px',
+            // The medium control box (24px, 13px label) — a menu row's
+            // height; full-bleed in the panel, so no corner.
+            ...sizeVars('medium'),
             '--pa-btn-radius': '0',
             justifyContent: 'space-between',
-            ...typeScale.caption,
             fontFamily: font.body,
           } as CSSProperties}
         >Use session model {sessionActive && <FiCheck size={13} />}</button>}
@@ -339,10 +324,9 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
               style={{
                 '--pa-btn-fg': colors.text,
                 '--pa-btn-bg-hover': colors.surfaceHi,
-                '--pa-btn-pad': '8px 12px',
+                    ...sizeVars('medium'),
                 '--pa-btn-radius': '0',
                 justifyContent: 'space-between',
-                ...typeScale.caption,
                 fontFamily: font.body,
               } as CSSProperties}
             >

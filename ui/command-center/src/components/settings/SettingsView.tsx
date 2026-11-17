@@ -7,7 +7,7 @@ import {
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
-import { concentric, font, radius, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { concentric, font, radius, shape, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -30,7 +30,7 @@ import { VoicePicker } from '../voice/VoicePicker';
 import { PronunciationSection } from '../voice/PronunciationSection';
 import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, ListRow, SELECT_LAYOUT } from './atoms';
 import { Button } from '../common/Button';
-import { Select } from '../common/Field';
+import { SearchField, Select, TextField } from '../common/Field';
 import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
@@ -81,11 +81,10 @@ const ghost = (colors: C): React.CSSProperties => ({
   '--pa-btn-bg-hover': colors.surfaceHi,
   '--pa-btn-border-hover': colors.borderHi,
   '--pa-btn-bg-active': colors.surface,
-  '--pa-btn-pad': '0 14px',
-  '--pa-btn-radius': `${radius.md}px`,
   '--pa-btn-weight': 500,
-  height: 32,
-  fontFamily: font.body, fontSize: textSize.caption, gap: space.sm,
+  // C5: colours only — the box is the caller's size="medium" (was a 32px
+  // box, 14px side pad, 12px label, a hand-picked corner).
+  fontFamily: font.body, gap: space.sm,
 } as React.CSSProperties);
 
 // ── Voice model route readout ────────────────────────────────────────
@@ -267,17 +266,14 @@ function PersonaPanel() {
               {/* Unselected suggestions — click to add */}
               {TRAIT_OPTIONS.filter(t => !traits.includes(t)).map(t => <Chip key={t} on={false} onClick={() => toggleTrait(t)}>{t}</Chip>)}
             </div>
-            <input
+            <TextField
               value={newTrait}
               onChange={e => setNewTrait(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTrait(); } }}
               onBlur={addTrait}
               placeholder="Add a custom trait — type and press Enter"
-              style={{
-                width: '100%', fontFamily: font.body, fontSize: textSize.small, color: colors.text,
-                background: colors.inputBg, border: `1px solid ${colors.border}`,
-                borderRadius: radius.md, padding: `${space.md}px ${space.xl}px`, outline: 'none',
-              }}
+              aria-label="Add a custom trait"
+              style={{ width: '100%' }}
             />
           </div>
         </Row>
@@ -519,8 +515,8 @@ export function MemoryPanel({ goto: _goto }: { goto?: (key: string) => void }) {
       <H1 sub="What your agent remembers about you, your projects, and the people in your world.">Memory</H1>
       <Section title="Manage">
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-          <Button colors={colors} style={ghost(colors)} onClick={() => navigateToTool('memory')}>Open Brain view</Button>
-          <Button colors={colors} style={ghost(colors)} data-testid="memory-open-librarian" onClick={() => openAgentSettings('librarian')}>Nightly pruning (the Librarian's schedule) →</Button>
+          <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => navigateToTool('memory')}>Open Brain view</Button>
+          <Button size="medium" colors={colors} style={ghost(colors)} data-testid="memory-open-librarian" onClick={() => openAgentSettings('librarian')}>Nightly pruning (the Librarian's schedule) →</Button>
           {/* Export/Forget removed (2026-07-10 audit): a destructive-styled
               button with no handler is worse than no button. They return
               with real endpoints behind them. */}
@@ -591,7 +587,7 @@ export function ApprovalsStrip() {
           )}
         </span>
         <div style={{ flex: 1 }} />
-        <Button
+        <Button size="medium"
           colors={colors}
           style={ghost(colors)}
           onClick={() => { if (!openInbox()) setOpen(true); }}
@@ -734,7 +730,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           so there is exactly one writer of the budget. */}
       <Section title="Spend caps" sub="The session and per-task ceilings the cost router enforces live on History → Spend, alongside everything you have spent — one page, one writer of the budget.">
         <Row label="Session and per-task ceilings" hint="The soft, gate and hard limits the cost router enforces.">
-          <Button colors={colors} style={ghost(colors)} onClick={() => goto?.('spend')}>Open Spend →</Button>
+          <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => goto?.('spend')}>Open Spend →</Button>
         </Row>
       </Section>
     </div>
@@ -858,12 +854,12 @@ export function ToolsPanel({ goto }: PanelProps) {
           <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>
             {needKeys.map(extensionLabel).join(' and ')} need API keys.
           </span>
-          <Button colors={colors} style={ghost(colors)} onClick={() => goto('search')}>
+          <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => goto('search')}>
             Manage service keys
           </Button>
         </div>
       )}
-      <input aria-label="Search tools" placeholder="Search tools…" value={query} onChange={e => setQuery(e.target.value)} style={{ width: '100%', marginBottom: space.lg, padding: space.md, background: colors.inputBg, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: radius.sm }} />
+      <SearchField aria-label="Search tools" placeholder="Search tools…" value={query} onChange={e => setQuery(e.target.value)} style={{ width: '100%', marginBottom: space.lg }} />
       {loadError ? (
         <div role="alert">Could not load tools. <Button colors={colors} onClick={() => setRetry(n => n + 1)}>Retry</Button></div>
       ) : loading ? (
@@ -1362,7 +1358,7 @@ export function ModelsPanel({ goto }: PanelProps) {
             ? 'Loading primary model…'
             : `${primary.model ?? '—'} · provider: ${primary.provider ?? 'default'}${primary.mode ? ` · mode: ${primary.mode}` : ''}`}
         </div>
-        <Button colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Manage API keys</Button>
+        <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Manage API keys</Button>
       </Section>
       {/* The old Routing/Behavior selects were decorative — hardcoded options
           wired to nothing (2026-07-10 settings audit). The real model/default
@@ -1430,7 +1426,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         {ollamaError && <Row label="Status" hint="The latest Ollama check failed.">
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
             <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</span>
-            <Button type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+            <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
           </div>
         </Row>}
         {!ollama && !ollamaError && <Row label="Status" hint="Checking Ollama on this Mac…">
@@ -1440,11 +1436,11 @@ export function ModelsPanel({ goto }: PanelProps) {
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.md }}>
             <span style={{ fontSize: textSize.caption, color: colors.danger }}>Ollama not running</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-              <Button type="button" colors={colors} style={ghost(colors)} disabled={ollamaStarting} flashSuccess={false} onClick={startOllama}>
+              <Button size="medium" type="button" colors={colors} style={ghost(colors)} disabled={ollamaStarting} flashSuccess={false} onClick={startOllama}>
                 {ollamaStarting ? 'Starting…' : 'Start Ollama'}
               </Button>
-              <Button type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={openOllamaDownload}>Get Ollama ↗</Button>
-              <Button type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+              <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={openOllamaDownload}>Get Ollama ↗</Button>
+              <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
             </div>
           </div>
         </Row>}
@@ -1452,7 +1448,7 @@ export function ModelsPanel({ goto }: PanelProps) {
           <Row label="Connection" hint="Local Ollama service">
             <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
               <span style={{ fontSize: textSize.caption, color: colors.accentText }}>Connected</span>
-              <Button type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+              <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
             </div>
           </Row>
           {ollama.installed.length === 0 && <Row label="Models" hint="Ollama is running but has no models installed.">
@@ -1466,7 +1462,7 @@ export function ModelsPanel({ goto }: PanelProps) {
                 {running?.expires_at && <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
                   unloads {new Date(running.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>}
-                <Button type="button" colors={colors} style={ghost(colors)} disabled={checkingOllamaModel !== null} flashSuccess={false} onClick={() => useOllamaForChat(m.name)}>
+                <Button size="medium" type="button" colors={colors} style={ghost(colors)} disabled={checkingOllamaModel !== null} flashSuccess={false} onClick={() => useOllamaForChat(m.name)}>
                   {checkingOllamaModel === m.name ? 'Checking…' : 'Use for Chat'}
                 </Button>
               </div>
@@ -1476,12 +1472,12 @@ export function ModelsPanel({ goto }: PanelProps) {
             label="Suggested download"
             hint={`Sized for this Mac's memory; about ${suggestedOllama.downloadSizeGB} GB of disk.`}
           >
-            <Button type="button" colors={colors} style={{ ...ghost(colors), maxWidth: '100%', overflowWrap: 'anywhere' }} flashSuccess={false} onClick={() => downloadOllama(suggestedOllama.model)}>
+            <Button size="medium" type="button" colors={colors} style={{ ...ghost(colors), maxWidth: '100%', overflowWrap: 'anywhere' }} flashSuccess={false} onClick={() => downloadOllama(suggestedOllama.model)}>
               Download {suggestedOllama.model}
             </Button>
           </Row>}
           {suggestedOllama === null && ollama.installed.length === 0 && <Row label="Next step" hint="No safe local-model recommendation is available for this Mac.">
-            <Button type="button" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Set up a hosted provider</Button>
+            <Button size="medium" type="button" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Set up a hosted provider</Button>
           </Row>}
         </>}
         {ollamaPull && <Row label="Downloading model">
@@ -1493,7 +1489,7 @@ export function ModelsPanel({ goto }: PanelProps) {
                 <div style={{ width: `${ollamaPull.percent}%`, height: '100%', background: colors.cyan }} />
               </div>
               <span style={{ fontSize: textSize.caption, color: colors.textDim }}>{ollamaPull.percent}%</span>
-              {!ollamaPull.verifying && <Button type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={() => ollamaAbort.current?.()}>Stop waiting</Button>}
+              {!ollamaPull.verifying && <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={() => ollamaAbort.current?.()}>Stop waiting</Button>}
             </div>
           </div>
         </Row>}
@@ -1521,7 +1517,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         sub="How the Guard sweeps, what the Watcher follows and when the Librarian runs are settings of those agents, not of the model table — and the roster of which model each role dispatches to, with live availability, grants and required secrets, is there too."
       >
         <Row label="The Guard, the Watcher, the Librarian" hint="Switches, cadences, schedules and the worker roster — one page per agent.">
-          <Button
+          <Button size="medium"
             colors={colors}
             style={ghost(colors)}
             data-testid="models-open-agents"
@@ -1614,13 +1610,16 @@ function AppearancePanel() {
                 tabIndex={0}
                 onClick={() => setThemeFn(th.id)}
                 onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setThemeFn(th.id); } }}
+                // C5: the shared pressable states (hover lift, press dip) and
+                // the global focus ring — it suppressed the ring and recoloured
+                // its border from JS focus handlers. The chosen theme keeps its
+                // 2px accent border; its `0 0 14px cyanGlow` halo is gone
+                // (neon glow, A7/D13).
+                className="pa-pressable"
                 style={{
-                  padding: space.xs, borderRadius: radius.lg, cursor: 'pointer', outline: 'none',
+                  padding: space.xs, borderRadius: shape.card, cursor: 'pointer',
                   border: on ? `2px solid ${colors.cyan}` : '2px solid transparent',
-                  boxShadow: on ? `0 0 14px ${colors.cyanGlow}` : 'none',
                 }}
-                onFocus={e => { if (!on) e.currentTarget.style.borderColor = colors.borderHi; }}
-                onBlur={e => { if (!on) e.currentTarget.style.borderColor = 'transparent'; }}
               >
                 <div style={{ height: 96, borderRadius: radius.md, background: th.g, border: `1px solid ${colors.border}` }} />
                 <div style={{ fontSize: textSize.caption, padding: `${space.md}px ${space.xs}px`, textAlign: 'center', color: on ? colors.accentText : colors.text }}>{th.l}</div>
@@ -1787,7 +1786,7 @@ export function DataPanel() {
       </Section>
       <Section title="Crash report" sub="Export a redacted crash report to attach to a support message. Written locally — home paths, keys, tokens, emails, and UUIDs are redacted first. Nothing is uploaded.">
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Button
+          <Button size="medium"
             colors={colors}
             onClick={runExport}
             disabled={exporting}
@@ -1798,9 +1797,6 @@ export function DataPanel() {
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-bg-active': colors.surface,
-              '--pa-btn-pad': '6px 12px',
-              '--pa-btn-radius': `${radius.sm}px`,
-              fontSize: textSize.caption,
             } as CSSProperties}
           >{exporting ? 'Exporting…' : 'Export redacted crash report'}</Button>
         </div>
@@ -1897,7 +1893,7 @@ export function SovereigntyBlock() {
             ? 'All cloud inference is blocked before any data leaves this machine. Only local models run.'
             : 'Cloud inference is allowed. Every cloud call is still recorded in the audit log below.'}
         >
-          <Button
+          <Button size="large"
             colors={colors}
             variant={status?.enabled ? 'ghostOn' : 'primary'}
             onClick={() => save({ enabled: !status?.enabled })}
@@ -1912,10 +1908,8 @@ export function SovereigntyBlock() {
               '--pa-btn-border-hover': status?.enabled ? colors.cyan : 'transparent',
               '--pa-btn-bg-hover': status?.enabled ? colors.cyanSoft : colors.cyan,
               '--pa-btn-bg-active': status?.enabled ? colors.cyanGlow : colors.cyan,
-              '--pa-btn-pad': '0 18px',
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
-              height: 32, fontFamily: font.body, fontSize: textSize.caption,
+              fontFamily: font.body,
             } as CSSProperties}
           >
             {status === null ? 'Status unavailable' : status.enabled ? 'Allow cloud again' : 'Pull the cable'}
@@ -2144,7 +2138,7 @@ export function DevicesPanel() {
         {detail < 2 && (
           // Its whole job is to reveal the paragraph below it, and the reveal
           // is the confirmation — a tick on top would be noise.
-          <Button colors={colors} flashSuccess={false} style={ghost(colors)} onClick={() => setDetail(d => d + 1)}>
+          <Button size="medium" colors={colors} flashSuccess={false} style={ghost(colors)} onClick={() => setDetail(d => d + 1)}>
             {detail === 0 ? 'Tell me more' : 'How does it work exactly?'}
           </Button>
         )}
@@ -2207,7 +2201,7 @@ export function DevicesPanel() {
             trailing={editingId === d.id ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                 <TextInput value={editName} onChange={setEditName} placeholder="Device name" />
-                <Button
+                <Button size="medium"
                   colors={colors}
                   style={ghost(colors)}
                   // Handing the promise back is what buys the round trip a
@@ -2221,17 +2215,17 @@ export function DevicesPanel() {
                       .catch(() => { setEditingId(null); return false; });
                   }}
                 >Save</Button>
-                <Button colors={colors} style={ghost(colors)} onClick={() => setEditingId(null)}>Cancel</Button>
+                <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => setEditingId(null)}>Cancel</Button>
               </div>
             ) : !d.revoked && (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-                <Button
+                <Button size="medium"
                   colors={colors}
                   style={ghost(colors)}
                   onClick={() => { setEditingId(d.id); setEditName(d.name); setConfirmRevokeId(null); }}
                 >Rename</Button>
                 <Tooltip content="This device stops authenticating immediately. Pair it again to restore access.">
-                <Button
+                <Button size="medium"
                   colors={colors}
                   // The danger palette rides in as custom properties, not as
                   // an inline `color`/`borderColor`: those would beat the
@@ -2304,7 +2298,7 @@ export function DevicesPanel() {
             <span style={{ fontSize: textSize.caption, color: colors.accentText }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
           ) : (
             <Tooltip content={`Opens an editable request in Chat for ${agentName} to help with Tailscale setup.`}>
-            <Button
+            <Button size="medium"
               colors={colors}
               type="button"
               style={ghost(colors)}
@@ -2345,7 +2339,7 @@ export function DevicesPanel() {
         <Row label="Device name" hint="Name the device you are pairing — this is how it appears in the registry above.">
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
             <div style={{ flex: '1 1 160px', minWidth: 0 }}><TextInput value={pairName} onChange={setPairName} placeholder="e.g. iPhone" /></div>
-            <Button
+            <Button size="medium"
               colors={colors}
               style={ghost(colors)}
               onClick={() => {
@@ -2386,7 +2380,7 @@ export function DevicesPanel() {
                   background: colors.bgDeeper, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320,
                 }}>{pairingUrl}</code>
-                <Button
+                <Button size="medium"
                   colors={colors}
                   // The label already flips to "Copied ✓" for 1.6s and owns the
                   // confirmation; the primitive's tick on top would say it twice.
@@ -2501,7 +2495,7 @@ export function SettingsView() {
                 // Settings where pointing at a row and pressing it looked the
                 // same. `justifyContent` and the icon's own wrapper hold the
                 // left-aligned row shape the primitive would otherwise centre.
-                <Button
+                <Button size="large"
                   key={it.key}
                   colors={colors}
                   flashSuccess={false}
@@ -2515,12 +2509,9 @@ export function SettingsView() {
                     '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
                     '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
                     '--pa-btn-bg-active': on ? colors.cyanGlow : colors.surface,
-                    '--pa-btn-pad': '8px 10px',
-                    '--pa-btn-radius': `${radius.md}px`,
                     '--pa-btn-weight': on ? 600 : 500,
                     width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                    fontFamily: font.body, fontSize: textSize.small,
-                  } as CSSProperties}
+                    fontFamily: font.body, } as CSSProperties}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.lg, width: '100%' }}>
                     <it.icon size={14} />
@@ -2541,10 +2532,10 @@ export function SettingsView() {
       <div ref={scrollRef} tabIndex={-1} data-testid="settings-scroll" style={{ flex: 1, minWidth: 0, overflow: 'auto', containerType: 'inline-size', outline: 'none' }}>
         <div className="pa-set-body">
           <label className="pa-settings-picker">Settings page
-            <select aria-label="Settings page" value={pane} onChange={e => setSection(e.target.value)}
-              style={{ width: '100%', padding: space.md, marginBottom: space.xl, background: colors.surface, color: colors.text }}>
+            <Select aria-label="Settings page" value={pane} onChange={e => setSection(e.target.value)}
+              wrapperStyle={{ display: 'flex', width: '100%', marginBottom: space.xl }}>
               {CATEGORIES.flatMap(category => category.items).map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
-            </select>
+            </Select>
           </label>
           {/* `section`, not `pane` — History needs the segment the caller asked
               for, and every other panel ignores it. */}

@@ -10,6 +10,7 @@ import { apiFetch } from '../../lib/api';
 import { font, radius, space, type, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button, sizeVars } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Toggle } from '../common/Toggle';
 
 interface CategoryView {
@@ -210,30 +211,22 @@ export function DataSourcesSection() {
             </div>
             {e.enabled && e.auth.toLowerCase() === 'apikey' && (
               <div style={{ display: 'flex', gap: space.sm, alignItems: 'center' }}>
-                <input
+                <TextField
                   type="password"
                   autoComplete="off"
+                  aria-label={`${e.name} API key`}
                   placeholder={e.keyPresent ? 'key saved — paste to replace' : 'API key'}
                   value={keyDraft[e.slug] ?? ''}
                   onChange={(ev) => setKeyDraft((d) => ({ ...d, [e.slug]: ev.target.value }))}
-                  style={{
-                    flex: 1, fontFamily: font.mono, fontSize: textSize.micro, color: colors.text,
-                    background: colors.inputBg, border: `1px solid ${colors.border}`,
-                    borderRadius: radius.sm, padding: `${space.sm}px ${space.md}px`, outline: 'none', minWidth: 0,
-                  }}
+                  style={{ flex: 1, minWidth: 0, fontFamily: font.mono }}
                 />
-                <Button
+                <Button size="medium"
                   colors={colors}
                   variant="ghostOn"
                   type="button"
                   disabled={busy === e.slug || !(keyDraft[e.slug] ?? '').trim()}
                   onClick={() => saveKey(e.slug)}
-                  style={{
-                    ...type.micro,
-                    '--pa-btn-pad': '6px 10px',
-                    '--pa-btn-radius': `${radius.sm}px`,
-                    fontFamily: font.body,
-                  } as CSSProperties}
+                  style={{ fontFamily: font.body } as CSSProperties}
                 >
                   Save key
                 </Button>

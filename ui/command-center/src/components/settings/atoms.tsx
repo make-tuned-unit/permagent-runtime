@@ -103,7 +103,7 @@ ensureSettingsStyles();
  * Layout for a Settings `<Select>` (its `wrapperStyle`). C5: the look — 30px
  * box, 1px border, 6px corner, fill, type — is the Field primitive's now
  * (24px field, rim, hover rim, the global focus ring); this was
- * `selectStyle(colors)`, which carried all of it on a raw <select>.
+ * `selectStyle(colors)`, which carried all of it on a raw select element.
  * `min(…, 100%)`: a select never asks for more room than its row has. A bare
  * 240 pushed "Open on launch" past the card edge in a narrow column.
  */
@@ -267,7 +267,7 @@ export function TextInput({ value, onChange, placeholder, mono, multi, disabled 
 export function Chip({ on, onClick, children }: { on: boolean; onClick?: () => void; children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="medium"
       colors={colors}
       variant={on ? 'ghostOn' : 'ghost'}
       onClick={onClick}
@@ -278,11 +278,9 @@ export function Chip({ on, onClick, children }: { on: boolean; onClick?: () => v
         '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.fillHover,
         '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
         '--pa-btn-border-hover': on ? colors.cyan : colors.borderHi,
-        '--pa-btn-pad': '6px 12px',
         '--pa-btn-radius': `${radius.pill}px`,
         '--pa-btn-weight': 500,
         fontFamily: font.body,
-        fontSize: textSize.caption,
       } as CSSProperties}
     >
       {children}
@@ -334,7 +332,7 @@ export function SaveButton({ onClick, disabled, saving }: {
     // caller's handler, so it arrives as `pending` (the form-submit shape): the
     // button reads as busy rather than merely unavailable while it writes, and
     // the pending floor keeps a 30ms save from flashing past unreadably.
-    <Button
+    <Button size="large"
       colors={colors}
       variant="primary"
       onClick={onClick}
@@ -355,10 +353,7 @@ export function SaveButton({ onClick, disabled, saving }: {
         '--pa-btn-fg': disabled ? colors.textDim : colors.textOnCyan,
         '--pa-btn-bg-hover': disabled ? colors.cyanSoft : colors.cyan,
         '--pa-btn-bg-active': disabled ? colors.cyanSoft : colors.cyan,
-        '--pa-btn-pad': '8px 20px',
-        '--pa-btn-radius': `${radius.md}px`,
         fontFamily: font.body,
-        fontSize: textSize.small,
       } as CSSProperties}
     >
       {saving ? 'Saving...' : 'Save'}
