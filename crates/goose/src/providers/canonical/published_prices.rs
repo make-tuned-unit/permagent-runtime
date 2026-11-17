@@ -220,13 +220,6 @@ pub const PUBLISHED: &[Published] = &[
         output: 131_072,
         reasoning: true,
     },
-    // Google, read from https://ai.google.dev/gemini-api/docs/pricing on
-    // 2026-10-02. The page lists "Gemini 3.1 Pro Preview" (<=200k tokens: $2 in,
-    // $12 out, $0.20 caching; >200k: $4/$18/$0.40) and no model literally named
-    // `gemini-3-pro`. The registry's former `google/gemini-3-pro-preview` row
-    // carried the identical $2/$12/$0.20, so the bare name is priced the same
-    // rather than left to the worst case. Short-context tier only. Limits are the
-    // current `google/gemini-3.1-pro-preview` registry row (1,048,576 / 65,536).
     // OpenAI GPT Image 2.6 (Flare and Sunburst), the image models the `media`
     // extension's `generate_image` calls. https://developers.openai.com/api/docs/pricing
     // (Images table) and the model pages, read 2026-11-17: text input $5.00,
@@ -260,6 +253,13 @@ pub const PUBLISHED: &[Published] = &[
         output: 16_384,
         reasoning: false,
     },
+    // Google, read from https://ai.google.dev/gemini-api/docs/pricing on
+    // 2026-10-02. The page lists "Gemini 3.1 Pro Preview" (<=200k tokens: $2 in,
+    // $12 out, $0.20 caching; >200k: $4/$18/$0.40) and no model literally named
+    // `gemini-3-pro`. The registry's former `google/gemini-3-pro-preview` row
+    // carried the identical $2/$12/$0.20, so the bare name is priced the same
+    // rather than left to the worst case. Short-context tier only. Limits are the
+    // current `google/gemini-3.1-pro-preview` registry row (1,048,576 / 65,536).
     Published {
         provider: "google",
         model: "gemini-3-pro",

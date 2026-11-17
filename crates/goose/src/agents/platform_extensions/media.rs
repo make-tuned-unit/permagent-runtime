@@ -5,30 +5,39 @@
 //! leave the machine, so there is no edit, inpaint or image-input path at all —
 //! not gated, not built. The tool sends the prompt text and nothing else.
 //!
-//! What a call does, in order, and why the order:
+//! Only the user can switch the extension on (Settings → Tools): it is in
+//! `OWNER_ENABLED_ONLY`, so the agent's `manage_extensions` refuses to enable
+//! it. What a call does, in order, and why the order:
 //!
 //! 1. **Validate** the arguments (prompt length, an explicit size and quality —
 //!    the API's `auto` cannot be priced, so it is never sent). A **sovereign**
 //!    context is refused right here, through the egress guard so the refusal
 //!    is audited, before any key, price or budget check can answer instead.
 //! 2. **Estimate** the cost from the vendor's own token formula plus the
-//!    prompt, and **refuse above the per-call ceiling**
-//!    (`media_image_max_cost_usd`, default [`DEFAULT_MAX_COST_USD`]). Never a
-//!    silent downscale: the refusal says how to raise the ceiling.
+//!    prompt, times [`ESTIMATE_MARGIN`], and **refuse above the per-call
+//!    ceiling** (`media_image_max_cost_usd`, default [`DEFAULT_MAX_COST_USD`];
+//!    `0` refuses all). Never a silent downscale: the refusal says how to raise
+//!    the ceiling.
 //! 3. **Key** — the OpenAI key the chat provider already uses; never sent to
 //!    any host but api.openai.com.
-//! 4. **Reserve** the estimate against the session/task budget, the same
-//!    reservation every paid provider call takes (`council::debate` is the
-//!    template), so the existing gates and hard ceilings apply.
-//! 5. **Egress guard** again, last, right before the request, so an "allowed"
-//!    audit row means the prompt really left (and a failed audit write still
-//!    refuses, fail-closed).
-//! 6. **Send**, then **settle** the reservation from the response's `usage`
-//!    into the session cost ledger.
-//! 7. **Save** the PNG as a session attachment (served by
+//! 4. **Session**: only a `User` chat (nobody sees an image made in a
+//!    gateway, sub-agent, scheduled, hidden, ACP or terminal session).
+//! 5. **Per-chat cap** (`media_image_session_max_usd`, default
+//!    [`DEFAULT_SESSION_MAX_USD`]) over this chat's settled image spend plus
+//!    open image holds, then **reserve** the margin-inclusive estimate against
+//!    the session/task budget — the same hold every paid provider call takes
+//!    (`council::debate` is the template), so the existing gates and hard
+//!    ceilings apply. One lock spans both.
+//! 6. **Egress guard** again, immediately before the request (a failed audit
+//!    write still refuses, fail-closed), then the hold is marked
+//!    dispatch-possible.
+//! 7. **Send**, then **settle** the hold from the response's `usage` into the
+//!    session cost ledger.
+//! 8. **Save** the PNG as a session attachment (served by
 //!    `GET /api/sessions/{id}/attachments/{aid}`), and return a text part for
-//!    the model plus the image with `audience: [user]`, so the base64 reaches
-//!    the chat but is filtered out of every later model request
+//!    the model plus the image with `audience: [user]` — carrying only the
+//!    attachment reference when the file was saved, so the transcript does not
+//!    grow by the base64 — which is filtered out of every later model request
 //!    (`MessageContent::filter_for_audience` via `observation_mask::model_view`).
 //!
 //! The provider is a small seam ([`ImageProvider`]); OpenAI's GPT Image 2.6 is
@@ -48,9 +57,10 @@ use crate::config::Config;
 use crate::cost_router::budget::BudgetConfig;
 use crate::providers::base::Usage;
 use crate::providers::canonical::{cache_savings_of, cost_breakdown, maybe_get_pricing, Pricing};
-use crate::session::session_manager::CallProvenance;
+use crate::session::session_manager::{CallProvenance, ProviderReservationIdentity};
 use crate::session::{
     budget_task_id, CostLedgerRow, CostReservationOutcome, CostTier, Session, SessionManager,
+    SessionType,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -65,20 +75,37 @@ use tokio_util::sync::CancellationToken;
 pub static EXTENSION_NAME: &str = "media";
 pub const GENERATE_IMAGE_TOOL: &str = "generate_image";
 
-/// Config key: the most one `generate_image` call may be ESTIMATED to cost,
-/// in USD. Proposal-only for the agent (the `budget` class in
-/// `configure_app`): raising its own spending cap is the user's decision.
+/// Config key: the most one `generate_image` call may be ESTIMATED to cost
+/// (with [`ESTIMATE_MARGIN`]), in USD. `0` refuses every call. Proposal-only
+/// for the agent (the `budget` class in `configure_app`): raising its own
+/// spending cap is the user's decision.
 pub const MAX_COST_KEY: &str = "media_image_max_cost_usd";
 
 /// Default per-call ceiling. Chosen to separate the vendor's tiers cleanly:
-/// every size at `low`..`xhigh` estimates at most ~$0.11 (1024x1024 `xhigh`:
-/// $0.094 of image output plus at most $0.02 for a 4,000-character prompt),
-/// while `max` starts at $0.165 (landscape) and is $0.211 square — four times
-/// `high` for the same picture. So the default lets every ordinary request
-/// through and makes the one tier that costs several times more an explicit
-/// user decision. It is also under a twentieth of the smallest task budget
-/// band (soft $1), so one call can never eat a task's allowance unseen.
+/// every size at `low`..`xhigh` holds at most ~$0.125 (1024x1024 `xhigh`:
+/// $0.094 of image output plus at most $0.02 for a 4,000-character prompt,
+/// times the 10% margin), while `max` starts at $0.181 held (landscape) and is
+/// $0.211 square before the margin — four times `high` for the same picture.
+/// So the default lets every ordinary request through and makes the one tier
+/// that costs several times more an explicit user decision. It is 15% of the
+/// smallest task budget band (soft $1).
 pub const DEFAULT_MAX_COST_USD: f64 = 0.15;
+
+/// Config key: the most image generation may spend in ONE chat session,
+/// settled spend plus open holds, in USD. `0` refuses every call. Also
+/// proposal-only (`budget` class).
+pub const SESSION_MAX_KEY: &str = "media_image_session_max_usd";
+
+/// Default per-chat cap: about ten medium square images (~$0.044 each). The
+/// task and session budget bands cover ALL spend; this bounds what image
+/// generation alone can take from a chat even once the user has switched it
+/// on, at half the smallest task band.
+pub const DEFAULT_SESSION_MAX_USD: f64 = 0.50;
+
+/// The estimate is the vendor's own token formula, but the response's usage
+/// can come in slightly above it; every comparison and every budget hold uses
+/// the estimate times this margin.
+pub const ESTIMATE_MARGIN: f64 = 1.1;
 
 /// Config key: which image model to use (one of the provider's supported
 /// models; anything else is refused rather than sent unpriced).
@@ -309,7 +336,10 @@ impl ImageProvider {
 pub struct CostEstimate {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The vendor-formula estimate.
     pub usd: f64,
+    /// `usd` times [`ESTIMATE_MARGIN`]: what is compared and held.
+    pub hold_usd: f64,
 }
 
 /// `None` only when the model has no input or output rate — such a call is
@@ -328,6 +358,7 @@ pub fn estimate_cost(
         input_tokens,
         output_tokens,
         usd,
+        hold_usd: usd * ESTIMATE_MARGIN,
     })
 }
 
@@ -336,7 +367,8 @@ pub fn estimate_cost(
 pub fn ceiling_refusal(req: &ImageRequest, estimate: &CostEstimate, ceiling_usd: f64) -> String {
     format!(
         "NOT GENERATED — this image ({size}, {quality} quality) is estimated at \
-         ${cost:.3}, above the per-image cost ceiling of ${ceiling:.2}. Nothing was sent and \
+         ${cost:.3} (the vendor's token count plus a 10% margin for usage above the \
+         estimate), above the per-image cost ceiling of ${ceiling:.2}. Nothing was sent and \
          nothing was charged. Tell the user, and offer a cheaper setting (a lower `quality`; \
          landscape and portrait cost less than square). To allow it, the user can raise \
          `{key}` (USD per image) in Permagent's config.yaml or the MEDIA_IMAGE_MAX_COST_USD \
@@ -344,7 +376,7 @@ pub fn ceiling_refusal(req: &ImageRequest, estimate: &CostEstimate, ceiling_usd:
          (class budget), which they approve in the Decision Inbox.",
         size = req.size.as_str(),
         quality = req.quality.as_str(),
-        cost = estimate.usd,
+        cost = estimate.hold_usd,
         ceiling = ceiling_usd,
         key = MAX_COST_KEY,
     )
@@ -356,13 +388,15 @@ pub struct MediaSettings {
     pub provider: ImageProvider,
     pub model: String,
     pub max_cost_usd: f64,
+    pub session_max_usd: f64,
 }
 
-/// A configured ceiling, or the default when unset, non-finite or not positive.
-pub fn sanitize_ceiling(configured: Option<f64>) -> f64 {
+/// A configured cap, or `default` when unset, NaN, infinite or negative.
+/// `0` is kept: it means "refuse every call".
+pub fn sanitize_cap(configured: Option<f64>, default: f64) -> f64 {
     configured
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(DEFAULT_MAX_COST_USD)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(default)
 }
 
 /// Read the settings from config. Refuses (rather than guesses) when the model
@@ -396,10 +430,13 @@ pub fn load_settings() -> Result<MediaSettings, String> {
             );
         }
     }
+    let max_cost = config.get_param::<f64>(MAX_COST_KEY).ok();
+    let session_max = config.get_param::<f64>(SESSION_MAX_KEY).ok();
     Ok(MediaSettings {
         provider,
         model,
-        max_cost_usd: sanitize_ceiling(config.get_param::<f64>(MAX_COST_KEY).ok()),
+        max_cost_usd: sanitize_cap(max_cost, DEFAULT_MAX_COST_USD),
+        session_max_usd: sanitize_cap(session_max, DEFAULT_SESSION_MAX_USD),
     })
 }
 
@@ -498,8 +535,7 @@ pub trait EgressGate: Send + Sync {
 
     /// `true` only if the prompt may leave AND the audit row was written.
     /// Called for a sovereign context too, so the refusal is audited.
-    async fn allow(&self, session_id: &str, destination: &str, label: &str, prompt: &str)
-        -> bool;
+    async fn allow(&self, session_id: &str, destination: &str, label: &str, prompt: &str) -> bool;
 }
 
 /// The real gate: [`crate::sovereignty::guard_session_egress`].
@@ -511,13 +547,7 @@ impl EgressGate for SovereigntyGate {
         crate::sovereignty::is_context_sovereign(session_id)
     }
 
-    async fn allow(
-        &self,
-        session_id: &str,
-        destination: &str,
-        label: &str,
-        prompt: &str,
-    ) -> bool {
+    async fn allow(&self, session_id: &str, destination: &str, label: &str, prompt: &str) -> bool {
         crate::sovereignty::guard_session_egress(
             crate::sovereignty::EgressKind::MediaGeneration,
             session_id,
@@ -589,7 +619,7 @@ pub async fn generate_image(
             provider.id()
         ));
     };
-    if estimate.usd > env.settings.max_cost_usd {
+    if estimate.hold_usd > env.settings.max_cost_usd {
         return refuse(ceiling_refusal(&req, &estimate, env.settings.max_cost_usd));
     }
     if let Some(stop) = &env.governor_stop {
@@ -605,40 +635,88 @@ pub async fn generate_image(
         Ok(session) => session,
         Err(e) => return refuse(format!("NOT GENERATED — session context is unavailable: {e}")),
     };
+    // Only a chat the user is looking at: a gateway, sub-agent, scheduled,
+    // hidden, ACP or terminal session would pay for an image nobody sees.
+    if session.session_type != SessionType::User {
+        return refuse(format!(
+            "NOT GENERATED — image generation runs only in a chat the user is looking at; \
+             this is a {:?} session, where nobody would see the image. Nothing was sent.",
+            session.session_type
+        ));
+    }
 
-    // Budget: the same hold every paid provider call takes.
+    // Budget: the per-chat image cap, then the same hold every paid provider
+    // call takes (task and session gates and hard ceilings). One lock across
+    // both, so two concurrent calls cannot each pass the cap on the same headroom.
     let invocation_id = uuid::Uuid::new_v4().to_string();
-    let task_id = budget_task_id(&session.extension_data);
-    let lease_until =
-        (chrono::Utc::now() + chrono::Duration::hours(RESERVATION_LEASE_HOURS)).to_rfc3339();
-    let reservation = env
-        .sessions
-        .reserve_provider_invocation(
-            &invocation_id,
-            session_id,
-            task_id.as_deref(),
-            estimate.usd,
-            &lease_until,
-            &env.budget,
-        )
-        .await;
-    let reservation_id = match reservation {
-        Ok(CostReservationOutcome::Granted { reservation_id })
-        | Ok(CostReservationOutcome::AlreadyReserved { reservation_id }) => reservation_id,
-        Ok(other) => return refuse(budget_refusal(&other, &estimate)),
-        Err(e) => return refuse(format!("NOT GENERATED — the budget check failed: {e}")),
+    let reservation_id = {
+        let _spend_guard = MEDIA_SPEND_LOCK.lock().await;
+        let exposure = match session_image_exposure(env.sessions, session_id, provider).await {
+            Ok(exposure) => exposure,
+            Err(e) => return refuse(format!("NOT GENERATED — the image spend check failed: {e}")),
+        };
+        if exposure + estimate.hold_usd > env.settings.session_max_usd {
+            let cap = env.settings.session_max_usd;
+            return refuse(session_cap_refusal(exposure, &estimate, cap));
+        }
+        let task_id = budget_task_id(&session.extension_data);
+        let lease_until =
+            (chrono::Utc::now() + chrono::Duration::hours(RESERVATION_LEASE_HOURS)).to_rfc3339();
+        let identity = ProviderReservationIdentity {
+            goal_attempt_id: None,
+            provider: provider.id().to_string(),
+            model: model.to_string(),
+        };
+        let reservation = env
+            .sessions
+            .reserve_provider_invocation_with_identity(
+                &invocation_id,
+                session_id,
+                task_id.as_deref(),
+                estimate.hold_usd,
+                &lease_until,
+                &env.budget,
+                &identity,
+            )
+            .await;
+        match reservation {
+            Ok(CostReservationOutcome::Granted { reservation_id })
+            | Ok(CostReservationOutcome::AlreadyReserved { reservation_id }) => reservation_id,
+            Ok(other) => return refuse(budget_refusal(&other, &estimate)),
+            Err(e) => return refuse(format!("NOT GENERATED — the budget check failed: {e}")),
+        }
     };
 
-    // Egress last: an "allowed" audit row now means the prompt really left.
-    // (Refused here only if sovereignty switched on mid-call or the audit row
-    // could not be written — fail closed either way.)
+    // The guard again, immediately before sending: refused only if sovereignty
+    // switched on mid-call or its audit row could not be written (fail closed
+    // either way). An "allowed" row records that the guard permitted the send;
+    // a transport failure after it can still mean nothing left.
     if !env
         .egress
         .allow(session_id, provider.endpoint(), &label, &req.prompt)
         .await
     {
-        let _ = env.sessions.release_provider_invocation(&reservation_id).await;
+        release_hold(env.sessions, &reservation_id).await;
         return refuse(sovereign_refusal());
+    }
+    match env
+        .sessions
+        .mark_provider_invocation_dispatch_possible(&reservation_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return refuse(
+                "NOT GENERATED — the budget hold disappeared before sending. Nothing was sent.",
+            )
+        }
+        Err(e) => {
+            release_hold(env.sessions, &reservation_id).await;
+            return refuse(format!(
+                "NOT GENERATED — the budget hold could not be marked for dispatch ({e}). \
+                 Nothing was sent."
+            ));
+        }
     }
 
     let body = provider.build_request(model, &req);
@@ -655,39 +733,33 @@ pub async fn generate_image(
     let reply = match reply {
         Ok(reply) => reply,
         Err(TransportError::NotSent(e)) => {
-            let _ = env.sessions.release_provider_invocation(&reservation_id).await;
+            release_hold(env.sessions, &reservation_id).await;
             return refuse(format!(
                 "NOT GENERATED — could not reach the image service ({e}). Nothing was charged."
             ));
         }
         Err(TransportError::Unknown(e)) => {
-            let _ = env
-                .sessions
-                .mark_provider_invocation_unknown(&reservation_id)
-                .await;
+            keep_hold_unknown(env.sessions, &reservation_id).await;
             return refuse(format!(
                 "NOT GENERATED — the image request failed after it was sent ({e}). It may \
-                 have been billed; the estimate (${:.3}) stays held against the budget.",
-                estimate.usd
+                 have been billed; ${:.3} stays held against the budget.",
+                estimate.hold_usd
             ));
         }
     };
     if !(200..300).contains(&reply.status) {
         // The provider answered with an error: not billed. Its message is
         // relayed verbatim (a content-policy refusal included).
-        let _ = env.sessions.release_provider_invocation(&reservation_id).await;
+        release_hold(env.sessions, &reservation_id).await;
         return refuse(provider.error_message(reply.status, &reply.body));
     }
     let image = match provider.parse_success(&reply.body) {
         Ok(image) => image,
         Err(why) => {
-            let _ = env
-                .sessions
-                .mark_provider_invocation_unknown(&reservation_id)
-                .await;
+            keep_hold_unknown(env.sessions, &reservation_id).await;
             return refuse(format!(
-                "NOT GENERATED — {why}. The request may have been billed; the estimate stays \
-                 held against the budget."
+                "NOT GENERATED — {why}. The request may have been billed; the hold stays \
+                 against the budget."
             ));
         }
     };
@@ -711,6 +783,10 @@ pub async fn generate_image(
             true,
         ),
     };
+    let image_tokens = image
+        .usage
+        .and_then(|u| u.image_tokens)
+        .unwrap_or_else(|| i64::from(usage.output_tokens.unwrap_or(0)));
     let mut notes: Vec<String> = Vec::new();
     let cost_usd = match ledger_row(
         &session,
@@ -740,28 +816,23 @@ pub async fn generate_image(
                 )
                 .await;
             if let Err(e) = settled {
-                let _ = env
-                    .sessions
-                    .mark_provider_invocation_unknown(&reservation_id)
-                    .await;
+                keep_hold_unknown(env.sessions, &reservation_id).await;
                 notes.push(format!(
-                    "The cost could not be written to the session ledger ({e}); the estimate \
-                     stays held against the budget."
+                    "The cost could not be written to the session ledger ({e}); the hold \
+                     stays against the budget."
                 ));
             }
             cost
         }
         None => {
-            let _ = env
-                .sessions
-                .mark_provider_invocation_unknown(&reservation_id)
-                .await;
-            notes.push("The cost could not be priced; the estimate stays held.".to_string());
-            estimate.usd
+            keep_hold_unknown(env.sessions, &reservation_id).await;
+            notes.push("The cost could not be priced; the hold stays.".to_string());
+            estimate.hold_usd
         }
     };
 
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(image.b64.as_bytes()) {
+    let engine = &base64::engine::general_purpose::STANDARD;
+    let bytes = match engine.decode(image.b64.as_bytes()) {
         Ok(bytes) => bytes,
         Err(e) => {
             return refuse(format!(
@@ -774,10 +845,9 @@ pub async fn generate_image(
     let (w, h) = req.size.dimensions();
     let mut summary = format!(
         "Generated one {w}x{h} image ({quality} quality) with {label}. Cost: ${cost_usd:.4}{est} \
-         ({out} image tokens, {inp} prompt tokens).",
+         ({image_tokens} image tokens, {inp} prompt tokens).",
         quality = req.quality.as_str(),
         est = if is_estimated { " (estimated)" } else { "" },
-        out = usage.output_tokens.unwrap_or(0),
         inp = usage.input_tokens.unwrap_or(0),
     );
     match &saved {
@@ -798,21 +868,95 @@ pub async fn generate_image(
         summary.push_str(&note);
     }
 
+    // When the file was saved, the transcript carries only the reference: the
+    // chat loads the served attachment, and the stored conversation (re-sent
+    // to the UI on every reload) does not grow by megabytes of base64 per
+    // image. Inline bytes only when there is nothing to point at.
     let mut image_meta = serde_json::Map::new();
-    if let Ok(att) = &saved {
-        image_meta.insert(
-            ATTACHMENT_META_KEY.to_string(),
-            serde_json::json!({ "session_id": session_id, "attachment_id": att.id }),
-        );
-    }
+    let data = match &saved {
+        Ok(att) => {
+            image_meta.insert(
+                ATTACHMENT_META_KEY.to_string(),
+                serde_json::json!({ "session_id": session_id, "attachment_id": att.id }),
+            );
+            String::new()
+        }
+        Err(_) => image.b64,
+    };
     let image_part = RawContent::Image(RawImageContent {
-        data: image.b64,
+        data,
         mime_type: image.mime_type.to_string(),
         meta: (!image_meta.is_empty()).then(|| Meta(image_meta)),
     })
     .no_annotation()
     .with_audience(vec![Role::User]);
     CallToolResult::success(vec![Content::text(summary), image_part])
+}
+
+/// Serialises the per-chat cap check with the hold it guards.
+static MEDIA_SPEND_LOCK: once_cell::sync::Lazy<tokio::sync::Mutex<()>> =
+    once_cell::sync::Lazy::new(|| tokio::sync::Mutex::new(()));
+
+async fn release_hold(sessions: &SessionManager, reservation_id: &str) {
+    let _ = sessions.release_provider_invocation(reservation_id).await;
+}
+
+async fn keep_hold_unknown(sessions: &SessionManager, reservation_id: &str) {
+    let _ = sessions
+        .mark_provider_invocation_unknown(reservation_id)
+        .await;
+}
+
+/// This chat's settled image spend (cost ledger) plus its open image holds,
+/// for the provider's supported image models.
+async fn session_image_exposure(
+    sessions: &SessionManager,
+    session_id: &str,
+    provider: ImageProvider,
+) -> anyhow::Result<f64> {
+    let pool = sessions.pool_clone().await?;
+    let models = provider.supported_models();
+    let placeholders = vec!["?"; models.len()].join(", ");
+    let settled_sql = format!(
+        "SELECT CAST(COALESCE(SUM(cost_usd), 0.0) AS REAL) FROM cost_ledger
+         WHERE session_id = ? AND provider = ? AND model IN ({placeholders})"
+    );
+    let mut settled = sqlx::query_scalar::<_, f64>(&settled_sql)
+        .bind(session_id)
+        .bind(provider.id());
+    for model in models {
+        settled = settled.bind(*model);
+    }
+    let settled = settled.fetch_one(&pool).await?;
+    let held_sql = format!(
+        "SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
+         WHERE session_id = ? AND provider = ? AND model IN ({placeholders})
+           AND state IN ('pending', 'unknown')"
+    );
+    let mut held = sqlx::query_scalar::<_, f64>(&held_sql)
+        .bind(session_id)
+        .bind(provider.id());
+    for model in models {
+        held = held.bind(*model);
+    }
+    let held = held.fetch_one(&pool).await?;
+    anyhow::ensure!(
+        settled.is_finite() && held.is_finite() && settled >= 0.0 && held >= 0.0,
+        "image spend for this session is unreadable"
+    );
+    Ok(settled + held)
+}
+
+fn session_cap_refusal(exposure: f64, estimate: &CostEstimate, cap_usd: f64) -> String {
+    format!(
+        "NOT GENERATED — image generation in this chat has used ${exposure:.3} (spent plus \
+         held); this image (~${hold:.3}) would pass the per-chat image cap of ${cap_usd:.2}. \
+         Nothing was sent. Tell the user. To allow more, they can raise `{key}` (USD per chat) \
+         in Permagent's config.yaml or the MEDIA_IMAGE_SESSION_MAX_USD environment variable, or \
+         ask you to propose it with configure_propose (class budget); a new chat starts fresh.",
+        hold = estimate.hold_usd,
+        key = SESSION_MAX_KEY,
+    )
 }
 
 fn sovereign_refusal() -> String {
@@ -838,7 +982,7 @@ fn budget_refusal(outcome: &CostReservationOutcome, estimate: &CostEstimate) -> 
             "NOT GENERATED — this image (~${:.3}) would pass the {} budget gate (spent \
              ${spent_usd:.2}, held ${held_usd:.2}, gate ${ceiling_usd:.2}). The user decides \
              whether to spend more; nothing was sent.",
-            estimate.usd,
+            estimate.hold_usd,
             scope.word()
         ),
         CostReservationOutcome::Refused {
@@ -852,7 +996,7 @@ fn budget_refusal(outcome: &CostReservationOutcome, estimate: &CostEstimate) -> 
              ${held_usd:.2}, ceiling ${ceiling_usd:.2}); this image (~${:.3}) was refused and \
              nothing was sent.",
             scope.word(),
-            estimate.usd
+            estimate.hold_usd
         ),
         CostReservationOutcome::Unknown { reason } => {
             format!("NOT GENERATED — the budget could not be checked ({reason}); nothing was sent.")
@@ -1149,7 +1293,6 @@ impl McpClientTrait for MediaClient {
 mod tests {
     use super::*;
     use crate::agents::reply_parts::{is_tool_visible_to_app, is_tool_visible_to_model};
-    use base64::Engine as _;
     use crate::config::GooseMode;
     use crate::conversation::message::{Message, MessageContent};
     use crate::session::SessionType;
@@ -1258,24 +1401,34 @@ mod tests {
             provider: ImageProvider::OpenAi,
             model: openai_images::DEFAULT_MODEL.to_string(),
             max_cost_usd,
+            session_max_usd: DEFAULT_SESSION_MAX_USD,
         }
     }
 
     /// A temp database with one interactive session and a live budget task,
     /// exactly what a chat turn has when it calls a tool.
     async fn fixture() -> (tempfile::TempDir, Arc<SessionManager>, String) {
+        fixture_with(SessionType::User, true).await
+    }
+
+    async fn fixture_with(
+        session_type: SessionType,
+        budget_task: bool,
+    ) -> (tempfile::TempDir, Arc<SessionManager>, String) {
         let temp = tempfile::tempdir().unwrap();
         let manager = Arc::new(SessionManager::new(temp.path().to_path_buf()));
         let session = manager
             .create_session(
                 temp.path().to_path_buf(),
                 "media".to_string(),
-                SessionType::User,
+                session_type,
                 GooseMode::Auto,
             )
             .await
             .unwrap();
-        manager.begin_budget_task(&session.id).await.unwrap();
+        if budget_task {
+            manager.begin_budget_task(&session.id).await.unwrap();
+        }
         (temp, manager, session.id)
     }
 
@@ -1408,22 +1561,62 @@ mod tests {
                     ..req.clone()
                 };
                 let short_est = estimate_cost(ImageProvider::OpenAi, &short, &pricing).unwrap();
+                assert!((est.hold_usd - est.usd * ESTIMATE_MARGIN).abs() < 1e-12);
                 if quality == ImageQuality::Max {
-                    assert!(short_est.usd > DEFAULT_MAX_COST_USD, "{size:?} max");
+                    assert!(short_est.hold_usd > DEFAULT_MAX_COST_USD, "{size:?} max");
                 } else {
-                    assert!(est.usd <= DEFAULT_MAX_COST_USD, "{size:?} {quality:?}");
+                    assert!(est.hold_usd <= DEFAULT_MAX_COST_USD, "{size:?} {quality:?}");
                 }
             }
         }
     }
 
     #[test]
-    fn a_bad_configured_ceiling_falls_back_to_the_default() {
-        assert_eq!(sanitize_ceiling(None), DEFAULT_MAX_COST_USD);
-        assert_eq!(sanitize_ceiling(Some(0.0)), DEFAULT_MAX_COST_USD);
-        assert_eq!(sanitize_ceiling(Some(-1.0)), DEFAULT_MAX_COST_USD);
-        assert_eq!(sanitize_ceiling(Some(f64::NAN)), DEFAULT_MAX_COST_USD);
-        assert_eq!(sanitize_ceiling(Some(0.5)), 0.5);
+    fn zero_is_kept_and_only_an_invalid_cap_falls_back() {
+        let d = DEFAULT_MAX_COST_USD;
+        assert_eq!(sanitize_cap(None, d), d);
+        assert_eq!(sanitize_cap(Some(0.0), d), 0.0, "0 means refuse every call");
+        assert_eq!(sanitize_cap(Some(-1.0), d), d);
+        assert_eq!(sanitize_cap(Some(f64::NAN), d), d);
+        assert_eq!(sanitize_cap(Some(f64::INFINITY), d), d);
+        assert_eq!(sanitize_cap(Some(0.5), d), 0.5);
+    }
+
+    /// The settings refusals, through the real config reader (env vars are
+    /// read before config.yaml; the data dir is pinned to a temp root).
+    #[test]
+    fn load_settings_refuses_a_foreign_openai_host_and_an_unsupported_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().display().to_string();
+        {
+            let _env = env_lock::lock_env([
+                ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+                ("OPENAI_HOST", Some("http://localhost:4000")),
+                ("MEDIA_IMAGE_MODEL", None),
+            ]);
+            let err = load_settings().unwrap_err();
+            assert!(err.contains("OPENAI_HOST"), "{err}");
+        }
+        {
+            let _env = env_lock::lock_env([
+                ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+                ("OPENAI_HOST", None),
+                ("MEDIA_IMAGE_MODEL", Some("gpt-image-1")),
+            ]);
+            let err = load_settings().unwrap_err();
+            assert!(err.contains("gpt-image-1") && err.contains("Supported"), "{err}");
+        }
+        {
+            let _env = env_lock::lock_env([
+                ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+                ("OPENAI_HOST", Some("https://api.openai.com")),
+                ("MEDIA_IMAGE_MODEL", Some("gpt-image-2.6-sunburst")),
+                ("MEDIA_IMAGE_MAX_COST_USD", Some("0")),
+            ]);
+            let ok = load_settings().unwrap();
+            assert_eq!(ok.model, "gpt-image-2.6-sunburst");
+            assert_eq!(ok.max_cost_usd, 0.0);
+        }
     }
 
     #[test]
@@ -1623,9 +1816,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let png = base64::engine::general_purpose::STANDARD
-            .decode(PNG_B64)
-            .unwrap();
+        let engine = &base64::engine::general_purpose::STANDARD;
+        let png = base64::Engine::decode(engine, PNG_B64).unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(size, png.len() as i64);
         assert_eq!(std::fs::read(&att_path).unwrap(), png);
@@ -1641,7 +1833,8 @@ mod tests {
         let RawContent::Image(raw) = &image.raw else {
             panic!("second part is the image");
         };
-        assert_eq!(raw.data, PNG_B64);
+        assert!(raw.data.is_empty(), "saved: the transcript carries the reference only");
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1, "exactly one egress decision");
         let reference = &raw.meta.as_ref().expect("attachment meta").0[ATTACHMENT_META_KEY];
         assert_eq!(reference["attachment_id"], att_id.as_str());
         assert_eq!(reference["session_id"], sid.as_str());
@@ -1670,6 +1863,161 @@ mod tests {
         assert!(text_of(&result).contains("Your request was rejected by the safety system."));
         assert_eq!(reservation_states(&manager).await, vec!["released".to_string()]);
         assert_eq!(ledger_count(&manager).await, 0);
+    }
+
+    async fn run(env: &GenerateEnv<'_>, sid: &str, args_json: Value) -> CallToolResult {
+        generate_image(env, sid, None, Some(&args(args_json)), None).await
+    }
+
+    fn ceilings(soft: f64, gate: f64, hard: f64) -> crate::cost_router::budget::BudgetCeilings {
+        crate::cost_router::budget::BudgetCeilings { soft, gate, hard }
+    }
+
+    /// Every budget outcome but a grant stops before the network.
+    #[tokio::test]
+    async fn a_budget_gate_refusal_or_unknown_never_reaches_the_transport() {
+        let roomy = ceilings(100.0, 200.0, 300.0);
+        for (case, budget, with_task) in [
+            (
+                "needs gate",
+                BudgetConfig {
+                    task: ceilings(0.001, 0.002, 100.0),
+                    session: roomy,
+                },
+                true,
+            ),
+            (
+                "refused",
+                BudgetConfig {
+                    task: ceilings(0.001, 0.002, 0.003),
+                    session: roomy,
+                },
+                true,
+            ),
+            ("unknown (no budget task)", BudgetConfig::default(), false),
+        ] {
+            let (temp, manager, sid) = fixture_with(SessionType::User, with_task).await;
+            let transport = FakeTransport::ok(&success_body(1, 1));
+            let gate = gate(true);
+            let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+            env.budget = budget;
+            let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
+            assert_eq!(result.is_error, Some(true), "{case}");
+            assert!(text_of(&result).starts_with("NOT GENERATED"), "{case}");
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "{case}");
+            assert_eq!(gate.calls.load(Ordering::SeqCst), 0, "{case}: no egress either");
+            assert_eq!(ledger_count(&manager).await, 0, "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_spend_governor_stops_the_call() {
+        let (temp, manager, sid) = fixture().await;
+        let transport = FakeTransport::ok(&success_body(1, 1));
+        let gate = gate(true);
+        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        env.governor_stop = Some("SPEND_GOVERNOR_STOP: test".to_string());
+        let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
+        assert!(text_of(&result).contains("SPEND_GOVERNOR_STOP"));
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        assert!(reservation_states(&manager).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_ceiling_of_zero_refuses_every_call() {
+        let (temp, manager, sid) = fixture().await;
+        let transport = FakeTransport::ok(&success_body(1, 1));
+        let gate = gate(true);
+        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.0);
+        let result = run(
+            &env,
+            &sid,
+            serde_json::json!({ "prompt": "a fox", "quality": "low", "size": "1536x1024" }),
+        )
+        .await;
+        assert!(text_of(&result).contains("ceiling of $0.00"), "{}", text_of(&result));
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Only a chat the user is looking at may pay for an image.
+    #[tokio::test]
+    async fn a_session_that_is_not_a_user_chat_is_refused() {
+        for session_type in [SessionType::Hidden, SessionType::Scheduled, SessionType::SubAgent] {
+            let (temp, manager, sid) = fixture_with(session_type, false).await;
+            let transport = FakeTransport::ok(&success_body(1, 1));
+            let gate = gate(true);
+            let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+            let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
+            assert!(
+                text_of(&result).contains("only in a chat the user is looking at"),
+                "{session_type:?}"
+            );
+            assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "{session_type:?}");
+            assert!(reservation_states(&manager).await.is_empty(), "{session_type:?}");
+        }
+    }
+
+    /// The per-chat cap counts settled image spend plus open image holds:
+    /// the first medium image fits a $0.06 cap, the second does not.
+    #[tokio::test]
+    async fn the_per_chat_image_cap_refuses_once_spend_plus_holds_would_pass_it() {
+        let (temp, manager, sid) = fixture().await;
+        let transport = FakeTransport::ok(&success_body(20, 1449));
+        let gate = gate(true);
+        let mut env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        env.settings.session_max_usd = 0.06;
+        let first = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
+        assert_ne!(first.is_error, Some(true), "{}", text_of(&first));
+        let second = run(&env, &sid, serde_json::json!({ "prompt": "another fox" })).await;
+        let text = text_of(&second);
+        assert!(text.contains("per-chat image cap of $0.06"), "{text}");
+        assert!(text.contains(SESSION_MAX_KEY), "the refusal says how to raise it: {text}");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 1, "the second call sent nothing");
+        assert_eq!(reservation_states(&manager).await, vec!["settled".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_never_reached_the_provider_releases_the_hold() {
+        let (temp, manager, sid) = fixture().await;
+        let transport =
+            FakeTransport::replying(Err(TransportError::NotSent("connect refused".to_string())));
+        let gate = gate(true);
+        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let result = run(&env, &sid, serde_json::json!({ "prompt": "a fox" })).await;
+        assert!(text_of(&result).contains("Nothing was charged"));
+        assert_eq!(reservation_states(&manager).await, vec!["released".to_string()]);
+    }
+
+    /// A transport that never answers, cancelled by the user: the request may
+    /// have reached the provider, so the hold is kept as unknown.
+    struct HangingTransport;
+
+    #[async_trait]
+    impl ImageTransport for HangingTransport {
+        async fn post_json(
+            &self,
+            _url: &str,
+            _api_key: &str,
+            _headers: &[(String, String)],
+            _body: &Value,
+        ) -> Result<HttpReply, TransportError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_keeps_the_hold_as_unknown() {
+        let (temp, manager, sid) = fixture().await;
+        let gate = gate(true);
+        let unused = FakeTransport::ok("{}");
+        let mut env = env(&manager, &unused, &gate, temp.path().join("uploads"), 0.15);
+        env.transport = &HangingTransport;
+        let token = CancellationToken::new();
+        token.cancel();
+        let prompt = args(serde_json::json!({ "prompt": "a fox" }));
+        let result = generate_image(&env, &sid, None, Some(&prompt), Some(&token)).await;
+        assert!(text_of(&result).contains("cancelled"), "{}", text_of(&result));
+        assert_eq!(reservation_states(&manager).await, vec!["unknown".to_string()]);
     }
 
     #[tokio::test]
@@ -1726,7 +2074,7 @@ mod tests {
         let image = &wire["content"][1];
         assert_eq!(image["type"], "image");
         assert_eq!(image["mimeType"], "image/png");
-        assert_eq!(image["data"], PNG_B64);
+        assert_eq!(image["data"], "", "saved: no base64 in the transcript");
         assert_eq!(image["annotations"]["audience"], serde_json::json!(["user"]));
         assert_eq!(image["_meta"][ATTACHMENT_META_KEY]["session_id"], sid.as_str());
         assert!(image["_meta"][ATTACHMENT_META_KEY]["attachment_id"].is_string());

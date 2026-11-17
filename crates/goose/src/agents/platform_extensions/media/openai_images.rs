@@ -43,8 +43,12 @@ pub struct GeneratedImage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageUsage {
     pub input_tokens: i64,
+    /// Billed output: `output_tokens`, or the `output_tokens_details` sum
+    /// (image + text) when that is larger — never the smaller of the two.
     pub output_tokens: i64,
     pub total_tokens: i64,
+    /// `usage.output_tokens_details.image_tokens`, when the response has it.
+    pub image_tokens: Option<i64>,
 }
 
 /// The request body. Always explicit `size` and `quality`: the API default for
@@ -86,23 +90,41 @@ pub fn parse_success(body: &str) -> Result<GeneratedImage, String> {
         Some("jpeg") => "image/jpeg",
         _ => "image/png",
     };
-    let usage = value.get("usage").and_then(|u| {
-        let input = u.get("input_tokens").and_then(Value::as_i64)?;
-        let output = u.get("output_tokens").and_then(Value::as_i64)?;
-        let total = u
-            .get("total_tokens")
-            .and_then(Value::as_i64)
-            .unwrap_or(input + output);
-        Some(ImageUsage {
-            input_tokens: input,
-            output_tokens: output,
-            total_tokens: total,
-        })
-    });
+    let usage = value.get("usage").and_then(parse_usage);
     Ok(GeneratedImage {
         b64: b64.to_string(),
         mime_type,
         usage,
+    })
+}
+
+/// The `usage` block. Every output token is billed at the image-output rate
+/// (an over-count for any text output, the safe direction).
+fn parse_usage(u: &Value) -> Option<ImageUsage> {
+    let input = u.get("input_tokens").and_then(Value::as_i64)?;
+    let details = u.get("output_tokens_details");
+    let detail = |key: &str| details.and_then(|d| d.get(key)).and_then(Value::as_i64);
+    let image_tokens = detail("image_tokens");
+    let detail_sum = match (image_tokens, detail("text_tokens")) {
+        (None, None) => None,
+        (image, text) => Some(image.unwrap_or(0) + text.unwrap_or(0)),
+    };
+    let output = match (u.get("output_tokens").and_then(Value::as_i64), detail_sum) {
+        (Some(reported), Some(sum)) => reported.max(sum),
+        (Some(reported), None) => reported,
+        (None, Some(sum)) => sum,
+        (None, None) => return None,
+    };
+    let total = u
+        .get("total_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(input + output);
+    Some(ImageUsage {
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: total,
+        image_tokens,
     })
 }
 
@@ -257,9 +279,27 @@ mod tests {
             Some(ImageUsage {
                 input_tokens: 12,
                 output_tokens: 1372,
-                total_tokens: 1384
+                total_tokens: 1384,
+                image_tokens: None,
             })
         );
+    }
+
+    #[test]
+    fn output_token_details_are_read_and_never_lower_the_bill() {
+        let body = r#"{"data":[{"b64_json":"AAAA"}],
+            "usage":{"input_tokens":10,"output_tokens":1500,"total_tokens":1510,
+                     "output_tokens_details":{"image_tokens":1449,"text_tokens":51}}}"#;
+        let usage = parse_success(body).unwrap().usage.unwrap();
+        assert_eq!(usage.image_tokens, Some(1449));
+        assert_eq!(usage.output_tokens, 1500);
+
+        // Details larger than the reported total: bill the larger number.
+        let body = r#"{"data":[{"b64_json":"AAAA"}],
+            "usage":{"input_tokens":10,"output_tokens":1449,
+                     "output_tokens_details":{"image_tokens":1449,"text_tokens":120}}}"#;
+        let usage = parse_success(body).unwrap().usage.unwrap();
+        assert_eq!((usage.output_tokens, usage.total_tokens), (1569, 1579));
     }
 
     #[test]
