@@ -350,7 +350,8 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
             >
               {token}
               <Tooltip content={`Remove ${token}`}>
-                <span tabIndex={0} style={{ display: 'inline-flex' }}>
+                {/* A tab stop only while the button is disabled (R2-L). */}
+                <span tabIndex={saving ? 0 : -1} style={{ display: 'inline-flex' }}>
                   <Button
                     colors={colors}
                     variant="bare"

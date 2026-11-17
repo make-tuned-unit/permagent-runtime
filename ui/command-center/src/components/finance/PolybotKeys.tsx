@@ -165,6 +165,9 @@ export function PolybotKeys({
                   value={r.input}
                   onChange={(e) => patch(f.key, { input: e.target.value })}
                   placeholder={f.hint}
+                  // R3: a name of its own — the hint is a placeholder, gone
+                  // once typed into, and no <label> points here.
+                  aria-label={f.label}
                   style={{ flex: 1, fontFamily: font.mono }}
                 />
                 {/* A tab stop only while Save is disabled (R2); it shows the

@@ -253,6 +253,33 @@ describe('≥1100px: list/preview split', () => {
       expect(input.value).toBe('Plan the Atlas launch');
     });
 
+    it('leaves Enter / Escape that drive an IME composition to it, and still stops that Escape (R3)', async () => {
+      await selectRow1();
+      const rename = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Rename')!;
+      act(() => rename.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      const input = container.querySelector('input:not([type="search"])') as HTMLInputElement;
+      act(() => { input.value = 'Plan the Atlas 2'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+      // The overlay's window-level Escape closes the whole surface.
+      const onWindowKey = vi.fn((e: KeyboardEvent) => e.key);
+      const escapesSeen = () => onWindowKey.mock.results.filter(r => r.value === 'Escape').length;
+      window.addEventListener('keydown', onWindowKey);
+      try {
+        for (const key of ['Enter', 'Escape']) {
+          act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true })); });
+        }
+        // Still renaming, nothing committed, and the overlay never saw Escape.
+        expect(container.querySelector('input:not([type="search"])')).toBe(input);
+        expect(useCommandCenter.getState().renameSession).not.toHaveBeenCalled();
+        expect(escapesSeen()).toBe(0);
+        // Outside a composition Escape cancels the rename, as before.
+        act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+        expect(container.querySelector('input:not([type="search"])')).toBeNull();
+        expect(escapesSeen()).toBe(0);
+      } finally {
+        window.removeEventListener('keydown', onWindowKey);
+      }
+    });
+
     it('Delete opens the confirm dialog (never deletes on one click)', async () => {
       await selectRow1();
       const del = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('Delete'))!;

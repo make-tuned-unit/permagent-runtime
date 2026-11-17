@@ -241,14 +241,18 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
       onChange={e => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={e => {
-        if (e.key === 'Enter') commit();
+        // R3: keys that drive an IME composition (Enter commits it, Escape
+        // cancels it) are the composition's, not the rename's — the chat
+        // composer's guard. Escape is still stopped either way (below).
+        const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+        if (e.key === 'Enter' && !composing) commit();
         if (e.key === 'Escape') {
           // C5: cancel ONLY the rename — without stopPropagation the overlay's
           // window-level Escape handler also fires and closes the whole
           // surface on the same keypress (the confirmDelete guard is the
           // sibling pattern; editing state lives here, so stop the event).
           e.stopPropagation();
-          onStopEditing();
+          if (!composing) onStopEditing();
         }
       }}
       onClick={e => e.stopPropagation()}

@@ -208,7 +208,6 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
 
   const actionGroups = groupActionsByCategory(actions?.actions ?? []);
   const [categoryTab, setCategoryTab] = useState<string | null>(null);
-  const [focusCategory, setFocusCategory] = useState<string | null>(null);
   const groupKeys = actionGroups.map((g) => g.key).join(',');
   useEffect(() => {
     if (!groupKeys) {
@@ -365,12 +364,11 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
                     () => setCategoryTab(group.key),
                     { direction: segmentDirection(actionGroups.map(g => g.key), categoryTab ?? group.key, group.key) },
                   )}
-                  onFocus={() => setFocusCategory(group.key)}
-                  onBlur={() => setFocusCategory(null)}
-                  style={{
-                    ...segmentedTab(colors, selected),
-                    boxShadow: focusCategory === group.key ? `0 0 0 2px ${colors.borderHi}` : 'none',
-                  }}
+                  // R3: no JS focus ring (a 2px borderHi box-shadow from
+                  // onFocus/onBlur state — a second ring beside the global
+                  // one, drawn on mouse focus too, and it wiped the selected
+                  // tab's contact shadow), as the lens tabs above (C6).
+                  style={segmentedTab(colors, selected)}
                 >
                   {group.label} ({group.actions.length})
                 </button>

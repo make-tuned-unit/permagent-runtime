@@ -46,11 +46,17 @@ interface Hit { selector: string; value: string; spec: [number, number, number];
 
 /** The box-shadow that wins on `el` while it is focus-visible. */
 function winningBoxShadow(el: Element): Hit | null {
+  return winning(el, ['box-shadow']);
+}
+
+/** The declaration of any of `props` (a longhand and its shorthand) that
+ *  wins on `el` while it is focus-visible. */
+function winning(el: Element, props: string[]): Hit | null {
   const hits: Hit[] = [];
   let order = 0;
   postcss.parse(CSS).walkRules((rule: Rule) => {
     if (rule.parent?.type === 'atrule') return; // media-gated rules: not in play here
-    const decl = rule.nodes.filter(n => n.type === 'decl' && n.prop === 'box-shadow').pop();
+    const decl = rule.nodes.filter(n => n.type === 'decl' && props.includes(n.prop)).pop();
     order++;
     if (!decl || decl.type !== 'decl') return;
     for (const selector of rule.selectors) {
@@ -98,5 +104,32 @@ describe('focus box-shadow cascade (R2-M4)', () => {
   it('gives a selected row on the page the same inset hairline', () => {
     const win = winningBoxShadow($('page-sel'))!;
     expect(win.selector).toBe(".pa-row[data-selected='true']:focus-visible");
+  });
+});
+
+describe('focus on a listbox option and a panel separator (R3)', () => {
+  it('rings the CHOSEN option of a listbox (its wash cannot show focus); others keep the highlight', () => {
+    document.body.innerHTML = `
+      <div role="listbox">
+        <div id="chosen" class="pa-menuitem" role="option" aria-selected="true" tabindex="-1"></div>
+        <div id="other" class="pa-menuitem" role="option" aria-selected="false" tabindex="-1"></div>
+      </div>`;
+    const chosen = winning(document.getElementById('chosen')!, ['outline', 'outline-color'])!;
+    expect(chosen.selector).toBe(".pa-menuitem[aria-selected='true']:focus-visible");
+    expect(chosen.value).toContain('--pa-focus-ring');
+    expect(winningBoxShadow(document.getElementById('chosen')!)!.value).toMatch(/^inset\b.*--pa-focus-halo/);
+    expect(winning(document.getElementById('other')!, ['outline', 'outline-color'])!.value).toBe('transparent');
+  });
+
+  it("lights a separator in the library's 'focus' state only for keyboard focus or under the pointer", () => {
+    // react-resizable-panels reports 'focus' for ANY DOM focus, and a mouse
+    // press focuses the separator: a bare [data-separator='focus'] rule kept
+    // the rule lit after every drag.
+    const lit: string[] = [];
+    postcss.parse(CSS).walkRules((rule: Rule) => {
+      for (const sel of rule.selectors) if (/\[data-separator='focus'\]/.test(sel) && /__rule/.test(sel)) lit.push(sel);
+    });
+    expect(lit.length).toBeGreaterThan(0);
+    for (const sel of lit) expect(sel, sel).toMatch(/\[data-separator='focus'\]:(focus-visible|hover)\b/);
   });
 });

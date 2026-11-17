@@ -15,7 +15,12 @@
  *     (the in-app browser) or an iframe while the window itself is still key;
  *   - DOM `focus`/`blur` on window (a browser, tests). In a browser, a blur
  *     whose focus went into an iframe (`activeElement` is the frame, or
- *     `document.hasFocus()` is still true) is not the window going inactive;
+ *     `document.hasFocus()` is still true) is not the window going inactive.
+ *     But once focus is in the frame, the window gets no further `blur` when
+ *     the user then leaves the app — the frame's own window takes that one —
+ *     so while focus is in a frame `document.hasFocus()` is re-checked on a
+ *     short timer (R3), which stops when focus comes back (`focus`), when the
+ *     window is seen to go inactive, or on cleanup;
  *   - `visibilitychange`: a hidden document is always inactive.
  * Fail-soft like the Reduce Transparency bridge: outside Tauri the DOM
  * signals are the whole story.
@@ -23,6 +28,10 @@
 
 let _started = false;
 let _dispose: (() => void) | null = null;
+
+/** How often `document.hasFocus()` is re-checked while focus is inside an
+ *  iframe (browser only, R3). */
+export const FRAME_FOCUS_RECHECK_MS = 500;
 
 /** Start the bridge (idempotent). Returns the function that stops it. */
 export function initWindowFocusBridge(): () => void {
@@ -41,14 +50,39 @@ export function initWindowFocusBridge(): () => void {
     document.documentElement.dataset.inactive = active ? 'false' : 'true';
   };
   const inTauri = '__TAURI_INTERNALS__' in window;
-  const onFocus = () => { domFocused = true; apply(); };
-  const onBlur = () => {
-    if (inTauri) return;
-    domFocused = document.activeElement instanceof HTMLIFrameElement
-      || (typeof document.hasFocus === 'function' && document.hasFocus());
+  const hasFocus = () => typeof document.hasFocus === 'function' && document.hasFocus();
+  let frameRecheck: ReturnType<typeof setInterval> | null = null;
+  // Where the frame is the active element but hasFocus() already says no
+  // (R2-M1's second case), that answer is not trusted until hasFocus() has
+  // been seen true since the blur: only a true -> false change is the
+  // window going inactive.
+  let frameSeenFocused = false;
+  const stopFrameRecheck = () => {
+    if (frameRecheck !== null) { clearInterval(frameRecheck); frameRecheck = null; }
+  };
+  /** Focus is in a frame: the next blur this window sees is not coming. */
+  const recheckFrameFocus = () => {
+    if (hasFocus()) { frameSeenFocused = true; return; }
+    if (!frameSeenFocused) return;
+    domFocused = false;
+    stopFrameRecheck();
     apply();
   };
-  const onVisibility = () => apply();
+  const onFocus = () => { domFocused = true; stopFrameRecheck(); apply(); };
+  const onBlur = () => {
+    if (inTauri) return;
+    domFocused = document.activeElement instanceof HTMLIFrameElement || hasFocus();
+    if (!domFocused) stopFrameRecheck();
+    else if (frameRecheck === null) {
+      frameSeenFocused = hasFocus();
+      frameRecheck = setInterval(recheckFrameFocus, FRAME_FOCUS_RECHECK_MS);
+    }
+    apply();
+  };
+  const onVisibility = () => {
+    if (frameRecheck !== null) recheckFrameFocus();
+    apply();
+  };
 
   window.addEventListener('focus', onFocus);
   window.addEventListener('blur', onBlur);
@@ -77,6 +111,7 @@ export function initWindowFocusBridge(): () => void {
 
   _dispose = () => {
     live = false;
+    stopFrameRecheck();
     window.removeEventListener('focus', onFocus);
     window.removeEventListener('blur', onBlur);
     document.removeEventListener('visibilitychange', onVisibility);

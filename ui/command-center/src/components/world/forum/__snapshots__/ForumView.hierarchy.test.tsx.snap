@@ -69,7 +69,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -1043,7 +1043,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -2017,7 +2017,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -2991,7 +2991,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -3965,7 +3965,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -4939,7 +4939,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -5913,7 +5913,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -6887,7 +6887,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -7861,7 +7861,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -8836,7 +8836,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -9811,7 +9811,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -10786,7 +10786,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -11761,7 +11761,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -12736,7 +12736,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -13711,7 +13711,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -14686,7 +14686,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -15661,7 +15661,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -16452,7 +16452,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -17243,7 +17243,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -18034,7 +18034,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -18825,7 +18825,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -19616,7 +19616,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -20407,7 +20407,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -21198,7 +21198,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -21989,7 +21989,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -22964,7 +22964,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -23939,7 +23939,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -24914,7 +24914,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -25889,7 +25889,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -26864,7 +26864,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -27839,7 +27839,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -28814,7 +28814,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -29789,7 +29789,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -30580,7 +30580,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -31371,7 +31371,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -32162,7 +32162,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -32953,7 +32953,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -33744,7 +33744,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #FFFFFF;"
             type="button"
           >
@@ -34535,7 +34535,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >
@@ -35326,7 +35326,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
           <button
             aria-controls="forum-place-rail"
             aria-expanded="false"
-            class="pa-btn forum-rail-handle"
+            class="pa-btn pa-ring-inset forum-rail-handle"
             style="--pa-btn-fg: #1E2530;"
             type="button"
           >

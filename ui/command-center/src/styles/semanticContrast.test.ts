@@ -413,3 +413,41 @@ describe('the selection thumb against its own strip (R3-N2)', () => {
     });
   }
 });
+
+/**
+ * R3: the forum's rail handle sits flush on the window's left edge, so its
+ * ring was clipped on that side; it — and World's "Return to the rotunda",
+ * whose pill's overflow clipped the whole ring — now draw the two-tone ring
+ * INSIDE (`.pa-ring-inset`, index.css). Inside, the ring lands on the
+ * control's own glass: the forum's material is glassHi, the return pill's
+ * is glass. Over worst-case content the ring alone is 2.95:1 on the dark
+ * forum glass over white — under 3:1 — so the halo hairline is what carries
+ * it; at least one tone must clear 3:1 everywhere (WCAG 1.4.11).
+ */
+describe('the inset two-tone ring on World glass (R3)', () => {
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps one tone at 3:1 on the rail handle and the return pill in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      const glass = ic ? THEME_GLASS_IC[theme] : THEME_GLASS[theme];
+      for (const [site, tier] of [['rail handle', 'glassHi'], ['return pill', 'glass']] as const) {
+        for (const backdrop of ['#000000', '#FFFFFF']) {
+          const b = over(glass[tier].background, backdrop);
+          const ring = contrastRatio(c.focusRing.startsWith('#') ? c.focusRing : over(c.focusRing, b), b);
+          const halo = contrastRatio(c.focusHalo, b);
+          expect(Math.max(ring, halo), `${theme}${ic ? ' IC' : ''} ${site} over ${backdrop}: ring ${ring.toFixed(2)} / halo ${halo.toFixed(2)}`)
+            .toBeGreaterThanOrEqual(3);
+        }
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+
+  it('draws both of them with the inset ring', () => {
+    const read = (p: string) => readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), p), 'utf8');
+    expect(read('index.css')).toMatch(/\.pa-ring-inset:focus-visible\s*\{[^}]*outline-offset:\s*calc\(-1 \* var\(--pa-focus-width[^}]*box-shadow:\s*inset[^}]*--pa-focus-halo/);
+    expect(read('components/world/forum/ForumPlaceRail.tsx')).toMatch(/className="pa-btn pa-ring-inset forum-rail-handle"/);
+    expect(read('components/world/WorldView.tsx')).toMatch(/className="pa-ring-inset"/);
+  });
+});

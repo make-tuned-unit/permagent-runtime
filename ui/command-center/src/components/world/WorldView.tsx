@@ -29,7 +29,7 @@ import { AgentPicker } from './AgentPicker';
 import { PerfProbe, perfProbeEnabled, devDprOverride } from './shared/PerfProbe';
 import { useWorldVisibility } from './atmosphere/useWorldVisibility';
 import { installDevHarness } from './atmosphere/devHarness';
-import { textSize, font, alpha } from '../../styles/tokens';
+import { textSize, font, alpha, concentric } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -588,6 +588,9 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
             // pill's own corner clips it, and its tracked 11px mono label is
             // the HUD's voice, so those two stay pinned.
             size="large"
+            // R3: the pill's overflow:hidden clipped the whole focus ring
+            // (it sat outside the button): drawn inside instead, two-tone.
+            className="pa-ring-inset"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': themeColors.cyan,
@@ -595,7 +598,10 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
               '--pa-btn-bg-hover': themeColors.fillHover,
               '--pa-btn-fg-hover': themeColors.cyan,
               '--pa-btn-bg-active': themeColors.fillActive,
-              '--pa-btn-radius': '0',
+              // The pill's corner inside its 1px edge, so the inset ring
+              // follows the clip instead of being cut at the corners (the
+              // fill was clipped to the same shape before).
+              '--pa-btn-radius': `${concentric(HUD_PANEL_RADIUS, 1)}px`,
               fontFamily: font.mono,
               fontSize: textSize.micro,
               letterSpacing: '0.18em',

@@ -1215,6 +1215,7 @@ function PickerControls({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="AAPL, SHOP.TO — names you want ranked"
+            aria-label="Names to rank"
             style={{ flex: 1, minWidth: 140 }}
           />
           <Button
@@ -2162,8 +2163,8 @@ function WatchlistSection({
           disabled Add crammed onto its own line under two full-width inputs
           (QA 2026-09-25) read as a text link rather than the row's control. */}
       <form onSubmit={onAdd} style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
-        <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" style={{ flex: '1 1 80px', minWidth: 0 }} />
-        <TextField value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" style={{ flex: '1 1 80px', minWidth: 0 }} />
+        <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" aria-label="Watchlist symbol" style={{ flex: '1 1 80px', minWidth: 0 }} />
+        <TextField value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" aria-label="Watchlist name" style={{ flex: '1 1 80px', minWidth: 0 }} />
         <Button colors={colors} size="medium" type="submit" pending={busy} disabled={busy || !symbol.trim()} style={{ flexShrink: 0 }}>Add</Button>
       </form>
     </Card>
@@ -2226,10 +2227,10 @@ function NotesSection({
       </div>
       <form onSubmit={onAdd} style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginTop: space.xl }}>
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-          <TextField value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" style={FIELD_MIN} required />
-          <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" style={FIELD_MIN} />
+          <TextField value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" aria-label="Note title" style={FIELD_MIN} required />
+          <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" aria-label="Note ticker" style={FIELD_MIN} />
         </div>
-        <TextArea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" style={{ ...FIELD_MIN, minHeight: 64 }} required />
+        <TextArea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" aria-label="Note" style={{ ...FIELD_MIN, minHeight: 64 }} required />
         <Button colors={colors} size="medium" type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
       </form>
     </Card>

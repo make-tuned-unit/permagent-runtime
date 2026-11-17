@@ -356,6 +356,9 @@ label, disabled, tooltip, onClick }: {
       <Button
         colors={colors}
         onClick={disabled ? undefined : onClick}
+        // R3: the state is stated as well as drawn — aria-disabled, not the
+        // DOM attribute, so it keeps its tab stop and its tooltip.
+        aria-disabled={disabled || undefined}
         size="medium"
         style={{
           '--pa-btn-bg': disabled ? colors.border : colors.cyanSoft,

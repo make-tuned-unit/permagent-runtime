@@ -96,10 +96,12 @@ export function PersonFace({
       </Tooltip>
     );
   }
+  // R3: with no action the avatar is not a tab stop — it was one per avatar,
+  // a stop that only showed a tooltip. Its name is the image's label.
   return (
     <Tooltip content={name}>
-      <span tabIndex={0}>
-        <div aria-label={name} style={style}>
+      <span>
+        <div role="img" aria-label={name} style={style}>
           {inner}
         </div>
       </span>

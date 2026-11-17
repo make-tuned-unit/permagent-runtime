@@ -994,8 +994,10 @@ export function BrainView() {
                     const interactive = !!stat.onClick;
                     return (
                       <Tooltip key={stat.label} content={interactive ? `Show memories that mention ${selected.label}` : undefined}>
-                        {/* A tab stop only while the button is disabled (R2-L). */}
-                        <span tabIndex={interactive ? -1 : 0} style={{ display: 'inline-flex' }}>
+                        {/* Never a tab stop (R3): an enabled stat is its own
+                            button, and a disabled one has no tooltip to reach —
+                            the span was an empty stop on every inert stat. */}
+                        <span style={{ display: 'inline-flex' }}>
                           <button
                             type="button"
                             onClick={stat.onClick}

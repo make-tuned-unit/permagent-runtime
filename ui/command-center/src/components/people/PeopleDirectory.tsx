@@ -270,6 +270,8 @@ export function PeopleDirectory() {
             value={newName}
             onChange={e => setNewName(e.target.value)}
             onKeyDown={e => {
+              // R3: Enter that commits an IME composition is not "add".
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') addPerson();
             }}
             placeholder="Full name"

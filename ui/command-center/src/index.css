@@ -204,6 +204,17 @@ select:focus-visible {
    Close). Its ring would outline the whole glass panel; the panel's content
    and its arrow keys are the indicator, and the next stop rings as usual. */
 [data-popover]:focus-visible { outline-color: transparent; }
+/* R3: the two-tone ring drawn INSIDE a control whose ring would otherwise be
+   clipped — a button filling an overflow:hidden glass pill (World's "Return
+   to the rotunda"), a handle flush against the window's edge (the forum's
+   rail handle). The 3px ring sits within the box (offset = −its width) and
+   the halo hairline just inside it, so one of the two tones clears 3:1 on the
+   glass under it (the ring alone is 2.95:1 on the forum's dark glass over
+   white content — semanticContrast.test.ts). */
+.pa-ring-inset:focus-visible {
+  outline-offset: calc(-1 * var(--pa-focus-width, 3px));
+  box-shadow: inset 0 0 0 calc(var(--pa-focus-width, 3px) + 1px) var(--pa-focus-halo, transparent);
+}
 /* A selected row draws its ring inside (offset −2px), over the accent fill:
    the hairline goes just inside the ring. */
 .pa-row[data-selected='true']:focus-visible {
@@ -637,10 +648,18 @@ a[href]:active,
    focus | active (dragging) | inactive — instead of four JS mouse handlers
    writing the rule's style. Keyboard focus lights it as hover does (the
    global ring marks the separator itself); the colours arrive per instance
-   (--pa-sep-*), so the theme reaches them. */
+   (--pa-sep-*), so the theme reaches them.
+   R3: the library reports 'focus' whenever the element holds DOM focus
+   (react-resizable-panels 4.10: `focused ? 'focus' : hover|inactive` unless
+   dragging) — and a mouse press focuses it (tabIndex 0), so after a drag the
+   rule stayed lit until focus went elsewhere. 'focus' lights it only for
+   keyboard focus (:focus-visible) or while the pointer is over it (where the
+   library would have said 'hover'). Separate rules: before WebKit 15.4 an
+   unknown :focus-visible drops the whole selector list. */
 .pa-separator > .pa-separator__rule { background-color: var(--pa-sep-rest, transparent); }
 .pa-separator[data-separator='hover'] > .pa-separator__rule,
-.pa-separator[data-separator='focus'] > .pa-separator__rule { background-color: var(--pa-sep-hover, currentColor); }
+.pa-separator[data-separator='focus']:hover > .pa-separator__rule { background-color: var(--pa-sep-hover, currentColor); }
+.pa-separator[data-separator='focus']:focus-visible > .pa-separator__rule { background-color: var(--pa-sep-hover, currentColor); }
 .pa-separator[data-separator='active'] > .pa-separator__rule { background-color: var(--pa-sep-active, currentColor); }
 
 /* ── Hover groups (C2) ─────────────────────────────────────────────────────
@@ -683,6 +702,16 @@ a[href]:active,
   outline-color: transparent;
 }
 .pa-menuitem:active { transform: none; }
+/* R3: a listbox option that is the CHOSEN value keeps its wash at rest and
+   on focus (the Wizard's Select), so the highlight cannot show focus there —
+   the chosen option had no focus indicator at all. It takes the ring instead,
+   drawn inside like a selected row's (offset −2px), with the halo hairline
+   just inside it so one of the two tones shows on the wash. */
+.pa-menuitem[aria-selected='true']:focus-visible {
+  outline-color: var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 calc(2px + var(--pa-focus-offset, 1px)) var(--pa-focus-halo, transparent);
+}
 .pa-menuitem[aria-disabled='true'] { opacity: 0.45; }
 
 /* ── Toggle (components/common/Toggle.tsx) ─────────────────────────────────

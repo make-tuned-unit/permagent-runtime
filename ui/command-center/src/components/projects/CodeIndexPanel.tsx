@@ -116,7 +116,9 @@ export function CodeIndexPanel({ project }: { project: Project }) {
           into your Brain, scoped to this project.
           {/* The code map's key, now a link back into the Brain (was inert text). */}
           <Tooltip content="View this code map in your Brain">
-            <span tabIndex={0} style={{ display: 'inline-flex' }}>
+            {/* A tab stop only while the button is disabled (R2-L): an
+                enabled button carries the tooltip itself. */}
+            <span tabIndex={viewing ? 0 : -1} style={{ display: 'inline-flex' }}>
               <Button
                 colors={colors}
                 variant="bare"
