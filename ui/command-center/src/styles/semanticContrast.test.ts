@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CAPTION_INKS, getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
+import { CAPTION_INKS, type as typeRamp, getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
 
 const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
@@ -36,10 +36,48 @@ function contrastRatio(foreground: string, background: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+/**
+ * WCAG 1.4.3 "large text" (C5; validation report T7): at least 18pt, or 14pt
+ * bold — and WCAG's own note: "1pt = 1.333px, therefore 14pt and 18pt are
+ * equivalent to approximately 18.5px and 24px". Here 1 CSS px = 1 AppKit pt
+ * (T5), so the thresholds are 24px regular and 18.5px bold (14pt is 18.67px;
+ * no ramp size falls between the two readings). Only large text may use 3:1;
+ * everything else needs 4.5:1. The older spec's 18 / 14 figures and its
+ * "3:1 for secondary text on glass" were the pt numbers read as px, or a
+ * large-text ratio applied to 11-13px text.
+ */
+export const LARGE_TEXT_PX = 24;
+export const LARGE_BOLD_TEXT_PX = 18.5;
+export function isLargeText(px: number, weight: number): boolean {
+  return px >= LARGE_TEXT_PX || (weight >= 700 && px >= LARGE_BOLD_TEXT_PX);
+}
+/** The contrast a text of this size and weight needs (WCAG 1.4.3 AA). */
+export function textContrastFloor(px: number, weight: number): number {
+  return isLargeText(px, weight) ? 3 : 4.5;
+}
+
 afterEach(() => {
   // Keep the shared token module and localStorage state isolated for the rest
   // of the suite, including when a developer runs this alongside theme tests.
   setTheme(INITIAL_THEME_PREF);
+});
+
+describe('what counts as large text (C5, WCAG 1.4.3)', () => {
+  it('uses the px thresholds: 24px regular, 18.5px bold', () => {
+    expect(isLargeText(23.9, 400)).toBe(false);
+    expect(isLargeText(24, 400)).toBe(true);
+    expect(isLargeText(18, 700)).toBe(false);
+    expect(isLargeText(18.5, 700)).toBe(true);
+    expect(isLargeText(18.5, 600)).toBe(false);
+    // the old reading (14px bold / 18px regular) is NOT large
+    expect(isLargeText(14, 700)).toBe(false);
+    expect(isLargeText(18, 400)).toBe(false);
+  });
+
+  it('makes only the two largest ramp roles large; every other role needs 4.5:1', () => {
+    const large = Object.entries(typeRamp).filter(([, t]) => isLargeText(t.fontSize, t.fontWeight)).map(([k]) => k).sort();
+    expect(large).toEqual(['display', 'title']);
+  });
 });
 
 describe('semantic text contrast', () => {
@@ -101,8 +139,11 @@ function over(rgba: string, backdrop: string): string {
  *
  *   - `text` must reach 4.5:1 on EVERY tier, over black and over white.
  *   - `textMuted` on the text-bearing tiers (bar, panel = glass, glassHi):
- *     3:1 worst case — the spec's own floor for secondary text on glass —
- *     and 4.5:1 over the theme's own bg/surface, where it actually sits.
+ *     the floor for the size it is worn at (caption, 12px: 4.5:1) worst
+ *     case, and over the theme's own bg/surface. C5: this was 3:1, "the
+ *     spec's own floor for secondary text on glass" — WCAG's LARGE-text
+ *     ratio applied to small text. Raising it failed dark's textMuted
+ *     (3.52:1 on the bar over white), and the colour moved, not the floor.
  *   - The control tier carries no secondary text by rule (spec §2.5).
  */
 describe('text on glass', () => {
@@ -133,14 +174,16 @@ describe('text on glass', () => {
     }
   });
 
-  it.each(THEMES)('keeps secondary text legible on the text-bearing tiers in %s', theme => {
+  it.each(THEMES)('keeps secondary text at AA on the text-bearing tiers in %s', theme => {
     setTheme(theme);
     const colors = getThemedColors();
     for (const tier of TEXT_TIERS) {
       const fill = THEME_GLASS[theme][tier].background;
+      // Secondary text is worn at caption size and below: never large.
+      const floor = textContrastFloor(typeRamp.caption.fontSize, typeRamp.caption.fontWeight);
       for (const backdrop of ['#000000', '#FFFFFF']) {
         expect(contrastRatio(colors.textMuted, over(fill, backdrop)), `${theme} textMuted on ${tier} over ${backdrop}`)
-          .toBeGreaterThanOrEqual(3);
+          .toBeGreaterThanOrEqual(floor);
       }
       for (const surface of READABLE_SURFACES) {
         expect(contrastRatio(colors.textMuted, over(fill, colors[surface])), `${theme} textMuted on ${tier} over ${surface}`)

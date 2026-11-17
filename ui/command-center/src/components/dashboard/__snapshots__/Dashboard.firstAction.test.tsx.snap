@@ -41,7 +41,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -80,7 +80,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -129,7 +129,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -185,7 +185,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -204,7 +204,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Today
         </h2>
@@ -226,7 +226,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -261,7 +261,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -280,7 +280,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Activity
         </h2>
@@ -302,7 +302,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -337,7 +337,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -375,7 +375,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 LEARN NEXT
               </span>
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 0/8 explored
               </span>
@@ -393,7 +393,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                yet —
                
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 Recall your memories
                 .
@@ -477,7 +477,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -516,7 +516,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -565,7 +565,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -621,7 +621,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -640,7 +640,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Today
         </h2>
@@ -662,7 +662,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -697,7 +697,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -716,7 +716,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Activity
         </h2>
@@ -738,7 +738,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -773,7 +773,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -811,7 +811,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 LEARN NEXT
               </span>
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 0/8 explored
               </span>
@@ -829,7 +829,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                yet —
                
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 Recall your memories
                 .
@@ -1785,7 +1785,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -1824,7 +1824,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -1873,7 +1873,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -1929,7 +1929,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -1948,7 +1948,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Today
         </h2>
@@ -1970,7 +1970,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2005,7 +2005,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2024,7 +2024,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Activity
         </h2>
@@ -2046,7 +2046,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2081,7 +2081,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2119,7 +2119,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 LEARN NEXT
               </span>
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 0/8 explored
               </span>
@@ -2137,7 +2137,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                yet —
                
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 Recall your memories
                 .
@@ -2221,7 +2221,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -2260,7 +2260,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -2309,7 +2309,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -2365,7 +2365,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2384,7 +2384,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Today
         </h2>
@@ -2406,7 +2406,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2441,7 +2441,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2460,7 +2460,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
         </div>
         <h2
           class="pa-home-section-title"
-          style="color: rgb(150, 160, 177); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
+          style="color: rgb(176, 183, 195); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px;"
         >
           Activity
         </h2>
@@ -2482,7 +2482,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2517,7 +2517,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(150, 160, 177);"
+                style="font-size: 12px; font-weight: 600; color: rgb(176, 183, 195);"
               >
                 Card no longer available
               </div>
@@ -2555,7 +2555,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 LEARN NEXT
               </span>
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 0/8 explored
               </span>
@@ -2573,7 +2573,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                yet —
                
               <span
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
               >
                 Recall your memories
                 .
@@ -3529,7 +3529,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -3568,7 +3568,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -3617,7 +3617,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -3660,7 +3660,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(176, 183, 195);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -3691,7 +3691,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
           </button>
         </div>
         <p
-          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(150, 160, 177);"
+          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(176, 183, 195);"
         >
           No runs or memories yet. Your activity will appear here as you work.
         </p>
@@ -3792,7 +3792,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -3831,7 +3831,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -3880,7 +3880,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -3923,7 +3923,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(176, 183, 195);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -3954,7 +3954,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
           </button>
         </div>
         <p
-          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(150, 160, 177);"
+          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(176, 183, 195);"
         >
           No runs or memories yet. Your activity will appear here as you work.
         </p>
@@ -4581,7 +4581,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -4620,7 +4620,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -4669,7 +4669,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -4712,7 +4712,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(176, 183, 195);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -4743,7 +4743,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
           </button>
         </div>
         <p
-          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(150, 160, 177);"
+          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(176, 183, 195);"
         >
           No runs or memories yet. Your activity will appear here as you work.
         </p>
@@ -4844,7 +4844,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
             aria-haspopup="menu"
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -4883,7 +4883,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
         <button
           class="pa-btn pa-btn--ghost"
           data-size="medium"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -4932,7 +4932,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
           class="pa-btn pa-btn--ghost"
           data-size="medium"
           data-testid="dashboard-customize"
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
           type="button"
         >
           <span
@@ -4975,7 +4975,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(176, 183, 195);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -5006,7 +5006,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
           </button>
         </div>
         <p
-          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(150, 160, 177);"
+          style="margin: 16px 0px 0px; font-size: 13px; color: rgb(176, 183, 195);"
         >
           No runs or memories yet. Your activity will appear here as you work.
         </p>

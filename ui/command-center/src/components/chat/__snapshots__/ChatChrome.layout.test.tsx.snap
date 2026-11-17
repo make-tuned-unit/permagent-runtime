@@ -28,7 +28,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               <button
                 aria-label="Switch to tab: New Tab"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
+                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
               >
                 <span
                   class="pa-btn__label"
@@ -72,7 +72,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
             data-icon-size="large"
-            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -99,7 +99,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           <button
             aria-label="New tab"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
           >
             <span
               class="pa-btn__label"
@@ -147,7 +147,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
                 aria-label="Back"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -178,7 +178,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
                 aria-label="Forward"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -209,7 +209,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
                 aria-label="Reload"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -246,7 +246,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
                 aria-label="Save to inbox"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -287,7 +287,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 stroke-width="2"
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
                 viewBox="0 0 24 24"
                 width="12"
                 xmlns="http://www.w3.org/2000/svg"
@@ -313,7 +313,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
             <select
               aria-label="Search engine"
               class="text-xs py-1 mr-2"
-              style="color: rgb(150, 160, 177); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              style="color: rgb(176, 183, 195); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
               title="Search engine"
             >
               <option
@@ -331,7 +331,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               id="browser-history-main"
             />
             <style>
-              .browser-url-input::placeholder { color: #96A0B1; opacity: 0.6; }
+              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
             </style>
           </div>
         </div>
@@ -347,7 +347,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               aria-label="Bookmark this page"
               class="pa-btn pa-btn--bare"
               disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
             >
               <span
                 class="pa-btn__label"
@@ -376,7 +376,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -386,7 +386,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -438,7 +438,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               stroke-linecap="round"
               stroke-linejoin="round"
               stroke-width="2"
-              style="color: rgb(150, 160, 177);"
+              style="color: rgb(176, 183, 195);"
               viewBox="0 0 24 24"
               width="48"
               xmlns="http://www.w3.org/2000/svg"
@@ -455,7 +455,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(176, 183, 195);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -469,13 +469,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
       >
         <span
           class="text-pa-micro flex-1 truncate"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           Ready
         </span>
         <span
           class="text-pa-micro"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           1
            tab
@@ -545,7 +545,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               <button
                 aria-label="Switch to tab: New Tab"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
+                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
               >
                 <span
                   class="pa-btn__label"
@@ -589,7 +589,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
             data-icon-size="large"
-            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -616,7 +616,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           <button
             aria-label="New tab"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
           >
             <span
               class="pa-btn__label"
@@ -664,7 +664,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 aria-label="Back"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -695,7 +695,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 aria-label="Forward"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -726,7 +726,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 aria-label="Reload"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -763,7 +763,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 aria-label="Save to inbox"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -804,7 +804,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 stroke-width="2"
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
                 viewBox="0 0 24 24"
                 width="12"
                 xmlns="http://www.w3.org/2000/svg"
@@ -830,7 +830,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
             <select
               aria-label="Search engine"
               class="text-xs py-1 mr-2"
-              style="color: rgb(150, 160, 177); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              style="color: rgb(176, 183, 195); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
               title="Search engine"
             >
               <option
@@ -848,7 +848,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               id="browser-history-main"
             />
             <style>
-              .browser-url-input::placeholder { color: #96A0B1; opacity: 0.6; }
+              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
             </style>
           </div>
         </div>
@@ -864,7 +864,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               aria-label="Bookmark this page"
               class="pa-btn pa-btn--bare"
               disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
             >
               <span
                 class="pa-btn__label"
@@ -893,7 +893,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -903,7 +903,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -955,7 +955,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               stroke-linecap="round"
               stroke-linejoin="round"
               stroke-width="2"
-              style="color: rgb(150, 160, 177);"
+              style="color: rgb(176, 183, 195);"
               viewBox="0 0 24 24"
               width="48"
               xmlns="http://www.w3.org/2000/svg"
@@ -972,7 +972,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(176, 183, 195);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -986,13 +986,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
       >
         <span
           class="text-pa-micro flex-1 truncate"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           Ready
         </span>
         <span
           class="text-pa-micro"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           1
            tab
@@ -1022,7 +1022,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         <button
           aria-label="Speak replies aloud"
           class="pa-btn pa-btn--ghost"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
         >
           <span
             class="pa-btn__label"
@@ -1198,7 +1198,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; background: rgb(30, 36, 51); box-shadow: 0 1px 2px rgba(0,0,0,0.24); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
               >
                 <p
-                  style="margin: 0px; color: rgb(150, 160, 177); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
+                  style="margin: 0px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
                 >
                   CHAT SETUP
                 </p>
@@ -1208,7 +1208,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   Choose a model for Chat
                 </h2>
                 <p
-                  style="margin: 0px; color: rgb(150, 160, 177); font-size: 13px; line-height: 1.55;"
+                  style="margin: 0px; color: rgb(176, 183, 195); font-size: 13px; line-height: 1.55;"
                 >
                   Chat needs a selected model before it can reply. Choose a hosted provider and model, or set up a model on this Mac.
                 </p>
@@ -1230,7 +1230,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   </button>
                 </div>
                 <p
-                  style="margin: 10px 0px 0px; color: rgb(150, 160, 177); font-size: 12px; line-height: 1.5;"
+                  style="margin: 10px 0px 0px; color: rgb(176, 183, 195); font-size: 12px; line-height: 1.5;"
                 >
                   Settings → Models includes local models and a route to provider API keys. Opening setup does not send a message.
                 </p>
@@ -1268,7 +1268,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       stroke-width="2"
-                      style="color: rgb(150, 160, 177);"
+                      style="color: rgb(176, 183, 195);"
                       viewBox="0 0 24 24"
                       width="12"
                       xmlns="http://www.w3.org/2000/svg"
@@ -1288,7 +1288,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                     <button
                       aria-label="Remove notes.txt"
                       class="pa-btn pa-btn--bare shrink-0 ml-0.5"
-                      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
+                      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
                     >
                       <span
                         class="pa-btn__label"
@@ -1333,7 +1333,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                       aria-label="Attach files"
                       class="pa-btn pa-btn--bare"
                       data-icon-size="large"
-                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex: 0 0 auto; flex-shrink: 0;"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex: 0 0 auto; flex-shrink: 0;"
                     >
                       <span
                         class="pa-btn__label"
@@ -1369,7 +1369,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                       aria-label="Message Agent"
                       class="pa-field"
                       rows="1"
-                      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); flex: 1 1 0%; min-width: 0; resize: none; padding: 8px 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 16px; font-weight: 400; border-radius: 8px; caret-color: #00D5FF; min-height: 36px; max-height: 120px; height: 0px;"
+                      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); flex: 1 1 0%; min-width: 0; resize: none; padding: 8px 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 16px; font-weight: 400; border-radius: 8px; caret-color: #00D5FF; min-height: 36px; max-height: 120px; height: 0px;"
                     >
                       Keep my unsent draft
                     </textarea>
@@ -2874,7 +2874,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               <button
                 aria-label="Switch to tab: New Tab"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
+                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
               >
                 <span
                   class="pa-btn__label"
@@ -2918,7 +2918,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
             data-icon-size="large"
-            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -2945,7 +2945,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           <button
             aria-label="New tab"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
           >
             <span
               class="pa-btn__label"
@@ -2993,7 +2993,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
                 aria-label="Back"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3024,7 +3024,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
                 aria-label="Forward"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3055,7 +3055,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
                 aria-label="Reload"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3092,7 +3092,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
                 aria-label="Save to inbox"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3133,7 +3133,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 stroke-width="2"
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
                 viewBox="0 0 24 24"
                 width="12"
                 xmlns="http://www.w3.org/2000/svg"
@@ -3159,7 +3159,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
             <select
               aria-label="Search engine"
               class="text-xs py-1 mr-2"
-              style="color: rgb(150, 160, 177); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              style="color: rgb(176, 183, 195); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
               title="Search engine"
             >
               <option
@@ -3177,7 +3177,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               id="browser-history-main"
             />
             <style>
-              .browser-url-input::placeholder { color: #96A0B1; opacity: 0.6; }
+              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
             </style>
           </div>
         </div>
@@ -3193,7 +3193,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               aria-label="Bookmark this page"
               class="pa-btn pa-btn--bare"
               disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
             >
               <span
                 class="pa-btn__label"
@@ -3222,7 +3222,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -3232,7 +3232,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -3284,7 +3284,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               stroke-linecap="round"
               stroke-linejoin="round"
               stroke-width="2"
-              style="color: rgb(150, 160, 177);"
+              style="color: rgb(176, 183, 195);"
               viewBox="0 0 24 24"
               width="48"
               xmlns="http://www.w3.org/2000/svg"
@@ -3301,7 +3301,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(176, 183, 195);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -3315,13 +3315,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
       >
         <span
           class="text-pa-micro flex-1 truncate"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           Ready
         </span>
         <span
           class="text-pa-micro"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           1
            tab
@@ -3391,7 +3391,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               <button
                 aria-label="Switch to tab: New Tab"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
+                style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; gap: 4px; min-width: 0;"
               >
                 <span
                   class="pa-btn__label"
@@ -3435,7 +3435,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
             aria-label="Cycle browser tabs"
             class="pa-btn pa-btn--bare"
             data-icon-size="large"
-            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
+            style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #00D5FF; width: 28px; height: 28px; flex: 0 0 auto;"
             type="button"
           >
             <span
@@ -3462,7 +3462,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           <button
             aria-label="New tab"
             class="pa-btn pa-btn--bare"
-            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
+            style="--pa-btn-radius: 0px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 10px; --pa-btn-fg-hover: #00D5FF;"
           >
             <span
               class="pa-btn__label"
@@ -3510,7 +3510,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 aria-label="Back"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3541,7 +3541,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 aria-label="Forward"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3572,7 +3572,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 aria-label="Reload"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3609,7 +3609,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 aria-label="Save to inbox"
                 class="pa-btn pa-btn--bare"
                 disabled=""
-                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
+                style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 6px; --pa-btn-fg-hover: #FFFFFF;"
               >
                 <span
                   class="pa-btn__label"
@@ -3650,7 +3650,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 stroke-width="2"
-                style="color: rgb(150, 160, 177);"
+                style="color: rgb(176, 183, 195);"
                 viewBox="0 0 24 24"
                 width="12"
                 xmlns="http://www.w3.org/2000/svg"
@@ -3676,7 +3676,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
             <select
               aria-label="Search engine"
               class="text-xs py-1 mr-2"
-              style="color: rgb(150, 160, 177); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              style="color: rgb(176, 183, 195); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
               title="Search engine"
             >
               <option
@@ -3694,7 +3694,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               id="browser-history-main"
             />
             <style>
-              .browser-url-input::placeholder { color: #96A0B1; opacity: 0.6; }
+              .browser-url-input::placeholder { color: #B0B7C3; opacity: 0.6; }
             </style>
           </div>
         </div>
@@ -3710,7 +3710,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               aria-label="Bookmark this page"
               class="pa-btn pa-btn--bare"
               disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
             >
               <span
                 class="pa-btn__label"
@@ -3739,7 +3739,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -3749,7 +3749,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -3801,7 +3801,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               stroke-linecap="round"
               stroke-linejoin="round"
               stroke-width="2"
-              style="color: rgb(150, 160, 177);"
+              style="color: rgb(176, 183, 195);"
               viewBox="0 0 24 24"
               width="48"
               xmlns="http://www.w3.org/2000/svg"
@@ -3818,7 +3818,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
             </h3>
             <p
               class="text-xs max-w-md"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177);"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(176, 183, 195);"
             >
               The embedded browser requires the Permagent desktop app. Open Build in the desktop app to use it.
             </p>
@@ -3832,13 +3832,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
       >
         <span
           class="text-pa-micro flex-1 truncate"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           Ready
         </span>
         <span
           class="text-pa-micro"
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(176, 183, 195);"
         >
           1
            tab
@@ -3889,7 +3889,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         <button
           aria-label="Speak replies aloud"
           class="pa-btn pa-btn--ghost"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
         >
           <span
             class="pa-btn__label"
@@ -4065,7 +4065,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 style="width: 100%; max-width: 420px; padding: 24px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; background: rgb(30, 36, 51); box-shadow: 0 1px 2px rgba(0,0,0,0.24); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
               >
                 <p
-                  style="margin: 0px; color: rgb(150, 160, 177); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
+                  style="margin: 0px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: 0.08em;"
                 >
                   CHAT SETUP
                 </p>
@@ -4075,7 +4075,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   Choose a model for Chat
                 </h2>
                 <p
-                  style="margin: 0px; color: rgb(150, 160, 177); font-size: 13px; line-height: 1.55;"
+                  style="margin: 0px; color: rgb(176, 183, 195); font-size: 13px; line-height: 1.55;"
                 >
                   Chat needs a selected model before it can reply. Choose a hosted provider and model, or set up a model on this Mac.
                 </p>
@@ -4097,7 +4097,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   </button>
                 </div>
                 <p
-                  style="margin: 10px 0px 0px; color: rgb(150, 160, 177); font-size: 12px; line-height: 1.5;"
+                  style="margin: 10px 0px 0px; color: rgb(176, 183, 195); font-size: 12px; line-height: 1.5;"
                 >
                   Settings → Models includes local models and a route to provider API keys. Opening setup does not send a message.
                 </p>
@@ -4135,7 +4135,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                       stroke-linecap="round"
                       stroke-linejoin="round"
                       stroke-width="2"
-                      style="color: rgb(150, 160, 177);"
+                      style="color: rgb(176, 183, 195);"
                       viewBox="0 0 24 24"
                       width="12"
                       xmlns="http://www.w3.org/2000/svg"
@@ -4155,7 +4155,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                     <button
                       aria-label="Remove notes.txt"
                       class="pa-btn pa-btn--bare shrink-0 ml-0.5"
-                      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
+                      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
                     >
                       <span
                         class="pa-btn__label"
@@ -4200,7 +4200,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                       aria-label="Attach files"
                       class="pa-btn pa-btn--bare"
                       data-icon-size="large"
-                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex: 0 0 auto; flex-shrink: 0;"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex: 0 0 auto; flex-shrink: 0;"
                     >
                       <span
                         class="pa-btn__label"
@@ -4236,7 +4236,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                       aria-label="Message Agent"
                       class="pa-field"
                       rows="1"
-                      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); flex: 1 1 0%; min-width: 0; resize: none; padding: 8px 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 16px; font-weight: 400; border-radius: 8px; caret-color: #00D5FF; min-height: 36px; max-height: 120px; height: 0px;"
+                      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); flex: 1 1 0%; min-width: 0; resize: none; padding: 8px 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 16px; font-weight: 400; border-radius: 8px; caret-color: #00D5FF; min-height: 36px; max-height: 120px; height: 0px;"
                     >
                       Keep my unsent draft
                     </textarea>

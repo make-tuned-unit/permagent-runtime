@@ -30,7 +30,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
       aria-label="Expand the notepad"
       class="pa-btn pa-btn--bare"
       data-icon-size="small"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 20px; height: 20px; flex: 0 0 auto; margin-left: auto;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 20px; height: 20px; flex: 0 0 auto; margin-left: auto;"
     >
       <span
         class="pa-btn__label"
@@ -79,7 +79,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     aria-label="Meeting notepad"
     class="pa-field"
     placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
+    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
   >
     Synthetic notes
   </textarea>
@@ -94,7 +94,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -116,7 +116,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -179,7 +179,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     aria-label="Meeting notepad"
     class="pa-field"
     placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
+    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
   >
     Synthetic notes
   </textarea>
@@ -194,7 +194,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -216,7 +216,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -486,7 +486,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
       aria-label="Expand the notepad"
       class="pa-btn pa-btn--bare"
       data-icon-size="small"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 20px; height: 20px; flex: 0 0 auto; margin-left: auto;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 20px; height: 20px; flex: 0 0 auto; margin-left: auto;"
     >
       <span
         class="pa-btn__label"
@@ -535,7 +535,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     aria-label="Meeting notepad"
     class="pa-field"
     placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
+    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
   >
     Synthetic notes
   </textarea>
@@ -550,7 +550,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -572,7 +572,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -635,7 +635,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     aria-label="Meeting notepad"
     class="pa-field"
     placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #96A0B1; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
+    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
   >
     Synthetic notes
   </textarea>
@@ -650,7 +650,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"
@@ -672,7 +672,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     <button
       class="pa-btn pa-btn--ghost"
       data-size="medium"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
     >
       <span
         class="pa-btn__label"

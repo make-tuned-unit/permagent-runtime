@@ -32,9 +32,14 @@ export const color = {
   purpleSoft: 'rgba(141,68,174,0.18)',
   purpleGlow: 'rgba(141,68,174,0.45)',
   text: '#FFFFFF',
-  // R1-H2/M7: was #8A94A6 — 4.49:1 on surfaceHi (modals, popovers). Now
-  // 7.10 / 5.87 / 5.20 on bg / surface / surfaceHi.
-  textMuted: '#96A0B1',
+  // R1-H2/M7: was #8A94A6 — 4.49:1 on surfaceHi (modals, popovers).
+  // C5 (2026-11-17): was #96A0B1, which held 4.5:1 on the opaque surfaces
+  // but only 3.52:1 on the bar glass tier with white content beneath it —
+  // passed by a 3:1 "secondary text on glass" floor that WCAG reserves for
+  // LARGE text (>= 24px, or >= 18.5px bold; T7). textMuted is worn at 11-13px,
+  // so it needs 4.5:1 there too. #B0B7C3 (the on-glass step it now equals):
+  // 4.60 worst case on glass, 9.28 / 7.68 / 6.80 on bg / surface / surfaceHi.
+  textMuted: '#B0B7C3',
   // A8 + R1-H2/M7: was #5A6478 (2.60:1 on `surface`, 471 text sites). Now
   // AA on bg / surface / surfaceHi (6.28 / 5.20 / 4.60), a step below textMuted.
   textDim: '#8C96A8',
@@ -702,12 +707,11 @@ export interface ThemeColors {
    */
   accentText: string;
   /**
-   * Secondary text ON GLASS (C, from the phase-2 open list). `textMuted` on
-   * the dark glass tiers reaches only ~3:1 when white content scrolls under
-   * them — the spec's own floor for secondary text on glass, but not AA. This
-   * is the step that holds 4.5:1 over pure black AND pure white on the bar,
-   * panel and large-panel tiers (semanticContrast.test.ts). Dark #B0B7C3;
-   * silver's textMuted already clears it, so silver is textMuted.
+   * Secondary text ON GLASS (C, from the phase-2 open list): the step that
+   * holds 4.5:1 over pure black AND pure white on the bar, panel and
+   * large-panel tiers (semanticContrast.test.ts). Since C5 every theme's
+   * `textMuted` clears that itself, so this equals textMuted everywhere
+   * except under Increase Contrast; it stays as the name glass surfaces use.
    */
   textMutedOnGlass: string;
   /**
@@ -832,8 +836,9 @@ export interface GlassSurface {
  * default Liquid Glass slider notch — and are checked against THIS app's
  * text, not Apple's: `semanticContrast.test.ts` composites each tier over
  * pure black and pure white and requires `text` at 4.5:1 on every tier and
- * `textMuted` at 3:1 worst case (4.5:1 over the theme's own content) on the
- * text tiers. That is the spec's own floor for secondary text on glass.
+ * `textMuted` at 4.5:1 worst case on the text tiers (C5: the old 3:1 floor
+ * for secondary text on glass is WCAG's LARGE-text ratio, and secondary
+ * text here is 11-13px).
  *
  * There is still no `clear` tier: Apple's Clear is for controls over rich
  * media, and the one candidate (HUD over the 3D world) is a surface pass's
@@ -884,7 +889,7 @@ const DARK_COLORS: ThemeColors = {
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',
   accentText: color.cyan,
-  textMutedOnGlass: '#B0B7C3',
+  textMutedOnGlass: color.textMuted,
   accentFill: '#007897',
   onAccentFill: '#FFFFFF',
   dangerFill: '#C53030',
@@ -952,7 +957,9 @@ const SILVER_COLORS: ThemeColors = {
   elevationOverlay: '0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18)',
   elevationFloating: '0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28)',
   cardHighlight: 'inset 0 1px 0 rgba(255,255,255,0.9)',
-  // Brand ribbon — weighted so text sits over blue→violet (AA large text)
+  // Brand ribbon — DECORATIVE ONLY (C5). No text may sit on it: white is
+  // 2.17:1 on the #00BFEF stop, under even the large-text 3:1. Today it
+  // paints only the streaming dots and the forum brand rule.
   ribbonGradient: 'linear-gradient(135deg, #00BFEF 0%, #3A7BFF 30%, #8B5CFF 100%)',
   userBubble: '#DCCBFF',     // Soft Lavender
   userBubbleText: '#1E2530', // Graphite (BLACK text)
