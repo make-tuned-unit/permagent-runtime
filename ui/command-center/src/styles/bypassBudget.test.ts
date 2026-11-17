@@ -190,10 +190,9 @@ const BUDGET = {
     'components/world': 14,
   } as Record<string, number>,
   unsizedButton: {
-    'App.tsx': 2,
     'ChatApp.tsx': 3,
     'components/automate': 8,
-    'components/brain': 8,
+    'components/brain': 6,
     'components/browser': 18,
     'components/build': 6,
     'components/chat': 14,

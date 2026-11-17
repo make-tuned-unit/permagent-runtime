@@ -486,8 +486,8 @@ export function BrainView() {
         display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg,
         background: colors.surface, zIndex: 11 }}>
         <p>The graph could not start. Your saved memories are still available in List.</p>
-        <Button colors={colors} onClick={() => setViewMode('list')}>Open memory list</Button>
-        <Button colors={colors} onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
+        <Button colors={colors} size="medium" onClick={() => setViewMode('list')}>Open memory list</Button>
+        <Button colors={colors} size="medium" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
       </div>}
       {/* Empty state overlay */}
       {error && !data && (
