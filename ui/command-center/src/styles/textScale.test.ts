@@ -63,7 +63,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // count. Several had drifted above it (these are ceilings, so a shed size
   // never forced the number down); A3 itself moved six 26/22/15px literals
   // onto the re-seated display/title/heading roles.
-  'components/automate': 26,
+  'components/automate': 23,
   'components/awareness': 8,
   'components/brain': 25,
   'components/browser': 1,
@@ -84,7 +84,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   'components/inspection': 10,
   'components/notifications': 1,
   'components/people': 4,
-  'components/projects': 43,
+  'components/projects': 42,
   'components/sessions': 1,
   // components/settings is GONE from this table, not lowered to zero: lane R8
   // took its 18 off-ramp sizes to zero while rebuilding the pane language on
