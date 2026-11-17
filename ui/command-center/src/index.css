@@ -105,7 +105,10 @@ html.native-vibrancy #root {
   .text-\[13px\],
   .text-pa-micro,
   .text-pa-caption,
-  .text-pa-small {
+  .text-pa-small,
+  .text-pa-footnote,
+  .text-pa-caption1,
+  .text-pa-caption2 {
     font-size: 14px !important;
     line-height: 1.4;
   }
@@ -459,19 +462,19 @@ select:focus-visible {
   filter: brightness(1.08);
 }
 /* Pressed (R8, Sam 2026-09-25: "feedback on buttons when I click them"). A
-   springy dip, not the old imperceptible 3% nudge: 0.96 goes in almost
-   instantly (the `transition-duration` override below) and releases on the
-   base rule's own snappy spring, so the press reads as immediate and the
-   release reads alive rather than mechanical. `filter` stacks with
+   visible dip, not the old imperceptible 3% nudge: 0.96 goes in over
+   --pa-dur-press (100ms, the `transition-duration` override below) and comes
+   back over the same 100ms on an ease-out (the base rule) — C6, research T9:
+   press feedback ~100ms, no bounce on routine UI. (It released on a 462ms
+   snappy spring before C6.) `filter` stacks with
    `background`/`border-color` rather than replacing them, so a ghost button
    still gets a felt press even though it has no fill to darken. */
 .pa-btn:active:not(:disabled) {
   transform: scale(0.96);
   filter: brightness(0.96);
   background: var(--pa-btn-bg-active, var(--pa-btn-bg-hover, var(--pa-btn-bg, transparent)));
-  /* Fast in. The base rule's snappy spring still governs the RELEASE,
-     because removing `:active` reverts to it — only the press-in itself
-     needs to be quicker than a spring can read (spec §4.2: 60ms). */
+  /* In over --pa-dur-press (100ms, C6). Removing `:active` reverts to the
+     base rule, which releases over the same 100ms on an ease-out. */
   transition-duration: var(--pa-dur-press, 100ms);
   transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
@@ -481,16 +484,17 @@ select:focus-visible {
 /* C3 — pointer targets (WCAG 2.5.8 AA: 24x24 CSS px unless spaced; research
    T8: "hit area may exceed the visual"). A control whose BOX is under 24px
    keeps its measured size and gets an invisible hit area that reaches 24:
-   mini 16 + 2x4, small 20 + 2x2, and the legacy bare buttons written as
-   inline text links ('--pa-btn-pad: 0', a 14px line + 2px border = 16) + 2x4.
-   `position: relative` only anchors the pseudo-element; an inline position
-   still wins. styles/controlLabels.test.ts holds the arithmetic. */
-.pa-btn[data-size='mini'],
-.pa-btn[data-size='small'],
-.pa-btn.pa-btn--bare[data-size='legacy'] { position: relative; }
+   mini 16 + 2x4, small 20 + 2x2, and a legacy-box button with (almost) no
+   vertical padding — the inline text links ('Retry', 'Back to agents'),
+   14px line + 2 x pad <= 3 + 2px border <= 22 — which Button marks
+   data-hit="extend", + 2x4. Only those: a legacy button already 24px tall
+   gets nothing. `position: relative` sits in :where() (specificity 0), so it
+   only anchors the pseudo-element — any class (.absolute, .fixed) or inline
+   position still wins. styles/controlLabels.test.tsx holds the arithmetic. */
+:where(.pa-btn[data-size='mini'], .pa-btn[data-size='small'], .pa-btn[data-hit='extend']) { position: relative; }
 .pa-btn[data-size='mini']::after,
 .pa-btn[data-size='small']::after,
-.pa-btn.pa-btn--bare[data-size='legacy']::after {
+.pa-btn[data-hit='extend']::after {
   content: '';
   position: absolute;
   inset: calc(-1 * var(--pa-hit-extend, 4px));

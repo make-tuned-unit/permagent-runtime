@@ -183,6 +183,22 @@ function variantVars(variant: ButtonVariant, colors: ThemeColors): Vars {
   }
 }
 
+/**
+ * C3: a legacy-box button whose label sits on (almost) no vertical padding —
+ * an inline text link, about 16-22px tall — is marked so index.css extends
+ * its hit area to 24px (WCAG 2.5.8). Only those: a legacy button whose box is
+ * already 24px, or that sets its own height, is left alone.
+ */
+export function needsHitArea(size: ButtonSize, vars: Record<string, unknown>): boolean {
+  if (size !== 'legacy') return false;
+  const height = vars.height;
+  if (typeof height === 'number' && height >= 24) return false;
+  if (typeof height === 'string' && /^\d+px$/.test(height) && parseFloat(height) >= 24) return false;
+  const pad = String(vars['--pa-btn-pad'] ?? '6px 10px').trim().split(/\s+/)[0];
+  const vertical = parseFloat(pad);
+  return Number.isFinite(vertical) && vertical <= 3;
+}
+
 /** The size half of the look: geometry only, colours stay with the variant.
  *  `legacy` (and nothing) adds nothing: the `.pa-btn` defaults are that box. */
 export function sizeVars(size: ButtonSize | undefined): Vars {
@@ -321,14 +337,16 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   const isSuccess = !isPending && (Boolean(success ?? false) || selfSuccess);
   const isFailure = !isPending && !isSuccess && selfFailure;
   const dataState = isSuccess ? 'success' : isFailure ? 'failure' : undefined;
+  const merged = { ...variantVars(variant, colors), ...sizeVars(size), ...style };
 
   return (
     <button
       {...rest}
       ref={ref}
       className={['pa-btn', `pa-btn--${variant}`, className].filter(Boolean).join(' ')}
-      style={{ ...variantVars(variant, colors), ...sizeVars(size), ...style }}
+      style={merged}
       data-size={size}
+      data-hit={needsHitArea(size, merged as Record<string, unknown>) ? 'extend' : undefined}
       disabled={disabled || isPending}
       aria-busy={isPending || undefined}
       data-pending={isPending ? 'true' : undefined}
