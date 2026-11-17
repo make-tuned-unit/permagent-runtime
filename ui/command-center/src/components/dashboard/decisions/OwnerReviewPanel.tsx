@@ -49,7 +49,7 @@ export function ApprovalNote() {
         Approving a goal runs a paid independent review first, and the work lands only if the reviewer approves.
         The exact spend is shown on this card.
       </span>
-      <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={dismiss} style={{ fontFamily: font.body }}>
+      <Button colors={colors} variant="bare" flashSuccess={false} onClick={dismiss} style={{ fontFamily: font.body }}>
         Got it
       </Button>
     </div>
