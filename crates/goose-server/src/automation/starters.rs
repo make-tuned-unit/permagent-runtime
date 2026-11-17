@@ -144,12 +144,16 @@ fn load_disabled_starters_at(path: &std::path::Path) -> Vec<String> {
 /// Record a deleted starter in the tombstone file so it is not re-seeded on
 /// the next boot. The write is atomic (temp + rename) and failures propagate:
 /// a swallowed error here meant a deleted starter automation silently
-/// resurrected on reboot (bug-sweep wave 1).
+/// resurrected on reboot (bug-sweep wave 1). Only a starter is ever re-seeded,
+/// so any other schedule id is ignored rather than recorded.
 pub fn record_starter_deletion(starter_id: &str) -> Result<(), String> {
     record_starter_deletion_at(starter_id, &disabled_starters_path())
 }
 
 fn record_starter_deletion_at(starter_id: &str, path: &std::path::Path) -> Result<(), String> {
+    if !STARTERS.iter().any(|starter| starter.id == starter_id) {
+        return Ok(());
+    }
     let mut disabled = load_disabled_starters_at(path);
     if disabled.contains(&starter_id.to_string()) {
         return Ok(());
@@ -622,6 +626,17 @@ mod tests {
         let dir = path.clone();
         let dir = dir.parent().unwrap();
         assert!(!dir.join(".disabled_starters.json.tmp").exists());
+    }
+
+    /// Live E2E 2026-11-17: deleting a user's own schedule wrote its id into
+    /// the starter tombstone file.
+    #[test]
+    fn record_starter_deletion_ignores_ids_that_are_not_starters() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("automation/disabled_starters.json");
+
+        record_starter_deletion_at("e2e-20261117T070553Z", &path).unwrap();
+        assert!(!path.exists(), "a user schedule leaves no starter tombstone");
     }
 
     #[test]
