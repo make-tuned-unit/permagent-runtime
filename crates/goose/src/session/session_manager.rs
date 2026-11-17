@@ -7040,6 +7040,9 @@ mod tests {
         let none = HashSet::new();
         let sm = SessionManager::new(dir.to_path_buf());
         let worker = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
+        // Created before `worker` is deleted: a deleted session's id is
+        // reissued, and the attempt fixture keys its row on the session id.
+        let prep = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
         let pool = sm.pool_clone().await.unwrap();
         insert_goal_attempt(&pool, &worker, "started").await;
 
@@ -7061,7 +7064,6 @@ mod tests {
         result.unwrap();
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 0);
 
-        let prep = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
         insert_goal_attempt(&pool, &prep, "claimed").await;
         let result = sm.delete_session_with_uploads_root(&prep, &uploads).await;
         result.unwrap();
