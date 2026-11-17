@@ -47,7 +47,7 @@ import {
 import { decisionsClient } from './client';
 import { commandForKey } from './DecisionReview.keymap';
 import { useHeldElsewhere } from './DecisionReview.heldStore';
-import { useHeldAnswers } from './DecisionReview.undo';
+import { UNDO_MS, useHeldAnswers } from './DecisionReview.undo';
 import { useDecisionQueue } from './useDecisionQueue';
 import type { useDecisions } from './useDecisions';
 import type { AnswerBody, Decision } from './types';
@@ -161,7 +161,6 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   // from the list's ownerReviews (survives a reload), a 202 answer, or a
   // decision_review_changed event (useDecisions).
   const review = d ? inbox.reviews?.[d.id] ?? null : null;
-  const [starting, setStarting] = useState<string | null>(null);
   const plan = useMemo(() => (d ? planForReview(decisionPlan(d, agentName), review) : null), [d, agentName, review]);
   const fieldAction = d && plan && field?.decisionId === d.id
     ? plan.actions.find(a => a.id === field.actionId) ?? null
@@ -187,6 +186,20 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   const openField = fieldAction && field ? `${field.decisionId}:${fieldAction.id}` : null;
   useEffect(() => { if (openField) fieldRef.current?.focus(); }, [openField]);
 
+  // A Send back that was held for Undo when a review started would cancel it
+  // unseen: bring it back so the user is asked with the cancel note.
+  useEffect(() => {
+    for (const [id, r] of Object.entries(inbox.reviews ?? {})) {
+      if (!reviewIsActive(r) || held.heldBody(id)?.answer !== 'reject') continue;
+      const restored = held.undo(id);
+      if (!restored) continue;
+      retireUndo(restored, { title: 'Send back not sent', body: `${titleOf(restored)}: a review started, so it is back in your queue.` });
+      setRefocus(restored);
+      setAnnouncement(`An independent review started on ${titleOf(restored)} while your Send back was waiting. It is back in your queue; send it back again to stop the review.`);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inbox.reviews]);
+
   const undo = useCallback((id?: string) => {
     const restored = held.undo(id);
     if (restored) {
@@ -202,8 +215,9 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     held.hold(target.id, body, action.doneLabel, decisionTitle(target));
     setField(null);
     setShortcutsOpen(false);
-    setAnnouncement(`${action.doneLabel}. Press Z to undo.`);
-    const toastId = toast(action.doneLabel, decisionTitle(target), undefined, {
+    setAnnouncement((target.kind === 'approve_review' && body.answer === 'approve') ? `Starting independent review in ${UNDO_MS / 1000} seconds. Press Z to undo.` : `${action.doneLabel}. Press Z to undo.`);
+    const startsReview = target.kind === 'approve_review' && body.answer === 'approve';
+    const toastId = toast(startsReview ? `Starting independent review in ${UNDO_MS / 1000} s` : action.doneLabel, decisionTitle(target), undefined, {
       force: true,
       // The toast closes itself after firing this, so its entry goes first.
       action: { label: 'Undo', onAction: () => { undoToasts.current.delete(target.id); undo(target.id); } },
@@ -212,65 +226,12 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   };
 
   /** A verdict was chosen (click, key or Return). */
-  /**
-   * Approve & Land on a goal: sent at once, not held for Undo — the decision
-   * stays where it is and the review that starts is itself the pending state,
-   * with Send back as its cancel. Nothing is shown as landed until a 200 (or
-   * the review's `approved`) arrives.
-   */
-  const startReview = async (target: Decision, action: VerdictAction, body: AnswerBody) => {
-    setStarting(target.id);
-    setField(null);
-    if (refusal?.id === target.id) setRefusal(null);
-    setAnnouncement(`Starting the independent review: ${decisionTitle(target)}.`);
-    try {
-      const result = await inbox.answer(target.id, body);
-      if (result.ok) {
-        resolvedHere.current.add(target.id);
-        setAnnouncement(`${action.doneLabel}: ${decisionTitle(target)}.`);
-        if (result.effect_error) toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
-        else toast(action.doneLabel, decisionTitle(target), undefined, { force: true });
-      } else if ('reviewing' in result) {
-        setAnnouncement(`Independent review running: ${decisionTitle(target)}.`);
-      } else if ('refused' in result) {
-        refuse(target.id, result.reason ?? "The daemon refused this approval and didn't say why.");
-      } else if (result.reason) {
-        refuse(target.id, result.reason);
-      } else {
-        await inbox.refresh();
-        toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
-      }
-    } catch (error) {
-      const why = error instanceof Error && error.message ? `${error.message}. ` : '';
-      toast("Couldn't send your answer", `${why}${decisionTitle(target)} is still in your queue.`, undefined, { tone: 'danger', force: true });
-    } finally {
-      setStarting(null);
-    }
-  };
-
   const choose = (action: VerdictAction, text?: string) => {
     if (!d) return;
     if (action.id === 'cancel_goal') { setConfirm({ decision: d, action, body: null }); return; }
-    if (d.kind === 'approve_review' && action.body?.answer === 'approve') {
-      if (starting === d.id || reviewIsActive(review)) return;
-      void startReview(d, action, { ...action.body });
-      return;
-    }
-    // Send back while a review runs is its cancel: confirmed, saying what
-    // stopping costs (the server's cancelNote), and sent as it is.
-    if (d.kind === 'approve_review' && action.body?.answer === 'reject' && reviewIsActive(review)) {
-      const note = review?.cancelNote ?? 'Money already spent on the review is not refunded.';
-      const stopping: VerdictAction = {
-        ...action,
-        confirm: {
-          title: 'Send back and stop the review?',
-          consequence: `Sends the work back and stops the independent review. ${note}`,
-          confirmLabel: 'Send back',
-        },
-      };
-      setConfirm({ decision: d, action: stopping, body: { ...action.body } });
-      return;
-    }
+    // Approve & Land goes through the same Undo hold as every answer: an
+    // accidental click must not start a paid review at once.
+    if (d.kind === 'approve_review' && action.body?.answer === 'approve' && reviewIsActive(review)) return;
     if (action.field && text === undefined) {
       setField({ decisionId: d.id, actionId: action.id, text: action.field === 'edit' ? draftText(d) ?? '' : '' });
       return;
@@ -287,6 +248,25 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     const staged = d.staged_answer;
     if (!body.note && staged?.note && staged.answer === body.answer) body.note = staged.note;
     if (action.confirm) { setConfirm({ decision: d, action, body }); return; }
+    // Send back while a review runs is its cancel. The reason field has been
+    // filled (or skipped) by now; the confirm says what stopping means.
+    if (d.kind === 'approve_review' && body.answer === 'reject' && review && (reviewIsActive(review) || review.state === 'approved')) {
+      const landing = review.state === 'approved';
+      const note = review.cancelNote ?? 'This stops the review.';
+      setConfirm({
+        decision: d, body,
+        action: { ...action, confirm: landing ? {
+          title: 'Send back while it is landing?',
+          consequence: 'The review approved and landing is under way. It may already have landed, and sending it back will not undo that.',
+          confirmLabel: 'Send back',
+        } : {
+          title: 'Send back and stop the review?',
+          consequence: `Sends the work back and stops the independent review. ${note}`,
+          confirmLabel: 'Send back',
+        } },
+      });
+      return;
+    }
     hold(d, action, body);
   };
 
@@ -366,7 +346,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   const complete = (inbox.data?.total_pending ?? 0) <= all.length;
   return {
-    all, queue, d, plan, complete, announcement, held, undo, refusal, review, starting,
+    all, queue, d, plan, complete, announcement, held, undo, refusal, review,
     field, setField, fieldAction, fieldRef, askRef,
     confirm, setConfirm, runConfirm,
     shortcutsOpen, setShortcutsOpen,
@@ -712,7 +692,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
 
       {d.kind === 'approve_review' && <ApprovalNote />}
       {d.kind === 'approve_review' && (
-        <OwnerReviewPanel review={state.review} starting={state.starting === d.id} />
+        <OwnerReviewPanel review={state.review} />
       )}
 
       {staged && commit && (

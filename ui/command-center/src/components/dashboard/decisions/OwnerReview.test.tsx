@@ -4,7 +4,7 @@
  * leave on screen, the running and finished states, Send back as the cancel
  * path, and the one-time note.
  */
-import { act } from 'react-dom/test-utils';
+import { act, Simulate } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,7 +24,8 @@ vi.mock('./EvidenceDigest', () => ({ EvidenceDigest: () => null }));
 vi.mock('./client', () => ({ decisionsClient: { dispatchEvidence: async () => null, cancelGoal: vi.fn() } }));
 
 import { DecisionInbox } from './DecisionInbox';
-import { HELD_STORE_KEY } from './DecisionReview.heldStore';
+import { HELD_STORE_KEY, UNDO_MS } from './DecisionReview.heldStore';
+import { planForReview, decisionPlan } from './decisionEffects';
 import { MOCK_PENDING_DECISIONS } from './mockDecisions';
 import type { Decision, OwnerReviewView } from './types';
 import type { useDecisions } from './useDecisions';
@@ -52,6 +53,7 @@ function render(rows: Decision[], reviews: Record<string, OwnerReviewView> = {})
   } as unknown as ReturnType<typeof useDecisions>;
   act(() => root.render(<DecisionInbox inbox={inbox} onClose={() => {}} placement="center" />));
 }
+function live() { return document.body.querySelector('[data-testid="decision-review"] .sr-only')?.textContent ?? ''; }
 function buttons() { return Array.from(document.body.querySelectorAll('button')); }
 function find(label: string) {
   return buttons().find(b => b.getAttribute('aria-label') === label || b.textContent === label
@@ -65,14 +67,20 @@ async function click(label: string) {
 const text = () => document.body.textContent ?? '';
 const card = () => document.body.querySelector('[data-testid="owner-review"]');
 
+async function elapse(ms: number) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+function enter() {
+  act(() => { document.body.querySelector('[data-testid="decision-review"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+}
+
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.clearAllMocks();
   mocks.showAll.mockResolvedValue(undefined); mocks.refresh.mockResolvedValue(undefined); mocks.history.mockResolvedValue([]);
   mocks.toast.mockReturnValue('t');
   try { localStorage.removeItem(HELD_STORE_KEY); localStorage.removeItem(NOTE_KEY); } catch { /* */ }
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
 
 describe('Approve & Land', () => {
   it('labels a goal approval by its outcome', () => {
@@ -81,20 +89,52 @@ describe('Approve & Land', () => {
     expect(find('Accept work')).toBeUndefined();
   });
 
-  it('202 keeps the card, starts nothing held, and never says it landed', async () => {
+  it('is held for Undo like every answer: nothing is sent, and the toast says what starts', async () => {
+    render([goal()]);
+    await click('Approve & Land');
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith(`Starting independent review in ${UNDO_MS / 1000} s`, expect.any(String), undefined, expect.objectContaining({ action: expect.objectContaining({ label: 'Undo' }) }));
+    await elapse(UNDO_MS - 100);
+    expect(mocks.answer).not.toHaveBeenCalled();
+  });
+
+  it('Undo inside the window sends nothing and brings the card back', async () => {
+    render([goal()]);
+    await click('Approve & Land');
+    const undo = mocks.toast.mock.calls.find(c => c[3]?.action)![3].action;
+    act(() => undo.onAction());
+    await elapse(UNDO_MS + 500);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(find('Approve & Land')).toBeTruthy();
+  });
+
+  it('a double click sends one request', async () => {
+    render([goal()]);
+    await click('Approve & Land');
+    // The card is out of the queue while held: there is no second click.
+    expect(find('Approve & Land')).toBeUndefined();
+    await elapse(UNDO_MS);
+    expect(mocks.answer).toHaveBeenCalledTimes(1);
+    expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'approve' });
+  });
+
+  it('202 keeps the card and never says it landed', async () => {
     mocks.answer.mockResolvedValue({ ok: false, reviewing: true, decision: goal(), review: review() });
     render([goal()]);
     await click('Approve & Land');
+    await elapse(UNDO_MS);
     expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'approve' });
     expect(document.body.querySelector('[data-testid="decision-dec-001"]')).toBeTruthy();
-    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.toast.mock.calls.some(c => c[0] === 'Approved')).toBe(false);
     expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(live()).not.toMatch(/no longer pending/);
   });
 
   it('422 shows the daemon reason on the card and the decision stays answerable', async () => {
     mocks.answer.mockResolvedValue({ ok: false, refused: true, decision: goal(), reason: 'Verification has not passed yet.' });
     render([goal()]);
     await click('Approve & Land');
+    await elapse(UNDO_MS);
     expect(document.body.querySelector('[data-testid="refusal-dec-001"]')!.textContent).toContain('Verification has not passed yet.');
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(find('Approve & Land')).toBeTruthy();
@@ -104,15 +144,27 @@ describe('Approve & Land', () => {
     mocks.answer.mockResolvedValue({ ok: false, conflict: true });
     render([goal()]);
     await click('Approve & Land');
+    await elapse(UNDO_MS);
     expect(mocks.refresh).toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("That answer wasn't accepted", expect.any(String), undefined, { force: true });
   });
+});
 
-  it('200 is still an answer: the Approved toast fires', async () => {
-    mocks.answer.mockResolvedValue({ ok: true, decision: goal(), effect: null, effect_error: null });
-    render([goal()]);
-    await click('Approve & Land');
-    expect(mocks.toast).toHaveBeenCalledWith('Approved', expect.any(String), undefined, { force: true });
+describe('planForReview is an allow-list', () => {
+  const plan = () => decisionPlan(goal(), 'Henry');
+  const offers = (r: OwnerReviewView | null) => planForReview(plan(), r).actions.some(a => a.label === 'Approve & Land');
+  it('offers Approve & Land with no review, or after a terminal non-approval that can be repeated', () => {
+    expect(offers(null)).toBe(true);
+    expect(offers(review({ state: 'not_approved', canReviewAgain: true }))).toBe(true);
+    expect(offers(review({ state: 'cancelled', canReviewAgain: true }))).toBe(true);
+  });
+  it('hides it while running, once approved, when it cannot be repeated, and for an unknown state', () => {
+    expect(offers(review({ state: 'running' }))).toBe(false);
+    expect(offers(review({ state: 'pending' }))).toBe(false);
+    expect(offers(review({ state: 'approved', canReviewAgain: true }))).toBe(false);
+    expect(offers(review({ state: 'failed', canReviewAgain: false }))).toBe(false);
+    expect(offers(review({ state: 'something_new' as never, canReviewAgain: true }))).toBe(false);
+    expect(planForReview(plan(), review({ state: 'running' })).actions.some(a => a.label === 'Send back')).toBe(true);
   });
 });
 
@@ -142,12 +194,44 @@ describe('a running review', () => {
     expect(find('Send back')).toBeTruthy();
   });
 
-  it("Send back asks first and says the server's cancel note", async () => {
-    render([goal()], { 'dec-001': review() });
+  async function sendBackWithReason(r: OwnerReviewView) {
+    render([goal()], { 'dec-001': r });
     await click('Send back');
+    const field = document.body.querySelector('textarea[id^="field-"]') as HTMLTextAreaElement;
+    expect(field, 'the reason field opens first').toBeTruthy();
+    act(() => Simulate.change(field, { target: { value: 'Missing tests' } } as never));
+    enter();
+  }
+
+  it("Send back opens the reason field, then asks, saying the server's cancel note", async () => {
+    await sendBackWithReason(review());
     expect(mocks.answer).not.toHaveBeenCalled();
     expect(text()).toContain('Spend already made on this review is not refunded.');
     expect(text()).toContain('stops the independent review');
+  });
+
+  it('with no cancel note the line is neutral and says nothing about money', async () => {
+    await sendBackWithReason(review({ cancelNote: null }));
+    expect(text()).toContain('This stops the review.');
+    expect(text()).not.toMatch(/refund|money|spent already/i);
+  });
+
+  it('once the review approved, Send back warns that landing may already have happened', async () => {
+    await sendBackWithReason(review({ state: 'approved', outcome: 'approved' }));
+    expect(text()).toContain('may already have landed');
+  });
+
+  it('a held Send back is brought back when a review starts, so the user is asked with the note', async () => {
+    render([goal()]);
+    await click('Send back');
+    const field = document.body.querySelector('textarea[id^="field-"]') as HTMLTextAreaElement;
+    act(() => Simulate.change(field, { target: { value: 'Nope' } } as never));
+    enter();
+    expect(document.body.querySelector('[data-testid="decision-dec-001"]')).toBeNull();
+    render([goal()], { 'dec-001': review() });
+    await elapse(UNDO_MS + 500);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[data-testid="decision-dec-001"]')).toBeTruthy();
   });
 });
 

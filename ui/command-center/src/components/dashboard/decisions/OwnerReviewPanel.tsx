@@ -79,7 +79,7 @@ const HEADLINE: Record<string, string> = {
   cancelled: 'Independent review was stopped',
 };
 
-export function OwnerReviewPanel({ review, starting }: { review: OwnerReviewView | null; starting: boolean }) {
+export function OwnerReviewPanel({ review, starting = false }: { review: OwnerReviewView | null; starting?: boolean }) {
   const { colors } = useTheme();
   const active = reviewIsActive(review);
   const elapsed = useElapsed(review, active);
@@ -125,7 +125,7 @@ export function OwnerReviewPanel({ review, starting }: { review: OwnerReviewView
   return (
     <div data-testid="owner-review" data-state={review.state} role="status" aria-live="polite" style={box}>
       <strong style={{ fontWeight: 600 }}>{HEADLINE[review.state] ?? 'Independent review finished'}</strong>
-      {review.state === 'approved' && <span style={{ color: colors.textMuted }}>Landing now. It is done once the card resolves.</span>}
+      {review.state === 'approved' && <span style={{ color: colors.textMuted }}>Landing now. It is done once the card resolves. Sending back now may be too late: the work may already have landed.</span>}
       {review.reason && <span>{review.reason}</span>}
       {review.findings.length > 0 && (
         <ul data-testid="owner-review-findings" style={{ margin: 0, paddingLeft: space.xxl, display: 'flex', flexDirection: 'column', gap: space.xs }}>

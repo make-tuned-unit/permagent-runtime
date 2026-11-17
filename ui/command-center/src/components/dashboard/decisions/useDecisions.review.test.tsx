@@ -120,9 +120,10 @@ it('409 is still a conflict', async () => {
 it('decision_review_changed re-reads that decision\'s review, and refreshes the list when it finishes', async () => {
   await mount();
   mocks.review.mockResolvedValue(review({ state: 'not_approved', reason: 'Needs tests.' }));
+  mocks.list.mockResolvedValue(listing([review({ state: 'not_approved', reason: 'Needs tests.' })]));
   const listCalls = mocks.list.mock.calls.length;
   await act(async () => {
-    FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ type: 'decision_review_changed', decision_id: 'dec-001', goal_id: 'goal-queue-saving', job_id: 'job-1', state: 'not_approved' }) });
+    FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ id: 'e1', type: 'decision_review_changed', timestamp: new Date(Date.now() + 1000).toISOString(), payload: { decision_id: 'dec-001', goal_id: 'goal-queue-saving', job_id: 'job-1', state: 'not_approved' } }) });
   });
   await flush();
   expect(mocks.review).toHaveBeenCalledWith('dec-001');
@@ -135,7 +136,7 @@ it('decision_review_changed while still running does not refetch the list', asyn
   mocks.review.mockResolvedValue(review({ elapsedSecs: 30 }));
   const listCalls = mocks.list.mock.calls.length;
   await act(async () => {
-    FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ type: 'decision_review_changed', decision_id: 'dec-001', state: 'running' }) });
+    FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ id: 'e2', type: 'decision_review_changed', timestamp: new Date(Date.now() + 1000).toISOString(), payload: { decision_id: 'dec-001', state: 'running' } }) });
   });
   await flush();
   expect(api.reviews['dec-001']?.elapsedSecs).toBe(30);
@@ -149,7 +150,7 @@ it('a finish while the window is unfocused notifies once; while focused it does 
   mocks.review.mockResolvedValue(review({ state: 'approved', outcome: 'approved' }));
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
   const send = () => act(async () => {
-    FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ type: 'decision_review_changed', decision_id: 'dec-001', state: 'approved' }) });
+    FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ id: 'e3', type: 'decision_review_changed', timestamp: new Date(Date.now() + 1000).toISOString(), payload: { decision_id: 'dec-001', state: 'approved' } }) });
   });
   await send(); await flush();
   expect(mocks.toast).toHaveBeenCalledTimes(1);
@@ -157,4 +158,83 @@ it('a finish while the window is unfocused notifies once; while focused it does 
   await send(); await flush();
   expect(mocks.toast).toHaveBeenCalledTimes(1);
   focus.mockRestore();
+});
+
+const event = (payload: unknown) => act(async () => {
+  FakeWebSocket.last!.onmessage!({ data: JSON.stringify({ id: 'e', type: 'decision_review_changed', timestamp: new Date(Date.now() + 1000).toISOString(), payload }) });
+});
+
+it('an event with no readable decision id refreshes the list instead', async () => {
+  await mount();
+  const calls = mocks.list.mock.calls.length;
+  await event({ job_id: 'x' });
+  await flush();
+  expect(mocks.review).not.toHaveBeenCalled();
+  expect(mocks.list.mock.calls.length).toBeGreaterThan(calls);
+});
+
+it('a 404 from the review route drops the held review', async () => {
+  mocks.list.mockResolvedValue(listing([review()]));
+  await mount();
+  expect(api.reviews['dec-001']).toBeTruthy();
+  mocks.review.mockResolvedValue(null);
+  await act(async () => { await api.refreshReview('dec-001'); });
+  expect(api.reviews['dec-001']).toBeUndefined();
+});
+
+it('a list that no longer has a review for an open decision drops it, but not a fresh local 202', async () => {
+  mocks.list.mockResolvedValue(listing([review()]));
+  await mount();
+  mocks.list.mockResolvedValue(listing([]));
+  await act(async () => { await api.refresh(); });
+  expect(api.reviews['dec-001']).toBeUndefined();
+
+  mocks.answer.mockResolvedValue({ kind: 'review', decision: decision(), effect: null, effect_error: null, review: review({ jobId: 'job-2' }) });
+  await act(async () => { await api.answer('dec-001', { answer: 'approve' }); });
+  await act(async () => { await api.refresh(); });
+  expect(api.reviews['dec-001']?.jobId).toBe('job-2');
+});
+
+it('a late answer from an older job does not replace a newer job', async () => {
+  mocks.list.mockResolvedValue(listing([review({ jobId: 'new', createdAt: '2026-06-12T10:00:00Z' })]));
+  await mount();
+  mocks.review.mockResolvedValue(review({ jobId: 'old', createdAt: '2026-06-12T09:00:00Z', state: 'failed' }));
+  await act(async () => { await api.refreshReview('dec-001'); });
+  expect(api.reviews['dec-001']?.jobId).toBe('new');
+});
+
+it('a 202 without a usable review fetches it and still emits no decision_resolved', async () => {
+  await mount();
+  mocks.answer.mockResolvedValue({ kind: 'review', decision: null, effect: null, effect_error: null, review: null });
+  mocks.review.mockResolvedValue(review({ jobId: 'fetched' }));
+  await act(async () => { await api.answer('dec-001', { answer: 'approve' }); });
+  expect(mocks.emit).not.toHaveBeenCalled();
+  expect(api.reviews['dec-001']?.jobId).toBe('fetched');
+});
+
+it('polls an active review every 15 s as a fallback, and stops when it is terminal', async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.list.mockResolvedValue(listing([review()]));
+    await mount();
+    mocks.review.mockResolvedValue(review({ elapsedSecs: 99 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_100); });
+    expect(mocks.review).toHaveBeenCalledWith('dec-001');
+    expect(api.reviews['dec-001']?.elapsedSecs).toBe(99);
+    mocks.review.mockResolvedValue(review({ state: 'failed' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_100); });
+    const calls = mocks.review.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(mocks.review.mock.calls.length).toBe(calls);
+  } finally { vi.useRealTimers(); }
+});
+
+it('a double submit shares one request', async () => {
+  await mount();
+  let release!: (v: unknown) => void;
+  mocks.answer.mockReturnValue(new Promise(r => { release = r; }));
+  let a!: Promise<unknown>, b!: Promise<unknown>;
+  act(() => { a = api.answer('dec-001', { answer: 'approve' }); b = api.answer('dec-001', { answer: 'approve' }); });
+  expect(mocks.answer).toHaveBeenCalledTimes(1);
+  await act(async () => { release({ kind: 'refused', decision: null, reason: 'x' }); await Promise.all([a, b]); });
 });
