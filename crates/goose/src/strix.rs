@@ -150,6 +150,186 @@ pub const SCAN_EXCLUDES: &[&str] = &[
     "__pycache__",
 ];
 
+/// One rule for a secret-bearing file or directory, matched against a single
+/// path component (a basename) and never against a path with a `/` in it.
+/// GNU rsync and macOS's openrsync disagree on how an unanchored `a/b` pattern
+/// is matched (end of path vs. from the transfer root), but both match a
+/// slash-free pattern against the basename at every depth — so nesting cannot
+/// slip a secret past these rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretName {
+    /// The whole name, e.g. `.env`.
+    Exact(&'static str),
+    /// Names starting with this, e.g. `id_rsa` for `id_rsa*`.
+    Prefix(&'static str),
+    /// Names ending with this, e.g. `.pem` for `*.pem`.
+    Suffix(&'static str),
+    /// Names containing this, e.g. `.tfstate` for `*.tfstate*`.
+    Contains(&'static str),
+}
+
+impl SecretName {
+    /// Whether `name` (one path component) is covered by this rule.
+    pub fn matches(self, name: &str) -> bool {
+        match self {
+            SecretName::Exact(s) => name == s,
+            SecretName::Prefix(p) => name.starts_with(p),
+            SecretName::Suffix(s) => name.ends_with(s),
+            SecretName::Contains(c) => name.contains(c),
+        }
+    }
+
+    /// The same rule as an rsync `--exclude` pattern.
+    pub fn rsync_pattern(self) -> String {
+        match self {
+            SecretName::Exact(s) => s.to_string(),
+            SecretName::Prefix(p) => format!("{p}*"),
+            SecretName::Suffix(s) => format!("*{s}"),
+            SecretName::Contains(c) => format!("*{c}*"),
+        }
+    }
+}
+
+/// Secret-bearing names that never leave this machine for the scanner host:
+/// excluded from every rsync of a scan and skipped by the empty-tree
+/// preflight. One table drives both, so they cannot drift.
+///
+/// Until 2026-11-17 only [`SCAN_EXCLUDES`] (build folders) applied, so `.env*`
+/// files, keys and cloud credentials in a project were copied to the
+/// `strix_docker_ssh` host, where a model-driven scanner reads the tree.
+///
+/// Each entry matches files AND directories of that name (a superset of a
+/// directory-only rule), so `.aws`, `.ssh`, `.gnupg`, `.kube`, `.docker` and
+/// `secrets` go whole; `.docker` is excluded whole rather than just
+/// `.docker/config.json` because a pattern with a `/` in it is matched
+/// differently by the two rsync implementations. `.git` is already excluded
+/// whole by [`SCAN_EXCLUDES`] (basename rule, every depth, file or directory),
+/// which covers its credential-bearing `config` and the secrets in its history.
+/// `.permagent` is the app's own default state root.
+///
+/// Lost coverage, deliberately and with no opt-in: the Guard can no longer
+/// report a live secret sitting in a `.env*`/`.envrc` file, a private key or
+/// certificate committed into the tree, a token in `.npmrc`/`.pypirc`/`.netrc`,
+/// Terraform variables or state, Dockerfiles kept under `.docker/`, or flaws in
+/// source files named `credentials*` / `secrets.*` — the scanner never sees
+/// them. Shipping the secrets themselves to another host and a cloud model is
+/// the larger harm.
+pub const SECRET_NAMES: &[SecretName] = &[
+    SecretName::Exact(".env"),
+    SecretName::Prefix(".env."),
+    SecretName::Exact(".envrc"),
+    SecretName::Suffix(".pem"),
+    SecretName::Suffix(".key"),
+    SecretName::Suffix(".p12"),
+    SecretName::Suffix(".pfx"),
+    SecretName::Suffix(".keystore"),
+    SecretName::Suffix(".jks"),
+    SecretName::Prefix("id_rsa"),
+    SecretName::Prefix("id_ed25519"),
+    SecretName::Prefix("id_ecdsa"),
+    SecretName::Exact(".netrc"),
+    SecretName::Exact(".npmrc"),
+    SecretName::Exact(".pypirc"),
+    SecretName::Exact(".aws"),
+    SecretName::Exact(".ssh"),
+    SecretName::Exact(".gnupg"),
+    SecretName::Exact(".kube"),
+    SecretName::Exact(".docker"),
+    SecretName::Exact("secrets"),
+    SecretName::Prefix("secrets."),
+    SecretName::Prefix("credentials"),
+    SecretName::Suffix(".tfvars"),
+    SecretName::Contains(".tfstate"),
+    SecretName::Exact(".permagent"),
+];
+
+/// Whether one path component names secret-bearing material.
+pub fn is_secret_name(name: &str) -> bool {
+    SECRET_NAMES.iter().any(|rule| rule.matches(name))
+}
+
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The anchored rsync exclude (`/<relative path>`) for the app's state root
+/// when it sits strictly inside the transfer root `target`. `None` when it is
+/// not inside, or when its relative path cannot be written as a literal rsync
+/// pattern (not UTF-8, or it holds a wildcard character) — the caller refuses
+/// such a target instead of guessing.
+fn state_root_exclude(target: &Path, state_root: &Path) -> Option<String> {
+    let rel = state_root.strip_prefix(target).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let rel = rel.to_str()?;
+    if rel.chars().any(|c| matches!(c, '*' | '?' | '[' | '\\')) {
+        return None;
+    }
+    Some(format!("/{rel}"))
+}
+
+/// Why a scan target is refused outright, or `None` when it may be scanned.
+///
+/// rsync's excludes apply to entries BELOW the transfer root, never to the
+/// root itself, so a project whose root is `~/.ssh` or `<repo>/secrets` would
+/// otherwise be copied whole. Refused: a target with any secret-bearing path
+/// component, a target inside (or equal to) the app's state root, and a target
+/// containing the state root at a path no literal rsync rule can exclude.
+/// Expects the canonical target from [`check_scope`]. The text never says
+/// "no scannable files", so the sweep reports a refusal as a failure.
+pub fn secret_target_refusal(target: &Path, state_root: &Path) -> Option<String> {
+    let target = canonical_or_raw(target);
+    for component in target.components() {
+        if let std::path::Component::Normal(name) = component {
+            let name = name.to_string_lossy();
+            if is_secret_name(&name) {
+                return Some(format!(
+                    "refused: scan target {} is secret-bearing material (`{name}`) and is \
+                     never copied to the scanner",
+                    target.display()
+                ));
+            }
+        }
+    }
+    let state_root = canonical_or_raw(state_root);
+    if target.starts_with(&state_root) {
+        return Some(format!(
+            "refused: scan target {} is inside Permagent's own state directory",
+            target.display()
+        ));
+    }
+    if state_root.starts_with(&target) && state_root_exclude(&target, &state_root).is_none() {
+        return Some(format!(
+            "refused: scan target {} contains Permagent's state directory at a path rsync \
+             cannot exclude literally",
+            target.display()
+        ));
+    }
+    None
+}
+
+/// The rsync filter arguments for one scan transfer of `target`.
+///
+/// rsync applies the FIRST rule that matches and every rule here is an
+/// exclude, so nothing can re-include a secret; the secret rules still come
+/// first so that an `--include` added after them later could not override
+/// them. No per-directory merge (`-F`, `-C`, `--filter=dir-merge`) is ever
+/// added, so a `.rsync-filter` inside a project cannot inject an include.
+pub fn rsync_filter_args(target: &Path, state_root: &Path) -> Vec<String> {
+    let target = canonical_or_raw(target);
+    let state_root = canonical_or_raw(state_root);
+    let mut args: Vec<String> = SECRET_NAMES
+        .iter()
+        .map(|rule| format!("--exclude={}", rule.rsync_pattern()))
+        .collect();
+    if let Some(anchored) = state_root_exclude(&target, &state_root) {
+        args.push(format!("--exclude={anchored}"));
+    }
+    args.extend(SCAN_EXCLUDES.iter().map(|ex| format!("--exclude={ex}")));
+    args
+}
+
 /// The scanner's last-gasp error when the Agents SDK has rewound a conversation
 /// so many times that nothing is left to send.
 pub const EMPTY_MODEL_INPUT_MARKER: &str = "Prepared model input is empty";
@@ -209,7 +389,7 @@ pub fn has_scannable_files(root: &Path) -> bool {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if SCAN_EXCLUDES.iter().any(|ex| *ex == name.as_ref()) {
+            if SCAN_EXCLUDES.iter().any(|ex| *ex == name.as_ref()) || is_secret_name(&name) {
                 continue;
             }
             let path = entry.path();
@@ -448,5 +628,191 @@ mod tests {
             has_scannable_files(tmp.path()),
             "a real source file must be scannable"
         );
+    }
+
+    #[test]
+    fn secret_names_are_matched_and_ordinary_source_is_not() {
+        for name in [
+            ".env",
+            ".env.local",
+            ".env.production",
+            ".envrc",
+            "server.pem",
+            "tls.key",
+            "cert.p12",
+            "cert.pfx",
+            "release.keystore",
+            "upload.jks",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_ed25519",
+            "id_ecdsa_sk",
+            ".netrc",
+            ".npmrc",
+            ".pypirc",
+            ".aws",
+            ".ssh",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            "secrets",
+            "secrets.yaml",
+            "credentials",
+            "credentials.json",
+            "prod.tfvars",
+            "terraform.tfstate",
+            "terraform.tfstate.backup",
+            ".permagent",
+        ] {
+            assert!(is_secret_name(name), "{name} must be secret-bearing");
+        }
+        for name in [
+            "main.rs",
+            "env.rs",
+            ".environment.md",
+            "Cargo.toml",
+            "package.json",
+            "keys.rs",
+            "secret_handler.py",
+            "docker-compose.yml",
+            "Dockerfile",
+            "README.md",
+        ] {
+            assert!(!is_secret_name(name), "{name} must stay scannable");
+        }
+    }
+
+    #[test]
+    fn secret_rules_are_literal_basenames_so_depth_cannot_defeat_them() {
+        for rule in SECRET_NAMES {
+            let literal = match *rule {
+                SecretName::Exact(s)
+                | SecretName::Prefix(s)
+                | SecretName::Suffix(s)
+                | SecretName::Contains(s) => s,
+            };
+            assert!(!literal.is_empty());
+            assert!(
+                !literal
+                    .chars()
+                    .any(|c| matches!(c, '/' | '*' | '?' | '[' | '\\')),
+                "{literal:?} must be a literal basename: a `/` changes how rsync anchors it"
+            );
+            let pattern = rule.rsync_pattern();
+            assert!(!pattern.contains('/'), "{pattern} must match at any depth");
+        }
+        assert_eq!(SecretName::Exact(".env").rsync_pattern(), ".env");
+        assert_eq!(SecretName::Prefix(".env.").rsync_pattern(), ".env.*");
+        assert_eq!(SecretName::Suffix(".pem").rsync_pattern(), "*.pem");
+        assert_eq!(
+            SecretName::Contains(".tfstate").rsync_pattern(),
+            "*.tfstate*"
+        );
+
+        // A tree whose only files are secrets, however deeply nested, has
+        // nothing the scanner may see.
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a").join("b").join("c");
+        std::fs::create_dir_all(deep.join(".ssh")).unwrap();
+        std::fs::write(deep.join(".env"), "x").unwrap();
+        std::fs::write(deep.join(".env.production"), "x").unwrap();
+        std::fs::write(deep.join(".ssh").join("config"), "x").unwrap();
+        let other = tmp.path().join("x");
+        std::fs::create_dir_all(other.join(".docker")).unwrap();
+        std::fs::write(other.join(".docker").join("config.json"), "x").unwrap();
+        std::fs::write(other.join("prod.tfstate.backup"), "x").unwrap();
+        assert!(
+            !has_scannable_files(tmp.path()),
+            "secret-only trees must not count as scannable"
+        );
+        std::fs::write(deep.join("main.rs"), "fn main() {}").unwrap();
+        assert!(has_scannable_files(tmp.path()));
+    }
+
+    #[test]
+    fn rsync_filter_args_exclude_secrets_first_and_never_include() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("proj");
+        std::fs::create_dir_all(&target).unwrap();
+        let elsewhere = tmp.path().join("state");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+
+        let args = rsync_filter_args(&target, &elsewhere);
+        assert_eq!(args.len(), SECRET_NAMES.len() + SCAN_EXCLUDES.len());
+        for (arg, rule) in args.iter().zip(SECRET_NAMES) {
+            assert_eq!(arg, &format!("--exclude={}", rule.rsync_pattern()));
+        }
+        for arg in &args {
+            assert!(arg.starts_with("--exclude="), "only excludes, got {arg}");
+        }
+        for expected in [
+            "--exclude=.env",
+            "--exclude=.env.*",
+            "--exclude=*.pem",
+            "--exclude=id_rsa*",
+            "--exclude=.ssh",
+            "--exclude=*.tfstate*",
+            "--exclude=.permagent",
+            "--exclude=.git",
+        ] {
+            assert!(args.iter().any(|a| a == expected), "missing {expected}");
+        }
+    }
+
+    #[test]
+    fn a_state_root_inside_the_target_gets_an_anchored_exclude() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("proj");
+        let state = target.join("sub").join("custom-state");
+        std::fs::create_dir_all(&state).unwrap();
+
+        let args = rsync_filter_args(&target, &state);
+        assert!(
+            args.iter().any(|a| a == "--exclude=/sub/custom-state"),
+            "state root inside the transfer must be excluded at its own path: {args:?}"
+        );
+        assert!(secret_target_refusal(&target, &state).is_none());
+
+        let odd = target.join("we*ird");
+        std::fs::create_dir_all(&odd).unwrap();
+        let odd_args = rsync_filter_args(&target, &odd);
+        assert!(!odd_args.iter().any(|a| a.contains("we*ird")));
+        assert!(
+            secret_target_refusal(&target, &odd).is_some(),
+            "a state root no literal rule can exclude must refuse the target"
+        );
+    }
+
+    #[test]
+    fn secret_targets_and_the_state_root_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let proj = tmp.path().join("proj");
+        for dir in [
+            state.join("inner"),
+            proj.join(".ssh"),
+            proj.join("secrets"),
+            proj.join("config").join(".aws").join("nested"),
+            proj.join("src"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        for refused in [
+            proj.join(".ssh"),
+            proj.join("secrets"),
+            proj.join("config").join(".aws").join("nested"),
+            state.clone(),
+            state.join("inner"),
+        ] {
+            let reason = secret_target_refusal(&refused, &state)
+                .unwrap_or_else(|| panic!("{} must be refused", refused.display()));
+            assert!(
+                !is_empty_input_skip(&reason),
+                "a refusal is a failure, never the empty-tree skip: {reason}"
+            );
+        }
+        assert!(secret_target_refusal(&proj, &state).is_none());
+        assert!(secret_target_refusal(&proj.join("src"), &state).is_none());
     }
 }

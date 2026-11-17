@@ -1014,16 +1014,19 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
     )
     .await
     {
-        let reason = if permagent::sovereignty::global_sovereign_mode() {
-            "sovereign mode"
+        if permagent::sovereignty::global_sovereign_mode() {
+            tracing::info!(
+                target: "permagentd::strix",
+                project = %project.name,
+                "scan refused: sovereign mode — the sweep did not run"
+            );
         } else {
-            "egress audit unavailable"
-        };
-        tracing::info!(
-            target: "permagentd::strix",
-            project = %project.name,
-            "scan refused: {reason}"
-        );
+            tracing::warn!(
+                target: "permagentd::strix",
+                project = %project.name,
+                "scan refused: egress audit unavailable — the sweep did not run"
+            );
+        }
         // Stamp the attempt so a refused project cannot pin the rotation.
         // Do not stamp last_scan: a sovereignty skip is not a clean hunt.
         if let Err(e) = stamp_last_attempt(&pool, project).await {
@@ -1040,16 +1043,21 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
     if let Err(e) = stamp_last_attempt(&pool, project).await {
         tracing::warn!(target: "permagentd::strix", "last-attempt stamp failed: {e}");
     }
-    match outcome {
+    let sweep = match outcome {
         Ok(findings) => {
-            if let Err(e) = stamp_last_scan(&pool, project).await {
-                tracing::warn!(target: "permagentd::strix", "last-scan stamp failed: {e}");
-            }
+            let mut sweep = SweepOutcome::Completed;
             let reported = findings.len();
             // EVERY completed scan reconciles, a clean one included: reporting
             // nothing is how a fix gets confirmed.
             match apply_completed_scan(&pool, project, findings).await {
                 Ok(rec) => {
+                    // Stamped only once the findings are stored: a scan whose
+                    // results were dropped must not read as "Scanned — no open
+                    // findings" on the Overview, nor end the failure streak.
+                    if let Err(e) = stamp_last_scan(&pool, project).await {
+                        tracing::warn!(target: "permagentd::strix", "last-scan stamp failed: {e}");
+                        sweep = SweepOutcome::PartiallyFailed;
+                    }
                     if reported == 0 {
                         tracing::info!(
                             target: "permagentd::strix",
@@ -1085,19 +1093,31 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
                                 project = %project.name,
                                 "report note not saved: {e}"
                             );
+                            sweep = SweepOutcome::PartiallyFailed;
                         }
                     }
                     brief_new_findings(&pool, project, &rec.fresh).await;
                     brief_confirmed_fixed(&pool, project, &rec.confirmed_fixed).await;
                     brief_reopened(&pool, project, &rec.reopened).await;
+                    announce("available");
                 }
-                Err(e) => tracing::warn!(
-                    target: "permagentd::strix",
-                    project = %project.name,
-                    "findings not recorded: {e:?}"
-                ),
+                Err(e) => {
+                    // The scan ran but nothing it found was kept: a failure
+                    // for the streak, the job digest and the Overview.
+                    let error = format!("the scan ran but its findings were not recorded: {e:?}");
+                    tracing::warn!(
+                        target: "permagentd::strix",
+                        project = %project.name,
+                        "{error}"
+                    );
+                    if record_scan_failure(&pool, project, &error).await {
+                        brief_scan_failure(&pool, project, &error).await;
+                    }
+                    sweep = SweepOutcome::PartiallyFailed;
+                    announce("error");
+                }
             }
-            announce("available");
+            sweep
         }
         Err(e) if strix::is_empty_input_skip(&e) => {
             // Empty tree / empty model input is a skip, not a scanner crash.
@@ -1109,6 +1129,7 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
                 "scan skipped: no scannable files"
             );
             announce("available");
+            SweepOutcome::Skipped
         }
         Err(e) => {
             // A missing scanner is a stated fact, not a silent skip.
@@ -1121,16 +1142,77 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
                 brief_scan_failure(&pool, project, &e).await;
             }
             announce("error");
+            SweepOutcome::DidNotRun
         }
-    }
+    };
     // Completed, skipped or failed: the request has been served.
     clear_rescan_request(&pool, project, rescan_requested).await;
-    tracing::info!(
-        target: "permagentd::strix",
-        project = %project.name,
-        "sweep complete — next sweep takes the next least-recently-scanned project"
-    );
+    log_sweep_outcome(&project.name, sweep);
     Ok(())
+}
+
+/// How one sweep ended, for its closing log line. That line used to read
+/// "sweep complete" whatever happened: three of the four sweeps logged between
+/// 2026-11-13 and 11-16 scanned nothing (an rsync timeout, two rsync errors)
+/// and still closed "complete".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweepOutcome {
+    /// The scan ran and everything it produced was saved.
+    Completed,
+    /// The scan ran, but its findings, its last-scan stamp or its report note
+    /// was not saved.
+    PartiallyFailed,
+    /// Nothing scannable in the tree, so no scan was started. Not a failure.
+    Skipped,
+    /// The scan did not run or did not finish: refused target, transfer,
+    /// scanner, timeout.
+    DidNotRun,
+}
+
+impl SweepOutcome {
+    /// The `outcome` field of the closing line.
+    fn label(self) -> &'static str {
+        match self {
+            SweepOutcome::Completed => "completed",
+            SweepOutcome::PartiallyFailed => "partially_failed",
+            SweepOutcome::Skipped => "skipped",
+            SweepOutcome::DidNotRun => "did_not_run",
+        }
+    }
+}
+
+/// One closing line per sweep, at the level of what happened: a sweep that
+/// did not run is an ERROR and a partial one a WARN, never an INFO "complete".
+fn log_sweep_outcome(project: &str, outcome: SweepOutcome) {
+    const NEXT: &str = "next sweep takes the next least-recently-scanned project";
+    let label = outcome.label();
+    match outcome {
+        SweepOutcome::Completed => tracing::info!(
+            target: "permagentd::strix",
+            project = %project,
+            outcome = label,
+            "sweep completed — {NEXT}"
+        ),
+        SweepOutcome::Skipped => tracing::info!(
+            target: "permagentd::strix",
+            project = %project,
+            outcome = label,
+            "sweep skipped: nothing scannable, no scan was started — {NEXT}"
+        ),
+        SweepOutcome::PartiallyFailed => tracing::warn!(
+            target: "permagentd::strix",
+            project = %project,
+            outcome = label,
+            "sweep partially failed: the scan ran but its results were not all saved — {NEXT}"
+        ),
+        SweepOutcome::DidNotRun => tracing::error!(
+            target: "permagentd::strix",
+            project = %project,
+            outcome = label,
+            "sweep did not run: the scan failed or was refused (see the preceding warning) \
+             — {NEXT}"
+        ),
+    }
 }
 
 /// Clear the project's rescan request once its scan has finished or failed.
@@ -1661,6 +1743,16 @@ const SCAN_INSTRUCTION: &str =
      target. Report findings; never remediate.";
 
 const REMOTE_SCAN_DIR: &str = "permagent-strix-scans";
+/// Flags for the push of a project to the scanner host; the filters come from
+/// `strix::rsync_filter_args` (secret-bearing names first, then build dirs).
+/// `-a` copies a symlink as a link and never follows it out of the tree.
+/// `--delete-excluded` also removes, from the copy already on the scanner
+/// host, everything the excludes now cover: until 2026-11-17 `.env*` files and
+/// keys were copied there, and plain `--delete` keeps excluded files on the
+/// receiver. The copy dir holds only the scanned tree (run output is a
+/// sibling, see `remote_runs_rel`), so nothing else is lost. No `-F`/`-C`: a
+/// `.rsync-filter` inside a project must not be able to add an include.
+const RSYNC_PUSH_FLAGS: &[&str] = &["-a", "--delete", "--delete-excluded"];
 const SSH_CONNECT_SECS: u64 = 8;
 const RSYNC_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -1885,10 +1977,9 @@ async fn rsync_to_remote(target: &std::path::Path, ssh_target: &str) -> Result<(
     let rel = remote_scan_rel(target);
     ssh_run(ssh_target, &format!("mkdir -p \"$HOME/{rel}\"")).await?;
     let mut cmd = tokio::process::Command::new("rsync");
-    cmd.args(["-a", "--delete"]);
-    for exclude in strix::SCAN_EXCLUDES {
-        cmd.arg(format!("--exclude={exclude}"));
-    }
+    let state_root = permagent::config::paths::Paths::state_dir();
+    cmd.args(RSYNC_PUSH_FLAGS);
+    cmd.args(strix::rsync_filter_args(target, &state_root));
     cmd.args(["-e", &rsync_ssh_transport()])
         .arg(format!("{}/", target.display()))
         .arg(format!("{ssh_target}:{rel}/"))
@@ -2141,6 +2232,13 @@ async fn wait_supervised(
 }
 
 async fn scan_project(target: &std::path::Path) -> Result<Vec<Finding>, String> {
+    // Before either path: rsync excludes never apply to the transfer root
+    // itself, so a root that IS secret-bearing (`~/.ssh`, `<repo>/secrets`,
+    // the app's state dir) is refused here — reported as a failed scan.
+    let state_root = permagent::config::paths::Paths::state_dir();
+    if let Some(refusal) = strix::secret_target_refusal(target, &state_root) {
+        return Err(refusal);
+    }
     if !strix::has_scannable_files(target) {
         return Err("no scannable files".into());
     }
@@ -2986,6 +3084,94 @@ Some progress line
         assert!(rel.starts_with("permagent-strix-scans/"));
         assert!(rel.len() <= "permagent-strix-scans/".len() + 80);
         assert_eq!(rel.matches('/').count(), 1);
+    }
+
+    #[test]
+    fn a_sweep_that_did_not_finish_is_never_logged_complete() {
+        assert_eq!(SweepOutcome::Completed.label(), "completed");
+        for outcome in [
+            SweepOutcome::PartiallyFailed,
+            SweepOutcome::Skipped,
+            SweepOutcome::DidNotRun,
+        ] {
+            assert!(
+                !outcome.label().contains("complete"),
+                "{outcome:?} must not read as complete"
+            );
+        }
+        // The transfer failures seen in the 2026-11-13..16 logs, and the
+        // secret-target refusal, are failures, never the benign empty skip.
+        for error in [
+            "rsync to the scanner host timed out",
+            "rsync to the scanner host exited exit status: 12: mmap: Resource deadlock avoided",
+            "refused: scan target /x/.ssh is secret-bearing material (`.ssh`) and is never \
+             copied to the scanner",
+        ] {
+            assert!(!strix::is_empty_input_skip(error), "{error}");
+        }
+    }
+
+    /// Everything `log_sweep_outcome` writes for one outcome.
+    fn sweep_closing_line(outcome: SweepOutcome) -> String {
+        #[derive(Clone)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Sink(buf.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            log_sweep_outcome("Plekk", outcome);
+        });
+        let bytes = buf.lock().unwrap().clone();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    #[test]
+    fn a_failed_sweep_closes_at_error_or_warn_and_never_says_complete() {
+        let did_not_run = sweep_closing_line(SweepOutcome::DidNotRun);
+        assert!(did_not_run.contains("ERROR"), "{did_not_run}");
+        assert!(did_not_run.contains("sweep did not run"), "{did_not_run}");
+        assert!(did_not_run.contains("did_not_run"), "{did_not_run}");
+        assert!(did_not_run.contains("Plekk"), "{did_not_run}");
+        assert!(!did_not_run.contains("complete"), "{did_not_run}");
+
+        let partial = sweep_closing_line(SweepOutcome::PartiallyFailed);
+        assert!(partial.contains("WARN"), "{partial}");
+        assert!(partial.contains("partially_failed"), "{partial}");
+        assert!(!partial.contains("complete"), "{partial}");
+
+        let skipped = sweep_closing_line(SweepOutcome::Skipped);
+        assert!(!skipped.contains("complete"), "{skipped}");
+
+        let completed = sweep_closing_line(SweepOutcome::Completed);
+        assert!(completed.contains("INFO"), "{completed}");
+        assert!(completed.contains("sweep completed"), "{completed}");
+    }
+
+    #[test]
+    fn the_push_to_the_scanner_host_purges_excluded_files_and_reads_no_filter_files() {
+        assert!(RSYNC_PUSH_FLAGS.contains(&"--delete-excluded"));
+        assert!(RSYNC_PUSH_FLAGS.contains(&"--delete"));
+        for flag in RSYNC_PUSH_FLAGS {
+            assert!(
+                !matches!(*flag, "-F" | "-C" | "-L" | "--copy-links" | "--cvs-exclude"),
+                "{flag} would let the project tree change what is sent"
+            );
+            assert!(!flag.starts_with("--include"), "{flag}");
+            assert!(!flag.starts_with("--filter"), "{flag}");
+        }
     }
 
     #[test]
