@@ -402,6 +402,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     '--forum-text': colors.text, '--forum-muted': colors.textMuted, '--forum-border': colors.border,
     '--forum-accent': colors.cyan, '--forum-accent-soft': colors.cyanSoft, '--forum-ink': colors.textOnCyan,
     '--forum-elevated': colors.surfaceHi, '--forum-border-hi': colors.borderHi, '--forum-ribbon': colors.ribbonGradient,
+    '--forum-thumb': colors.selectionThumb,
     '--forum-success': colors.success, '--forum-warning': colors.warning, '--forum-danger': colors.danger,
     '--forum-glass': material.background, '--forum-blur': material.backdropFilter ?? 'none', '--forum-shadow': material.boxShadow,
     '--forum-color-scheme': theme === 'silver' ? 'light' : 'dark',

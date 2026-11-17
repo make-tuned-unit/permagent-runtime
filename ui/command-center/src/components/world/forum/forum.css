@@ -864,7 +864,10 @@
 /* The tab sits 3px inside an 8px strip: concentric, 8 − 3 = 5 (was the
    literal 5). */
 .forum-shell[data-habitat=true] .forum-tabs .pa-btn { min-width:0; padding:8px 3px; border:0; border-radius:calc(var(--pa-radius-md, 8px) - 3px); font-size:var(--pa-text-micro, 11px); line-height:16px; }
-.forum-shell[data-habitat=true] .forum-tabs .pa-btn[aria-pressed=true] { color:var(--forum-text); background:var(--forum-panel); box-shadow:0 1px 3px #0002; }
+/* R3-N2: the chosen tab is the app's selection thumb. It was --forum-panel
+   (surface) on the --forum-inset (inputBg) strip — the same colour on the
+   dark themes, so the choice showed only as a faint shadow. */
+.forum-shell[data-habitat=true] .forum-tabs .pa-btn[aria-pressed=true] { color:var(--forum-text); background:var(--forum-thumb); box-shadow:0 1px 3px #0002; }
 .agent-desk-profile-heading { display:grid; grid-template-columns:112px minmax(0,1fr); align-items:center; gap:16px; margin-bottom:16px; }
 .agent-desk-portrait-frame { width:112px; height:136px; overflow:hidden; border:1px solid color-mix(in srgb,var(--agent-trim) 32%,var(--forum-border)); border-radius:var(--pa-radius-xl, 16px); background:radial-gradient(ellipse at 50% 30%,color-mix(in srgb,var(--agent-trim) 18%,transparent),var(--forum-inset)); }
 .agent-desk-profile-identity { min-width:0; }

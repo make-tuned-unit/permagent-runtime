@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
@@ -285,6 +288,127 @@ describe('the inactive-window selection (X3)', () => {
       setTheme(theme);
       const c = getThemedColors();
       expect(contrastRatio(c.textMutedOnGlass, c.selectionInactive), `${theme}${ic ? ' IC' : ''}`).toBeGreaterThanOrEqual(4.5);
+      setNativeIncreaseContrast(false);
+    });
+  }
+});
+
+/**
+ * R3-N2: a selection thumb on a strip of its own colour is invisible.
+ * Automate's "When should it run?" strip sat on `surface`, which in silver
+ * IS the thumb (#FFFFFF) — the chosen schedule kind did not show at all.
+ * The token checks above could not see it: it is a pairing made at the call
+ * site. So the strip's own background token is read from source — for every
+ * code line that paints the thumb (`segmentedTab(colors, …)` or
+ * `colors.selectionThumb`), the nearest `background: colors.<token>` above it
+ * (the tab's own fill is a --pa-btn-* custom property, never `background:`)
+ * — and the thumb must stand apart from that token in every theme, under
+ * Increase Contrast too. The floor is "visibly a different surface", not a
+ * text or 3:1 floor: macOS draws its thumb only slightly lighter than the
+ * track (silver's #FFFFFF on bgDeeper #EEF2F7 is ~1.1:1, by design), and the
+ * contact shadow carries the rest; equal colours are 1.00. Today: 1.54 on
+ * the dark themes, 1.12 on silver.
+ */
+describe('the selection thumb against its own strip (R3-N2)', () => {
+  const SRC = fileURLToPath(new URL('..', import.meta.url));
+  const THUMB_FLOOR = 1.1;
+  const LOOKBACK = 40;
+  const THUMB = /segmentedTab\(colors\b|colors\.selectionThumb\b/;
+  const STRIP_BG = /\bbackground:\s*colors\.(\w+)/;
+  // The thumb's own definitions, not call sites.
+  const SKIP = new Set(['components/common/segmented.ts', 'styles/tokens.ts']);
+
+  function sources(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+      const p = join(dir, entry);
+      if (statSync(p).isDirectory()) sources(p, out);
+      else if (/\.tsx?$/.test(entry) && !/\.(test|spec)\.tsx?$/.test(entry)) out.push(p);
+    }
+    return out;
+  }
+
+  /** Every strip that holds a thumb: `file:line` of its background, and its token. */
+  function strips(): Map<string, string> {
+    const found = new Map<string, string>();
+    for (const file of sources(SRC)) {
+      const rel = relative(SRC, file).split('\\').join('/');
+      if (SKIP.has(rel)) continue;
+      const lines = readFileSync(file, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        const code = line.trim();
+        if (!THUMB.test(code) || /^(\/\/|\*|\/\*|\{\/\*)/.test(code)) return;
+        // Handed to a stylesheet as a variable (ForumView's --forum-thumb):
+        // the strip is in the CSS, checked below.
+        if (/'--[\w-]+':\s*colors\.selectionThumb/.test(code)) return;
+        for (let j = i - 1; j >= Math.max(0, i - LOOKBACK); j--) {
+          const m = STRIP_BG.exec(lines[j]);
+          if (m) { found.set(`${rel}:${j + 1}`, m[1]); return; }
+        }
+        found.set(`${rel}:${i + 1}`, '(no strip background within ' + LOOKBACK + ' lines above)');
+      });
+    }
+    return found;
+  }
+
+  it('finds the hand-built strips (the scan is not silently empty)', () => {
+    // SegmentedControl, People, History, Automate, Grow x3, Calendar card x2.
+    expect(strips().size).toBeGreaterThanOrEqual(9);
+  });
+
+  /** The World forum's strips live in forum.css on --forum-* variables, which
+   *  ForumView maps from theme tokens: every `… .pa-btn[aria-pressed=true]`
+   *  rule with a background, paired with the rule for its strip (the same
+   *  selector without the tab) and its background, both as token names. */
+  function forumStrips(): [site: string, thumb: string, strip: string][] {
+    const css = readFileSync(join(SRC, 'components/world/forum/forum.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const view = readFileSync(join(SRC, 'components/world/forum/ForumView.tsx'), 'utf8');
+    const token = new Map(Array.from(view.matchAll(/'(--forum-[\w-]+)':\s*colors\.(\w+)/g), m => [m[1], m[2]] as const));
+    const rules = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), m => [m[1].trim(), m[2]] as const);
+    const bg = (body: string) => /(?:^|[;\s])background:\s*var\((--forum-[\w-]+)\)/.exec(body)?.[1];
+    const out: [string, string, string][] = [];
+    for (const [selector, body] of rules) {
+      const tab = ' .pa-btn[aria-pressed=true]';
+      if (!selector.endsWith(tab) || !bg(body)) continue;
+      const stripSel = selector.slice(0, -tab.length);
+      // A pressed button with no filled strip behind it (the lesson steps'
+      // separate circles) is not a segmented control.
+      const stripBody = rules.find(([s, b]) => s === stripSel && bg(b))?.[1];
+      if (!stripBody) continue;
+      out.push([selector, token.get(bg(body)!) ?? bg(body)!, token.get(bg(stripBody)!) ?? bg(stripBody)!]);
+    }
+    return out;
+  }
+
+  it('finds the forum\'s segmented strip', () => {
+    expect(forumStrips().length).toBeGreaterThanOrEqual(1);
+  });
+
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps the forum's chosen tab distinct from its strip in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors() as unknown as Record<string, string>;
+      for (const [site, thumb, strip] of forumStrips()) {
+        expect(c[thumb], `${site}: tab token ${thumb}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(c[strip], `${site}: strip token ${strip}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(contrastRatio(c[thumb], c[strip]), `${theme}${ic ? ' IC' : ''}: ${thumb} on ${strip} (${site})`)
+          .toBeGreaterThanOrEqual(THUMB_FLOOR);
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps the thumb distinct from every strip it sits on in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors() as unknown as Record<string, string>;
+      for (const [site, token] of strips()) {
+        const strip = c[token];
+        expect(strip, `${site}: strip token ${token}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(contrastRatio(c.selectionThumb, strip), `${theme}${ic ? ' IC' : ''}: selectionThumb on ${token} (${site})`)
+          .toBeGreaterThanOrEqual(THUMB_FLOOR);
+      }
       setNativeIncreaseContrast(false);
     });
   }

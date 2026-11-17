@@ -2753,7 +2753,10 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
           style={{ ...fieldStyle, marginBottom: space.xxl }} />
 
         <label style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, display: 'block', marginBottom: space.sm }}>When should it run?</label>
-        <div style={{ display: 'flex', gap: space.xs, marginBottom: space.xl, background: colors.surface, borderRadius: radius.sm, padding: space.xxs, border: `1px solid ${colors.border}` }}>
+        {/* R3-N2: the strip is the segmented strip's own fill (bgDeeper, as
+            SegmentedControl and People's toggle) — on `surface` the thumb
+            vanished in silver, where both are pure white. */}
+        <div style={{ display: 'flex', gap: space.xs, marginBottom: space.xl, background: colors.bgDeeper, borderRadius: radius.sm, padding: space.xxs, border: `1px solid ${colors.border}` }}>
           {/* D4: the one legitimately concentric pair on this screen — a tab
               sits flush inside the segmented control's own padding, so its
               radius is DERIVED from the container's, not a second number
@@ -2772,6 +2775,8 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
               // picking a schedule kind would have submitted the form.
               type="button"
               variant="bare"
+              // The choice is also stated, not only drawn (R3-N2).
+              aria-pressed={kind === t.id}
               onClick={() => setKind(t.id)}
               style={{
                 '--pa-btn-bg': kind === t.id ? colors.selectionThumb : 'transparent',
