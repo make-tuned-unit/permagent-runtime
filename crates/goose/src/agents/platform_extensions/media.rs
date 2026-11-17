@@ -1124,6 +1124,7 @@ impl McpClientTrait for MediaClient {
 mod tests {
     use super::*;
     use crate::agents::reply_parts::{is_tool_visible_to_app, is_tool_visible_to_model};
+    use base64::Engine as _;
     use crate::config::GooseMode;
     use crate::conversation::message::{Message, MessageContent};
     use crate::session::SessionType;
