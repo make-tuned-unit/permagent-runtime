@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { eventsWsUrl } from '../lib/api';
-import { textSize, font, radius, z } from '../styles/tokens';
+import { textSize, font, radius, z, duration, ease } from '../styles/tokens';
 import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
@@ -516,7 +516,7 @@ function showNavigationCue(reason: string) {
     fontSize: `${textSize.small}px`,
     fontFamily: font.mono,
     zIndex: String(z.highlight),
-    transition: 'opacity 0.3s',
+    transition: `opacity ${duration.slow}ms ${ease.out}`,
     pointerEvents: 'none',
   });
   document.body.appendChild(el);

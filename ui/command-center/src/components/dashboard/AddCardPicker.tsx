@@ -9,7 +9,7 @@
  */
 
 import { FiPlus } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { DetailModal } from '../common/DetailModal';
 import type { CardRegistryEntry } from './cards/registry';
@@ -59,7 +59,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
               width: '100%', padding: `${space.lg}px 18px`,
               background: 'none', border: 'none',
               cursor: 'pointer', textAlign: 'left',
-              transition: 'background 100ms ease',
+              transition: transition('hover', 'background-color'),
             }}
             onMouseEnter={e => (e.currentTarget.style.background = colors.cyanSoft)}
             onMouseLeave={e => (e.currentTarget.style.background = 'none')}

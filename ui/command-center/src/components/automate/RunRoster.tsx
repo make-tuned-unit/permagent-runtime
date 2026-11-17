@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { FiSquare } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { apiFetch } from '../../lib/api';
@@ -214,7 +214,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                 border: `1px solid ${colors.border}`,
                 cursor: openable ? 'pointer' : undefined,
                 outline: 'none',
-                transition: openable ? `border-color 120ms ease, background 120ms ease, box-shadow 120ms ease` : undefined,
+                transition: openable ? transition('hover', 'border-color', 'background-color', 'box-shadow') : undefined,
               }}
             >
               <Tooltip content={r.status}>

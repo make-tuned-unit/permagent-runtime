@@ -20,7 +20,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiEdit2, FiExternalLink, FiPlus, FiTrash2, FiX } from 'react-icons/fi';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Panel } from './Panel';
@@ -339,7 +339,7 @@ export function StackPanel({ project }: { project: Project }) {
                     style={{
                       display: 'flex', alignItems: 'flex-start', gap: space.md, padding: `${space.md}px ${space.lg}px`,
                       borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                      transition: 'border-color 150ms',
+                      transition: transition('hover', 'border-color'),
                     }}
                     onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
                     onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}

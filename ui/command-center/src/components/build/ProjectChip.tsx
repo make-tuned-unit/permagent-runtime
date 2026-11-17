@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { FiChevronDown, FiFolder } from 'react-icons/fi';
-import { font, radius, space, textSize, shape } from '../../styles/tokens';
+import { font, radius, space, textSize, shape, transition } from '../../styles/tokens';
 import { useProjects, Project } from './useProjects';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -247,7 +247,7 @@ project, isCurrent, onLaunch, onVisit }: {
         )}
         <FiChevronDown
           size={8} color={colors.textDim}
-          style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}
+          style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }}
         />
       </button>
 

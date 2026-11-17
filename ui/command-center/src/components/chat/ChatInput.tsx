@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, useImperativeHandle, forwardR
 import { FiSend, FiLoader, FiPaperclip } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
 import { CHAT_SETUP_INTENT_EVENT, CHAT_SETUP_INTENT_KEY, adoptChatSetupIntentRecord, discardChatSetupIntent, peekChatSetupIntentRecord, peekWizardIntent, takeChatSetupIntent, takeWizardIntent, type ChatSetupIntentRecord } from '../../lib/wizardIntent';
-import { ease, font, radius, space, textSize, alpha, shape } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, shape, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AttachmentChip } from './AttachmentChip';
 import { Button } from '../common/Button';
@@ -365,7 +365,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             caretColor: colors.cyan,
             minHeight: '36px',
             maxHeight: '120px',
-            transition: `border-color 150ms ${ease.out}, box-shadow 150ms ${ease.out}`,
+            transition: transition('hover', 'border-color', 'box-shadow'),
           }}
           onFocus={e => {
             e.currentTarget.style.borderColor = colors.borderHi;
@@ -458,7 +458,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                   // would overflow.
                   width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0, gap: 0,
                   boxShadow: canSend ? `0 0 10px ${colors.cyanSoft}` : 'none',
-                  transition: `background 160ms ${ease.out}, box-shadow 160ms ${ease.out}`,
+                  transition: transition('hover', 'background-color', 'box-shadow'),
                 } as CSSProperties}
               >
                 {/* The paper plane's mass sits to its right, so it reads

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '../../lib/api';
-import { font, ease, space } from '../../styles/tokens';
+import { font, ease, space, duration } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface Props {
@@ -54,7 +54,7 @@ export function PreTurnPreview({ visible }: Props) {
       fontStyle: 'italic',
       color: colors.textDim,
       opacity: 0.8,
-      transition: `opacity 200ms ${ease.out}`,
+      transition: `opacity ${duration.base}ms ${ease.out}`,
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',

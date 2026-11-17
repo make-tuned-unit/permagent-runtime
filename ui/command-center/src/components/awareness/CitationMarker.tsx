@@ -4,7 +4,7 @@ import type { ProbedMemoryRef, RecalledMemoryRef } from '../../lib/store';
 import { useCommandCenter } from '../../lib/store';
 import type { BrainMemoryTarget } from '../brain/brainMemoryFocus';
 import { probedFocusTarget, recalledFocusTarget } from './citationFocus';
-import { ease, font, radius, space, type ThemeColors, textSize, alpha } from '../../styles/tokens';
+import { font, radius, space, type ThemeColors, textSize, alpha, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
@@ -154,7 +154,7 @@ function memoryRowStyle(colors: ThemeColors): React.CSSProperties {
     display: 'block', width: '100%', textAlign: 'left',
     background: 'transparent', border: 'none', borderBottom: `1px solid ${colors.border}`,
     padding: `${space.xs}px ${space.xl}px`, cursor: 'pointer', color: 'inherit', fontFamily: font.body,
-    transition: `background 120ms ${ease.out}`,
+    transition: transition('hover', 'background-color'),
   };
 }
 

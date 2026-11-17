@@ -12,7 +12,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -414,7 +414,7 @@ function PersonNode({
             whiteSpace: 'nowrap',
             pointerEvents: 'none',
             opacity: pillVisible ? 1 : 0,
-            transition: 'opacity 120ms ease',
+            transition: transition('hover', 'opacity'),
           }}>
             {node.name}
           </div>

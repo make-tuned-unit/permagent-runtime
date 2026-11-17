@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { FiArrowLeft, FiChevronDown } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { ProjectKanban } from './ProjectsView';
@@ -152,7 +152,7 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
       >
         {project.name}
         <FiChevronDown size={11} color={colors.textMuted}
-          style={{ marginLeft: space.md, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 150ms' }} />
+          style={{ marginLeft: space.md, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }} />
       </Button>
       <div style={{ fontSize: 10, color: colors.textMuted, marginTop: -2 }}>{project.slug}</div>
 

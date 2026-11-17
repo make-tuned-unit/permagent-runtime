@@ -12,7 +12,7 @@ import { Html } from '@react-three/drei';
 import { useActiveGoals, type ActiveGoalLite } from '../agents/goalActivity';
 import { ENV } from '../shared/palette';
 import { useCommandCenter, navigateToTool } from '../../../lib/store';
-import { radius, space, font } from '../../../styles/tokens';
+import { radius, space, font, transition } from '../../../styles/tokens';
 
 import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
@@ -112,7 +112,7 @@ function PlaqueCard({
             textAlign: 'center',
             pointerEvents: 'auto',
             cursor: 'pointer',
-            transition: 'border-color 120ms, box-shadow 120ms, background 120ms',
+            transition: transition('hover', 'border-color', 'box-shadow', 'background-color'),
           }}
         >
           <span style={{ color: accent, marginRight: space.xs }}>{working ? '⚒' : '◇'}</span>

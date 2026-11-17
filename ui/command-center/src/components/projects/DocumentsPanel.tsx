@@ -16,7 +16,7 @@ import { FiFile, FiTrash2, FiUploadCloud } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { projectMemoryPreview } from '../brain/brainMemoryFocus';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Panel } from './Panel';
@@ -167,7 +167,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
             color: dragging ? colors.accentText : colors.textDim,
             border: `1px dashed ${dragging ? colors.cyan : colors.border}`,
             background: dragging ? colors.cyanSoft : 'transparent',
-            transition: 'all 150ms',
+            transition: transition('hover', 'color', 'border-color', 'background-color'),
           }}
         >
           <FiUploadCloud size={14} />
@@ -212,7 +212,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
                 style={{
                   display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.md}px`,
                   borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                  transition: 'border-color 150ms',
+                  transition: transition('hover', 'border-color'),
                 }}
                 onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
                 onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}

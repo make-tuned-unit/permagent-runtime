@@ -25,7 +25,7 @@ import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, F
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { useDictation } from '../../hooks/useDictation';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Panel } from './Panel';
@@ -337,7 +337,7 @@ export function NotesPanel({ project }: { project: Project }) {
                       size={12}
                       style={{
                         color: colors.textDim, flexShrink: 0,
-                        transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 150ms',
+                        transform: isOpen ? 'rotate(90deg)' : 'none', transition: transition('hover', 'transform'),
                       }}
                     />
                     <span style={{

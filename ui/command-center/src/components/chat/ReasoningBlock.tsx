@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import { FiChevronRight } from 'react-icons/fi';
-import { font, space, textSize } from '../../styles/tokens';
+import { font, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 /**
@@ -47,7 +47,7 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
         <span>{label}</span>
         <FiChevronRight
           size={9}
-          style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 160ms ease', opacity: 0.55 }}
+          style={{ transform: open ? 'rotate(90deg)' : 'none', transition: transition('hover', 'transform'), opacity: 0.55 }}
         />
       </button>
 

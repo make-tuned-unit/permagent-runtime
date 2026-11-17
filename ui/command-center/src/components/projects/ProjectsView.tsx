@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha, z, transition } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { useTheme } from '../../styles/useTheme';
@@ -392,7 +392,7 @@ projects, onOpenProject, onStatusChange }: {
                 marginTop: 14, borderRadius: radius.lg,
                 border: isOver ? `1px solid ${colors.borderHi}` : `1px solid ${colors.border}`,
                 background: isOver ? colors.cyanSoft : stripVeil,
-                transition: 'all 150ms',
+                transition: transition('hover', 'border-color', 'background-color'),
               }}
             >
               {/* Disclosure toggle for the shelf below it, so it keeps its own
@@ -415,7 +415,7 @@ projects, onOpenProject, onStatusChange }: {
               >
                 <span style={{
                   fontSize: 10, transform: isOpen ? 'rotate(90deg)' : 'none',
-                  transition: 'transform 150ms', display: 'inline-block',
+                  transition: transition('hover', 'transform'), display: 'inline-block',
                 }}>▶</span>
                 <span style={{ fontSize: textSize.micro, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                   {col.label}

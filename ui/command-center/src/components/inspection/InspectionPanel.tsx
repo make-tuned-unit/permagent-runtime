@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronRight, FiX } from 'react-icons/fi';
-import { ease, font, radius, space, textSize, alpha, shape, z } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, shape, z, transition } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { api } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
@@ -350,7 +350,7 @@ export function InspectionPanel({ onClose }: Props) {
           } as CSSProperties}
         >
           <FiChevronRight size={8}
-            style={{ transform: memoriesOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: `transform 150ms ${ease.out}` }} />
+            style={{ transform: memoriesOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: transition('hover', 'transform') }} />
           Recent Ambient Memories ({memories.length})
         </button>
         {memoriesOpen && (
@@ -412,7 +412,7 @@ export function InspectionPanel({ onClose }: Props) {
           } as CSSProperties}
         >
           <FiChevronRight size={8}
-            style={{ transform: digestOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: `transform 150ms ${ease.out}` }} />
+            style={{ transform: digestOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: transition('hover', 'transform') }} />
           Current Digest
         </button>
         {digestOpen && digest && (

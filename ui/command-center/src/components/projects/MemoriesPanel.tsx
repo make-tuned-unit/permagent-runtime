@@ -23,7 +23,7 @@ import { FiExternalLink, FiRefreshCw } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { projectMemoryPreview } from '../brain/brainMemoryFocus';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Panel } from './Panel';
@@ -147,7 +147,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
                   textAlign: 'left', width: '100%', cursor: 'pointer',
                   display: 'flex', alignItems: 'flex-start', gap: space.md, padding: `${space.md}px ${space.lg}px`,
                   borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                  color: colors.text, fontFamily: font.body, transition: 'border-color 150ms',
+                  color: colors.text, fontFamily: font.body, transition: transition('hover', 'border-color'),
                 }}
                 onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
                 onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}

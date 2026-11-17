@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { FiCheck, FiChevronDown, FiLoader, FiSearch } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
-import { font, radius, space, type as typeScale } from '../../styles/tokens';
+import { font, radius, space, type as typeScale, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { ModelFreshness } from './ModelFreshness';
@@ -238,7 +238,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           </span>
         )}
       </span>
-      <FiChevronDown size={13} className={open ? 'rotate-180' : ''} style={{ color: colors.textDim, transition: 'transform 160ms' }} />
+      <FiChevronDown size={13} className={open ? 'rotate-180' : ''} style={{ color: colors.textDim, transition: transition('hover', 'transform') }} />
     </button>
 
     {open && anchor && createPortal(<div
