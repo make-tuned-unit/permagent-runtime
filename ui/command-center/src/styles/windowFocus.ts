@@ -7,12 +7,15 @@
  * `data-reduce-motion` / `data-reduce-transparency` / `data-increase-contrast`.
  *
  * Sources, best first:
- *   - the native window's focus (Tauri `onFocusChanged`) once it reports —
- *     DOM `blur` also fires when focus moves into a native child webview (the
- *     in-app browser) while the window itself is still key, so once the
- *     native signal is live, DOM focus/blur no longer decide;
- *   - DOM `focus`/`blur` on window (a browser, tests, before the native
- *     listener is up);
+ *   - the native window's focus (Tauri `onFocusChanged`, seeded from
+ *     `isFocused()` once subscribed — the event only reports CHANGES, so a
+ *     window that started, or went, unfocused before the listener was up
+ *     stayed 'active'; R2-M1). Under Tauri a DOM `blur` is ignored
+ *     altogether: it also fires when focus moves into a native child webview
+ *     (the in-app browser) or an iframe while the window itself is still key;
+ *   - DOM `focus`/`blur` on window (a browser, tests). In a browser, a blur
+ *     whose focus went into an iframe (`activeElement` is the frame, or
+ *     `document.hasFocus()` is still true) is not the window going inactive;
  *   - `visibilitychange`: a hidden document is always inactive.
  * Fail-soft like the Reduce Transparency bridge: outside Tauri the DOM
  * signals are the whole story.
@@ -37,8 +40,14 @@ export function initWindowFocusBridge(): () => void {
     const active = focused && document.visibilityState !== 'hidden';
     document.documentElement.dataset.inactive = active ? 'false' : 'true';
   };
+  const inTauri = '__TAURI_INTERNALS__' in window;
   const onFocus = () => { domFocused = true; apply(); };
-  const onBlur = () => { domFocused = false; apply(); };
+  const onBlur = () => {
+    if (inTauri) return;
+    domFocused = document.activeElement instanceof HTMLIFrameElement
+      || (typeof document.hasFocus === 'function' && document.hasFocus());
+    apply();
+  };
   const onVisibility = () => apply();
 
   window.addEventListener('focus', onFocus);
@@ -46,13 +55,23 @@ export function initWindowFocusBridge(): () => void {
   document.addEventListener('visibilitychange', onVisibility);
   apply();
 
-  if ('__TAURI_INTERNALS__' in window) {
+  if (inTauri) {
     import('@tauri-apps/api/window')
-      .then(({ getCurrentWindow }) => getCurrentWindow().onFocusChanged(({ payload }) => {
-        nativeFocused = Boolean(payload);
-        apply();
-      }))
-      .then(unlisten => { if (live) unlistenNative = unlisten; else unlisten(); })
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        const unlisten = await win.onFocusChanged(({ payload }) => {
+          nativeFocused = Boolean(payload);
+          apply();
+        });
+        if (!live) { unlisten(); return; }
+        unlistenNative = unlisten;
+        // Seed (R2-M1): unless an event already reported, ask once.
+        const focused = await win.isFocused().catch(() => null);
+        if (live && nativeFocused === null && focused !== null) {
+          nativeFocused = focused;
+          apply();
+        }
+      })
       .catch(() => { /* no window API: the DOM signals stand */ });
   }
 

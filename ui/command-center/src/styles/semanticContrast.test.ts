@@ -278,5 +278,14 @@ describe('the inactive-window selection (X3)', () => {
       expect(contrastRatio(c.text, c.selectionInactive), `${theme}${ic ? ' IC' : ''}`).toBeGreaterThanOrEqual(4.5);
       setNativeIncreaseContrast(false);
     });
+    // R2-M1: the secondary ink a selected row's body takes on that grey
+    // (--pa-selection-inactive-muted = textMutedOnGlass; Brain's rows).
+    it.each(THEMES)(`keeps secondary text at AA on selectionInactive in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      expect(contrastRatio(c.textMutedOnGlass, c.selectionInactive), `${theme}${ic ? ' IC' : ''}`).toBeGreaterThanOrEqual(4.5);
+      setNativeIncreaseContrast(false);
+    });
   }
 });

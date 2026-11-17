@@ -1402,6 +1402,10 @@ function _syncCssVars() {
   root.setProperty('--pa-focus-halo', c.focusHalo);
   root.setProperty('--pa-selection-inactive', c.selectionInactive);
   root.setProperty('--pa-selection-inactive-fg', c.text);
+  // R2-M1: secondary ink on that grey (a selected row's muted/dim text in an
+  // inactive window) — textMutedOnGlass holds AA on it in every theme and
+  // under Increase Contrast (semanticContrast.test).
+  root.setProperty('--pa-selection-inactive-muted', c.textMutedOnGlass);
   root.setProperty('--pa-accent-text', c.accentText);
   // Scrollbar colors per theme (aligned with tokens.ts dark bg/surface)
   const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : '#1E2433';

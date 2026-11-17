@@ -459,6 +459,10 @@ function highlightText(text: string, terms: string[], colors: { text: string; cy
 
 // ── Row component ────────────────────────────────────────────────────
 
+// The row bodies colour their own secondary text through --pa-row-muted /
+// --pa-row-dim (falling back to textMuted / textDim): when the window is not
+// key, a selected row turns grey and index.css remaps both to the on-grey
+// secondary ink, which holds AA there (R2-M1; semanticContrast).
 function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
   memory: GraphMemory;
   selected: boolean;
@@ -508,11 +512,11 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
           {memory.layer && (
             <span style={{
               marginLeft: space.md, fontFamily: font.mono, fontSize: 10, fontWeight: 500,
-              color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em',
+              color: `var(--pa-row-dim, ${colors.textDim})`, textTransform: 'uppercase', letterSpacing: '0.06em',
             }}>{memory.layer}</span>
           )}
         </div>
-        <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, flexShrink: 0 }}>
+        <span style={{ fontFamily: font.mono, fontSize: 10, color: `var(--pa-row-dim, ${colors.textDim})`, flexShrink: 0 }}>
           {formatMemoryDate(memory.timestamp)}
         </span>
       </div>
@@ -520,7 +524,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
       {/* Description preview */}
       {descPreview && (
         <div style={{
-          fontFamily: font.body, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5,
+          fontFamily: font.body, fontSize: textSize.caption, color: `var(--pa-row-muted, ${colors.textMuted})`, lineHeight: 1.5,
           marginBottom: space.xs, overflow: 'hidden', textOverflow: 'ellipsis',
           display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
         }}>
@@ -530,7 +534,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
 
       {/* Content preview */}
       <div style={{
-        fontFamily: font.mono, fontSize: 10, color: colors.textDim, lineHeight: 1.4,
+        fontFamily: font.mono, fontSize: 10, color: `var(--pa-row-dim, ${colors.textDim})`, lineHeight: 1.4,
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
         {highlightText(preview, highlightTerms, colors)}
@@ -539,7 +543,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
       {/* Metadata footer */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: space.xxl, marginTop: space.sm,
-        fontFamily: font.mono, fontSize: 10, color: colors.textDim,
+        fontFamily: font.mono, fontSize: 10, color: `var(--pa-row-dim, ${colors.textDim})`,
       }}>
         {/* The same field the graph panel shows. It used to say "signal" here
             and "reinforcement" there — one number, one tab, two words. */}
@@ -660,7 +664,7 @@ function EntityRow({ entity, stats, selected, onClick }: {
         }} />
         <span style={{
           fontFamily: font.mono, fontSize: 10, fontWeight: 600,
-          color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.06em',
+          color: `var(--pa-row-muted, ${colors.textMuted})`, textTransform: 'uppercase', letterSpacing: '0.06em',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
           {entity.type}
@@ -668,14 +672,14 @@ function EntityRow({ entity, stats, selected, onClick }: {
       </span>
       <span data-testid="brain-entity-description" style={{
         fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.45,
-        color: entity.note ? colors.textMuted : colors.textDim,
+        color: entity.note ? `var(--pa-row-muted, ${colors.textMuted})` : `var(--pa-row-dim, ${colors.textDim})`,
         overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
         minWidth: 0,
       }}>
         {entity.note || 'No description yet'}
       </span>
       <span style={{
-        fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, whiteSpace: 'nowrap', textAlign: 'right',
+        fontFamily: font.mono, fontSize: textSize.micro, color: `var(--pa-row-dim, ${colors.textDim})`, whiteSpace: 'nowrap', textAlign: 'right',
       }}>
         {meta}
       </span>

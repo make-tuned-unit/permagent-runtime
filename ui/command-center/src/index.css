@@ -873,8 +873,15 @@ a[href]:active,
 :root[data-inactive='true'] .pa-row[data-selected='true'] {
   background-color: var(--pa-selection-inactive, transparent);
   --pa-row-selected-fg: var(--pa-selection-inactive-fg, inherit);
+  /* R2-M1: a row body that colours its own secondary text (Brain's memory
+     and entity rows read --pa-row-muted / --pa-row-dim) would sit below AA
+     on the grey; both take the on-grey secondary ink. */
+  --pa-row-muted: var(--pa-selection-inactive-muted, inherit);
+  --pa-row-dim: var(--pa-selection-inactive-muted, inherit);
 }
-:root[data-inactive='true'] .pa-btn--primary:not(:disabled) {
+/* R2-M1: disabled too — a disabled primary must never look more active than
+   an enabled one while the window is not key. */
+:root[data-inactive='true'] .pa-btn--primary {
   background: var(--pa-selection-inactive, transparent);
   color: var(--pa-selection-inactive-fg, inherit);
   filter: none;
