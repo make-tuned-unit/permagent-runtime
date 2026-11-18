@@ -11,6 +11,7 @@ const { mockDictation } = vi.hoisted(() => ({
     systemAudio: false, systemAudioError: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
     recoveredDrafts: [] as Array<{ projectId: string; projectName: string; startedAt: string; parts: string[]; farParts: string[]; captureInFlightSources?: { mic: boolean; system: boolean } }>,
     triage: null, userNotes: 'Synthetic notes', setUserNotes: vi.fn(),
+    meetingTitle: '', setMeetingTitle: vi.fn(), attendees: [] as never[], addAttendee: vi.fn(), removeAttendee: vi.fn(),
     activeSources: { mic: true, system: false, app: null }, nearChunksHeard: 1, farChunksHeard: 0,
     liveTranscript: '', pendingTranscriptions: 0,
   },

@@ -26,7 +26,8 @@
  * webview refuses; the WAV header always carries the REAL context rate.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type MeetingTriageReceipt, type MeetingTriageStatus } from '../lib/api';
+import { api, type MeetingAttendeeInput, type MeetingSaveMeta, type MeetingTriageReceipt, type MeetingTriageStatus } from '../lib/api';
+export type { MeetingAttendeeInput, MeetingSaveMeta };
 import { emitActivity } from '../lib/emitActivity';
 import {
   listSystemAudioApps,
@@ -189,6 +190,80 @@ export interface MeetingTarget {
   projectName: string;
 }
 
+// ── Who is in the meeting, and what it is called ────────────────────────────
+
+/** Identity of an attendee for dedupe and removal: the CRM id when picked, else
+ *  the lower-cased email, else the lower-cased name. */
+export function attendeeKey(a: MeetingAttendeeInput): string {
+  if (a.entityUuid) return `id:${a.entityUuid}`;
+  if (a.email) return `email:${a.email.trim().toLowerCase()}`;
+  return `name:${a.displayName.trim().toLowerCase()}`;
+}
+
+/** Whether two attendee entries are the same person: same CRM id, or same
+ *  email (case-insensitive), or — only when NEITHER has an id or an email —
+ *  the same name. Pure; tested. */
+export function sameAttendee(a: MeetingAttendeeInput, b: MeetingAttendeeInput): boolean {
+  if (a.entityUuid && b.entityUuid && a.entityUuid === b.entityUuid) return true;
+  const ae = a.email?.trim().toLowerCase();
+  const be = b.email?.trim().toLowerCase();
+  if (ae && be && ae === be) return true;
+  if (!a.entityUuid && !ae && !b.entityUuid && !be) {
+    return a.displayName.trim().toLowerCase() === b.displayName.trim().toLowerCase();
+  }
+  return false;
+}
+
+/** Add `next` unless it duplicates someone already listed. Entries are
+ *  normalised (trimmed; an empty email or id is dropped, never invented). A
+ *  nameless entry is refused. Pure; tested. */
+export function addAttendeeTo(
+  list: MeetingAttendeeInput[],
+  next: { entityUuid?: string; displayName: string; email?: string | null },
+): { list: MeetingAttendeeInput[]; added: boolean } {
+  const displayName = next.displayName.trim();
+  if (!displayName) return { list, added: false };
+  const email = next.email?.trim();
+  const entry: MeetingAttendeeInput = {
+    ...(next.entityUuid ? { entityUuid: next.entityUuid } : {}),
+    displayName,
+    ...(email ? { email } : {}),
+    source: 'manual',
+  };
+  if (list.some(x => sameAttendee(x, entry))) return { list, added: false };
+  return { list: [...list, entry], added: true };
+}
+
+/** `sides` for the save body, from the sources a recording actually had. */
+export function meetingSidesOf(s: RecordingSources | null | undefined): 'mic' | 'system' | 'both' | undefined {
+  if (!s) return undefined;
+  if (s.mic && s.system) return 'both';
+  if (s.system) return 'system';
+  if (s.mic) return 'mic';
+  return undefined;
+}
+
+/** The `meeting` object a save carries. A typed title wins and is marked
+ *  `user`; otherwise the automatic title goes out as `auto`. Pure; tested. */
+export function buildMeetingMeta(o: {
+  userTitle?: string | null;
+  autoTitle: string;
+  startedAt?: string;
+  endedAt?: string;
+  sides?: 'mic' | 'system' | 'both';
+  attendees: MeetingAttendeeInput[];
+}): MeetingSaveMeta {
+  const typed = o.userTitle?.trim();
+  return {
+    title: typed || o.autoTitle,
+    titleSource: typed ? 'user' : 'auto',
+    ...(o.startedAt ? { startedAt: o.startedAt } : {}),
+    ...(o.endedAt ? { endedAt: o.endedAt } : {}),
+    ...(o.sides ? { sides: o.sides } : {}),
+    attendees: o.attendees,
+  };
+}
+
 /** Where in-flight transcripts are stashed so an app quit/crash mid-meeting
  *  cannot destroy them (2026-08-06: an install mid-call ate half a meeting —
  *  the module's own contract says words are never dropped). Updated after
@@ -233,6 +308,28 @@ export interface MeetingDraft {
    * durably written. A crash can interrupt audio before a transcription
    * result exists, so recovery must say that coverage is incomplete. */
   captureInFlightSources?: { mic: boolean; system: boolean };
+  /** A title the user typed (picker or live panel). Absent = automatic. */
+  meetingTitle?: string;
+  /** Who the user said is in the meeting. Absent = nobody listed. */
+  attendees?: MeetingAttendeeInput[];
+  /** Sources the recording actually had. */
+  sides?: 'mic' | 'system' | 'both';
+  /** The exact `meeting` object the stop composed, frozen with `title`/`body`. */
+  meeting?: MeetingSaveMeta;
+}
+
+/** The `meeting` object a recovered draft is saved with: the frozen one when
+ *  the stop got that far, otherwise rebuilt from what was stashed (the end
+ *  time is unknown after a crash and is left out). Pure; tested. */
+export function recoveryMeetingMeta(d: MeetingDraft): MeetingSaveMeta {
+  if (d.meeting) return d.meeting;
+  return buildMeetingMeta({
+    userTitle: d.meetingTitle,
+    autoTitle: d.title ?? `${meetingNoteTitle(new Date(d.startedAt))} (recovered)`,
+    startedAt: d.startedAt,
+    sides: d.sides,
+    attendees: d.attendees ?? [],
+  });
 }
 
 /** A fresh recording identity. */
@@ -502,6 +599,8 @@ export function useMeetingDictation() {
   /** What the recording in hand is actually capturing, fixed at Start — the
    *  panel labels come from this, never from the (editable) picker toggles. */
   const [activeSources, setActiveSources] = useState<RecordingSources | null>(null);
+  const activeSourcesRef = useRef<RecordingSources | null>(null);
+  activeSourcesRef.current = activeSources;
   // Count only far-side chunks transcribed to words. An arriving silent WAV
   // or failed transcription must not light the panel's "hearing" indicator.
   const [farChunksHeard, setFarChunksHeard] = useState(0);
@@ -539,6 +638,37 @@ export function useMeetingDictation() {
   const [userNotes, setUserNotes] = useState('');
   const userNotesRef = useRef('');
   userNotesRef.current = userNotes;
+  // The meeting's title (only when the user typed one) and who is in it. Both
+  // are editable in the picker and while recording, stashed with the notes.
+  const [meetingTitle, setMeetingTitleState] = useState('');
+  const meetingTitleRef = useRef('');
+  const [attendees, setAttendees] = useState<MeetingAttendeeInput[]>([]);
+  const attendeesRef = useRef<MeetingAttendeeInput[]>([]);
+  const setMeetingTitle = useCallback((v: string) => { meetingTitleRef.current = v; setMeetingTitleState(v); }, []);
+  /** Returns false for a duplicate (or nameless) entry. */
+  const addAttendee = useCallback((a: { entityUuid?: string; displayName: string; email?: string | null }): boolean => {
+    const r = addAttendeeTo(attendeesRef.current, a);
+    if (r.added) { attendeesRef.current = r.list; setAttendees(r.list); }
+    return r.added;
+  }, []);
+  const removeAttendee = useCallback((key: string) => {
+    const next = attendeesRef.current.filter(x => attendeeKey(x) !== key);
+    attendeesRef.current = next;
+    setAttendees(next);
+  }, []);
+  const resetMeetingFields = useCallback(() => {
+    meetingTitleRef.current = ''; setMeetingTitleState('');
+    attendeesRef.current = []; setAttendees([]);
+  }, []);
+  /** The title/attendee/sides fields a draft carries. */
+  const meetingDraftFields = (): Pick<MeetingDraft, 'meetingTitle' | 'attendees' | 'sides'> => {
+    const sides = meetingSidesOf(activeSourcesRef.current);
+    return {
+      ...(meetingTitleRef.current.trim() ? { meetingTitle: meetingTitleRef.current.trim() } : {}),
+      ...(attendeesRef.current.length ? { attendees: attendeesRef.current } : {}),
+      ...(sides ? { sides } : {}),
+    };
+  };
 
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -555,7 +685,7 @@ export function useMeetingDictation() {
   const pausedMillisecondsRef = useRef(0);
   const pausePromiseRef = useRef<Promise<boolean> | null>(null);
   // Retained transcript when the note save failed (retrySave re-attempts).
-  const unsavedRef = useRef<{ title: string; body: string; recordingId: string } | null>(null);
+  const unsavedRef = useRef<{ title: string; body: string; recordingId: string; meeting?: MeetingSaveMeta } | null>(null);
   // In-flight guards. `state` is a render-time snapshot, so two clicks inside
   // one frame both saw 'recording' (or 'error') and each saved a note — two
   // copies of the meeting, and the kanban pass ran twice.
@@ -589,7 +719,7 @@ export function useMeetingDictation() {
   /** The live recording's stable identity (see `MeetingDraft.recordingId`). */
   const meetingIdRef = useRef('');
   const captureInFlightRef = useRef({ mic: false, system: false });
-  const stashDraft = useCallback((final?: { title: string; body: string }): boolean => {
+  const stashDraft = useCallback((final?: { title: string; body: string; meeting?: MeetingSaveMeta }): boolean => {
     const t = targetRef.current;
     if (!t) return false;
     const startedAt = startedAtRef.current.toISOString();
@@ -606,6 +736,7 @@ export function useMeetingDictation() {
         userNotes: userNotesRef.current,
         recordingId: meetingIdRef.current,
         captureInFlightSources: { ...captureInFlightRef.current },
+        ...meetingDraftFields(),
         ...final,
       } satisfies MeetingDraft));
       setDraftPersistenceError(null);
@@ -626,7 +757,7 @@ export function useMeetingDictation() {
     if (state !== 'recording' && state !== 'paused' && state !== 'stop-unconfirmed') return;
     const t = setTimeout(() => stashDraft(), NOTES_STASH_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [userNotes, state, stashDraft]);
+  }, [userNotes, meetingTitle, attendees, state, stashDraft]);
 
 
   /** Is the ScreenCaptureKit sidecar present in this build? */
@@ -1111,6 +1242,7 @@ export function useMeetingDictation() {
         userNotes: '',
         recordingId: meetingIdRef.current,
         captureInFlightSources: { mic: false, system: false },
+        ...meetingDraftFields(),
       } satisfies MeetingDraft));
     } catch {
       targetRef.current = null;
@@ -1149,6 +1281,9 @@ export function useMeetingDictation() {
             captureInFlightSources: { ...captureInFlightRef.current },
             ...(persisted?.title ? { title: persisted.title } : {}),
             ...(persisted?.body ? { body: persisted.body } : {}),
+            ...(persisted?.meeting ? { meeting: persisted.meeting } : {}),
+            ...(persisted?.sides ? { sides: persisted.sides } : {}),
+            ...meetingDraftFields(),
           } satisfies MeetingDraft));
           draftKeptRef.current = true;
           if (mountedRef.current) setRecoveredDrafts(readDrafts());
@@ -1658,11 +1793,11 @@ export function useMeetingDictation() {
   }, [stopTriagePolling]);
 
   const saveNote = useCallback(
-    async (projectId: string, title: string, body: string, recordingId: string) => {
+    async (projectId: string, title: string, body: string, recordingId: string, meeting?: MeetingSaveMeta) => {
       // kind:'meeting' hands the note to the daemon's durable Orchestrator
       // triage. `recordingId` makes the save idempotent: a retry after a lost
       // response comes back as the same note, not a second one.
-      const created = await api.createProjectNote(projectId, { title, body, kind: 'meeting', recordingId });
+      const created = await api.createProjectNote(projectId, { title, body, kind: 'meeting', recordingId, ...(meeting ? { meeting } : {}) });
       unsavedRef.current = null;
       stopRequestedRef.current = false;
       setDraftPersistenceError(null);
@@ -1677,12 +1812,12 @@ export function useMeetingDictation() {
   /** One save attempt. Failure keeps the transcript for `retrySave`; a save
    *  already in flight makes a second attempt a no-op, not a second note. */
   const attemptSave = useCallback(
-    async (t: MeetingTarget, title: string, body: string, recordingId: string): Promise<SavedNoteRef | null> => {
+    async (t: MeetingTarget, title: string, body: string, recordingId: string, meeting?: MeetingSaveMeta): Promise<SavedNoteRef | null> => {
       if (savingRef.current) return null;
       savingRef.current = true;
       const { projectId } = t;
       try {
-        const created = await saveNote(projectId, title, body, recordingId);
+        const created = await saveNote(projectId, title, body, recordingId, meeting);
         const noteId = created.id;
         // Usage-only signal (no transcript in the payload) — mirrors useDictation.
         emitActivity('dictation_completed', 'voice', { char_count: body.length });
@@ -1690,6 +1825,7 @@ export function useMeetingDictation() {
           projectId, projectName: t.projectName, recordingId, noteId,
           savedAt: new Date().toISOString(),
         }, created.triage);
+        resetMeetingFields();
         setState('idle');
         setTarget(null);
         return { projectId, noteId };
@@ -1701,7 +1837,7 @@ export function useMeetingDictation() {
         savingRef.current = false;
       }
     },
-    [saveNote, noteSaved]
+    [saveNote, noteSaved, resetMeetingFields]
   );
 
   /** Stop recording, transcribe the tail, and save the note. Resolves to the
@@ -1713,6 +1849,9 @@ export function useMeetingDictation() {
       || resumingRef.current || pausePromiseRef.current) return null;
     const recordingId = recordingIdRef.current;
     const lifecycleGeneration = ++lifecycleGenerationRef.current;
+    // The recording's real end: the pause instant when stopping from paused
+    // (nothing was captured after it), otherwise now.
+    const endedAt = new Date(currentState !== 'recording' && pausedAtRef.current ? pausedAtRef.current : Date.now()).toISOString();
     stopRequestedRef.current = true;
     stoppingRef.current = true;
     try {
@@ -1756,7 +1895,17 @@ export function useMeetingDictation() {
         setState('error');
         return null;
       }
-      const title = meetingNoteTitle(startedAtRef.current);
+      const autoTitle = meetingNoteTitle(startedAtRef.current);
+      const meeting = buildMeetingMeta({
+        userTitle: meetingTitleRef.current,
+        autoTitle,
+        startedAt: startedAtRef.current.toISOString(),
+        endedAt,
+        sides: meetingSidesOf(activeSourcesRef.current),
+        attendees: attendeesRef.current,
+      });
+      // The note keeps the same name the meeting row gets.
+      const title = meeting.title;
       const noteRecordingId = meetingIdRef.current;
       // Freeze the exact title and body (and the latest notes) into the draft
       // BEFORE the save can fail or its response be lost: a recovery then
@@ -1770,17 +1919,17 @@ export function useMeetingDictation() {
         // Keep the draft composable with its interruption notice until native
         // shutdown is confirmed; a frozen body would hide uncertain coverage.
         if (!stashDraft()) draftWriteFailureRef.current();
-      } else if (!stashDraft({ title, body: composed })) {
+      } else if (!stashDraft({ title, body: composed, meeting })) {
         draftWriteFailureRef.current();
       }
-      unsavedRef.current = { title, body: composed, recordingId: noteRecordingId };
+      unsavedRef.current = { title, body: composed, recordingId: noteRecordingId, meeting };
       if (farStopError && nativeStopUnresolvedRef.current) {
         setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
         stateRef.current = 'stop-unconfirmed';
         setState('stop-unconfirmed');
         return null;
       }
-      return await attemptSave(targetForSave, title, composed, noteRecordingId);
+      return await attemptSave(targetForSave, title, composed, noteRecordingId, meeting);
     } finally {
       stoppingRef.current = false;
     }
@@ -1794,7 +1943,7 @@ export function useMeetingDictation() {
     setState('finishing');
     // The SAME recording id as the failed attempt — never a fresh one: if the
     // first save landed and only its response was lost, this returns it.
-    return attemptSave(target, unsaved.title, unsaved.body, unsaved.recordingId);
+    return attemptSave(target, unsaved.title, unsaved.body, unsaved.recordingId, unsaved.meeting);
   }, [target, attemptSave]);
 
   /** Discard the recording (and any unsaved transcript) without saving. */
@@ -1823,25 +1972,27 @@ export function useMeetingDictation() {
     setNearChunksHeard(0);
     setPendingTranscriptions(0);
     setUserNotes('');
+    resetMeetingFields();
     // A draft already handed to the recovery card is the user's to save or
     // dismiss there — closing the error panel must not delete it.
     if (!draftKeptRef.current) clearDraft(startedAtRef.current.toISOString());
     setTarget(null);
     setError(null);
     setState('idle');
-  }, [teardownAudio, clearDraft, stopSystemAudio]);
+  }, [teardownAudio, clearDraft, stopSystemAudio, resetMeetingFields]);
 
   /** Save a crash-recovered transcript as the meeting note it should have
    *  been. Same path as a live save, so the kanban extraction runs too. */
   const recoverDraft = useCallback(async (d: MeetingDraft): Promise<SavedNoteRef | null> => {
     const body = draftBody(d);
-    const title = d.title ?? `${meetingNoteTitle(new Date(d.startedAt))} (recovered)`;
+    const meeting = recoveryMeetingMeta(d);
+    const title = d.title ?? meeting.title;
     // The id the recording was minted with (or, for an old draft, one derived
     // from its start time) — so a meeting whose live save actually landed is
     // matched to that note instead of filed twice.
     const recordingId = draftRecordingId(d);
     try {
-      const created = await api.createProjectNote(d.projectId, { title, body, kind: 'meeting', recordingId });
+      const created = await api.createProjectNote(d.projectId, { title, body, kind: 'meeting', recordingId, meeting });
       emitActivity('dictation_completed', 'voice', { char_count: body.length });
       clearDraft(d.startedAt);
       setRecoveredDrafts(list => list.filter(x => x.startedAt !== d.startedAt));
@@ -1908,6 +2059,13 @@ export function useMeetingDictation() {
     /** The notepad the user types into while recording. */
     userNotes,
     setUserNotes,
+    /** A title the user typed ('' = use the automatic one). */
+    meetingTitle,
+    setMeetingTitle,
+    /** Who the user says is in the meeting; zero is valid. */
+    attendees,
+    addAttendee,
+    removeAttendee,
     /** Transcripts stranded by a crash/quit, newest first, awaiting save or
      *  dismissal. One slot per recording — a later meeting never buries an
      *  earlier one that was not recovered. */

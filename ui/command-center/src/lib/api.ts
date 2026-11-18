@@ -867,6 +867,27 @@ export interface ProviderCheckResult {
 /** Durable Orchestrator triage of one recorded meeting (`meeting_triage`). */
 export type MeetingTriageStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
 
+/** One person the user said was in a meeting. `entityUuid` is present ONLY when
+ *  the user picked an existing CRM person; a typed-in name never carries one —
+ *  the server decides whether an email matches exactly one person. */
+export interface MeetingAttendeeInput {
+  entityUuid?: string;
+  displayName: string;
+  email?: string;
+  source: 'manual';
+}
+
+/** The optional `meeting` object on a `kind:"meeting"` note save. A server
+ *  that predates it ignores the field. */
+export interface MeetingSaveMeta {
+  title: string;
+  titleSource: 'auto' | 'user';
+  startedAt?: string;
+  endedAt?: string;
+  sides?: 'mic' | 'system' | 'both';
+  attendees: MeetingAttendeeInput[];
+}
+
 export interface MeetingTriageReceipt {
   id: string;
   projectId: string;
@@ -2715,7 +2736,7 @@ export const api = {
    *  durable triage receipt. Older daemons omit `triage`. */
   createProjectNote: (
     projectId: string,
-    note: { title?: string; body: string; kind?: 'meeting'; recordingId?: string },
+    note: { title?: string; body: string; kind?: 'meeting'; recordingId?: string; meeting?: MeetingSaveMeta },
   ) =>
     apiFetch<ProjectNote & { triage?: MeetingTriageReceipt }>(
       `/api/projects/${encodeURIComponent(projectId)}/notes`,

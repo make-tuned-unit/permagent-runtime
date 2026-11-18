@@ -35,7 +35,7 @@ import { toast } from '../../lib/notifications';
 import { duration, ease, font, radius, space, textSize, alpha, shape, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
-  useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage,
+  useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage, meetingNoteTitle,
   type MeetingDictationState, type MeetingDraft, type MeetingTriageView, type RecordingSources,
 } from '../../hooks/useMeetingDictation';
 import type { SystemAudioApp } from '../../lib/systemAudio';
@@ -46,6 +46,10 @@ import { Select, TextArea, TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { useGlass } from '../common/Glass';
 import type { Project } from '../projects/types';
+import { MeetingAttendeesField } from './MeetingAttendeesField';
+
+/** The one line under the people field. Exported for tests. */
+export const ATTENDEES_HELPER = "People you choose here get this meeting's notes filed on their page. Nothing is sent to them.";
 
 import { isPopoverOpen } from '../common/Popover';
 import { listenOutsideClick } from '../../lib/outsideClick';
@@ -66,7 +70,7 @@ export function meetingDraftExportJson(draft: MeetingDraft): string {
 }
 
 /** Exact frozen content retained in memory after a failed live save. */
-export function unsavedMeetingExportJson(draft: { title: string; body: string; recordingId: string }): string {
+export function unsavedMeetingExportJson(draft: { title: string; body: string; recordingId: string; meeting?: unknown }): string {
   return JSON.stringify(draft, null, 2);
 }
 
@@ -158,6 +162,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     liveTranscript, pendingTranscriptions,
     recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError, captureRecoveryWriteFailed,
     userNotes, setUserNotes,
+    meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee,
     triage, retryTriage, refreshTriage, dismissTriage,
   } = useMeetingDictation();
   const [recovering, setRecovering] = useState<string | null>(null);
@@ -557,7 +562,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             tabIndex={-1}
             style={{
               width: 380, maxWidth: `calc(100vw - ${space.huge * 2}px)`, maxHeight: '70vh',
-              display: 'flex', flexDirection: 'column',
+              display: 'flex', flexDirection: 'column', overflowY: 'auto',
               // A modal BODY is content, not chrome — Apple's own list, and the
               // reason the blur that used to be here is gone rather than made
               // real (D1). The dimming behind it is the `veil` above; this
@@ -750,7 +755,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
 
             {projects !== null && (
-              <div style={{ overflow: 'auto', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: space.xs, marginBottom: space.xl }}>
+              <div style={{ overflow: 'auto', flex: '1 0 auto', maxHeight: 220, minHeight: 72, display: 'flex', flexDirection: 'column', gap: space.xs, marginBottom: space.xl }}>
                 {visibleProjects.length === 0 && (
                   <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
                     {projects.length === 0 ? 'No projects available.' : 'No project matches that.'}
@@ -790,6 +795,24 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 ))}
               </div>
             )}
+
+            {/* Optional: a name for the meeting and who is in it. Neither blocks
+                Start — leave both empty and the title is the automatic one. */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg, marginBottom: space.xl }}>
+              <TextField
+                value={meetingTitle}
+                onChange={e => setMeetingTitle(e.target.value)}
+                label="Meeting title (optional)"
+                placeholder={meetingNoteTitle(new Date())}
+                autoComplete="off"
+              />
+              <MeetingAttendeesField
+                attendees={attendees}
+                onAdd={addAttendee}
+                onRemove={removeAttendee}
+                helper={ATTENDEES_HELPER}
+              />
+            </div>
 
             <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', alignItems: 'center' }}>
               <span style={{ fontSize: textSize.caption1, color: colors.textMuted, marginRight: 'auto' }}>
@@ -1037,6 +1060,21 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               {' · transcribed locally on this device'}
               {failedChunks > 0 && ` · ${failedChunks} segment${failedChunks > 1 ? 's' : ''} failed to transcribe`}
             </div>
+          )}
+
+          {/* People join late and titles get settled mid-call: both stay
+              editable until Stop & save. */}
+          {(state === 'recording' || state === 'paused') && (
+            <>
+              <TextField
+                value={meetingTitle}
+                onChange={e => setMeetingTitle(e.target.value)}
+                aria-label="Meeting title"
+                placeholder="Meeting title — automatic if left blank"
+                autoComplete="off"
+              />
+              <MeetingAttendeesField attendees={attendees} onAdd={addAttendee} onRemove={removeAttendee} />
+            </>
           )}
 
           {(state === 'recording' || state === 'paused' || state === 'stop-unconfirmed' || state === 'pausing' || state === 'resuming') && (
