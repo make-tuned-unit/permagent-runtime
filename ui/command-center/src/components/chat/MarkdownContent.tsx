@@ -1,4 +1,5 @@
-import ReactMarkdown from 'react-markdown';
+import { isValidElement, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from './CodeBlock';
 import { font, alpha } from '../../styles/tokens';
@@ -6,9 +7,67 @@ import { useTheme } from '../../styles/useTheme';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { stripVoiceDeliveryTags } from '../../lib/voiceDeliveryTags';
 
-export function MarkdownContent({ content }: { content: string }) {
+/** Visible link text that reads as a URL or host (so it can disguise where the
+ *  link really goes). */
+const URLISH_TEXT = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i;
+
+function nodeText(node: ReactNode): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (isValidElement(node)) return nodeText((node.props as { children?: ReactNode }).children);
+  return '';
+}
+
+function hostOf(url: string): string | null {
+  try { return new URL(url).host.toLowerCase(); } catch { return null; }
+}
+
+/**
+ * `untrusted` is for text that other people or a model wrote (meeting notes,
+ * transcripts): it never fetches or links anything beyond a plain http(s)
+ * link. Images render as inert text (alt + URL); only `http:`/`https:` hrefs
+ * become links (everything else is text); a link whose visible text looks like
+ * a different URL shows its real host; voice-delivery tags are kept as written;
+ * and single line breaks are preserved. Default false: chat and every other
+ * caller render exactly as before.
+ */
+export function MarkdownContent({ content, untrusted = false }: { content: string; untrusted?: boolean }) {
   const { colors } = useTheme();
   const openInBrowser = useBrowserNavigate();
+  const untrustedComponents: Components = untrusted ? {
+    img({ src, alt }) {
+      const url = typeof src === 'string' ? src : '';
+      return <span>{`[image: ${alt || 'untitled'}${url ? ` ${url}` : ''}]`}</span>;
+    },
+    a({ href, children }) {
+      const host = typeof href === 'string' && /^https?:\/\//i.test(href) ? hostOf(href) : null;
+      if (!host) return <span>{children}</span>;
+      const text = nodeText(children).trim();
+      const shownHost = URLISH_TEXT.test(text) ? (hostOf(/^https?:\/\//i.test(text) ? text : `http://${text}`) ?? '') : null;
+      const mismatch = shownHost !== null && shownHost !== host;
+      return (
+        <>
+          <a
+            href={href}
+            rel="noopener noreferrer"
+            onClick={(e) => { e.preventDefault(); openInBrowser(href!); }}
+            className="underline transition-colors cursor-pointer hover:opacity-80"
+            style={{ color: colors.accentText }}
+          >
+            {children}
+          </a>
+          {mismatch && <span style={{ opacity: 0.7 }}>{` (${host})`}</span>}
+        </>
+      );
+    },
+    p({ children }) {
+      return <p className="my-1" style={{ whiteSpace: 'pre-line' }}>{children}</p>;
+    },
+    li({ children }) {
+      return <li style={{ whiteSpace: 'pre-line' }}>{children}</li>;
+    },
+  } : {};
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -92,9 +151,10 @@ export function MarkdownContent({ content }: { content: string }) {
         hr() {
           return <hr className="my-2" style={{ borderColor: colors.border }} />;
         },
+        ...untrustedComponents,
       }}
     >
-      {stripVoiceDeliveryTags(content)}
+      {untrusted ? content : stripVoiceDeliveryTags(content)}
     </ReactMarkdown>
   );
 }

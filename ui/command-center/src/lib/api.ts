@@ -888,6 +888,17 @@ export interface MeetingSaveMeta {
   attendees: MeetingAttendeeInput[];
 }
 
+/** A meeting's structured parts (`GET /api/meetings/{id}`, Contract v2). Only
+ *  the fields the notes panel reads are typed. */
+export interface MeetingParts {
+  summaryMarkdown?: string | null;
+  userNotes?: string | null;
+  provenance?: { provider?: string | null; model?: string | null; route?: string | null } | null;
+  summaryEdited?: boolean;
+  updatedAt?: string | null;
+  hasTranscript?: boolean;
+}
+
 export interface MeetingTriageReceipt {
   id: string;
   projectId: string;
@@ -2756,21 +2767,42 @@ export const api = {
       { method: 'POST' },
     ),
 
-  /** Replace a note's body (`PUT /api/projects/{pid}/notes/{nid}`). Older
-   *  daemons answer 404/405; the thrown error carries `.status`. The response
-   *  may be the saved note or empty. */
-  updateProjectNote: (projectId: string, noteId: string, body: string) =>
+  /** Replace an ORDINARY note's body (`PUT /api/projects/{pid}/notes/{nid}`).
+   *  `expectedUpdatedAt` is the version the editor was opened on; the service
+   *  answers 409 when it moved, and 422 for a meeting note (use
+   *  `updateMeetingSummary`). Older daemons answer 404/405; the thrown error
+   *  carries `.status`. The response may be the saved note or empty. */
+  updateProjectNote: (projectId: string, noteId: string, body: string, expectedUpdatedAt?: string | null) =>
     apiFetch<ProjectNote | undefined>(
       `/api/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}`,
-      { method: 'PUT', body: JSON.stringify({ body }) },
+      { method: 'PUT', body: JSON.stringify({ body, expectedUpdatedAt: expectedUpdatedAt ?? undefined }) },
+    ),
+
+  /** A meeting as structured parts (`GET /api/meetings/{id}`; the id is the
+   *  recording id). The transcript is fetched separately, on demand. */
+  getMeeting: (meetingId: string) =>
+    apiFetch<MeetingParts>(`/api/meetings/${encodeURIComponent(meetingId)}`),
+
+  /** The transcript alone (`GET /api/meetings/{id}/transcript`). */
+  getMeetingTranscript: (meetingId: string) =>
+    apiFetch<{ transcript: string }>(`/api/meetings/${encodeURIComponent(meetingId)}/transcript`),
+
+  /** Edit a meeting's summary only (`PUT /api/meetings/{id}/summary`). 409 when
+   *  `updatedAt` moved since `expectedUpdatedAt`. Returns the meeting. */
+  updateMeetingSummary: (meetingId: string, summaryMarkdown: string, expectedUpdatedAt: string | null) =>
+    apiFetch<MeetingParts | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/summary`,
+      { method: 'PUT', body: JSON.stringify({ summaryMarkdown, expectedUpdatedAt: expectedUpdatedAt ?? undefined }) },
     ),
 
   /** Re-run a meeting's write-up (`POST /api/meetings/{id}/regenerate`); the id
-   *  is the recording id. Progress is read from the triage receipt. */
-  regenerateMeeting: (meetingId: string, instruction?: string) =>
+   *  is the recording id. Returns the receipt (with `attemptCount`) already set
+   *  to pending/running; 409 while a run is in flight; refused without `force`
+   *  when the summary was edited by hand. */
+  regenerateMeeting: (meetingId: string, instruction?: string, force?: boolean) =>
     apiFetch<Partial<MeetingTriageReceipt> | undefined>(
       `/api/meetings/${encodeURIComponent(meetingId)}/regenerate`,
-      { method: 'POST', body: JSON.stringify(instruction ? { instruction } : {}) },
+      { method: 'POST', body: JSON.stringify({ ...(instruction ? { instruction } : {}), ...(force ? { force: true } : {}) }) },
     ),
 
   /** Delete a project note (and best-effort disassociate its Brain memory). */
