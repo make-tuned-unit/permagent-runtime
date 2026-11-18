@@ -13,6 +13,7 @@ import { MarkdownContent } from '../../chat/MarkdownContent';
 import { CardScrollBody } from '../atoms';
 
 import { cardSurface } from '../../common/Card';
+import { Expand } from '../../common/Expand';
 /**
  * The report body is markdown (the Council writes `**Verdict:**`, `####`
  * project headings, lists). It was dropped into a `pre-wrap` div as a string,
@@ -186,8 +187,8 @@ export function CouncilCard() {
             </button>
           </div>
         )}
-        {pastOpen && (
-          <div id={pastId} style={{
+        <Expand open={pastOpen}>
+<div id={pastId} style={{
             marginBottom: space.md, borderRadius: radius.sm, border: `1px solid ${colors.border}`,
             maxHeight: 160, overflow: 'auto',
           }}>
@@ -232,7 +233,7 @@ export function CouncilCard() {
               </button>
             ))}
           </div>
-        )}
+</Expand>
 
         {report && (
           <>
@@ -302,8 +303,8 @@ export function CouncilCard() {
                 {actions} open action{actions === 1 ? '' : 's'}
               </Button>
             </div>
-            {openTakes && (
-              <div id={takesId} style={{
+            <Expand open={openTakes}>
+<div id={takesId} style={{
                 marginTop: space.md, overflow: 'auto', maxHeight: 180,
                 fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.45,
               }}>
@@ -318,7 +319,7 @@ export function CouncilCard() {
                   </div>
                 ))}
               </div>
-            )}
+</Expand>
           </>
         )}
       </div>

@@ -22,6 +22,7 @@ import { Tooltip } from '../common/Tooltip';
 import type { SkillProposal, SkillState } from '../../lib/store';
 import { withAlpha } from '../dashboard/decisions/format';
 import { groupSkills, humanizeSkill, matchesLabel, MATCHES_HINT } from '../skills/skillHumanize';
+import { Expand } from '../common/Expand';
 
 /** Groups shown before "Show all" — a screenful, not the whole library. */
 export const LEARNED_GROUPS_VISIBLE = 8;
@@ -147,8 +148,8 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                       onClick={() => toggle(group.key)}
                       style={rowVars(colors)}
                     >{head}</button>
-                    {isOpen && (
-                      <div style={{ paddingLeft: space.huge, paddingBottom: space.xs }}>
+                    <Expand open={isOpen}>
+<div style={{ paddingLeft: space.huge, paddingBottom: space.xs }}>
                         {group.items.map(({ skill, human }, i) => (
                           <button
                             key={skill.id}
@@ -171,7 +172,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                           </button>
                         ))}
                       </div>
-                    )}
+</Expand>
                   </>
                 )}
               </div>

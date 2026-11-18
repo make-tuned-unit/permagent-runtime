@@ -9,6 +9,7 @@ import { hasInstalledModel, memoryStatus, memoryStatusLabel, type MemoryStatus }
 import { FieldLabel, GhostLink, Input, SecondaryButton, Select, StatusLine } from './atoms';
 import { StepFrame } from './StepFrame';
 import { safeWizardError } from './wizardErrors';
+import { Expand } from '../common/Expand';
 
 interface Props {
   agentName: string;
@@ -196,13 +197,13 @@ function SearchSetup({ agentName, onState }: { agentName: string; onState: (s: '
             <GhostLink onClick={() => { window.open(provider.keyPageUrl, '_blank', 'noopener,noreferrer'); setShowSteps(true); }}>Open {provider.keyPageLabel} ↗</GhostLink>
             {saved[provider.id] && !working[provider.id] && <GhostLink onClick={probe}>Test saved key</GhostLink>}
           </div>
-          {showSteps && (
-            <ol style={{ margin: 0, paddingLeft: space.xxxl, display: 'flex', flexDirection: 'column', gap: space.xs }}>
+          <Expand open={showSteps}>
+<ol style={{ margin: 0, paddingLeft: space.xxxl, display: 'flex', flexDirection: 'column', gap: space.xs }}>
               {provider.setupSteps.map((s, i) => (
                 <li key={i} style={{ fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5 }}>{s}</li>
               ))}
             </ol>
-          )}
+</Expand>
         </>
       )}
     </div>

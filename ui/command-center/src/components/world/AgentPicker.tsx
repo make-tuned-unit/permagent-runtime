@@ -13,6 +13,7 @@ import {
   hudBareVars,
   hudTransition,
 } from './hudChrome';
+import { Presence } from '../common/Presence';
 
 interface AgentPickerProps {
   selectedAgentId: string | null;
@@ -119,8 +120,8 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
           </Button>
         </div>
 
-        {open && (
-          <div style={dropdownStyle}>
+        <Presence show={open}>
+<div style={dropdownStyle}>
             {ROSTER.map((agent) => {
               const selectedRow = agent.id === selectedAgentId;
               return (
@@ -161,7 +162,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
               );
             })}
           </div>
-        )}
+</Presence>
       </div>
 
       {manageableAgentId && (

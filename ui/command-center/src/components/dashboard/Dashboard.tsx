@@ -6,6 +6,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import { useDashboard } from './useDashboard';
 import { useLiveGoals } from '../../lib/useLiveGoals';
+import { createVelocityTracker, ghostPosition, useGhostSettle } from '../../lib/dragGhost';
 import { useDueTodos } from '../../lib/useDueTodos';
 import {
   useLayout, reflow, layoutForDisplay, isDailyHomeLayout, minSpanForWidth, DEFAULT_LAYOUT,
@@ -108,6 +109,12 @@ export function Dashboard() {
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
   const dragGhostSize = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  // Motion rules 6, 9, 10: the ghost rides a transform, rubber-bands at the
+  // window edge, and on release glides (release spring + pointer velocity) to
+  // where the card lands. Decorative only; the drop logic below is unchanged.
+  const dragVelocity = useRef(createVelocityTracker());
+  const ghostName = useRef('');
+  const { position: settlePos, start: startSettle } = useGhostSettle();
   const gridRef = useRef<HTMLDivElement>(null);
   const cellRefFns = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
 
@@ -235,11 +242,14 @@ export function Dashboard() {
     dragGhostSize.current = { w: rect.width, h: rect.height };
     setDragSrcId(cardId);
     setDragPos({ x: e.clientX, y: e.clientY });
+    dragVelocity.current.reset();
+    dragVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
   }, [isEditMode]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!dragSrcId) return;
     setDragPos({ x: e.clientX, y: e.clientY });
+    dragVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
     const over = findCardAtPoint(e.clientX, e.clientY);
     setDragOverId(over && over !== dragSrcId ? over : null);
   }, [dragSrcId, findCardAtPoint]);
@@ -248,10 +258,18 @@ export function Dashboard() {
     if (dragSrcId && dragOverId) {
       reorderCards(dragSrcId, dragOverId);
     }
+    // Glide the ghost to the card's resting place (the one it was dropped on,
+    // else the one it came from). Purely visual; nothing below depends on it.
+    const landing = cardRefs.current.get(dragOverId ?? dragSrcId ?? '')?.getBoundingClientRect();
+    if (dragSrcId && dragPos && landing) {
+      const gh = dragGhostSize.current;
+      const from = ghostPosition(dragPos, { x: -gh.w / 2, y: -20 }, { w: gh.w, h: Math.min(gh.h, 80) }, { w: window.innerWidth, h: window.innerHeight });
+      startSettle(from, { x: landing.left, y: landing.top }, dragVelocity.current.velocity());
+    }
     setDragSrcId(null);
     setDragOverId(null);
     setDragPos(null);
-  }, [dragSrcId, dragOverId, reorderCards]);
+  }, [dragSrcId, dragOverId, dragPos, reorderCards, startSettle]);
 
   const handleResizeDown = useCallback((cardId: string, e: React.PointerEvent) => {
     e.stopPropagation();
@@ -646,19 +664,24 @@ export function Dashboard() {
         <Echo />
       </div>}
 
-      {/* Drag ghost — follows pointer during reorder */}
-      {dragSrcId && dragPos && (() => {
-        const srcCard = visibleCards.find(c => c.id === dragSrcId);
+      {/* Drag ghost — follows pointer during reorder (transform, not left/top) */}
+      {((dragSrcId && dragPos) || settlePos) && (() => {
+        const srcCard = dragSrcId ? visibleCards.find(c => c.id === dragSrcId) : null;
         const entry = srcCard ? registry[srcCard.type] : null;
-        if (!entry) return null;
+        if (entry) ghostName.current = entry.name;
+        if (!entry && !settlePos) return null;
         const gh = dragGhostSize.current;
+        const size = { w: gh.w, h: Math.min(gh.h, 80) };
+        const at = settlePos ?? ghostPosition(dragPos!, { x: -gh.w / 2, y: -20 }, size, { w: window.innerWidth, h: window.innerHeight });
         return (
           <div style={{
             position: 'fixed',
-            left: dragPos.x - gh.w / 2,
-            top: dragPos.y - 20,
+            left: 0,
+            top: 0,
+            transform: `translate3d(${at.x}px, ${at.y}px, 0)`,
+            willChange: 'transform',
             width: gh.w,
-            height: Math.min(gh.h, 80),
+            height: size.h,
             background: colors.surface,
             border: `1px solid ${colors.cyan}`,
             borderRadius: shape.card,
@@ -670,7 +693,7 @@ export function Dashboard() {
             color: colors.accentText,
             boxShadow: colors.elevationOverlay,
           }}>
-            {entry.name}
+            {entry ? entry.name : ghostName.current}
           </div>
         );
       })()}

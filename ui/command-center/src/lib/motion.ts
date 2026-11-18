@@ -14,7 +14,7 @@
 import { useCallback, useRef } from 'react';
 import type { RefObject } from 'react';
 
-import { releaseSpring, rubberBandC, tooltipDelay, tooltipSkip } from '../styles/tokens';
+import { getReduceMotion, releaseSpring, rubberBandC, tooltipDelay, tooltipSkip } from '../styles/tokens';
 
 // ── Rule 10: rubber band ─────────────────────────────────────────────────
 
@@ -129,8 +129,8 @@ export function releaseVelocity(prev: { pos: number; t: number } | null, last: {
 /** True when the OS asks for reduced motion or the in-app toggle is on. */
 export function prefersReducedMotion(): boolean {
   if (typeof document !== 'undefined' && document.documentElement.getAttribute('data-reduce-motion') === 'true') return true;
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // The app's stored choice (or, when none, the OS setting), as useTheme reads it.
+  return getReduceMotion();
 }
 
 // ── Rule 1: origin at the trigger ────────────────────────────────────────
@@ -199,34 +199,8 @@ export function slideClass(direction: SlideDirection): string {
   return direction === 'back' ? 'pa-slide-back' : 'pa-slide-fwd';
 }
 
-// ── Rule 7: theme flip on one frame ──────────────────────────────────────
-
-export const NO_TRANSITIONS_CLASS = 'pa-no-transitions';
-
-/**
- * Run `apply` (which changes the theme) with every transition disabled, force
- * the new styles to compute, and give transitions back on the next frame. No
- * element fades from the old palette to the new one at its own pace.
- */
-export function switchThemeInstantly(apply: () => void): void {
-  if (typeof document === 'undefined') { apply(); return; }
-  const root = document.documentElement;
-  root.classList.add(NO_TRANSITIONS_CLASS);
-  try {
-    apply();
-    // Reading a layout property flushes style so the flip is committed while
-    // transitions are still off.
-    void root.offsetHeight;
-  } finally {
-    // Reflow AGAIN before giving transitions back: in a React handler the
-    // re-render that writes the new colours commits after this function
-    // returns, so the style pass that sees them must happen while the class
-    // is still on.
-    const remove = () => { void root.offsetHeight; root.classList.remove(NO_TRANSITIONS_CLASS); };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(remove);
-    else setTimeout(remove, 0);
-  }
-}
+// ── Rule 7: theme flip on one frame (see ./themeFlip.ts; re-exported) ──
+export { NO_TRANSITIONS_CLASS, switchThemeInstantly } from './themeFlip';
 
 // ── Rule 8: tooltip group ────────────────────────────────────────────────
 

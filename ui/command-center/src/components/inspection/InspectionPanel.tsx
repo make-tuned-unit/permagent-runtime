@@ -9,6 +9,7 @@ import { useCommandCenter } from '../../lib/store';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { pressable } from '../common/pressable';
+import { Expand } from '../common/Expand';
 
 interface ActivityMemory {
   id: string;
@@ -310,11 +311,11 @@ export function InspectionPanel({ onClose }: Props) {
                   {type}
                 </span>
               </div>
-              {isExpanded && (
-                <pre style={{ margin: '4px 0 4px 62px', fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+              <Expand open={isExpanded}>
+<pre style={{ margin: '4px 0 4px 62px', fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
                   {JSON.stringify(event.payload, null, 2)}
                 </pre>
-              )}
+</Expand>
             </div>
           );
         })}
@@ -350,8 +351,8 @@ export function InspectionPanel({ onClose }: Props) {
             style={{ transform: memoriesOpen ? 'rotate(90deg)' : 'rotate(0deg)', transition: transition('hover', 'transform') }} />
           Recent Ambient Memories ({memories.length})
         </button>
-        {memoriesOpen && (
-          <div id="inspection-memories" style={{ maxHeight: 200, overflow: 'auto', padding: '0 16px 8px' }}>
+        <Expand open={memoriesOpen}>
+<div id="inspection-memories" style={{ maxHeight: 200, overflow: 'auto', padding: '0 16px 8px' }}>
             {memories.map(m => {
               const isMemoryExpanded = expandedMemory === m.id;
               return (
@@ -375,16 +376,16 @@ export function InspectionPanel({ onClose }: Props) {
                     {m.content.split('\n')[0]}
                   </span>
                 </div>
-                {isMemoryExpanded && (
-                  <pre style={{ margin: '4px 0 4px 0', fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap' }}>
+                <Expand open={isMemoryExpanded}>
+<pre style={{ margin: '4px 0 4px 0', fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, whiteSpace: 'pre-wrap' }}>
                     {m.content}
                   </pre>
-                )}
+</Expand>
               </div>
               );
             })}
           </div>
-        )}
+</Expand>
       </div>
 
       {/* Current digest (collapsible) */}

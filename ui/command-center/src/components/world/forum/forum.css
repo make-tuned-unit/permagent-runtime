@@ -582,7 +582,7 @@
   border-radius: 0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0;
   box-shadow: var(--forum-shadow);
   transform: translateX(0);
-  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
+  transition: transform var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--pa-dur-slow, 320ms) ease;
 }
 .forum-rail[data-open='closed'] .forum-rail-list {
   transform: translateX(-102%);
@@ -668,7 +668,7 @@
   font-size: var(--pa-text-body, 13px);
   line-height: 1;
   opacity: 0;
-  transition: opacity 180ms ease;
+  transition: opacity var(--pa-dur-base, 200ms) ease;
   z-index: var(--forum-z-card-control, 2);
 }
 .forum-brand:hover .forum-card-dismiss,

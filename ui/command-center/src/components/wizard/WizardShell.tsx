@@ -17,6 +17,7 @@ import { DEFAULT_TONE_ID, FALLBACK_AGENT_NAME, effectiveName, greetingFor, toneB
 import { clearDraft, loadDraft, saveDraft, type ModelChoice } from './wizardDraft';
 import { safeWizardError } from './wizardErrors';
 import { slideClass, useDirection } from '../../lib/motion';
+import { ShakeAlert } from '../common/ShakeAlert';
 
 export const STEP_LABELS = ['Welcome', 'Model', 'Agent', 'Code folders', 'Extras', 'Review'] as const;
 const STEP = { welcome: 0, model: 1, agent: 2, folders: 3, extras: 4, review: 5 } as const;
@@ -190,8 +191,9 @@ export function WizardShell({ onComplete }: Props) {
       </main>
 
       {saveError && (
-        <div role="alert" style={{
-          position: 'absolute', left: '50%', bottom: space.huge * 3, transform: 'translateX(-50%)',
+        <ShakeAlert signal={saveError} style={{
+          // Centred without a transform, so the shake can use one.
+          position: 'absolute', left: 0, right: 0, marginInline: 'auto', bottom: space.huge * 3,
           display: 'flex', alignItems: 'center', gap: space.xl, width: `min(600px, calc(100% - ${space.huge * 2}px))`,
           padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.lg, zIndex: 10,
           background: colors.bgDeeper, border: `1px solid ${colors.danger}`, boxShadow: colors.elevationFloating,
@@ -232,7 +234,7 @@ export function WizardShell({ onComplete }: Props) {
               } as CSSProperties}
             >Continue anyway</Button>
           </Tooltip>
-        </div>
+        </ShakeAlert>
       )}
     </div>
   );

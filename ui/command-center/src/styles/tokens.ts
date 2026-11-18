@@ -1,4 +1,5 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
+import { switchThemeInstantly } from '../lib/themeFlip';
 
 /**
  * THE canonical Permagent neon accent (issue #193, ruled 2026-06-23:
@@ -1482,8 +1483,11 @@ export function setTheme(pref: ThemePref) {
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (_themePref === 'system') {
-      _activeTheme = _resolve('system');
-      _notify();
+      // Motion rule 7: the OS day/night flip lands on one frame too.
+      switchThemeInstantly(() => {
+        _activeTheme = _resolve('system');
+        _notify();
+      });
     }
   });
 }

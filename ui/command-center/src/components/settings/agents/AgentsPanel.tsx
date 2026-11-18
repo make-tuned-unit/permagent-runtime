@@ -62,6 +62,7 @@ import { ROSTER } from '../../world/agents/roster';
 import { AgentPortrait } from './AgentPortrait';
 import { AgentSettingsBlock } from './agentSettings';
 import { SkillsSection } from './SkillsSection';
+import { ShakeAlert } from '../../common/ShakeAlert';
 
 type PanelProps = { goto: (key: string) => void };
 
@@ -257,7 +258,7 @@ function SecretsEditor({
           </div>
         )}
       </div>
-      {error && <div style={{ marginTop: space.md, fontSize: textSize.caption, color: colors.danger }}>{error}</div>}
+      {error && <ShakeAlert signal={error} style={{ marginTop: space.md, fontSize: textSize.caption, color: colors.danger }}>{error}</ShakeAlert>}
     </div>
   );
 }
@@ -396,7 +397,7 @@ function GrantsEditor({
       >
         {busy ? 'Saving…' : 'Save grants'}
       </Button>
-      {error && <div style={{ marginTop: space.md, fontSize: textSize.caption, color: colors.danger }}>{error}</div>}
+      {error && <ShakeAlert signal={error} style={{ marginTop: space.md, fontSize: textSize.caption, color: colors.danger }}>{error}</ShakeAlert>}
     </div>
   );
 }
@@ -752,7 +753,7 @@ function AgentDetailPane({
       )}
 
       <Section title="Work review" sub="Rows are exact attribution to this id — empty means nothing is attributed, not that the agent was idle.">
-        {workError && <div style={{ fontSize: textSize.caption, color: colors.danger }}>{workError}</div>}
+        {workError && <ShakeAlert signal={workError} style={{ fontSize: textSize.caption, color: colors.danger }}>{workError}</ShakeAlert>}
         {!workError && !work && <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading work…</div>}
         {work && <WorkReviewBlock work={work} />}
       </Section>

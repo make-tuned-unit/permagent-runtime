@@ -20,6 +20,7 @@ import { SkeletonText } from '../../common/Skeleton';
 import { decisionsClient } from './client';
 import type { DispatchEvidenceData, EvidenceDigestData, IndependentReviewDetail } from './types';
 import { formatUsd } from './format';
+import { Expand } from '../../common/Expand';
 
 /**
  * GM1 (dagK): every worker session id this panel knows about must be one
@@ -265,8 +266,8 @@ function DispatchEvidenceView({ ev }: { ev: DispatchEvidenceData }) {
         </button>
       </div>
 
-      {showDetails && (
-        <pre id={detailsId} style={{
+      <Expand open={showDetails}>
+<pre id={detailsId} style={{
           margin: '8px 0 0', borderRadius: radius.sm,
           background: colors.codeBg, padding: `${space.xl}px 14px`,
           fontFamily: font.mono, fontSize: textSize.micro, lineHeight: 1.6,
@@ -289,7 +290,7 @@ function DispatchEvidenceView({ ev }: { ev: DispatchEvidenceData }) {
             </>
           )}
         </pre>
-      )}
+</Expand>
     </div>
   );
 }
@@ -379,8 +380,8 @@ function DigestView({ digest }: { digest: EvidenceDigestData }) {
       </div>
 
       {/* Raw layer — plain text only */}
-      {showDetails && (
-        <pre id={detailsId} style={{
+      <Expand open={showDetails}>
+<pre id={detailsId} style={{
           margin: '8px 0 0', borderRadius: radius.sm,
           background: colors.codeBg, padding: `${space.xl}px 14px`,
           fontFamily: font.mono, fontSize: textSize.micro, lineHeight: 1.6,
@@ -406,7 +407,7 @@ function DigestView({ digest }: { digest: EvidenceDigestData }) {
           <Section label="Cost" color={colors.codeText} />
           {costText(digest)}
         </pre>
-      )}
+</Expand>
     </div>
   );
 }

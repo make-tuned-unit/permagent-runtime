@@ -16,6 +16,7 @@ import { TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { growAccent, growLink } from './growStyles';
 import { LINK_CLASS } from './growChrome';
+import { Expand } from '../common/Expand';
 
 type ChannelBinding = {
   integrationId?: string;
@@ -96,13 +97,13 @@ export function PostizConnect({ colors }: { colors: ThemeColors }) {
       <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
         {configured ? 'Replace key' : 'Save API key'}
       </Button>
-      {open && (
-        <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
+      <Expand open={open}>
+<div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
           <TextField value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Postiz API key" type="password" aria-label="Postiz API key" style={field} />
           <TextField value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.postiz.com/public/v1" aria-label="Postiz base URL" style={{ ...field, minWidth: 220 }} />
           <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} size="regular" style={growAccent(colors)}>Save</Button>
         </div>
-      )}
+</Expand>
     </div>
   );
 }
@@ -261,13 +262,13 @@ export function HiggsfieldConnect({ colors }: { colors: ThemeColors }) {
       <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
         {configured ? 'Replace keys' : 'Connect'}
       </Button>
-      {open && (
-        <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
+      <Expand open={open}>
+<div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
           <TextField value={keyId} onChange={(e) => setKeyId(e.target.value)} placeholder="Key ID" aria-label="Higgsfield key id" style={field} />
           <TextField value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Secret" type="password" aria-label="Higgsfield secret" style={field} />
           <Button colors={colors} type="button" disabled={busy} onClick={() => save()} size="regular" style={growAccent(colors)}>Save</Button>
         </div>
-      )}
+</Expand>
     </div>
   );
 }

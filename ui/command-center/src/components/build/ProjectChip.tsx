@@ -10,6 +10,8 @@ import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from '.
 
 import { Tooltip } from '../common/Tooltip';
 import { listenOutsideClick } from '../../lib/outsideClick';
+import { Expand } from '../common/Expand';
+import { Presence } from '../common/Presence';
 const PERSONAL_ID = '00000000-0000-0000-0000-000000000001';
 
 interface Props {
@@ -106,8 +108,8 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
       </Tooltip>
 
       {/* Dropdown */}
-      {open && (
-        <div style={{
+      <Presence show={open}>
+<div style={{
           // Anchored to the chip's LEFT edge so the menu opens rightward
           // across the header, not off toward the browser pane.
           position: 'absolute', top: '100%', left: 0, marginTop: space.xs,
@@ -187,7 +189,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
             />
           ))}
         </div>
-      )}
+</Presence>
     </div>
   );
 }
@@ -250,7 +252,9 @@ project, isCurrent, onLaunch, onVisit }: {
         />
       </button>
 
-      {expanded && <ProjectAgents project={project} onLaunch={onLaunch} onVisit={onVisit} />}
+      <Expand open={expanded}>
+<ProjectAgents project={project} onLaunch={onLaunch} onVisit={onVisit} />
+</Expand>
     </div>
   );
 }

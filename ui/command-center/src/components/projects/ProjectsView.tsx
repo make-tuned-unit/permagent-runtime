@@ -9,6 +9,7 @@ import { apiFetch } from '../../lib/api';
 import { insertRoadmapGoal } from '../../lib/roadmapClient';
 import { toast } from '../../lib/notifications';
 import { useGoalEvents } from '../../lib/useGoalEvents';
+import { createVelocityTracker, ghostPosition, useGhostSettle } from '../../lib/dragGhost';
 import { useCommandCenter } from '../../lib/store';
 import { ProjectWorkspace } from './ProjectWorkspace';
 import { CardDetailModal } from './CardDetailModal';
@@ -22,6 +23,7 @@ import './projectsCollection.css';
 
 
 import { Tooltip } from '../common/Tooltip';
+import { Expand } from '../common/Expand';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -433,8 +435,8 @@ projects, onOpenProject, onStatusChange }: {
                 )}
                 {isOver && <span style={{ fontSize: textSize.micro, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
               </button>
-              {isOpen && colProjects.length > 0 && (
-                <div id={shelfId} className="project-card-grid project-shelf-grid">
+              <Expand open={isOpen && colProjects.length > 0}>
+<div id={shelfId} className="project-card-grid project-shelf-grid">
                   {colProjects.map(project => (
                     <ProjectCard
                       key={project.id}
@@ -445,10 +447,10 @@ projects, onOpenProject, onStatusChange }: {
                     />
                   ))}
                 </div>
-              )}
-              {isOpen && colProjects.length === 0 && (
-                <div id={shelfId} style={{ padding: `${space.xs}px 14px ${space.xl}px`, fontSize: textSize.micro, color: colors.textDim }}>Empty.</div>
-              )}
+</Expand>
+              <Expand open={isOpen && colProjects.length === 0}>
+<div id={shelfId} style={{ padding: `${space.xs}px 14px ${space.xl}px`, fontSize: textSize.micro, color: colors.textDim }}>Empty.</div>
+</Expand>
             </div>
           );
         })}
@@ -659,6 +661,11 @@ export function ProjectKanban({ project }: { project: Project }) {
   const [ghostPos, setGhostPos] = useState<{ x: number; y: number } | null>(null);
   const [ghostLabel, setGhostLabel] = useState('');
   const colRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  // Motion rules 6, 9, 10: the ghost rides a transform, resists at the window
+  // edge, and glides on release (spring seeded with the pointer velocity). It
+  // is decorative: the drop logic in the pointer effect is unchanged.
+  const ghostVelocity = useRef(createVelocityTracker());
+  const { position: settlePos, start: startSettle } = useGhostSettle();
   // Distinguish a click (open detail) from a drag (move column): a press that
   // never travels past the threshold is a click. #503.
   const pressStart = useRef<{ x: number; y: number } | null>(null);
@@ -767,12 +774,24 @@ export function ProjectKanban({ project }: { project: Project }) {
         dragMoved.current = true;
       }
       setGhostPos({ x: e.clientX, y: e.clientY });
+      ghostVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
       setDragOverCol(getColumnAtPoint(e.clientX, e.clientY));
     };
     const onUp = async (e: PointerEvent) => {
       const targetCol = getColumnAtPoint(e.clientX, e.clientY);
       const cardId = draggingCard;
       const moved = dragMoved.current;
+      if (moved) {
+        const box = { w: 200, h: 32 };
+        const bounds = { w: window.innerWidth, h: window.innerHeight };
+        const offset = { x: space.md, y: -space.xl };
+        const from = ghostPosition({ x: e.clientX, y: e.clientY }, offset, box, bounds);
+        const col = targetCol ? colRefs.current.get(targetCol)?.getBoundingClientRect() : null;
+        const home = pressStart.current;
+        const to = col ? { x: col.left + space.lg, y: col.top + space.lg }
+          : home ? ghostPosition(home, offset, box, bounds) : from;
+        startSettle(from, to, ghostVelocity.current.velocity());
+      }
       setDraggingCard(null);
       setGhostPos(null);
       setDragOverCol(null);
@@ -809,7 +828,7 @@ export function ProjectKanban({ project }: { project: Project }) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [draggingCard, cards, project.id, loadBoard, getColumnAtPoint, openGoalDetail]);
+  }, [draggingCard, cards, project.id, loadBoard, getColumnAtPoint, openGoalDetail, startSettle]);
 
   const handleCardPointerDown = (e: React.PointerEvent, cardId: string, title: string) => {
     e.preventDefault();
@@ -817,6 +836,8 @@ export function ProjectKanban({ project }: { project: Project }) {
     dragMoved.current = false;
     setDraggingCard(cardId);
     setGhostPos({ x: e.clientX, y: e.clientY });
+    ghostVelocity.current.reset();
+    ghostVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
     setGhostLabel(title);
   };
 
@@ -1140,9 +1161,13 @@ export function ProjectKanban({ project }: { project: Project }) {
           furthest thing off the page, and `glassSurface` already supplies the
           rim; `elevationFloating` is appended for the drop shadow that says
           "lifted", and collapses with the rest under Reduce Transparency. */}
-      {draggingCard && ghostPos && (
+      {((draggingCard && ghostPos) || settlePos) && (
         <div style={{
-          position: 'fixed', left: ghostPos.x + space.md, top: ghostPos.y - space.xl,
+          position: 'fixed', left: 0, top: 0, willChange: 'transform',
+          transform: (() => {
+            const at = settlePos ?? ghostPosition(ghostPos!, { x: space.md, y: -space.xl }, { w: 200, h: 32 }, { w: window.innerWidth, h: window.innerHeight });
+            return `translate3d(${at.x}px, ${at.y}px, 0)`;
+          })(),
           padding: `${space.sm}px ${space.lg}px`, borderRadius: CARD_RADIUS,
           ...ghostGlass,
           border: `1px solid ${colors.cyan}`,

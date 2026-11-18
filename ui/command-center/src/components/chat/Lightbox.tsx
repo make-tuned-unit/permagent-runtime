@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiX, FiChevronLeft, FiChevronRight } from 'react-icons/fi';
-import { alpha, color, control, icon, z } from '../../styles/tokens';
+import { alpha, color, control, duration, icon, z } from '../../styles/tokens';
 import { slideClass, type SlideDirection } from '../../lib/motion';
 import { useTheme } from '../../styles/useTheme';
 import { IconButton } from '../common/IconButton';
@@ -44,8 +44,17 @@ const scrim: CSSProperties = {
   '--pa-focus-ring': '#FFFFFF',
 } as CSSProperties;
 
-export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
-  const { colors } = useTheme();
+export function Lightbox({ images, startIndex, onClose: onClosed }: LightboxProps) {
+  const { colors, reduceMotion } = useTheme();
+  // Rule 1: it leaves with the scrim fade (`pa-scrim-out`, --pa-dur-base)
+  // instead of vanishing; `onClosed` fires when that has played.
+  const [leaving, setLeaving] = useState(false);
+  const onClose = useCallback(() => {
+    if (leaving) return;
+    if (reduceMotion) { onClosed(); return; }
+    setLeaving(true);
+    setTimeout(onClosed, duration.base);
+  }, [leaving, reduceMotion, onClosed]);
   const [index, setIndex] = useState(startIndex);
   const multi = images.length > 1;
 
@@ -68,7 +77,7 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
 
   return (
     <div
-      className="pa-scrim-in fixed inset-0 flex items-center justify-center"
+      className={`${leaving ? 'pa-scrim-out' : 'pa-scrim-in'} fixed inset-0 flex items-center justify-center`}
       style={scrim}
       onClick={onClose}
     >

@@ -59,6 +59,7 @@ import { summarizeHealth, type JobHealthDigest } from './jobHealthModel';
 import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
+import { Expand } from '../common/Expand';
 // ── Types ────────────────────────────────────────────────────────────
 
 
@@ -2205,7 +2206,9 @@ function ReportToggle({ text, createdAt, tokens }: { text: string; createdAt: st
           style={{ transform: open ? 'rotate(90deg)' : 'rotate(0deg)', transition: springTransition('transform') }} />
         View full report &middot; <AsOf asOf={createdAt} /> &middot; {tokens ?? 0} tokens
       </button>
-      {open && <div style={{ maxHeight: 400, overflowY: 'auto', marginTop: space.xs }}><RenderedReport text={text} /></div>}
+      <Expand open={open}>
+<div style={{ maxHeight: 400, overflowY: 'auto', marginTop: space.xs }}><RenderedReport text={text} /></div>
+</Expand>
     </div>
   );
 }
@@ -2498,11 +2501,11 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
                   >Review cleanup options</Button>
                 )}
               </div>
-              {isExpanded && (
-                <div style={{ padding: '0 20px 16px', borderTop: `1px solid ${colors.border}` }}>
+              <Expand open={isExpanded}>
+<div style={{ padding: '0 20px 16px', borderTop: `1px solid ${colors.border}` }}>
                   {items.map(f => <FindingRow key={f.id} finding={currentFindings.find(item => item.id === f.id) || f} loading={actionInFlight === f.id || checking} onRecheck={() => openCleanup(groupName)} onAction={(a, confirmed) => onAction(f.id, a, confirmed)} />)}
                 </div>
-              )}
+</Expand>
             </div>
           );
         })}

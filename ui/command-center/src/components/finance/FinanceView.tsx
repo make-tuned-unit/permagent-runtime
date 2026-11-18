@@ -58,6 +58,7 @@ import {
 
 import { Tooltip } from '../common/Tooltip';
 import { classifyQuoteError, unknownSymbolHint } from './quoteError';
+import { Expand } from '../common/Expand';
 
 /** Keep each selected area readable at the width left by docked panels. */
 const FINANCE_CSS = `
@@ -1077,9 +1078,9 @@ function PolybotControls({
           Turn off
         </Button>
       </div>
-      {showKeys && (
-        <PolybotKeys compact onChanged={() => void mutate(async () => undefined)} />
-      )}
+      <Expand open={showKeys}>
+<PolybotKeys compact onChanged={() => void mutate(async () => undefined)} />
+</Expand>
     </div>
   );
 }
@@ -1196,8 +1197,8 @@ function PickerControls({
           ))}
         </div>
       )}
-      {showAdd && (
-        <form
+      <Expand open={showAdd}>
+<form
           data-testid="picker-universe"
           onSubmit={(e) => {
             e.preventDefault();
@@ -1231,7 +1232,7 @@ function PickerControls({
             Add
           </Button>
         </form>
-      )}
+</Expand>
     </div>
   );
 }
@@ -1887,8 +1888,8 @@ function PickRow({
           Prefill
         </Button>
       </div>
-      {open && (
-        <div id={rowId} style={{ ...type.caption, color: colors.textMuted, marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
+      <Expand open={open}>
+<div id={rowId} style={{ ...type.caption, color: colors.textMuted, marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
           <div style={{ display: 'flex', gap: space.xl, flexWrap: 'wrap', ...tabularNums }}>
             <span>Scan {money.fmt(pick.pickerPrice)}</span>
             <span>Yahoo {pick.quoteError ? pick.quoteError : money.fmt(yahoo, { source: pick.quote?.currency })}</span>
@@ -1926,7 +1927,7 @@ function PickRow({
             </p>
           )}
         </div>
-      )}
+</Expand>
     </article>
   );
 }

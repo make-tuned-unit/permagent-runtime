@@ -60,6 +60,7 @@ import { PersonFace } from '../people/PersonFace';
 import { MergePersonPanel } from '../people/MergePersonPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { ShakeAlert } from '../common/ShakeAlert';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -784,13 +785,13 @@ export function PersonDetailModal({
               <PersonActivityTimeline colors={colors} rows={activity} status={activityStatus} onRetry={loadActivity} />
 
               {error && (
-                <div style={{
+                <ShakeAlert signal={error} style={{
                   fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
                   background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {error}
-                </div>
+                </ShakeAlert>
               )}
             </>
           )}
@@ -833,7 +834,7 @@ function MergeResultCard({ colors, report, undoing, undoReport, undoError, onUnd
           <Button size="regular" colors={colors} onClick={onUndo} pending={undoing} disabled={undoing} style={miniVars(colors)}>
             {undoing ? 'Undoing…' : 'Undo merge'}
           </Button>
-          {undoError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</span>}
+          {undoError && <ShakeAlert as="span" signal={undoError} style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</ShakeAlert>}
         </div>
       )}
     </div>
@@ -871,7 +872,7 @@ function DeleteWarningCard({ colors, name, meetingsCount, projectsCount, deletin
           : `${projectsCount} project link${projectsCount === 1 ? '' : 's'}`}
         {' '}for {name}.
       </div>
-      {error && <div style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</div>}
+      {error && <ShakeAlert signal={error} style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</ShakeAlert>}
       <div style={{ display: 'flex', gap: space.md }}>
         <Button size="regular" colors={colors} onClick={onCancel} disabled={deleting} style={ghostVars(colors)}>Keep</Button>
         <Button size="regular" colors={colors} onClick={onConfirm} pending={deleting} disabled={deleting} style={dangerVars(colors)}>

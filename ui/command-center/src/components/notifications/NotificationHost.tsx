@@ -23,6 +23,7 @@ import { useDecisions } from '../dashboard/decisions/useDecisions';
 import { summarizeDecisions } from '../dashboard/decisions/summary';
 import { trayDecisionState, trayIsQuiet, type TrayDecisionState } from './trayAttention';
 import { listenOutsideClick } from '../../lib/outsideClick';
+import { Presence } from '../common/Presence';
 
 const TOAST_MS = 6000;
 /** Never more than this many stacked at once — a wall of toasts is its own
@@ -139,8 +140,8 @@ export function NotificationHost() {
     <>
       {/* Tray — anchored bottom-left, beside the sidebar's Notifications row
           (which sits just above Settings). */}
-      {open && (
-        <div data-notifications-ui style={{
+      <Presence show={open}>
+<div data-notifications-ui style={{
           position: 'fixed', bottom: 96, left: trayLeft, zIndex: z.tray, width: 320,
           maxHeight: '60vh', overflowY: 'auto',
           ...glass,
@@ -193,7 +194,7 @@ export function NotificationHost() {
           ))}
           </ShapeInsetContext.Provider>
         </div>
-      )}
+</Presence>
 
       {/* Toasts. Each card owns its own spring in/out, hover-pause and
           Escape-dismiss (`ToastCard`) — this is just the stack: newest on
