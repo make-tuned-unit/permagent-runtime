@@ -95,6 +95,55 @@ pub fn dev_url_for(configured: Option<&Url>) -> Option<&Url> {
     }
 }
 
+/// May a browser webview (remote pages) navigate to `url`?
+///
+/// Only `http:`/`https:` with a host, and never the app's own origin. This is
+/// what stops a remote page turning its webview into an app-origin caller by
+/// navigating it to `tauri://localhost/..` (or `asset:`, `ipc:`, `file:`), and
+/// on Windows to `http(s)://tauri.localhost`. `data:`, `blob:`, `about:` and
+/// `javascript:` are refused too. NOTE: WebKit calls the navigation hook for
+/// subframes as well, so an iframe loading `data:`/`blob:`/`about:srcdoc` is
+/// also refused.
+pub fn browser_may_navigate(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && !is_app_origin(url, None)
+}
+
+/// Same rule for the sign-in popup window, which is created on `about:blank`
+/// and then receives the opener's pending navigation, so exactly
+/// `about:blank` must pass.
+pub fn popup_may_navigate(url: &Url) -> bool {
+    browser_may_navigate(url) || url.as_str() == "about:blank"
+}
+
+fn log_refused_navigation(url: &Url) {
+    let origin = origin_label(url);
+    if !already_logged("navigation", &origin) {
+        eprintln!("[permagent-app] browser: navigation to {origin} refused (only http/https allowed)");
+    }
+}
+
+/// `on_navigation` handler for browser child webviews.
+pub fn browser_navigation_filter() -> impl Fn(&Url) -> bool + Send + 'static {
+    |url: &Url| {
+        let ok = browser_may_navigate(url);
+        if !ok {
+            log_refused_navigation(url);
+        }
+        ok
+    }
+}
+
+/// `on_navigation` handler for sign-in popup windows.
+pub fn popup_navigation_filter() -> impl Fn(&Url) -> bool + Send + 'static {
+    |url: &Url| {
+        let ok = popup_may_navigate(url);
+        if !ok {
+            log_refused_navigation(url);
+        }
+        ok
+    }
+}
+
 /// A short, log-safe description of an origin: scheme and host only, never the
 /// path, query, fragment, userinfo or port.
 pub fn origin_label(url: &Url) -> String {
@@ -318,6 +367,63 @@ mod tests {
     fn rejection_text_echoes_nothing_from_the_caller() {
         assert!(!REJECTION.contains("http"));
         assert!(!REJECTION.contains("://"));
+    }
+
+    #[test]
+    fn browsers_navigate_only_to_http_and_https() {
+        for s in [
+            "http://example.com/",
+            "https://example.com/a?b=c#d",
+            "HTTPS://EXAMPLE.COM/",
+            "http://localhost:3000/",
+            "http://127.0.0.1:5273/",
+        ] {
+            assert!(browser_may_navigate(&u(s)), "{s} must be allowed");
+        }
+        for s in [
+            "tauri://localhost/index.html",
+            "TAURI://LOCALHOST/",
+            "tauri://localhost/index.html?view=pane&kind=terminal",
+            "asset://localhost/etc/passwd",
+            "ipc://localhost/get_daemon_token",
+            "file:///etc/passwd",
+            "data:text/html,<script>1</script>",
+            "blob:https://example.com/3f1c2d6a-0000-0000-0000-000000000000",
+            "javascript:alert(1)",
+            "about:blank",
+            "about:srcdoc",
+            "ftp://example.com/",
+            "ws://example.com/",
+            "view-source:https://example.com/",
+        ] {
+            assert!(!browser_may_navigate(&u(s)), "{s} must be refused");
+        }
+    }
+
+    #[test]
+    fn windows_app_origin_cannot_be_navigated_to_by_a_remote_page() {
+        // http(s)://tauri.localhost is the app on Windows only.
+        for s in ["http://tauri.localhost/", "https://tauri.localhost/index.html"] {
+            assert_eq!(browser_may_navigate(&u(s)), !cfg!(windows), "{s}");
+        }
+    }
+
+    #[test]
+    fn popup_may_also_load_exactly_about_blank() {
+        assert!(popup_may_navigate(&u("about:blank")));
+        assert!(popup_may_navigate(&u("https://accounts.google.com/o/oauth2/v2/auth?x=1")));
+        for s in [
+            "about:blank#x",
+            "about:blank?x",
+            "about:srcdoc",
+            "tauri://localhost/index.html",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "blob:https://example.com/x",
+            "javascript:alert(1)",
+        ] {
+            assert!(!popup_may_navigate(&u(s)), "{s} must be refused");
+        }
     }
 
     /// Source guard: the handler must stay wrapped, otherwise the whole file

@@ -758,6 +758,7 @@ fn create_opener_preserving_popup(
         .focused(true)
         .visible(true)
         .resizable(true)
+        .on_navigation(crate::ipc_origin::popup_navigation_filter())
         .on_document_title_changed(|window, title| {
             if !title.trim().is_empty() {
                 let _ = window.set_title(&title);
@@ -832,6 +833,10 @@ pub async fn create_browser_webview(
         // is still a link; the script itself keeps its context menu to the top
         // frame, where an overlay is not clipped to an ad iframe's box.
         .initialization_script_for_all_frames(links_init_script())
+        // Remote pages may only navigate to http(s): a navigation to
+        // tauri://localhost would load the app's own bundle in this webview
+        // (an app-origin caller). A pure deny filter; never a tab-identity source.
+        .on_navigation(crate::ipc_origin::browser_navigation_filter())
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
@@ -955,6 +960,16 @@ pub async fn create_browser_webview(
             println!(
                 "[permagent-app] browser: new-window request from {popup_id} -> {target} (sized={has_size})"
             );
+
+            // A popup may not open onto tauri:, asset:, file:, data:, blob:,
+            // javascript: ... (see ipc_origin::browser_may_navigate). Deny
+            // without emitting, so no tab is made for it either.
+            if !crate::ipc_origin::popup_may_navigate(&url) {
+                eprintln!(
+                    "[permagent-app] browser: new-window request from {popup_id} refused (non-http target)"
+                );
+                return tauri::webview::NewWindowResponse::Deny;
+            }
 
             // Google / GitHub / Apple sign-in (and any `window.open` that
             // asked for a size) must keep `window.opener`. Re-opening as a
@@ -1918,16 +1933,24 @@ mod tests {
     }
 
     #[test]
-    fn the_all_frames_navigation_hook_is_not_wired() {
+    fn the_all_frames_navigation_hook_is_only_a_deny_filter() {
         let src = include_str!("browser.rs");
-        assert!(
-            !src.contains(concat!(".on_", "navigation(")),
-            "This hook fires for SUBFRAMES too, so anything derived from it can \
-             be an ad iframe's URL rather than the page's. It was removed on \
-             purpose. If you need to intercept or block navigations, do that \
-             here — but never emit tab identity from it, and update this test \
-             deliberately rather than deleting it."
-        );
+        let needle = concat!(".on_", "navigation(");
+        // The hook fires for SUBFRAMES too, so nothing derived from it may be
+        // tab identity. It is allowed ONLY as the pure http(s) deny filter in
+        // ipc_origin (one for the child webview, one for the popup window).
+        let mut count = 0;
+        for (idx, _) in src.match_indices(needle) {
+            let rest = &src[idx + needle.len()..];
+            assert!(
+                rest.starts_with("crate::ipc_origin::browser_navigation_filter())")
+                    || rest.starts_with("crate::ipc_origin::popup_navigation_filter())"),
+                "on_navigation may only be wired to the ipc_origin deny filters; \
+                 never emit tab identity from it (it fires for ad iframes too)."
+            );
+            count += 1;
+        }
+        assert_eq!(count, 2, "child webview and sign-in popup must both be filtered");
     }
 
     /// The event name is a contract with Browser.tsx, which has a matching
