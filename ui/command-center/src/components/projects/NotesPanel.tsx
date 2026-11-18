@@ -126,7 +126,7 @@ export function NotesPanel({ project }: { project: Project }) {
     try {
       const m = await api.getMeeting(meetingId);
       if (!m || typeof m !== 'object' || typeof (m as { updatedAt?: unknown }).updatedAt !== 'string') { missing.current.add(meetingId); legacy(); return; }
-      openMeetingPage(meetingId, note.id);
+      openMeetingPage(meetingId, note.id, note.title);
     } catch (e) {
       const status = (e as { status?: number }).status;
       if (status === 401 || status === 405) { routeMissing.current = true; legacy(); }
@@ -268,9 +268,9 @@ export function NotesPanel({ project }: { project: Project }) {
           const list = await api.listProjectNotes(project.id);
           gone = Array.isArray(list) && !list.some(n => n.id === id);
         } catch { /* cannot tell: assume the route is missing */ }
-        settle({ error: gone ? 'This note was deleted elsewhere. Your draft is kept here.' : 'Editing needs a newer Permagent service' });
+        settle({ error: gone ? 'This note was deleted elsewhere. Your draft is kept here.' : 'Editing is not available in this version of Permagent yet. Your draft is still here.' });
       } else {
-        settle({ error: `Couldn't save changes: ${(e as Error).message || 'request failed'}` });
+        settle({ error: "Couldn't save changes. Your draft is still here." });
       }
     }
   };
@@ -394,7 +394,7 @@ export function NotesPanel({ project }: { project: Project }) {
       setNotes(prev => prev.filter(n => n.id !== note.id));
       return true;
     } catch (e) {
-      setError(`Couldn't delete note: ${(e as Error).message || 'request failed'}`);
+      setError("Couldn't delete the note. Try again.");
       return false;
     }
   };
@@ -614,6 +614,8 @@ export function NotesPanel({ project }: { project: Project }) {
                       {copiedId === note.id ? <FiCheck size={13} /> : <FiCopy size={13} />}
                     </IconButton>
                   </Tooltip>
+                  {/* A meeting is deleted on its meeting page: a note's own delete would leave the meeting, its transcript and its people's rows behind. */}
+                  {!meetingRow && (
                   <Tooltip content="Delete note">
                     <IconButton
                       colors={colors}
@@ -625,6 +627,7 @@ export function NotesPanel({ project }: { project: Project }) {
                       <FiTrash2 size={13} />
                     </IconButton>
                   </Tooltip>
+                  )}
                 </div>
                 {!isOpen && rowNotice?.id === note.id && (
                   <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, padding: `0 ${space.lg}px ${space.md}px 29px` }}>{rowNotice.text}</div>
@@ -689,10 +692,8 @@ export function NotesPanel({ project }: { project: Project }) {
       )}
       {confirmDelete && (
         <ConfirmDialog
-          title={isMeetingNote(confirmDelete) ? 'Delete this meeting note?' : 'Delete this note?'}
-          consequence={isMeetingNote(confirmDelete)
-            ? "The note, with its summary, your notes and the transcript, is removed from this project. This cannot be undone."
-            : 'The note is removed from this project and its Brain memory. This cannot be undone.'}
+          title="Delete this note?"
+          consequence="The note is removed from this project and its Brain memory. This cannot be undone."
           confirmLabel="Delete note"
           failureLabel="Could not delete the note"
           onConfirm={async () => {

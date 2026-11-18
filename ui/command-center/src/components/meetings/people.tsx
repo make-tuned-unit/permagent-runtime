@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiX } from 'react-icons/fi';
-import { apiFetch, type MeetingAttendee } from '../../lib/api';
+import { api, type MeetingAttendee } from '../../lib/api';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -44,7 +44,7 @@ function Disc({ name }: { name: string }) {
   );
 }
 
-export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfirm, onDismissSuggestion, onRemove, onClick, removeLabel }: {
+export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfirm, onDismissSuggestion, onLink, onClick }: {
   kind: AttendeeKind;
   name: string;
   /** The suggested person: name, and role/company for the tooltip. */
@@ -54,22 +54,19 @@ export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfi
   onOpen?: () => void;
   onConfirm?: () => void;
   onDismissSuggestion?: () => void;
-  onRemove?: () => void;
   /** Typed: the chip's own action (opens the link/remove popover). */
   onClick?: () => void;
-  removeLabel?: string;
+  /** Interim suggestion (the server named no one): offer to link to someone from the contacts. */
+  onLink?: () => void;
 }) {
   const { colors } = useTheme();
   if (kind === 'linked') {
     return (
-      <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xxs }}>
-        <Button colors={colors} size="regular" variant="bare" onClick={onOpen} flashSuccess={false}
-          aria-label={`${name}, in your contacts. Open their page`}
-          style={{ ...chipBase(), '--pa-btn-pad': `0 ${space.lg}px 0 ${space.xxs}px`, '--pa-btn-bg': colors.fillHover, '--pa-btn-border': colors.border, '--pa-btn-fg': colors.text, '--pa-btn-radius': `${radius.pill}px`, border: `1px solid ${colors.border}` } as CSSProperties}>
-          <Disc name={name} />{name}
-        </Button>
-        {onRemove && <span className="ms-unlink"><IconButton colors={colors} size="small" label={removeLabel ?? `Remove ${name} from this meeting`} onClick={onRemove}><FiX size={12} /></IconButton></span>}
-      </span>
+      <Button colors={colors} size="regular" variant="bare" onClick={onOpen} flashSuccess={false} aria-haspopup="dialog"
+        aria-label={`${name}, in your contacts`}
+        style={{ ...chipBase(), '--pa-btn-pad': `0 ${space.lg}px 0 ${space.xxs}px`, '--pa-btn-bg': colors.fillHover, '--pa-btn-border': colors.border, '--pa-btn-fg': colors.text, '--pa-btn-radius': `${radius.pill}px`, border: `1px solid ${colors.border}` } as CSSProperties}>
+        <Disc name={name} />{name}
+      </Button>
     );
   }
   if (kind === 'suggested') {
@@ -83,12 +80,15 @@ export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfi
       </span>
     ) : (
       // Interim (§2.5): the server has not named the suggested person.
-      <span style={{ color: colors.textMuted }}><span style={{ color: colors.text }}>{name}</span>, not linked</span>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>
+        <span style={{ color: colors.textMuted }}><span style={{ color: colors.text }}>{name}</span>, not linked</span>
+        {onLink && <Button colors={colors} size="small" variant="ghostOn" flashSuccess={false} onClick={onLink} aria-label={`Link ${name} to someone in your contacts`}>Link</Button>}
+      </span>
     );
     return (
       <span role="group" aria-label={`${name}, not linked`} style={{ ...chipBase(), padding: `0 ${space.xxs}px 0 ${space.lg}px`, border: `1px dashed ${colors.textDim}`, color: colors.text }}>
         {sName && suggestion?.detail ? <Tooltip content={suggestion.detail}>{body}</Tooltip> : body}
-        <IconButton colors={colors} size="small" label={sName ? `No, ${name} is not ${sName}` : `Remove ${name} from this meeting`} onClick={onDismissSuggestion}><FiX size={12} /></IconButton>
+        <IconButton colors={colors} size="small" label={sName ? `No, ${name} is not ${sName}` : `${name} is not in my contacts`} onClick={onDismissSuggestion}><FiX size={12} /></IconButton>
       </span>
     );
   }
@@ -130,7 +130,7 @@ export function PersonPicker({ open, onClose, anchorRef, exclude, onPick, onAddN
     const ctl = new AbortController();
     setStatus('loading');
     const t = setTimeout(() => {
-      apiFetch<DirectoryPerson[]>(`/api/people?q=${encodeURIComponent(text)}&limit=${LIMIT}`, { signal: ctl.signal })
+      (api.searchPeople(text, LIMIT, ctl.signal) as Promise<DirectoryPerson[]>)
         .then(r => { if (!Array.isArray(r)) throw new Error('bad'); if (live) { setRows(r); setStatus('ready'); } })
         .catch(() => { if (live) { setRows([]); setStatus('error'); } });
     }, SEARCH_DEBOUNCE_MS);

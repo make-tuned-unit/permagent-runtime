@@ -1021,6 +1021,22 @@ export interface OwedCard {
   meetingTitle?: string | null;
 }
 
+export interface BoardColumnLite { id: string; name: string; position: number; stateBinding?: string | null }
+const TERMINAL_NAME = /^(done|complete|completed|cancelled|canceled)$/i;
+/** The board's own "terminal" rule (`ProjectsView`): a column bound complete/cancelled, or named like one. */
+export const isTerminalColumn = (c: BoardColumnLite): boolean =>
+  ['complete', 'cancelled'].includes(c.stateBinding ?? '') || TERMINAL_NAME.test(c.name);
+/** Where a ticked to-do goes: the column bound `complete`, else one named done/complete/completed (by position). Never a cancelled column. */
+export function chooseDoneColumn(columns: BoardColumnLite[]): string | undefined {
+  const sorted = [...columns].sort((a, b) => a.position - b.position);
+  return (sorted.find(c => c.stateBinding === 'complete')
+    ?? sorted.find(c => /^(done|complete|completed)$/i.test(c.name)))?.id;
+}
+/** Where an unticked to-do goes when its old column is not known: the first column that is not terminal. */
+export function chooseReopenColumn(columns: BoardColumnLite[]): string | undefined {
+  return [...columns].sort((a, b) => a.position - b.position).find(c => !isTerminalColumn(c))?.id;
+}
+
 /** Where a ticked card came from, so unticking can put it back (this session). */
 const cardCameFrom = new Map<string, string>();
 
@@ -1029,7 +1045,7 @@ export interface MeetingAttendeeWrite {
   entityUuid?: string;
   displayName: string;
   email?: string;
-  source: 'manual';
+  source: string;
   unlink?: boolean;
 }
 
@@ -3002,17 +3018,40 @@ export const api = {
 
   /** Delete a meeting (`DELETE /api/meetings/{id}?confirm={id}`); 409 while a write-up runs. */
   deleteMeeting: (meetingId: string) =>
-    apiFetch<unknown>(
+    apiFetch<{ deleted?: boolean; failed?: unknown[]; removed?: Record<string, unknown>; audio?: string } | undefined>(
       `/api/meetings/${encodeURIComponent(meetingId)}?confirm=${encodeURIComponent(meetingId)}`,
       { method: 'DELETE' },
     ),
 
   /** Remove an attendee (`DELETE …/attendees/{aid}`). */
-  removeMeetingAttendee: (meetingId: string, attendeeId: string) =>
-    sendAuthed(
+  removeMeetingAttendee: async (meetingId: string, attendeeId: string) => {
+    const res = await sendAuthed(
       `/api/meetings/${encodeURIComponent(meetingId)}/attendees/${encodeURIComponent(attendeeId)}`,
       { method: 'DELETE' },
+    );
+    // `sendAuthed` does not throw on 4xx/5xx: a refused removal must not read as done.
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    return res;
+  },
+
+  /** Add ONE person (`POST /api/meetings/{id}/attendees`). Newer services only:
+   *  a 404/405 means use the whole-list write instead. */
+  addMeetingAttendee: (meetingId: string, person: { displayName: string; email?: string; entityUuid?: string }) =>
+    apiFetch<Partial<MeetingDetail> | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/attendees`,
+      { method: 'POST', body: JSON.stringify(person) },
     ),
+
+  /** Unlink ONE person (`POST …/attendees/{aid}/unlink`). Newer services only: a 404/405 means use the whole-list write. */
+  unlinkMeetingAttendee: (meetingId: string, attendeeId: string) =>
+    apiFetch<Partial<MeetingDetail> | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/attendees/${encodeURIComponent(attendeeId)}/unlink`,
+      { method: 'POST' },
+    ),
+
+  /** Search the contacts (`GET /api/people?q=&limit=`). */
+  searchPeople: (q: string, limit: number, signal?: AbortSignal) =>
+    apiFetch<unknown>(`/api/people?q=${encodeURIComponent(q)}&limit=${limit}`, { signal }),
 
   /** Tick or untick a to-do. A to-do IS a project card: it is moved to the
    *  project's done column (or back) the way the board moves a card
@@ -3022,25 +3061,22 @@ export const api = {
   setCardDone: async (projectId: string, cardId: string, done: boolean): Promise<void> => {
     const base = `/api/projects/${encodeURIComponent(projectId)}`;
     const [columns, cards] = await Promise.all([
-      apiFetch<{ id: string; name: string; position: number; stateBinding?: string | null }[]>(`${base}/columns`),
+      apiFetch<BoardColumnLite[]>(`${base}/columns`),
       apiFetch<{ id: string; columnId: string }[]>(`${base}/cards`),
     ]);
-    const isDone = (c: { name: string; stateBinding?: string | null }) =>
-      ['complete', 'cancelled'].includes(c.stateBinding ?? '') || /^(done|complete|completed|cancelled|canceled)$/i.test(c.name);
     const card = cards.find(c => c.id === cardId);
     if (!card) throw Object.assign(new Error('Card not found'), { status: 404 });
-    const sorted = [...columns].sort((x, y) => x.position - y.position);
     let target: string | undefined;
     if (done) {
-      const doneCols = sorted.filter(isDone);
-      target = (doneCols.find(c => c.stateBinding === 'complete') ?? doneCols[0])?.id;
-      if (target && card.columnId !== target) cardCameFrom.set(cardId, card.columnId);
+      target = chooseDoneColumn(columns);
+      if (!target) throw Object.assign(new Error('This board has no Done column.'), { userMessage: 'This board has no Done column.' });
+      if (card.columnId !== target) cardCameFrom.set(cardId, card.columnId);
     } else {
       const back = cardCameFrom.get(cardId);
-      target = back && columns.some(c => c.id === back) ? back : sorted.find(c => !isDone(c))?.id;
+      target = back && columns.some(c => c.id === back) ? back : chooseReopenColumn(columns);
       cardCameFrom.delete(cardId);
+      if (!target) throw Object.assign(new Error('This board has no open column.'), { userMessage: 'This board has no open column to move it back to.' });
     }
-    if (!target) throw Object.assign(new Error('No column to move the card to'), { status: 409 });
     if (card.columnId === target) return;
     await apiFetch(`${base}/cards/${encodeURIComponent(cardId)}`, { method: 'PATCH', body: JSON.stringify({ columnId: target }) });
   },

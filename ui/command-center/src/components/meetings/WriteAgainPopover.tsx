@@ -34,7 +34,7 @@ export function WriteAgainPopover({ open, onClose, anchorRef, edited, onSubmit }
   };
   return (
     <Popover open={open} onClose={onClose} anchorRef={anchorRef} placement="bottom-end" label="Write again" minWidth={320}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, width: 296 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         <label style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass }} htmlFor="ms-instruction">Anything to change?</label>
         <TextField
           id="ms-instruction"

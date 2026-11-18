@@ -20,7 +20,7 @@ const SHOWN = 3;
 const LONG_NOTE = 240;
 
 function openMeeting(row: PersonMeeting) {
-  if (row.meeting_id) useCommandCenter.getState().openMeeting(row.meeting_id, row.note_id);
+  if (row.meeting_id) useCommandCenter.getState().openMeeting(row.meeting_id, row.note_id, row.title);
 }
 
 export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [], now }: {
@@ -38,6 +38,10 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
   // Rows ticked here stay in place, struck through, until the modal closes.
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
   const [pending, setPending] = useState<Set<string>>(new Set());
+  // Why a tick did not go through, shown beside its row.
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const fail = (key: string, e: unknown) => setErrors(x => ({ ...x, [key]: (e as { userMessage?: string })?.userMessage ?? 'Could not update that. Try again.' }));
+  const clear = (key: string) => setErrors(x => { const { [key]: _gone, ...rest } = x; return rest; });
   const sorted = [...rows].sort((a, b) => (parseTime(b.starts_at)?.getTime() ?? 0) - (parseTime(a.starts_at)?.getTime() ?? 0));
   const withFollowUp = sorted.filter(r => r.follow_up_at || r.follow_up_note);
   const isDone = (r: PersonMeeting) => (r.id in ticked ? ticked[r.id]! : r.follow_up_done);
@@ -50,7 +54,8 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
   const tick = async (r: PersonMeeting, next: boolean) => {
     setTicked(t => ({ ...t, [r.id]: next }));
     setPending(p => new Set(p).add(r.id));
-    try { await onFollowUpDone(r, next); } catch { setTicked(t => ({ ...t, [r.id]: !next })); }
+    clear(r.id);
+    try { await onFollowUpDone(r, next); } catch (e) { setTicked(t => ({ ...t, [r.id]: !next })); fail(r.id, e); }
     finally { setPending(p => { const n = new Set(p); n.delete(r.id); return n; }); }
   };
 
@@ -59,7 +64,8 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
   const tickOwed = async (c: OwedCard, next: boolean) => {
     setOwedTicked(t => ({ ...t, [c.id]: next }));
     setOwedPending(p => new Set(p).add(c.id));
-    try { await api.setCardDone(c.projectId, c.id, next); } catch { setOwedTicked(t => ({ ...t, [c.id]: !next })); }
+    clear(`owed:${c.id}`);
+    try { await api.setCardDone(c.projectId, c.id, next); } catch (e) { setOwedTicked(t => ({ ...t, [c.id]: !next })); fail(`owed:${c.id}`, e); }
     finally { setOwedPending(p => { const n = new Set(p); n.delete(c.id); return n; }); }
   };
   const owedRow = (c: OwedCard) => {
@@ -73,7 +79,7 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
           {c.meetingTitle && (
             <div style={{ fontSize: textSize.caption, color: colors.textDim }}>
               {c.meetingId ? (
-                <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={() => useCommandCenter.getState().openMeeting(c.meetingId!)}
+                <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={() => useCommandCenter.getState().openMeeting(c.meetingId!, null, c.meetingTitle)}
                   style={{ '--pa-btn-fg': colors.textDim, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-pad': '0', fontSize: textSize.caption, fontWeight: 400 } as CSSProperties}>
                   {`from ${c.meetingTitle}`}
                 </Button>
@@ -81,6 +87,7 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
             </div>
           )}
         </div>
+        {errors[`owed:${c.id}`] && <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger }}>{errors[`owed:${c.id}`]}</span>}
         <span style={{ fontSize: textSize.caption, color: colors.text, flexShrink: 0 }}>{dueLabel(c.due, clock, true)}</span>
       </div>
     );
@@ -102,6 +109,7 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
             ) : `from ${r.title}`}
           </div>
         </div>
+        {errors[r.id] && <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger }}>{errors[r.id]}</span>}
         <span style={{ fontSize: textSize.caption, color: colors.text, flexShrink: 0 }}>{dueLabel(r.follow_up_at, clock, true)}</span>
       </div>
     );
@@ -165,7 +173,7 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
         );
       })}
       {!showAll && sorted.length > SHOWN && (
-        <div><Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={() => setShowAll(true)}>{`Show ${sorted.length - SHOWN} earlier meetings`}</Button></div>
+        <div><Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={() => setShowAll(true)}>{`Show ${sorted.length - SHOWN} earlier ${sorted.length - SHOWN === 1 ? 'meeting' : 'meetings'}`}</Button></div>
       )}
     </div>
   );

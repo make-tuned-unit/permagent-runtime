@@ -11,7 +11,7 @@
  */
 
 /* ── Summary typography (§4d): 15px at the reading leading, dot bullets ── */
-.ms-summary { font-size: var(--ms-fs); line-height: var(--ms-leading); color: var(--ms-fg); overflow-wrap: anywhere; }
+.ms-summary { max-width: 68ch; font-size: var(--ms-fs); line-height: var(--ms-leading); color: var(--ms-fg); overflow-wrap: anywhere; }
 .ms-summary h1, .ms-summary h2, .ms-summary h3, .ms-summary h4 {
   font-size: var(--ms-fs); line-height: var(--ms-head-lh); font-weight: 600; margin: 0 0 var(--ms-gap-sm);
 }
@@ -24,6 +24,9 @@
   border-radius: var(--ms-dot-r); background: var(--ms-dim);
 }
 .ms-summary li > p { margin: 0; }
+/* The shared renderer spaces list items with Tailwind's space-y (specificity 0,3,0): these outrank it so every gap is the same. */
+.ms-summary :is(ul, ol) > li:first-child { margin: 0; }
+.ms-summary :is(ul, ol) > li:not([hidden]):not(:first-child) { margin: var(--ms-gap-sm) 0 0; }
 .ms-summary ol > li { counter-increment: ms; }
 .ms-summary ol > li::before { content: counter(ms) '.'; position: absolute; left: 0; color: var(--ms-dim); }
 .ms-summary[data-dim='true'] { opacity: 0.6; }
@@ -32,7 +35,7 @@
 @keyframes ms-enter { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
 .ms-enter {
   transform-origin: var(--ms-origin, top center);
-  animation: ms-enter var(--ms-dur-enter) var(--ms-ease-out) both;
+  animation: ms-enter var(--ms-dur-enter) var(--ms-ease-out) backwards;
   animation-delay: var(--ms-enter-delay, 0ms);
 }
 @keyframes ms-fade { from { opacity: 0; } to { opacity: 1; } }
@@ -68,7 +71,3 @@
 :root[data-reduce-motion='true'] .ms-slide-back { animation: ms-fade var(--ms-dur-fade) linear both; transform: none; }
 :root[data-reduce-motion='true'] .ms-shake { animation: none; }
 :root[data-reduce-motion='true'] .ms-expand { transition: none; }
-
-/* Unlink on a linked person: present for keyboard and pointer, shown on hover or focus (instant, no animation). */
-.ms-person .ms-unlink { display: inline-flex; width: 0; overflow: hidden; opacity: 0; }
-.ms-person:hover .ms-unlink, .ms-person:focus-within .ms-unlink { width: auto; opacity: 1; }

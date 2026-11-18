@@ -16,6 +16,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type MeetingDetail, type MeetingTriageReceipt } from '../../lib/api';
+import { clearDraft, parkDraft, type ParkedDraft } from './drafts';
 import { statusOf } from './format';
 
 export type MeetingLoad =
@@ -39,18 +40,22 @@ export function useMeetingLoad(meetingId: string) {
   const [load, setLoad] = useState<MeetingLoad>({ kind: 'loading' });
   const [m, setM] = useState<MeetingDetail | null>(null);
   const gen = useRef(0);
+  const shown = useRef<MeetingDetail | null>(null);
+  shown.current = m;
 
   const reload = useCallback(async (): Promise<MeetingDetail | null> => {
     const g = ++gen.current;
     try {
       const next = await api.getMeeting(meetingId);
       if (g !== gen.current) return null;
-      if (!validMeeting(next)) { setLoad({ kind: 'unavailable' }); return null; }
+      if (!validMeeting(next)) { if (!shown.current) setLoad({ kind: 'unavailable' }); return null; }
       setM(next);
       setLoad({ kind: 'ready' });
       return next;
     } catch (e) {
       if (g !== gen.current) return null;
+      // A refresh that fails must not tear down a page that is already showing.
+      if (shown.current) return null;
       const status = statusOf(e);
       setLoad(status === 404 ? { kind: 'gone' } : status === 401 || status === 405 ? { kind: 'unavailable' } : { kind: 'error' });
       return null;
@@ -101,14 +106,24 @@ export function useSummaryEdit(opts: {
   const mRef = useRef(m);
   mRef.current = m;
 
-  const start = useCallback(() => {
+  /** Open the editor, on the summary, or on a parked draft (which keeps the base it was written against). */
+  const start = useCallback((restore?: ParkedDraft) => {
     const cur = mRef.current;
     if (!cur || editRef.current) return;
+    clearDraft(meetingId);
     setEdit({
-      draft: cur.summaryMarkdown ?? '', original: cur.summaryMarkdown ?? '', base: cur.updatedAt ?? null,
+      draft: restore ? restore.draft : cur.summaryMarkdown ?? '',
+      original: restore ? restore.original : cur.summaryMarkdown ?? '',
+      base: restore ? restore.base : cur.updatedAt ?? null,
       phase: 'editing', error: null, conflict: null, confirmDiscard: false,
     });
-  }, []);
+  }, [meetingId]);
+
+  // Leaving the page with unsaved words parks them; a restored draft is offered back on return.
+  useEffect(() => () => {
+    const e = editRef.current;
+    if (e && e.phase !== 'saving' && e.draft !== e.original) parkDraft(meetingId, { draft: e.draft, original: e.original, base: e.base });
+  }, [meetingId]);
 
   const setDraft = useCallback((draft: string) => {
     setEdit(e => (e ? { ...e, draft, error: null, confirmDiscard: false } : e));
@@ -122,9 +137,9 @@ export function useSummaryEdit(opts: {
     const e = editRef.current;
     if (!e || e.phase === 'saving') return;
     if (e.draft === e.original) { setEdit(null); return; }
-    if (e.confirmDiscard) { if (!fromKey) setEdit(null); return; }
+    if (e.confirmDiscard) { if (!fromKey) { clearDraft(meetingId); setEdit(null); } return; }
     setEdit({ ...e, confirmDiscard: true });
-  }, []);
+  }, [meetingId]);
   const keepEditing = useCallback(() => setEdit(e => (e ? { ...e, confirmDiscard: false } : e)), []);
 
   const save = useCallback(async (baseOverride?: string | null) => {
@@ -151,6 +166,7 @@ export function useSummaryEdit(opts: {
         ...(saved && typeof saved === 'object' ? saved : {}),
         summaryMarkdown: cur.draft, summaryEdited: true,
       });
+      clearDraft(meetingId);
       setEdit(null);
       // Pick up the new version token and anything else the save moved.
       void reload();
@@ -184,16 +200,18 @@ export function useSummaryEdit(opts: {
   }, [save]);
 
   /** Use the other one: drop the draft and show the newer version. */
-  const useOther = useCallback(() => setEdit(null), []);
+  const useOther = useCallback(() => { clearDraft(meetingId); setEdit(null); }, [meetingId]);
 
-  return { edit, start, setDraft, close, cancel, keepEditing, save, showOther, keepMine, useOther };
+  const dirty = edit !== null && edit.draft !== edit.original;
+  return { edit, dirty, start, setDraft, close, cancel, keepEditing, save, showOther, keepMine, useOther };
 }
 
 // ── Write again ──────────────────────────────────────────────────────────────
 
 export const INSTRUCTION_MAX = 240;
 const POLL_MS = 2000;
-const POLL_MAX = 90; // ~3 minutes per watch; "Check again" starts another
+const POLL_MAX = 90; // ~3 minutes at 2 s; after that the watch carries on slowly
+const POLL_SLOW_MS = 15000;
 const ACTIVE = ['pending', 'running'];
 
 export type WriteAgainPhase = 'idle' | 'running' | 'stalled';
@@ -256,13 +274,13 @@ export function useWriteAgain(opts: {
           return;
         }
       } catch { /* keep polling until the budget runs out */ }
-      if (attempt >= POLL_MAX) {
+      if (attempt === POLL_MAX) {
+        // Slow, not stopped: a run that finishes later still ends this state.
         setPhase('stalled');
         say({ text: 'Still writing. This one is taking longer than usual.', error: false }, 600000);
-        return;
       }
       poll(attempt + 1);
-    }, POLL_MS);
+    }, attempt >= POLL_MAX ? POLL_SLOW_MS : POLL_MS);
   }, [meetingId, say]);
 
   // A run already going (another device, an earlier visit) is picked up on mount.

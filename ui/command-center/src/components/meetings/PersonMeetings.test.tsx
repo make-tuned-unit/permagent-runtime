@@ -78,7 +78,7 @@ describe('the person page meetings', () => {
     expect(m.container.textContent).toContain('Attended.');
     expect(byText(m.container, 'button', 'Coffee')).toBeUndefined();
     await click(byText(m.container, 'button', 'Recorded one'));
-    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-a', noteId: 'n-a' });
+    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-a', noteId: 'n-a', title: 'Recorded one' });
   });
 
   it('shows three meetings, then the rest on request; long notes expand with More', async () => {
@@ -109,5 +109,15 @@ describe('the person page meetings', () => {
     await click(byLabel(m.container, 'Done: Share seat usage'));
     await flush(2);
     expect(setCardDone).toHaveBeenCalledWith('p1', 'c1', true);
+  });
+
+  it('a failed tick on the person page says why beside the row, using the board\'s own sentence', async () => {
+    setCardDone.mockRejectedValue(Object.assign(new Error('x'), { userMessage: 'This board has no Done column.' }));
+    m = await mount(<PersonMeetingsList rows={[row({ id: 'a' })]} firstName="Dana" onFollowUpDone={vi.fn()} now={now}
+      owed={[{ id: 'c1', title: 'Share seat usage', projectId: 'p1', due: null, meetingId: null, meetingTitle: null }]} />);
+    await click(byLabel(m.container, 'Done: Share seat usage'));
+    await flush(3);
+    expect(m.container.textContent).toContain('This board has no Done column.');
+    expect(byLabel(m.container, 'Done: Share seat usage')?.getAttribute('aria-checked')).toBe('false');
   });
 });

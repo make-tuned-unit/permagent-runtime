@@ -4,7 +4,7 @@
  * A failed save shakes the row once and says why; a 409 is not a shake, it is
  * the conflict state (the draft is safe, the other version can be shown).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { FiAlertCircle } from 'react-icons/fi';
 import { font, readingLeading, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -30,8 +30,15 @@ export function SummaryEditor({ edit, onDraft, onSave, onCancel, onKeepEditing, 
   const dirty = edit.draft !== edit.original;
   const c = edit.conflict;
   // A failed save (not a conflict) shakes the action row once, with its text.
-  const [shakes, setShakes] = useState(0);
-  useEffect(() => { if (edit.error) setShakes(n => n + 1); }, [edit.error]);
+  // The animation restarts in place (no remount), so focus stays on the button.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!edit.error || !el) return;
+    el.classList.remove('ms-shake');
+    void el.offsetWidth;
+    el.classList.add('ms-shake');
+  }, [edit.error]);
   const note = { display: 'flex', gap: space.md, alignItems: 'flex-start', fontSize: textSize.body, lineHeight: 1.4, color: colors.text } as const;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
@@ -47,7 +54,7 @@ export function SummaryEditor({ edit, onDraft, onSave, onCancel, onKeepEditing, 
         }}
         aria-label="Edit the notes"
         rows={14}
-        style={{ fontFamily: font.body, fontSize: textSize.heading, lineHeight: readingLeading, border: 'none', background: 'transparent', padding: 0, boxShadow: 'none', resize: 'vertical' }}
+        style={{ fontFamily: font.body, fontSize: textSize.heading, lineHeight: readingLeading, border: 'none', background: 'transparent', padding: `${space.md}px ${space.lg}px`, margin: `-${space.md}px -${space.lg}px`, width: `calc(100% + ${2 * space.lg}px)`, boxShadow: 'none', resize: 'none', fieldSizing: 'content', minHeight: `${14 * 1.45 * textSize.heading}px` } as React.CSSProperties}
       />
       {edit.error && (
         <div role="alert" style={{ ...note, color: colors.danger }}>
@@ -71,7 +78,7 @@ export function SummaryEditor({ edit, onDraft, onSave, onCancel, onKeepEditing, 
             style={{ '--pa-btn-fg': colors.danger } as React.CSSProperties}>Discard</Button>
         </div>
       ) : (
-        <div key={shakes} className={shakes > 0 ? 'ms-shake' : undefined} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+        <div ref={rowRef} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
           {c?.server ? (
             <>
               <Button key="keep" size="regular" colors={colors} variant="primary" onClick={onKeepMine}>Keep mine</Button>

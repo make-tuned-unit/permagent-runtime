@@ -11,7 +11,7 @@ import { act } from 'react-dom/test-utils';
 const A = vi.hoisted(() => ({
   getMeeting: vi.fn(), getMeetingTranscript: vi.fn(), updateMeetingSummary: vi.fn(), regenerateMeeting: vi.fn(),
   getMeetingTriage: vi.fn(), renameMeeting: vi.fn(), setMeetingAttendees: vi.fn(), confirmMeetingAttendee: vi.fn(),
-  removeMeetingAttendee: vi.fn(), setCardDone: vi.fn(), setFollowUpDone: vi.fn(), declineMeetingAttendee: vi.fn(), deleteMeeting: vi.fn(),
+  removeMeetingAttendee: vi.fn(), setCardDone: vi.fn(), setFollowUpDone: vi.fn(), declineMeetingAttendee: vi.fn(), deleteMeeting: vi.fn(), addMeetingAttendee: vi.fn(), unlinkMeetingAttendee: vi.fn(), searchPeople: vi.fn(),
 }));
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/api', () => ({ api: A, apiFetch, getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
@@ -54,6 +54,7 @@ const render = async (meeting: MeetingDetail | Error = base()) => {
 beforeEach(() => {
   Object.values(A).forEach(f => f.mockReset());
   A.getMeetingTriage.mockResolvedValue({ status: 'completed' });
+  A.getMeetingTranscript.mockResolvedValue({ transcript: '' });
   A.setMeetingAttendees.mockResolvedValue({});
   A.confirmMeetingAttendee.mockResolvedValue({});
   apiFetch.mockReset().mockResolvedValue([]);
@@ -65,7 +66,7 @@ afterEach(() => { vi.useRealTimers(); m?.unmount(); document.body.innerHTML = ''
 describe('people chips', () => {
   it('tells linked, suggested and typed-in apart, and never links a suggestion', async () => {
     await render();
-    expect(byLabel(m.container, 'Dana Whitfield, in your contacts. Open their page')).toBeTruthy();
+    expect(byLabel(m.container, 'Dana Whitfield, in your contacts')).toBeTruthy();
     const group = byLabel(m.container, 'Marcus, not linked');
     expect(group?.textContent).toContain('Is this Marcus Lee?');
     expect(byLabel(m.container, 'Yes, Marcus is Marcus Lee')).toBeTruthy();
@@ -96,7 +97,7 @@ describe('people chips', () => {
     await flush(3);
     expect(A.confirmMeetingAttendee).toHaveBeenCalledWith('rec-1', 'a2', 'e-marcus');
     expect(A.getMeeting).not.toHaveBeenCalled(); // the reply is used, no second fetch
-    expect(byLabel(m.container, 'Marcus Lee, in your contacts. Open their page')).toBeTruthy();
+    expect(byLabel(m.container, 'Marcus Lee, in your contacts')).toBeTruthy();
     expect(m.container.textContent).toContain("Linked. Marcus's page now has this meeting.");
   });
 
@@ -113,11 +114,35 @@ describe('people chips', () => {
     expect(byLabel(m.container, 'Marcus, typed in, not in your contacts')).toBeTruthy();
   });
 
-  it('unlinking a linked person sends unlink: true', async () => {
+  it('unlinking goes through the linked chip popover (a second step), on the single-row route', async () => {
     await render();
-    await click(byLabel(m.container, 'Unlink Dana Whitfield from this meeting'));
-    await flush(2);
-    expect(A.setMeetingAttendees.mock.calls[0]![1][0]).toEqual({ displayName: 'Dana Whitfield', source: 'manual', entityUuid: 'e-dana', unlink: true });
+    A.unlinkMeetingAttendee.mockResolvedValue({ ...base({ attendees: [{ id: 'a1', displayName: 'Dana Whitfield', matchKind: 'unmatched', confirmed: false }] }) });
+    await click(byLabel(m.container, 'Dana Whitfield, in your contacts'));
+    expect(document.body.textContent).toContain('Dana Whitfield is in your contacts. This meeting is on their page.');
+    expect(A.unlinkMeetingAttendee).not.toHaveBeenCalled(); // opening the popover changes nothing
+    await click(byText(document.body, 'button', 'Unlink'));
+    await flush(3);
+    expect(A.unlinkMeetingAttendee).toHaveBeenCalledWith('rec-1', 'a1');
+    expect(A.setMeetingAttendees).not.toHaveBeenCalled();
+    expect(byLabel(m.container, 'Dana Whitfield, typed in, not in your contacts')).toBeTruthy();
+  });
+
+  it('on a service without the single-row route, unlink falls back to the list write WITHOUT the entity (an entry with both keeps the link)', async () => {
+    await render();
+    A.unlinkMeetingAttendee.mockRejectedValue(httpError(404));
+    A.setMeetingAttendees.mockResolvedValue(undefined);
+    await click(byLabel(m.container, 'Dana Whitfield, in your contacts'));
+    await click(byText(document.body, 'button', 'Unlink'));
+    await flush(3);
+    const list = A.setMeetingAttendees.mock.calls[0]![1];
+    expect(list[0]).toEqual({ displayName: 'Dana Whitfield', source: 'manual', unlink: true });
+    expect(list[0]).not.toHaveProperty('entityUuid');
+  });
+
+  it('the popover also opens the person (after guarding unsaved words)', async () => {
+    await render();
+    await click(byLabel(m.container, 'Dana Whitfield, in your contacts'));
+    expect(byText(document.body, 'button', 'Open page')).toBeTruthy();
   });
 
   it('a failed confirm says nothing changed', async () => {
@@ -249,6 +274,7 @@ describe('Write again', () => {
     await render();
     A.regenerateMeeting.mockResolvedValue({ status: 'running' });
     A.getMeetingTriage.mockResolvedValue({ status: 'completed' });
+  A.getMeetingTranscript.mockResolvedValue({ transcript: '' });
     await open();
     await type(document.querySelector('[data-popover] input') as HTMLInputElement, 'focus on decisions');
     await submit();
@@ -437,7 +463,8 @@ describe('states', () => {
     await click(byLabel(document.body, 'More'));
     await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
     expect(document.body.textContent).toContain('Delete this meeting?');
-    expect(document.body.textContent).toContain('The notes, transcript and recording are removed. To-dos already on a board stay there.');
+    expect(document.body.textContent).toContain('The notes and transcript are removed, here and on the pages of the people in it. To-dos already on a board stay there.');
+    expect(document.body.textContent).not.toContain('recording');
     expect(A.deleteMeeting).not.toHaveBeenCalled();
     await click(byText(document.body, 'button', 'Delete meeting'));
     await flush(3);
@@ -454,5 +481,260 @@ describe('states', () => {
     await flush(3);
     expect(document.body.textContent).toContain('still being written');
     expect(back).not.toHaveBeenCalled();
+  });
+});
+
+describe('typed-in people: link, add, remove', () => {
+  it('linking a typed-in name confirms THAT row with the picked person, never a list write, and leaves no popover behind', async () => {
+    await render();
+    A.searchPeople.mockResolvedValue([{ entity_uuid: 'e-sam', display_name: 'Sam Jones', role: 'CFO', company: 'Acme' }]);
+    A.confirmMeetingAttendee.mockResolvedValue(base({ attendees: [
+      { id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e-dana', matchKind: 'manual', confirmed: true },
+      { id: 'a3', displayName: 'Sam Jones', entityUuid: 'e-sam', matchKind: 'manual', confirmed: true },
+    ] }));
+    await click(byLabel(m.container, 'Sam, typed in, not in your contacts'));
+    await click(byText(document.body, 'button', 'Link to someone…'));
+    const field = document.querySelector('[data-popover] input[type="search"]') as HTMLInputElement;
+    vi.useFakeTimers();
+    await type(field, 'sam');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    vi.useRealTimers();
+    await flush(3);
+    await click(byText(document.body, 'button', /Sam Jones/));
+    await flush(3);
+    expect(A.confirmMeetingAttendee).toHaveBeenCalledWith('rec-1', 'a3', 'e-sam');
+    expect(A.setMeetingAttendees).not.toHaveBeenCalled();
+    expect(byLabel(m.container, 'Sam Jones, in your contacts')).toBeTruthy();
+    // No stale "not in your contacts" popover with a Remove button is left on screen.
+    expect(document.body.textContent).not.toContain('is not in your contacts');
+    expect(byText(document.body, 'button', 'Remove')).toBeUndefined();
+  });
+
+  it('removing a typed-in name calls the delete route, and a refused removal says so', async () => {
+    await render();
+    A.removeMeetingAttendee.mockResolvedValue({ ok: true });
+    await click(byLabel(m.container, 'Sam, typed in, not in your contacts'));
+    await click(byText(document.body, 'button', 'Remove'));
+    await flush(3);
+    expect(A.removeMeetingAttendee).toHaveBeenCalledWith('rec-1', 'a3');
+    A.removeMeetingAttendee.mockRejectedValue(httpError(500));
+    await click(byLabel(m.container, 'Sam, typed in, not in your contacts'));
+    await click(byText(document.body, 'button', 'Remove'));
+    await flush(3);
+    expect(m.container.textContent).toContain('Could not remove that person. Nothing was changed.');
+  });
+
+  it('adding by name uses the add-one route, and falls back to the list write (keeping each row\'s source)', async () => {
+    await render(base({ attendees: [{ id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e-dana', matchKind: 'manual', confirmed: true, source: 'calendar' }] }));
+    A.searchPeople.mockResolvedValue([]);
+    A.addMeetingAttendee.mockRejectedValue(httpError(405));
+    A.setMeetingAttendees.mockResolvedValue(undefined);
+    await click(byLabel(m.container, 'Add a person'));
+    vi.useFakeTimers();
+    await type(document.querySelector('[data-popover] input[type="search"]') as HTMLInputElement, 'Pat');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    vi.useRealTimers();
+    await flush(3);
+    await click(byText(document.body, 'button', 'Add "Pat" as a new name'));
+    await flush(3);
+    expect(A.addMeetingAttendee).toHaveBeenCalledWith('rec-1', { displayName: 'Pat' });
+    expect(A.setMeetingAttendees.mock.calls[0]![1]).toEqual([
+      { displayName: 'Dana Whitfield', source: 'calendar', entityUuid: 'e-dana' },
+      { displayName: 'Pat', source: 'manual' },
+    ]);
+  });
+
+  it('the unnamed suggestion offers Link, and its x says "not in my contacts"', async () => {
+    await render(base({ attendees: [{ id: 'a2', displayName: 'Marcus', matchKind: 'name_suggestion', suggestedEntityUuid: 'e-marcus', suggestedDisplayName: null, confirmed: false }] }));
+    expect(byLabel(m.container, 'Link Marcus to someone in your contacts')).toBeTruthy();
+    expect(byLabel(m.container, 'Marcus is not in my contacts')).toBeTruthy();
+  });
+});
+
+describe('the other version, and unsaved words', () => {
+  const startEdit = async () => { await key(document, 'e', { metaKey: true }); await flush(1); return m.container.querySelector('textarea[aria-label="Edit the notes"]') as HTMLTextAreaElement; };
+
+  it('a conflict shows the other version beside the draft before anything is chosen', async () => {
+    await render();
+    A.updateMeetingSummary.mockRejectedValueOnce(httpError(409));
+    await type(await startEdit(), 'my words');
+    await click(byText(m.container, 'button', 'Save'));
+    await flush(3);
+    A.getMeeting.mockResolvedValue(base({ summaryMarkdown: 'THEIR WORDS', updatedAt: 'tok#9' }));
+    await click(byText(m.container, 'button', 'Show the other version'));
+    await flush(3);
+    const other = m.container.querySelector('section[aria-label="The other version"]')!;
+    expect(other.textContent).toContain('The other version');
+    expect(other.textContent).toContain('THEIR WORDS');
+    expect((m.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('my words'); // draft still there
+    expect(A.updateMeetingSummary).toHaveBeenCalledTimes(1); // nothing written yet
+    expect(byText(m.container, 'button', 'Keep mine')).toBeTruthy();
+    expect(byText(m.container, 'button', 'Use the other one')).toBeTruthy();
+  });
+
+  it('Back with a dirty draft asks first and does not leave', async () => {
+    await render();
+    await type(await startEdit(), 'dirty');
+    await click(byText(m.container, 'button', 'Meetings'));
+    expect(back).not.toHaveBeenCalled();
+    expect(m.container.textContent).toContain('Discard your changes?');
+  });
+
+  it('a to-do title, a follow-up name and a person are guarded the same way', async () => {
+    await render();
+    await type(await startEdit(), 'dirty');
+    await click(byText(m.container, 'button', 'Send the revised quote'));
+    expect(m.container.textContent).toContain('Discard your changes?');
+    await click(byText(m.container, 'button', 'Keep editing'));
+    await click(byLabel(m.container, 'Dana Whitfield, in your contacts'));
+    await click(byText(document.body, 'button', 'Open page'));
+    expect(m.container.textContent).toContain('Discard your changes?');
+  });
+
+  it('leaving with unsaved words parks them, and they are offered back on return with their base token', async () => {
+    await render();
+    await type(await startEdit(), 'parked words');
+    m.unmount();
+    await render();
+    expect(m.container.textContent).toContain('You have an unsaved draft of these notes.');
+    await click(byText(m.container, 'button', 'Continue editing'));
+    expect((m.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('parked words');
+    A.updateMeetingSummary.mockResolvedValue({});
+    await click(byText(m.container, 'button', 'Save'));
+    await flush(3);
+    // The restored draft keeps the token it was written against.
+    expect(A.updateMeetingSummary).toHaveBeenCalledWith('rec-1', 'parked words', '2026-11-18T14:40:00.000Z#1');
+  });
+
+  it('a draft that is discarded or saved is not offered again', async () => {
+    await render();
+    await type(await startEdit(), 'gone');
+    m.unmount();
+    await render();
+    await click(byText(m.container, 'button', 'Discard it'));
+    m.unmount();
+    await render();
+    expect(m.container.textContent).not.toContain('unsaved draft');
+  });
+
+  it('Ctrl+E does not start an edit (it is end-of-line in a text field)', async () => {
+    await render();
+    await key(document, 'e', { ctrlKey: true });
+    expect(m.container.querySelector('textarea')).toBeNull();
+  });
+});
+
+describe('rename, the delete dialog, and the stall', () => {
+  it('a rename takes the new version token so the next edit is not a self-inflicted conflict', async () => {
+    await render();
+    A.renameMeeting.mockResolvedValue(base({ title: 'Renewal call', updatedAt: '2026-11-18T14:42:00.000Z#2' }));
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Rename…'));
+    const field = m.container.querySelector('input[aria-label="Meeting title"]') as HTMLInputElement;
+    expect(field.maxLength).toBe(200);
+    await type(field, 'Renewal call');
+    await key(field, 'Enter');
+    await flush(3);
+    A.updateMeetingSummary.mockResolvedValue({});
+    await key(document, 'e', { metaKey: true });
+    await flush(1);
+    await type(m.container.querySelector('textarea') as HTMLTextAreaElement, 'x');
+    await click(byText(m.container, 'button', 'Save'));
+    await flush(3);
+    expect(A.updateMeetingSummary).toHaveBeenCalledWith('rec-1', 'x', '2026-11-18T14:42:00.000Z#2');
+  });
+
+  it('Esc in the delete dialog closes the dialog and stays on the meeting', async () => {
+    await render();
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await key(document, 'Escape');
+    expect(back).not.toHaveBeenCalled();
+  });
+
+  it('a delete that left parts behind keeps the page and says so; a plain failure shows no raw server text', async () => {
+    await render();
+    A.deleteMeeting.mockResolvedValueOnce({ deleted: true, failed: [{ store: 'record' }] });
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(document.body.textContent).toContain('Some parts could not be removed. Try again.');
+    expect(back).not.toHaveBeenCalled();
+    A.deleteMeeting.mockRejectedValueOnce(Object.assign(new Error('SQLITE_BUSY: database is locked'), { status: 500 }));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(document.body.textContent).not.toContain('SQLITE');
+    expect(document.body.textContent).toContain('Could not delete the meeting');
+  });
+
+  it('More is there when the notes were never written (rename, delete), with Edit and Copy off', async () => {
+    await render(base({ summaryMarkdown: null, receipt: { status: 'failed' } }));
+    await click(byLabel(document.body, 'More'));
+    expect(byText(document.body, '[role="menuitem"]', 'Rename…')).toBeTruthy();
+    expect(byText(document.body, '[role="menuitem"]', 'Delete meeting…')).toBeTruthy();
+    expect(byText(document.body, '[role="menuitem"]', /Edit notes/)?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('Your notes can be closed when it opened by itself, and Transcript opens by default when the notes were not written', async () => {
+    await render(base({ summaryMarkdown: null, receipt: { status: 'failed' } }));
+    const row = byText(m.container, 'button', /Your notes/)!;
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    await click(row);
+    expect(byText(m.container, 'button', /Your notes/)!.getAttribute('aria-expanded')).toBe('false');
+    expect(byText(m.container, 'button', /Transcript/)!.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('a stalled Write again keeps polling slowly and offers Check again, and the header button is not stuck', async () => {
+    vi.useFakeTimers();
+    await render();
+    A.regenerateMeeting.mockResolvedValue({ status: 'running' });
+    A.getMeetingTriage.mockResolvedValue({ status: 'running' });
+    await click(byText(document.body, 'button', 'Write again'));
+    await flush(1);
+    await click(byText(document.querySelector('[data-popover]') as HTMLElement, 'button', 'Write again'));
+    await flush(2);
+    for (let i = 0; i < 95; i++) await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(m.container.textContent).toContain('Still writing. This one is taking longer than usual.');
+    expect(byText(m.container, 'button', 'Check again')).toBeTruthy();
+    // It finishes later: the state ends by itself.
+    A.getMeetingTriage.mockResolvedValue({ status: 'completed' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+    await flush(3);
+    // The state ended by itself: Check again is gone and the header button is usable again.
+    expect(byText(m.container, 'button', 'Check again')).toBeUndefined();
+    expect(byText(m.container, 'button', 'Write again')).toBeTruthy();
+  });
+});
+
+describe('one column', () => {
+  const realRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  beforeEach(() => {
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+      constructor(private cb: (e: unknown[]) => void) {}
+      observe() { this.cb([{ contentRect: { width: 700 } }]); }
+      disconnect() {}
+    };
+  });
+  afterEach(() => { (globalThis as { ResizeObserver?: unknown }).ResizeObserver = realRO; });
+
+  it('puts the to-dos after the first section and before the rest, the caption, Your notes and Transcript', async () => {
+    await render(base({ summaryMarkdown: '## Decided\n\n- Renew.\n\n## What was discussed\n\n- Seats.' }));
+    const text = m.container.textContent!;
+    const at = (s: string) => text.indexOf(s);
+    expect(at('Decided')).toBeLessThan(at('To-dos'));
+    expect(at('To-dos')).toBeLessThan(at('Follow-ups'));
+    expect(at('Follow-ups')).toBeLessThan(at('What was discussed'));
+    expect(at('What was discussed')).toBeLessThan(at('Written by your cloud model'));
+    expect(at('Written by your cloud model')).toBeLessThan(at('Your notes'));
+    expect(at('Your notes')).toBeLessThan(at('Transcript'));
+  });
+});
+
+describe('the title while loading', () => {
+  it('shows the real title at once when it is known', async () => {
+    A.getMeeting.mockReset().mockReturnValue(new Promise(() => {}));
+    m = await mount(<MeetingPage meetingId="rec-1" onBack={back} initialTitle="Acme renewal sync" />);
+    expect(m.container.querySelector('h1')?.textContent).toBe('Acme renewal sync');
   });
 });

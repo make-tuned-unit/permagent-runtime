@@ -5,7 +5,7 @@
  * service's `before` / `before_id`. A service without the route (404/405/401)
  * says so plainly instead of showing an empty list.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { FiSliders, FiX } from 'react-icons/fi';
 import { api, type MeetingListItem } from '../../lib/api';
 import { font, space, textSize, type } from '../../styles/tokens';
@@ -21,7 +21,7 @@ import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } 
 import { dayGroup, parseTime, statusOf } from './format';
 import { MeetingRow } from './MeetingRow';
 import { motionVars } from './motion';
-import { requestNewMeeting } from './newMeeting';
+import { hasNewMeetingListener, requestNewMeeting, subscribeNewMeetingListener } from './newMeeting';
 import './meetings.css';
 
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -45,7 +45,7 @@ function inWhen(iso: string | null | undefined, when: When, now: Date): boolean 
 
 type Status = 'loading' | 'ready' | 'error' | 'unavailable';
 
-export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId?: string | null) => void }) {
+export function MeetingsLibrary({ onOpen, visible = true }: { onOpen: (meetingId: string, noteId: string | null, title: string) => void; visible?: boolean }) {
   const { colors } = useTheme();
   const [items, setItems] = useState<MeetingListItem[]>([]);
   const [next, setNext] = useState<{ before: string; beforeId: string } | null>(null);
@@ -60,6 +60,7 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const gen = useRef(0);
+  const canStart = useSyncExternalStore(subscribeNewMeetingListener, hasNewMeetingListener, () => false);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(query.trim()), SEARCH_DEBOUNCE_MS);
@@ -88,8 +89,9 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
 
   useEffect(() => { void fetchPage(true); }, [fetchPage]);
 
-  // `/` or ⌘F focuses the search field.
+  // `/` or ⌘F focuses the search field (only while the library is the visible view).
   useEffect(() => {
+    if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
@@ -100,31 +102,41 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [visible]);
 
   const now = useMemo(() => new Date(), [items]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = useMemo(() => items.filter(m => inWhen(m.occurredAt ?? m.startedAt ?? m.createdAt, filters.when, now)), [items, filters.when, now]);
   const searching = debounced !== '';
   const filtered = filters.person !== null || filters.project !== null || filters.when !== 'any';
 
-  // People and projects found in the loaded meetings: the search's first two groups, and the filter's choices.
-  const peopleSeen = useMemo(() => {
+  // People and projects the filters offer: everyone seen in any page loaded so far. The lists only grow,
+  // so choosing a person does not shrink the list to their co-attendees.
+  const [known, setKnown] = useState<{ people: Map<string, string>; projects: Map<string, string> }>({ people: new Map(), projects: new Map() });
+  useEffect(() => {
+    setKnown(prev => {
+      const people = new Map(prev.people); const projects = new Map(prev.projects);
+      for (const m of items) {
+        for (const p of m.attendees ?? []) people.set(p.entityUuid, p.displayName);
+        if (m.projectName) projects.set(m.projectId, m.projectName);
+      }
+      return people.size === prev.people.size && projects.size === prev.projects.size ? prev : { people, projects };
+    });
+  }, [items]);
+  const knownList = (map: Map<string, string>) => [...map].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  const peopleKnown = useMemo(() => knownList(known.people), [known.people]);
+  const projectsKnown = useMemo(() => knownList(known.projects), [known.projects]);
+  // Counts for the search's People and Projects groups are only of the rows loaded, and are labelled as such.
+  const countIn = (pick: (m: MeetingListItem) => string[]) => {
     const map = new Map<string, { id: string; name: string; count: number }>();
-    for (const m of items) for (const p of m.attendees ?? []) {
-      const cur = map.get(p.entityUuid);
-      if (cur) cur.count += 1; else map.set(p.entityUuid, { id: p.entityUuid, name: p.displayName, count: 1 });
+    for (const m of items) for (const [id, name] of pick(m).map(x => x.split('\u0000') as [string, string])) {
+      const cur = map.get(id);
+      if (cur) cur.count += 1; else map.set(id, { id, name, count: 1 });
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [items]);
-  const projectsSeen = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; count: number }>();
-    for (const m of items) {
-      if (!m.projectName) continue;
-      const cur = map.get(m.projectId);
-      if (cur) cur.count += 1; else map.set(m.projectId, { id: m.projectId, name: m.projectName, count: 1 });
-    }
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [items]);
+  };
+  const peopleSeen = useMemo(() => countIn(m => (m.attendees ?? []).map(p => `${p.entityUuid}\u0000${p.displayName}`)), [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  const projectsSeen = useMemo(() => countIn(m => (m.projectName ? [`${m.projectId}\u0000${m.projectName}`] : [])), [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  const countLabel = (n: number) => (next ? `${n} in the meetings shown` : `${n} ${n === 1 ? 'meeting' : 'meetings'}`);
 
   const groups = useMemo(() => {
     const out: { label: string; rows: MeetingListItem[] }[] = [];
@@ -163,7 +175,7 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
           <IconButton ref={filterRef} colors={colors} size="regular" label="Filter by person, project or date" onClick={() => setFilterOpen(o => !o)}><FiSliders size={14} /></IconButton>
         </>
       )}
-      <Button ref={newRef} colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => requestNewMeeting(newRef.current)}>New meeting</Button>
+      {canStart && <Button ref={newRef} colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => requestNewMeeting(newRef.current)}>New meeting</Button>}
     </div>
   );
 
@@ -175,7 +187,7 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
   );
 
   if (status === 'unavailable') return frame(<StateBlock tone="empty" title="Meetings need a newer version of Permagent." detail="Your meeting notes are still in each project's Notes." />, true);
-  if (status === 'error') return frame(<StateBlock tone="error" title="Could not load your meetings." onRetry={() => { void fetchPage(true); }} />, true);
+  if (status === 'error') return frame(<StateBlock tone="error" title="Could not load your meetings." onRetry={() => { void fetchPage(true); }} />, !(searching || filtered || query !== ''));
   if (status === 'loading' && items.length === 0) {
     return frame(
       <div style={{ padding: `${space.huge}px ${space.huge}px 0` }}>
@@ -196,7 +208,7 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
         <div style={{ maxWidth: 420 }}>
           <h2 style={{ ...type.title2, fontWeight: 600, margin: 0, color: colors.text }}>No meetings yet</h2>
           <p style={{ fontSize: textSize.body, lineHeight: 1.45, color: colors.textMuted, margin: `${space.md}px 0 0` }}>
-            Start one before your next call. Permagent listens on this Mac, no bot joins, and the notes, to-dos and follow-ups land here when you finish.
+            {canStart ? 'Start one before your next call.' : 'Use Record in the sidebar to start one before your next call.'} Permagent listens on this Mac, no bot joins, and the notes, to-dos and follow-ups land here when you finish.
           </p>
         </div>
       </div>,
@@ -215,9 +227,9 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
   const groupLabel = (text: string) => <div style={{ ...type.label, color: colors.textMuted, marginBottom: space.sm }}>{text}</div>;
   const summaryRow = (key: string, name: string, count: number, onPick: () => void) => (
     <Button key={key} colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={onPick}
-      style={{ '--pa-btn-fg': colors.text, '--pa-btn-pad': `0 ${space.md}px`, justifyContent: 'space-between', width: '100%', fontFamily: font.body, fontSize: textSize.body } as CSSProperties}>
+      style={{ '--pa-btn-fg': colors.text, '--pa-btn-pad': `0 ${space.xl}px`, justifyContent: 'space-between', width: `calc(100% + ${2 * space.xl}px)`, margin: `0 -${space.xl}px`, fontFamily: font.body, fontSize: textSize.body } as CSSProperties}>
       <span style={{ fontWeight: 600 }}>{name}</span>
-      <span style={{ color: colors.textMuted, fontSize: textSize.caption }}>{`${count} ${count === 1 ? 'meeting' : 'meetings'}`}</span>
+      <span style={{ color: colors.textMuted, fontSize: textSize.caption }}>{countLabel(count)}</span>
     </Button>
   );
 
@@ -248,20 +260,21 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
             <StateBlock tone="empty" compact title={`Nothing matches "${debounced}".`} detail="Try a name, a project, or fewer words." />
           ) : (
             <StateBlock tone="empty" compact
-              title={`No meetings${filters.person ? ` with ${filters.person.name}` : ''}${filters.project ? ` in ${filters.project.name}` : ''}${filters.when !== 'any' ? ` in ${WHEN_LABEL[filters.when]}` : ''}.`}
-              onRetry={undefined}
-              detail={undefined} />
+              title={next
+                ? `Nothing in the loaded meetings${filters.person ? ` with ${filters.person.name}` : ''}${filters.project ? ` in ${filters.project.name}` : ''}${filters.when !== 'any' ? ` for ${WHEN_LABEL[filters.when]}` : ''}.`
+                : `No meetings${filters.person ? ` with ${filters.person.name}` : ''}${filters.project ? ` in ${filters.project.name}` : ''}${filters.when !== 'any' ? ` in ${WHEN_LABEL[filters.when]}` : ''}.`}
+              detail={next ? 'There are older meetings that have not been loaded yet.' : undefined} />
           )
         ) : searching ? (
           <section>
             {groupLabel('Meetings')}
-            {shown.map((m, i) => <MeetingRow key={m.id} meeting={m} first={i === 0} now={now} onOpen={() => onOpen(m.id, m.noteId)} />)}
+            {shown.map((m, i) => <MeetingRow key={m.id} meeting={m} first={i === 0} now={now} onOpen={() => onOpen(m.id, m.noteId ?? null, m.title)} />)}
           </section>
         ) : (
           groups.map(g => (
             <section key={g.label} style={{ marginBottom: space.huge }}>
               {groupLabel(g.label)}
-              {g.rows.map((m, i) => <MeetingRow key={m.id} meeting={m} first={i === 0} now={now} onOpen={() => onOpen(m.id, m.noteId)} />)}
+              {g.rows.map((m, i) => <MeetingRow key={m.id} meeting={m} first={i === 0} now={now} onOpen={() => onOpen(m.id, m.noteId ?? null, m.title)} />)}
             </section>
           ))
         )}
@@ -284,19 +297,19 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
     <>
       {frame(body)}
       <Popover open={filterOpen} onClose={() => setFilterOpen(false)} anchorRef={filterRef} placement="bottom-end" label="Filters" minWidth={280}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl, width: 256 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: space.sm, fontSize: textSize.caption, color: colors.textMutedOnGlass }}>
             Person
-            <Select aria-label="Person" value={filters.person?.id ?? ''} onChange={e => { const p = peopleSeen.find(x => x.id === e.target.value); setFilters(f => ({ ...f, person: p ? { id: p.id, name: p.name } : null })); }}>
+            <Select aria-label="Person" value={filters.person?.id ?? ''} onChange={e => { const p = peopleKnown.find(x => x.id === e.target.value); setFilters(f => ({ ...f, person: p ? { id: p.id, name: p.name } : null })); }}>
               <option value="">Anyone</option>
-              {peopleSeen.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {peopleKnown.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: space.sm, fontSize: textSize.caption, color: colors.textMutedOnGlass }}>
             Project
-            <Select aria-label="Project" value={filters.project?.id ?? ''} onChange={e => { const p = projectsSeen.find(x => x.id === e.target.value); setFilters(f => ({ ...f, project: p ? { id: p.id, name: p.name } : null })); }}>
+            <Select aria-label="Project" value={filters.project?.id ?? ''} onChange={e => { const p = projectsKnown.find(x => x.id === e.target.value); setFilters(f => ({ ...f, project: p ? { id: p.id, name: p.name } : null })); }}>
               <option value="">Any project</option>
-              {projectsSeen.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {projectsKnown.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: space.sm, fontSize: textSize.caption, color: colors.textMutedOnGlass }}>

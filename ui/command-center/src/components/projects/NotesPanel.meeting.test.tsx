@@ -188,7 +188,7 @@ describe('editing', () => {
     await type(q('textarea[aria-label="Edit note content"]')!, 'lost?');
     await click(byText('Save changes'));
     expect((q('textarea[aria-label="Edit note content"]') as HTMLTextAreaElement).value).toBe('lost?');
-    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes: boom");
+    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes. Your draft is still here.");
     // The stored body was never changed: Cancel (two-step) shows the original.
     await click(byText('Cancel'));
     expect(q('textarea[aria-label="Edit note content"]')).not.toBeNull();
@@ -205,7 +205,7 @@ describe('editing', () => {
     await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[0]);
     await type(q('textarea[aria-label="Edit note content"]')!, 'x');
     await click(byText('Save changes'));
-    expect(q('[role="alert"]')?.textContent).toBe('Editing needs a newer Permagent service');
+    expect(q('[role="alert"]')?.textContent).toBe('Editing is not available in this version of Permagent yet. Your draft is still here.');
     // The stored body was restored behind the editor.
     expect(updateProjectNote).toHaveBeenCalledTimes(1);
   });
@@ -351,7 +351,7 @@ describe('editing safety', () => {
     expect(editButtons()[1].disabled).toBe(true);
     await act(async () => { reject(Object.assign(new Error('boom'), { status: 500 })); });
     expect(textarea()!.value).toBe('draft A');
-    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes: boom");
+    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes. Your draft is still here.");
     expect(container.querySelectorAll('textarea[aria-label="Edit note content"]')).toHaveLength(1);
   });
 
@@ -394,7 +394,7 @@ describe('a meeting note opens the meeting page', () => {
     expect(byText('Write again')).toBeUndefined();
     await open('Weekly sync');
     expect(getMeeting).toHaveBeenCalledWith('rec-1');
-    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-1', noteId: 'm1' });
+    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-1', noteId: 'm1', title: 'Weekly sync' });
     expect(useCommandCenter.getState().activePanel).toBe('meetings');
   });
 
@@ -433,21 +433,22 @@ describe('deleting asks first', () => {
   it('a note is deleted only from the dialog, and Cancel keeps it', async () => {
     deleteProjectNote.mockResolvedValue({ ok: true });
     await render();
-    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[1]);
+    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[0]);
     expect(deleteProjectNote).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('Delete this note?');
     await click(Array.from(document.querySelectorAll<HTMLElement>('button')).find(b => b.textContent?.trim() === 'Cancel'));
     expect(deleteProjectNote).not.toHaveBeenCalled();
-    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[1]);
+    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[0]);
     await click(confirmButton());
     expect(deleteProjectNote).toHaveBeenCalledWith('p1', 'n1');
   });
 
-  it('a meeting note names what goes with it', async () => {
+  it('a meeting row has no Delete: a meeting is deleted on its page, not by its note', async () => {
     await render();
-    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[0]);
-    expect(document.body.textContent).toContain('Delete this meeting note?');
-    expect(deleteProjectNote).not.toHaveBeenCalled();
+    // Two rows (the meeting, then the plain note): only the plain note has a trash button.
+    expect(container.querySelectorAll('[aria-label="Delete note"]')).toHaveLength(1);
+    const meetingRow = Array.from(container.querySelectorAll<HTMLElement>('button.pa-btn--row')).find(b => b.textContent?.includes('Weekly sync'))!;
+    expect(meetingRow.parentElement?.querySelector('[aria-label="Delete note"]')).toBeNull();
   });
 });
 

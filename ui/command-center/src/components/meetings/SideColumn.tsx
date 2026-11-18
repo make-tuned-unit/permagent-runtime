@@ -16,8 +16,10 @@ export function ColumnHeading({ children }: { children: ReactNode }) {
   return <h3 style={{ ...type.heading, margin: 0, marginBottom: space.md, color: colors.text }}>{children}</h3>;
 }
 
-export function TodoRow({ card, done, pending, onToggle, onOpen }: {
+export function TodoRow({ card, done, pending, error, onToggle, onOpen }: {
   card: MeetingCard;
+  /** Why the last tick did not go through, shown beside the row. */
+  error?: string;
   done: boolean;
   pending?: boolean;
   onToggle: (next: boolean) => void;
@@ -42,13 +44,15 @@ export function TodoRow({ card, done, pending, onToggle, onOpen }: {
           <span>{owner}</span><span>{dueLabel(card.due)}</span>
           {card.superseded && <span style={{ color: colors.textDim }}>Not in the latest notes</span>}
         </div>
+        {error && <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginTop: space.xxs }}>{error}</div>}
       </div>
     </div>
   );
 }
 
-export function FollowUpRow({ row, done, pending, onToggle, onOpenPerson }: {
+export function FollowUpRow({ row, done, pending, error, onToggle, onOpenPerson }: {
   row: MeetingPersonRow;
+  error?: string;
   done: boolean;
   pending?: boolean;
   onToggle: (next: boolean) => void;
@@ -65,6 +69,7 @@ export function FollowUpRow({ row, done, pending, onToggle, onOpenPerson }: {
         </Button>
         <div style={{ fontSize: textSize.body, lineHeight: 1.4, color: done ? colors.textMuted : colors.text, textDecoration: done ? 'line-through' : 'none' }}>{row.followUpNote}</div>
         <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs }}>{dueLabel(row.followUpAt)}</div>
+        {error && <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, marginTop: space.xxs }}>{error}</div>}
       </div>
     </div>
   );

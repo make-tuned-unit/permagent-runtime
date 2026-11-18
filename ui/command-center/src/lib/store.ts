@@ -585,9 +585,9 @@ interface CommandCenterStore {
   // lens and expand/scroll the note row in NotesPanel.
   pendingNoteNavigation: { projectId: string; noteId: string } | null;
   /** The meeting whose page the Meetings view shows; null shows the library. */
-  activeMeeting: { meetingId: string; noteId: string | null } | null;
-  /** Open a meeting's page (the one way every surface reaches it). */
-  openMeeting: (meetingId: string, noteId?: string | null) => void;
+  activeMeeting: { meetingId: string; noteId: string | null; title: string | null } | null;
+  /** Open a meeting's page (the one way every surface reaches it). `title` lets the page show the real title while it loads. */
+  openMeeting: (meetingId: string, noteId?: string | null, title?: string | null) => void;
   /** Back to the library (keeps the Meetings view open). */
   closeMeeting: () => void;
   focusProjectNote: (projectId: string, noteId: string) => void;
@@ -2778,7 +2778,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   clearPendingCardNavigation: () => set({ pendingCardNavigation: null }),
   pendingNoteNavigation: null,
   activeMeeting: null,
-  openMeeting: (meetingId, noteId) => set({ activeMeeting: { meetingId, noteId: noteId ?? null }, activePanel: 'meetings' }),
+  openMeeting: (meetingId, noteId, title) => set({ activeMeeting: { meetingId, noteId: noteId ?? null, title: title ?? null }, activePanel: 'meetings' }),
   closeMeeting: () => set({ activeMeeting: null }),
   focusProjectNote: (projectId, noteId) => {
     set({

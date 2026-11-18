@@ -7,8 +7,9 @@
  * untrusted markdown renderer (the transcript as plain text); a person is
  * "linked" only when confirmed AND has an entity; a suggestion is never a link
  * and needs an explicit Yes or a dismissal; a summary PUT always carries
- * `expectedUpdatedAt`; a 409 keeps the draft; nothing here sends meeting text
- * to the agent. "Send to agent" is not rendered (§2.5: no server node yet).
+ * `expectedUpdatedAt`; a 409 keeps the draft and shows the other version;
+ * unsaved words are never lost by leaving; nothing here sends meeting text to
+ * the agent. "Send to agent" is not rendered (§2.5: no server node yet).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FiChevronLeft, FiChevronRight, FiCopy, FiEdit2, FiMoreHorizontal, FiPlus, FiTrash2, FiType } from 'react-icons/fi';
@@ -16,24 +17,25 @@ import { api, type MeetingAttendee, type MeetingAttendeeWrite, type MeetingCard,
 import { font, space, textSize, transition, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { IconButton } from '../common/IconButton';
 import { TextField } from '../common/Field';
 import { Menu, MenuItem, MenuSeparator, isPopoverOpen, Popover } from '../common/Popover';
-import { SkeletonText, Skeleton } from '../common/Skeleton';
+import { Skeleton, SkeletonText } from '../common/Skeleton';
 import { StateBlock } from '../common/StateBlock';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
 import { MarkdownContent } from '../chat/MarkdownContent';
-import { ConfirmDialog } from '../common/ConfirmDialog';
+import { clearDraft, peekDraft } from './drafts';
 import { Expand } from './Expand';
-import { statusOf, durationFromMs, durationLabel, linesLabel, pageWhen, transcriptMeta, writtenCaption } from './format';
+import { durationFromMs, durationLabel, linesLabel, pageWhen, statusOf, transcriptMeta, writtenCaption } from './format';
+import { motionVars } from './motion';
 import { openCardOnBoard, openPersonPage } from './navigation';
 import { attendeeKind, PersonChip, PersonPicker } from './people';
 import { ColumnHeading, FollowUpRow, TodoRow } from './SideColumn';
 import { SummaryEditor } from './SummaryEditor';
 import { SummaryView } from './SummaryView';
 import { TranscriptColumn } from './TranscriptColumn';
-import { useMeetingLoad, validMeeting, useSummaryEdit, useWriteAgain } from './useMeeting';
-import { motionVars } from './motion';
+import { useMeetingLoad, useSummaryEdit, useWriteAgain, validMeeting } from './useMeeting';
 import { WriteAgainPopover } from './WriteAgainPopover';
 import './meetings.css';
 
@@ -42,19 +44,31 @@ function SkelBox({ children }: { children: ReactNode }) {
   return <div style={{ '--pa-skel-base': colors.fillHover, '--pa-skel-shine': colors.fillActive } as CSSProperties}>{children}</div>;
 }
 
-/** The write list for a PUT of the attendees: everyone, with one entry changed. */
-function writeList(list: MeetingAttendee[], change: (a: MeetingAttendee) => Partial<MeetingAttendeeWrite> | null, extra: MeetingAttendeeWrite[] = []): MeetingAttendeeWrite[] {
+/** The write list for the whole-list PUT (the fallback when the single-row routes are missing): everyone,
+ *  with one entry changed. An entry being UNLINKED carries no `entityUuid`: an entry that has both is
+ *  an explicit pick of that person and keeps the link. */
+export function writeList(list: MeetingAttendee[], change: (a: MeetingAttendee) => Partial<MeetingAttendeeWrite> | null, extra: MeetingAttendeeWrite[] = []): MeetingAttendeeWrite[] {
   const out: MeetingAttendeeWrite[] = [];
   for (const a of list) {
     const base: MeetingAttendeeWrite = {
-      displayName: a.displayName, source: 'manual',
+      displayName: a.displayName, source: a.source || 'manual',
       ...(a.email ? { email: a.email } : {}),
       ...(a.confirmed && a.entityUuid ? { entityUuid: a.entityUuid } : {}),
     };
     const patch = change(a);
-    out.push(patch ? { ...base, ...patch } : base);
+    const merged = patch ? { ...base, ...patch } : base;
+    if (merged.unlink) delete merged.entityUuid;
+    out.push(merged);
   }
   return [...out, ...extra];
+}
+
+/** Split a write-up after its first section (the one-column layout puts the to-dos there). */
+export function splitSummary(md: string): { first: string; rest: string } {
+  const lines = md.split('\n');
+  const heads = lines.map((l, i) => (/^#{1,6}\s/.test(l) ? i : -1)).filter(i => i >= 0);
+  if (heads.length < 2) return { first: md, rest: '' };
+  return { first: lines.slice(0, heads[1]).join('\n').trim(), rest: lines.slice(heads[1]).join('\n').trim() };
 }
 
 function useWide(ref: React.RefObject<HTMLElement>): boolean {
@@ -69,7 +83,9 @@ function useWide(ref: React.RefObject<HTMLElement>): boolean {
   return wide;
 }
 
-export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: () => void }) {
+const OPTIONAL_ROUTE = (e: unknown) => statusOf(e) === 404 || statusOf(e) === 405;
+
+export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: string; onBack: () => void; initialTitle?: string | null }) {
   const { colors } = useTheme();
   const { load, m, reload, merge } = useMeetingLoad(meetingId);
   const editor = useSummaryEdit({ meetingId, m, reload, merge });
@@ -77,8 +93,8 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
 
   const rootRef = useRef<HTMLDivElement>(null);
   const wide = useWide(rootRef);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState<boolean | null>(null);
+  const [transcriptOpen, setTranscriptOpen] = useState<boolean | null>(null);
   const [line, setLine] = useState<{ text: string; error?: boolean } | null>(null);
   const lineTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const say = useCallback((text: string | null, opts: { error?: boolean; ms?: number } = {}) => {
@@ -88,8 +104,18 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   }, []);
   useEffect(() => () => { if (lineTimer.current) clearTimeout(lineTimer.current); }, []);
 
-  // Messages from "Write again" show in the same line.
-  useEffect(() => { if (wa.message) say(wa.message.text, { error: wa.message.error, ms: 8000 }); }, [wa.message, say]);
+  // Messages from "Write again" show in the same line; a stalled run keeps its line.
+  useEffect(() => {
+    if (wa.message) say(wa.message.text, { error: wa.message.error, ms: wa.phase === 'stalled' ? 600000 : 8000 });
+  }, [wa.message, wa.phase, say]);
+
+  // A finished run never leaves its "Still writing" line behind.
+  useEffect(() => {
+    if (wa.phase === 'idle') setLine(l => (l && l.text.startsWith('Still writing') ? null : l));
+  }, [wa.phase]);
+
+  // An unsaved draft parked by an earlier visit is offered back.
+  const [parked, setParked] = useState(() => peekDraft(meetingId));
 
   // ── menus and popovers ─────────────────────────────────────────────────────
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -99,19 +125,26 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   const addRef = useRef<HTMLButtonElement>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [typedFor, setTypedFor] = useState<{ id: string; el: HTMLElement } | null>(null);
-  const typedAnchor = useRef<HTMLElement | null>(null);
-  typedAnchor.current = typedFor?.el ?? null;
+  /** The chip last clicked (the anchor for its popover or the picker) and which popover it opened. */
+  const chipAnchor = useRef<HTMLElement | null>(null);
+  const [chipPop, setChipPop] = useState<{ id: string; kind: 'linked' | 'typed' } | null>(null);
   const [linkFor, setLinkFor] = useState<string | null>(null);
+
+  // ── leaving: unsaved words are never lost with one click ───────────────────
+  const leave = useCallback((go: () => void) => {
+    if (editor.dirty) { editor.cancel(false); return; } // asks "Discard your changes?"
+    go();
+  }, [editor]);
 
   // ── rename ─────────────────────────────────────────────────────────────────
   const [renaming, setRenaming] = useState<string | null>(null);
   const saveTitle = async () => {
-    const next = (renaming ?? '').trim();
+    const next = (renaming ?? '').trim().slice(0, 200);
     if (!m || !next || next === m.title) { setRenaming(null); return; }
     try {
-      await api.renameMeeting(meetingId, next);
-      merge({ title: next, titleSource: 'user' });
+      const reply = await api.renameMeeting(meetingId, next);
+      // The rename moved the version token: take it (or re-read), or the next summary save would conflict with the owner's own change.
+      if (validMeeting(reply)) merge(reply as MeetingDetail); else { merge({ title: next, titleSource: 'user' }); await reload(); }
       setRenaming(null);
     } catch {
       say('Could not rename this meeting. The title is unchanged.', { error: true });
@@ -122,14 +155,20 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   const attendees = useMemo(() => m?.attendees ?? [], [m?.attendees]);
   const [confirming, setConfirming] = useState<string | null>(null);
 
-  const putAttendees = async (list: MeetingAttendeeWrite[], failure: string): Promise<boolean> => {
-    try { await api.setMeetingAttendees(meetingId, list); await reload(); return true; } catch { say(failure, { error: true }); return false; }
-  };
-  /** The reply is the meeting plus the resulting attendee (its id may differ from the one sent). */
+  /** The reply is the meeting (plus the resulting attendee); anything else is a cue to re-read. */
   const takeReply = async (r: unknown) => {
     if (validMeeting(r)) { merge(r as MeetingDetail); return; }
     await reload();
   };
+  /** Try the single-row route; a service without it gets the corrected whole-list write. */
+  const viaRoute = async (single: () => Promise<unknown>, fallback: () => Promise<unknown>, failure: string) => {
+    try {
+      let reply: unknown;
+      try { reply = await single(); } catch (e) { if (!OPTIONAL_ROUTE(e)) throw e; reply = await fallback(); }
+      await takeReply(reply);
+    } catch { say(failure, { error: true }); }
+  };
+
   const confirmSuggestion = async (a: MeetingAttendee) => {
     if (!a.suggestedEntityUuid) return;
     setConfirming(a.id);
@@ -147,34 +186,55 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     catch { say('Could not update the people. Nothing was changed.', { error: true }); }
   };
   const unlinkPerson = (a: MeetingAttendee) => {
-    void putAttendees(writeList(attendees, x => (x.id === a.id ? { unlink: true } : null)), 'Could not unlink that person. Nothing was changed.');
+    setChipPop(null);
+    void viaRoute(
+      () => api.unlinkMeetingAttendee(meetingId, a.id),
+      () => api.setMeetingAttendees(meetingId, writeList(attendees, x => (x.id === a.id ? { unlink: true } : null))),
+      'Could not unlink that person. Nothing was changed.',
+    );
   };
   const removePerson = async (a: MeetingAttendee) => {
-    setTypedFor(null);
+    setChipPop(null);
     try { await api.removeMeetingAttendee(meetingId, a.id); await reload(); } catch { say('Could not remove that person. Nothing was changed.', { error: true }); }
   };
+  /** Link a typed-in row to a contact: confirm on that row, never a whole-list write. Or add the picked person as a new row. */
   const linkTo = (attendeeId: string | null, p: { entityUuid: string; displayName: string; email?: string | null }) => {
+    setChipPop(null); setLinkFor(null); setAddOpen(false);
     if (attendeeId) {
-      void putAttendees(writeList(attendees, x => (x.id === attendeeId ? { entityUuid: p.entityUuid } : null)), 'Could not link that person. Nothing was changed.');
-    } else {
-      void putAttendees(writeList(attendees, () => null, [{ entityUuid: p.entityUuid, displayName: p.displayName, ...(p.email ? { email: p.email } : {}), source: 'manual' }]), 'Could not add that person. Nothing was changed.');
+      void (async () => {
+        try { await takeReply(await api.confirmMeetingAttendee(meetingId, attendeeId, p.entityUuid)); }
+        catch { say('Could not link that person. Nothing was changed.', { error: true }); }
+      })();
+      return;
     }
-    setLinkFor(null); setAddOpen(false);
+    const person = { displayName: p.displayName, entityUuid: p.entityUuid, ...(p.email ? { email: p.email } : {}) };
+    void viaRoute(
+      () => api.addMeetingAttendee(meetingId, person),
+      () => api.setMeetingAttendees(meetingId, writeList(attendees, () => null, [{ ...person, source: 'manual' }])),
+      'Could not add that person. Nothing was changed.',
+    );
   };
   const addName = (name: string, email?: string) => {
-    void putAttendees(writeList(attendees, () => null, [{ displayName: name, ...(email ? { email } : {}), source: 'manual' }]), 'Could not add that name. Nothing was changed.');
     setAddOpen(false);
+    const person = { displayName: name, ...(email ? { email } : {}) };
+    void viaRoute(
+      () => api.addMeetingAttendee(meetingId, person),
+      () => api.setMeetingAttendees(meetingId, writeList(attendees, () => null, [{ ...person, source: 'manual' }])),
+      'Could not add that name. Nothing was changed.',
+    );
   };
 
   // ── to-dos and follow-ups ──────────────────────────────────────────────────
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [pendingTick, setPendingTick] = useState<Set<string>>(new Set());
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const tick = async (key: string, next: boolean, write: () => Promise<unknown>, failure: string) => {
     setTicks(t => ({ ...t, [key]: next }));
+    setRowErrors(r => { const { [key]: _gone, ...rest } = r; return rest; });
     setPendingTick(p => new Set(p).add(key));
-    try { await write(); } catch {
+    try { await write(); } catch (e) {
       setTicks(t => ({ ...t, [key]: !next }));
-      say(failure, { error: true });
+      setRowErrors(r => ({ ...r, [key]: (e as { userMessage?: string })?.userMessage ?? failure }));
     } finally { setPendingTick(p => { const n = new Set(p); n.delete(key); return n; }); }
   };
   const cards: MeetingCard[] = useMemo(() => (m?.cards ?? []).filter(c => !c.archived), [m?.cards]);
@@ -182,28 +242,32 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
 
   // ── keyboard: ⌘E edits; Esc closes the transcript, then goes back ──────────
   const editing = editor.edit !== null;
+  const summary = m?.summaryMarkdown?.trim() ?? '';
+  const hasTranscript = m?.hasTranscript !== false;
+  const notes = m?.userNotes?.trim() ?? '';
+  const receiptActive = m?.receipt?.status === 'pending' || m?.receipt?.status === 'running';
+  const writing = !summary && (wa.phase !== 'idle' || receiptActive);
+  const unwritten = !summary && !writing;
+  const transcriptOpenNow = transcriptOpen ?? (unwritten && hasTranscript);
+  const notesOpenNow = notesOpen ?? (unwritten && !!notes);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e' && m?.summaryMarkdown != null && !editing) { e.preventDefault(); editor.start(); return; }
+      if (e.metaKey && e.key.toLowerCase() === 'e' && m?.summaryMarkdown != null && !editing) { e.preventDefault(); editor.start(); return; }
       if (e.key === 'Escape') {
-        if (isPopoverOpen() || editing || renaming !== null) return;
+        if (isPopoverOpen() || editing || renaming !== null || confirmDelete) return;
         const t = e.target as HTMLElement | null;
         if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
-        if (transcriptOpen) { setTranscriptOpen(false); return; }
+        if (transcriptOpenNow) { setTranscriptOpen(false); return; }
         onBack();
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [editing, editor, m?.summaryMarkdown, onBack, renaming, transcriptOpen]);
+  }, [confirmDelete, editing, editor, m?.summaryMarkdown, onBack, renaming, transcriptOpenNow]);
 
   // The arrival of the notes (one orchestrated moment): staggered enter.
   const wasWriting = useRef(false);
   const [arrived, setArrived] = useState(false);
-
-  const triageActive = m?.receipt?.status === 'pending' || m?.receipt?.status === 'running';
-  const summary = m?.summaryMarkdown?.trim() ?? '';
-  const writing = !summary && (wa.phase !== 'idle' || triageActive);
   useEffect(() => {
     if (writing) wasWriting.current = true;
     else if (wasWriting.current && summary) { wasWriting.current = false; setArrived(true); }
@@ -214,26 +278,25 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   };
 
   // ── header ─────────────────────────────────────────────────────────────────
+  const ready = load.kind === 'ready' && !!m;
   const header = (
     <div style={{
       display: 'flex', alignItems: 'center', gap: space.md, padding: `${VIEW_HEADER_PADDING_Y}px ${space.huge}px`, minHeight: VIEW_HEADER_MIN_HEIGHT,
       boxSizing: 'border-box', flexShrink: 0, borderBottom: `1px solid ${colors.border}`, ...hardScrollEdgeSurface(colors.bg),
     }}>
-      <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={onBack}
+      <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => leave(onBack)}
         style={{ '--pa-btn-fg': colors.textMuted, gap: space.xs, marginLeft: -space.sm } as CSSProperties}>
         <FiChevronLeft size={14} /> Meetings
       </Button>
       <span style={{ flex: 1 }} />
-      {load.kind === 'ready' && m && m.summaryMarkdown != null && (
-        <>
-          <Button ref={writeRef} colors={colors} variant="ghost" size="regular" flashSuccess={false}
-            pending={wa.phase !== 'idle'} disabled={editing} aria-haspopup="dialog" aria-expanded={writeOpen}
-            onClick={() => setWriteOpen(o => !o)}>
-            {wa.phase !== 'idle' ? 'Writing again…' : 'Write again'}
-          </Button>
-          <IconButton ref={moreRef} colors={colors} size="regular" label="More" disabled={editing} onClick={() => setMoreOpen(o => !o)}><FiMoreHorizontal size={14} /></IconButton>
-        </>
+      {ready && m!.summaryMarkdown != null && (
+        <Button ref={writeRef} colors={colors} variant="ghost" size="regular" flashSuccess={false}
+          pending={wa.phase === 'running'} disabled={editing} aria-haspopup="dialog" aria-expanded={writeOpen}
+          onClick={() => setWriteOpen(o => !o)}>
+          {wa.phase !== 'idle' ? 'Writing again…' : 'Write again'}
+        </Button>
       )}
+      {ready && <IconButton ref={moreRef} colors={colors} size="regular" label="More" disabled={editing} onClick={() => setMoreOpen(o => !o)}><FiMoreHorizontal size={14} /></IconButton>}
     </div>
   );
 
@@ -249,7 +312,11 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
       <div style={{ padding: space.huge }}>
         <SkelBox>
           <div style={{ maxWidth: 968, margin: '0 auto', display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) 300px' : '1fr', columnGap: 2 * space.huge, rowGap: space.huge }} role="status" aria-label="Loading the meeting">
-            <div style={{ gridColumn: '1 / -1' }}><Skeleton width={320} height={32} /></div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              {initialTitle
+                ? <h1 style={{ ...type.display, fontFamily: font.display, margin: 0, color: colors.text, overflowWrap: 'anywhere' }}>{initialTitle}</h1>
+                : <Skeleton width={320} height={32} />}
+            </div>
             <SkeletonText lines={8} />
             {wide && <SkeletonText lines={5} />}
           </div>
@@ -273,8 +340,6 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   // ── ready ──────────────────────────────────────────────────────────────────
   const duration = durationFromMs(m.durationMs) ?? durationLabel(m.startedAt, m.endedAt);
   const when = pageWhen(m.startedAt ?? undefined);
-  const hasTranscript = m.hasTranscript !== false;
-  const notes = m.userNotes?.trim() ?? '';
   const dimmed = editing;
   const enter = (i: number): { className?: string; style?: CSSProperties } => (arrived
     ? { className: 'ms-enter', style: { '--ms-enter-delay': `${Math.min(i, 5) * 32}ms` } as CSSProperties }
@@ -286,23 +351,28 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, marginTop: space.xl }}>
       {attendees.map(a => {
         const kind = attendeeKind(a);
+        // The chip last clicked is the anchor for its popover or the picker.
+        const track = { onClickCapture: (e: React.MouseEvent<HTMLElement>) => { chipAnchor.current = e.currentTarget; } };
         if (kind === 'linked') {
           return (
-            <span key={a.id} className="ms-person" style={{ display: 'inline-flex', alignItems: 'center' }}>
-              <PersonChip kind="linked" name={a.displayName} onOpen={() => openPersonPage(a.entityUuid!)} onRemove={() => unlinkPerson(a)} removeLabel={`Unlink ${a.displayName} from this meeting`} />
+            <span key={a.id} style={{ display: 'inline-flex' }} {...track}>
+              <PersonChip kind="linked" name={a.displayName} onOpen={() => setChipPop({ id: a.id, kind: 'linked' })} />
             </span>
           );
         }
         if (kind === 'suggested') {
           const s = a.suggestedDisplayName ? { name: a.suggestedDisplayName, detail: a.suggestedCompany ?? undefined } : null;
           return (
-            <PersonChip key={a.id} kind="suggested" name={a.displayName} suggestion={s} confirming={confirming === a.id}
-              onConfirm={() => { void confirmSuggestion(a); }} onDismissSuggestion={() => { void dismissSuggestion(a); }} />
+            <span key={a.id} style={{ display: 'inline-flex' }} {...track}>
+              <PersonChip kind="suggested" name={a.displayName} suggestion={s} confirming={confirming === a.id}
+                onConfirm={() => { void confirmSuggestion(a); }} onDismissSuggestion={() => { void dismissSuggestion(a); }}
+                onLink={() => setLinkFor(a.id)} />
+            </span>
           );
         }
         return (
-          <span key={a.id} style={{ display: 'inline-flex' }} onClickCapture={e => { setTypedFor({ id: a.id, el: e.currentTarget as HTMLElement }); }}>
-            <PersonChip kind="typed" name={a.displayName} onClick={() => { /* the capture handler above anchors the popover */ }} />
+          <span key={a.id} style={{ display: 'inline-flex' }} {...track}>
+            <PersonChip kind="typed" name={a.displayName} onClick={() => setChipPop({ id: a.id, kind: 'typed' })} />
           </span>
         );
       })}
@@ -310,7 +380,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     </div>
   );
 
-  const typedAttendee = typedFor ? attendees.find(a => a.id === typedFor.id) ?? null : null;
+  const popAttendee = chipPop ? attendees.find(a => a.id === chipPop.id) ?? null : null;
   const excluded = attendees.filter(a => a.entityUuid).map(a => a.entityUuid as string);
 
   const disclosure = (label: string, meta: string, open: boolean, controls: string, onToggle: () => void) => (
@@ -328,28 +398,45 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     </button>
   );
 
-  const showTranscriptInColumn = wide && transcriptOpen && hasTranscript;
+  const showTranscriptInColumn = wide && transcriptOpenNow && hasTranscript;
   const tMeta = transcriptMeta(duration, m.sides);
+  const conflictServer = editor.edit?.conflict?.server ?? null;
+
+  // The other version, read-only and selectable, so the owner can choose knowing what they are choosing.
+  const otherVersion = conflictServer && (
+    <section aria-label="The other version" className="ms-enter" style={{ minWidth: 0 }}>
+      <ColumnHeading>The other version</ColumnHeading>
+      <div style={{ fontSize: textSize.body, lineHeight: 1.45, color: colors.textMuted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>
+        {conflictServer.text || '(empty)'}
+      </div>
+    </section>
+  );
 
   // Summary region (D1, D3, D4, D5).
+  const split = !wide && !editing && summary ? splitSummary(summary) : null;
+  const caption = (
+    <div style={{ fontSize: textSize.caption, color: colors.textMuted, margin: `${space.xl}px 0` }}>
+      {writtenCaption(m.provenance?.route, !!m.summaryEdited)}
+    </div>
+  );
   let summaryRegion: ReactNode;
+  let afterSide: ReactNode = null;
   if (editor.edit) {
     summaryRegion = (
       <SummaryEditor edit={editor.edit} onDraft={editor.setDraft} onSave={() => { void editor.save(); }} onCancel={editor.cancel}
         onKeepEditing={editor.keepEditing} onShowOther={() => { void editor.showOther(); }} onKeepMine={editor.keepMine} onUseOther={editor.useOther} />
     );
   } else if (summary) {
-    summaryRegion = (
-      <div {...enter(0)} style={{ ...enter(0).style, opacity: wa.phase !== 'idle' ? 0.6 : undefined }}>
-        <SummaryView markdown={summary} />
-        <div style={{ fontSize: textSize.caption, color: colors.textMuted, margin: `${space.xl}px 0` }}>
-          {writtenCaption(m.provenance?.route, !!m.summaryEdited)}
-        </div>
-      </div>
-    );
+    const dim = wa.phase !== 'idle' ? 0.6 : undefined;
+    if (split) {
+      summaryRegion = <div {...enter(0)} style={{ ...enter(0).style, opacity: dim }}><SummaryView markdown={split.first} /></div>;
+      afterSide = <div style={{ opacity: dim }}>{split.rest && <SummaryView markdown={split.rest} />}{caption}</div>;
+    } else {
+      summaryRegion = <div {...enter(0)} style={{ ...enter(0).style, opacity: dim }}><SummaryView markdown={summary} />{caption}</div>;
+    }
   } else if (writing) {
     summaryRegion = (
-      <div>
+      <div style={{ maxWidth: '68ch' }}>
         <div role="status" style={{ fontSize: textSize.body, color: colors.text, marginBottom: space.xl }}>Writing your notes…</div>
         <SkelBox><SkeletonText lines={4} lastLineWidth="45%" gap={space.lg} /><div style={{ height: space.xxl }} /><SkeletonText lines={3} gap={space.lg} /></SkelBox>
       </div>
@@ -370,14 +457,95 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     );
   }
 
-  const notesOpenNow = notesOpen || (!summary && !writing && !!notes);
-  const transcriptInline = (!wide && transcriptOpen) || (!summary && !writing && hasTranscript && !wide);
+  const parkedOffer = parked && !editing && summary && (
+    <div role="status" style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', fontSize: textSize.body, color: colors.text, marginBottom: space.xl }}>
+      <span>You have an unsaved draft of these notes.</span>
+      <Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={() => { const d = parked; setParked(null); editor.start(d); }}>Continue editing</Button>
+      <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => { clearDraft(meetingId); setParked(null); }}
+        style={{ '--pa-btn-fg': colors.textMuted } as CSSProperties}>Discard it</Button>
+    </div>
+  );
+
+  const disclosures = (
+    <div style={{ marginTop: space.xl }}>
+      {notes && (
+        <>
+          {disclosure('Your notes', linesLabel(notes), notesOpenNow, 'ms-your-notes', () => setNotesOpen(!notesOpenNow))}
+          <Expand id="ms-your-notes" open={notesOpenNow}>
+            <div style={{ padding: `0 0 ${space.xl}px`, fontSize: textSize.body, lineHeight: 1.45, color: colors.text, overflowWrap: 'anywhere' }}>
+              <MarkdownContent untrusted content={notes} />
+            </div>
+          </Expand>
+        </>
+      )}
+      {hasTranscript ? (
+        <>
+          {disclosure('Transcript', tMeta, transcriptOpenNow, 'ms-transcript', () => setTranscriptOpen(!transcriptOpenNow))}
+          {!wide && (
+            <Expand id="ms-transcript" open={transcriptOpenNow}>
+              <div style={{ paddingBottom: space.xl }}><TranscriptColumn meetingId={meetingId} version={m.updatedAt} showHeader={false} /></div>
+            </Expand>
+          )}
+        </>
+      ) : (
+        <div style={{ borderTop: `1px solid ${colors.border}`, padding: `${space.xl}px 0`, fontSize: textSize.body, color: colors.textMuted }}>No transcript was kept for this meeting.</div>
+      )}
+      <div style={{ borderTop: `1px solid ${colors.border}` }} />
+    </div>
+  );
+
+  const sideColumn = (
+    <aside {...enter(1)} style={{ ...enter(1).style, minWidth: 0, opacity: dimmed ? 0.6 : undefined, transition: transition('hover', 'opacity'), marginBottom: wide ? undefined : space.huge }}>
+      <ColumnHeading>To-dos</ColumnHeading>
+      <div style={{ marginBottom: space.huge, borderBottom: cards.length ? `1px solid ${colors.border}` : undefined }}>
+        {cards.length === 0 && <div style={{ fontSize: textSize.body, color: colors.textMuted }}>No to-dos came out of this one.</div>}
+        {cards.map(c => {
+          const key = `${meetingId}:todo:${c.id}`;
+          const done = key in ticks ? ticks[key]! : c.status === 'done';
+          return (
+            <TodoRow key={c.id} card={c} done={done} pending={pendingTick.has(key)} error={rowErrors[key]}
+              onToggle={next => { void tick(key, next, () => api.setCardDone(m.projectId, c.id, next), 'Could not update that to-do. Try again.'); }}
+              onOpen={() => leave(() => openCardOnBoard(m.projectId, c.id))} />
+          );
+        })}
+      </div>
+      {followUps.length > 0 && (
+        <>
+          <ColumnHeading>Follow-ups</ColumnHeading>
+          <div style={{ borderBottom: `1px solid ${colors.border}` }}>
+            {followUps.map(p => {
+              const key = `${meetingId}:fu:${p.entityUuid}`;
+              const done = key in ticks ? ticks[key]! : !!p.followUpDone;
+              return (
+                <FollowUpRow key={p.entityUuid} row={p} done={done} pending={pendingTick.has(key)} error={rowErrors[key]}
+                  onToggle={next => {
+                    if (!p.personMeetingId) { setRowErrors(r => ({ ...r, [key]: 'Could not update that follow-up. Try again.' })); return; }
+                    void tick(key, next, () => api.setFollowUpDone(p.entityUuid, p.personMeetingId!, next), 'Could not update that follow-up. Try again.');
+                  }}
+                  onOpenPerson={() => leave(() => openPersonPage(p.entityUuid))} />
+              );
+            })}
+          </div>
+        </>
+      )}
+    </aside>
+  );
+
+  const showSide = !!summary || editing;
+  const rightColumn = showTranscriptInColumn
+    ? (
+      <div id="ms-transcript" className="ms-enter" style={{ minWidth: 0, position: 'sticky', top: space.huge, maxHeight: 'calc(100vh - 160px)', overflowY: 'auto' }}>
+        <TranscriptColumn meetingId={meetingId} version={m.updatedAt} onClose={() => setTranscriptOpen(false)} />
+      </div>
+    )
+    : otherVersion || (showSide ? sideColumn : null);
 
   return shell(
     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
       {line && (
-        <div role={line.error ? 'alert' : 'status'} style={{ maxWidth: 968, margin: '0 auto', padding: `${space.xl}px ${space.huge}px 0`, fontSize: textSize.caption, color: line.error ? colors.danger : colors.textMuted }}>
-          {line.text}
+        <div role={line.error ? 'alert' : 'status'} style={{ position: 'sticky', top: 0, zIndex: 1, background: colors.bg, display: 'flex', alignItems: 'center', gap: space.md, maxWidth: 968, margin: '0 auto', padding: `${space.xl}px ${space.huge}px ${space.md}px`, fontSize: textSize.caption, color: line.error ? colors.danger : colors.textMuted }}>
+          <span>{line.text}</span>
+          {wa.phase === 'stalled' && <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={wa.checkAgain} style={{ '--pa-btn-fg': colors.accentText } as CSSProperties}>Check again</Button>}
         </div>
       )}
       <div style={{ maxWidth: 968 + 2 * space.huge, margin: '0 auto', padding: space.huge }}>
@@ -385,7 +553,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
           <div style={{ gridColumn: '1 / -1', marginBottom: space.huge }}>
             {renaming !== null ? (
               <TextField
-                aria-label="Meeting title" data-autofocus value={renaming} autoFocus
+                aria-label="Meeting title" data-autofocus value={renaming} autoFocus maxLength={200}
                 onChange={e => setRenaming(e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Enter') { e.preventDefault(); void saveTitle(); }
@@ -404,73 +572,15 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
           </div>
 
           <article style={{ minWidth: 0 }}>
+            {parkedOffer}
             <div>{summaryRegion}</div>
-            <div style={{ marginTop: space.xl }}>
-              {notes && (
-                <>
-                  {disclosure('Your notes', linesLabel(notes), notesOpenNow, 'ms-your-notes', () => setNotesOpen(o => !o))}
-                  <Expand id="ms-your-notes" open={notesOpenNow}>
-                    <div style={{ padding: `0 0 ${space.xl}px`, fontSize: textSize.body, lineHeight: 1.45, color: colors.text, overflowWrap: 'anywhere' }}>
-                      <MarkdownContent untrusted content={notes} />
-                    </div>
-                  </Expand>
-                </>
-              )}
-              {hasTranscript ? (
-                <>
-                  {disclosure('Transcript', tMeta, transcriptOpen || transcriptInline, 'ms-transcript', () => setTranscriptOpen(o => !o))}
-                  {!wide && (
-                    <Expand id="ms-transcript" open={transcriptOpen}>
-                      <div style={{ paddingBottom: space.xl }}><TranscriptColumn meetingId={meetingId} version={m.updatedAt} showHeader={false} /></div>
-                    </Expand>
-                  )}
-                </>
-              ) : (
-                <div style={{ borderTop: `1px solid ${colors.border}`, padding: `${space.xl}px 0`, fontSize: textSize.body, color: colors.textMuted }}>No transcript was kept for this meeting.</div>
-              )}
-            </div>
+            {!wide && otherVersion && <div style={{ marginTop: space.huge }}>{otherVersion}</div>}
+            {!wide && showSide && <div style={{ marginTop: space.huge }}>{sideColumn}</div>}
+            {afterSide}
+            {disclosures}
           </article>
 
-          {showTranscriptInColumn ? (
-            <div id="ms-transcript" className="ms-enter" style={{ minWidth: 0 }}>
-              <TranscriptColumn meetingId={meetingId} version={m.updatedAt} onClose={() => setTranscriptOpen(false)} />
-            </div>
-          ) : (summary || editing) && (
-            <aside {...enter(1)} style={{ ...enter(1).style, minWidth: 0, opacity: dimmed ? 0.6 : undefined, transition: transition('hover', 'opacity') }}>
-              <ColumnHeading>To-dos</ColumnHeading>
-              <div style={{ marginBottom: space.huge, borderBottom: cards.length ? `1px solid ${colors.border}` : undefined }}>
-                {cards.length === 0 && <div style={{ fontSize: textSize.body, color: colors.textMuted }}>No to-dos came out of this one.</div>}
-                {cards.map(c => {
-                  const key = `todo:${c.id}`;
-                  const done = key in ticks ? ticks[key]! : c.status === 'done';
-                  return (
-                    <TodoRow key={c.id} card={c} done={done} pending={pendingTick.has(key)}
-                      onToggle={next => { void tick(key, next, () => api.setCardDone(m.projectId, c.id, next), 'Could not update that to-do. Try again.'); }}
-                      onOpen={() => openCardOnBoard(m.projectId, c.id)} />
-                  );
-                })}
-              </div>
-              {followUps.length > 0 && (
-                <>
-                  <ColumnHeading>Follow-ups</ColumnHeading>
-                  <div style={{ borderBottom: `1px solid ${colors.border}` }}>
-                    {followUps.map(p => {
-                      const key = `fu:${p.entityUuid}`;
-                      const done = key in ticks ? ticks[key]! : !!p.followUpDone;
-                      return (
-                        <FollowUpRow key={p.entityUuid} row={p} done={done} pending={pendingTick.has(key)}
-                          onToggle={next => {
-                            if (!p.personMeetingId) { say('Could not update that follow-up. Try again.', { error: true }); return; }
-                            void tick(key, next, () => api.setFollowUpDone(p.entityUuid, p.personMeetingId!, next), 'Could not update that follow-up. Try again.');
-                          }}
-                          onOpenPerson={() => openPersonPage(p.entityUuid)} />
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </aside>
-          )}
+          {wide && rightColumn}
         </div>
       </div>
 
@@ -484,14 +594,17 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
       {confirmDelete && (
         <ConfirmDialog
           title="Delete this meeting?"
-          consequence="The notes, transcript and recording are removed. To-dos already on a board stay there."
+          consequence="The notes and transcript are removed, here and on the pages of the people in it. To-dos already on a board stay there."
           confirmLabel="Delete meeting"
           failureLabel="Could not delete the meeting"
           onConfirm={async () => {
-            try { await api.deleteMeeting(meetingId); } catch (e) {
-              if (statusOf(e) === 409) throw new Error('The notes are still being written. Try again when they are done.');
-              throw e;
+            let reply: Awaited<ReturnType<typeof api.deleteMeeting>>;
+            try { reply = await api.deleteMeeting(meetingId); } catch (e) {
+              // Only our own sentences reach the screen, never the server's text.
+              throw new Error(statusOf(e) === 409 ? 'The notes are still being written. Try again when they are done.' : '');
             }
+            if (Array.isArray(reply?.failed) && reply!.failed.length > 0) throw new Error('Some parts could not be removed. Try again.');
+            clearDraft(meetingId);
             setConfirmDelete(false);
             onBack();
           }}
@@ -502,21 +615,35 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
         onSubmit={(instruction, force) => wa.start(instruction, force)} />
       <PersonPicker open={addOpen} onClose={() => setAddOpen(false)} anchorRef={addRef} exclude={excluded}
         onPick={p => linkTo(null, p)} onAddName={addName} />
-      <Popover open={Boolean(typedAttendee) && linkFor === null} onClose={() => setTypedFor(null)} anchorRef={typedAnchor as React.RefObject<HTMLElement>} label="Typed-in person" minWidth={280}>
-        {typedAttendee && (
+      <Popover open={Boolean(popAttendee) && linkFor === null} onClose={() => setChipPop(null)} anchorRef={chipAnchor as React.RefObject<HTMLElement>}
+        label={chipPop?.kind === 'linked' ? 'Person in your contacts' : 'Typed-in person'} minWidth={280}>
+        {popAttendee && chipPop && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 280 }}>
             <span style={{ fontSize: textSize.body, color: colors.text, lineHeight: 1.4 }}>
-              {`${typedAttendee.displayName} is not in your contacts, so nothing from this meeting is on a person's page.`}
+              {chipPop.kind === 'linked'
+                ? `${popAttendee.displayName} is in your contacts. This meeting is on their page.`
+                : `${popAttendee.displayName} is not in your contacts, so nothing from this meeting is on a person's page.`}
             </span>
             <div style={{ display: 'flex', gap: space.md }}>
-              <Button colors={colors} size="regular" variant="ghost" flashSuccess={false} onClick={() => setLinkFor(typedAttendee.id)}>Link to someone…</Button>
-              <Button colors={colors} size="regular" variant="ghost" flashSuccess={false} onClick={() => { void removePerson(typedAttendee); }}
-                style={{ '--pa-btn-fg': colors.dangerOnGlass } as CSSProperties}>Remove</Button>
+              {chipPop.kind === 'linked' ? (
+                <>
+                  <Button colors={colors} size="regular" variant="ghost" flashSuccess={false}
+                    onClick={() => { const id = popAttendee.entityUuid!; setChipPop(null); leave(() => openPersonPage(id)); }}>Open page</Button>
+                  <Button colors={colors} size="regular" variant="ghost" flashSuccess={false} onClick={() => unlinkPerson(popAttendee)}
+                    style={{ '--pa-btn-fg': colors.dangerOnGlass } as CSSProperties}>Unlink</Button>
+                </>
+              ) : (
+                <>
+                  <Button colors={colors} size="regular" variant="ghost" flashSuccess={false} onClick={() => setLinkFor(popAttendee.id)}>Link to someone…</Button>
+                  <Button colors={colors} size="regular" variant="ghost" flashSuccess={false} onClick={() => { void removePerson(popAttendee); }}
+                    style={{ '--pa-btn-fg': colors.dangerOnGlass } as CSSProperties}>Remove</Button>
+                </>
+              )}
             </div>
           </div>
         )}
       </Popover>
-      <PersonPicker open={linkFor !== null} onClose={() => { setLinkFor(null); setTypedFor(null); }} anchorRef={typedAnchor as React.RefObject<HTMLElement>}
+      <PersonPicker open={linkFor !== null} onClose={() => { setLinkFor(null); setChipPop(null); }} anchorRef={chipAnchor as React.RefObject<HTMLElement>}
         exclude={excluded} onPick={p => linkTo(linkFor, p)} title="Link to someone" />
     </div>,
   );

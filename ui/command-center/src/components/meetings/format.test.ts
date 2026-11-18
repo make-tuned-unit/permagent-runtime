@@ -35,6 +35,16 @@ describe('meetings wording', () => {
     expect(dueLabel(at(2026, 11, 13), now, true)).toBe('Was due Fri 13 Nov');
     expect(lastMetLine([at(2026, 11, 18, 9), at(2026, 3, 2)], now)).toBe('Last met today. 2 meetings since March.');
     expect(lastMetLine([at(2026, 8, 18)], now)).toBe('Last met 3 months ago.');
+    expect(lastMetLine([at(2026, 11, 1)], now)).toBe('Last met Sun 1 Nov.');
+    expect(lastMetLine([at(2026, 9, 25)], now)).toBe('Last met 1 month ago.');
+  });
+  it('people line is honest about who is not named', () => {
+    expect(peopleLine(['A'], 2)).toBe('A and 1 other');
+    expect(peopleLine([], 2)).toBe('2 people');
+    expect(peopleLine(['A', 'B'], 2)).toBe('A, B');
+    expect(peopleLine(['A', 'B', 'C', 'D'], 6)).toBe('A, B and 4 others');
+    expect(peopleLine([], 1)).toBe('1 person');
+    expect(peopleLine([])).toBe('');
   });
   it('captions name where it was written, without a model name', () => {
     expect(writtenCaption('local_only', false)).toContain('Nothing left this device');

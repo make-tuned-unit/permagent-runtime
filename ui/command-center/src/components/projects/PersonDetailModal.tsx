@@ -44,7 +44,7 @@ import { RelationshipBreakdown } from '../people/RelationshipSignal';
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FiBookOpen, FiCalendar, FiCheckSquare, FiExternalLink, FiFileText, FiPlus, FiTrash2 } from 'react-icons/fi';
-import { apiFetch, type OwedCard } from '../../lib/api';
+import { api, apiFetch, type OwedCard } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
 import { duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
@@ -63,6 +63,7 @@ import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
 import { SkeletonText } from '../common/Skeleton';
 import { PersonMeetingsList } from '../meetings/PersonMeetings';
+import { TickBox } from '../meetings/TickBox';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -331,9 +332,13 @@ export function PersonDetailModal({
       setMeetings(next);
       setMeetingsStatus('ready');
       // What they owe you: best-effort; the section simply has no such rows without it.
-      void apiFetch<{ cards?: OwedCard[] }>(`/api/people/${encodeURIComponent(view.entity_uuid)}/owed`)
-        .then(r => { if (generation === meetingsGeneration.current) setOwed(Array.isArray(r?.cards) ? r.cards : []); })
-        .catch(() => { if (generation === meetingsGeneration.current) setOwed([]); });
+      // The optional-route form, so an older service cannot touch the credential state.
+      void (async () => {
+        try {
+          const r = await api.getPersonOwed(view.entity_uuid);
+          if (generation === meetingsGeneration.current) setOwed(Array.isArray(r?.cards) ? r.cards : []);
+        } catch { if (generation === meetingsGeneration.current) setOwed([]); }
+      })();
     } catch {
       if (generation === meetingsGeneration.current) setMeetingsStatus('error');
     }
@@ -426,7 +431,7 @@ export function PersonDetailModal({
       bumpPeople();
       await Promise.all([loadMeetings(), loadActivity()]);
     } catch (e) {
-      setError(`Couldn't log meeting: ${(e as Error).message}`);
+      setError("Couldn't log the meeting. Try again.");
     } finally {
       setSavingMeeting(false);
     }
@@ -442,7 +447,7 @@ export function PersonDetailModal({
       // The ticked row stays where it is until the modal closes (the list is not reloaded here).
       bumpPeople();
     } catch (e) {
-      setError(`Couldn't update the follow-up: ${(e as Error).message}`);
+      setError("Couldn't update the follow-up. Try again.");
       throw e;
     }
   };
@@ -1074,10 +1079,10 @@ function MeetingsSection({ colors, personName, rows, owed, projects, status, add
         <span>Add to Calendar</span>
         <Toggle on={syncCalendar} onChange={onSyncCalendar} label="Add to Calendar" />
       </div>
-      <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
-        <input aria-label="Schedule a follow-up" type="checkbox" checked={followUp} onChange={e => onFollowUp(e.target.checked)} />
-        Follow up in a week
-      </label>
+      <div style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
+        <TickBox checked={followUp} onChange={onFollowUp} label="Schedule a follow-up" />
+        <span>Follow up in a week</span>
+      </div>
       {followUp && (
         <>
           <TextField aria-label="Follow-up time" type="datetime-local" value={followUpAt} onChange={e => onFollowUpAt(e.target.value)} style={fieldFill} />

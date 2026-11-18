@@ -108,16 +108,15 @@ export function dueLabel(iso: string | null | undefined, now: Date = new Date(),
   return overdueWording && startOfDay(d) < startOfDay(now) ? `Was due ${text}` : text;
 }
 
-/** Up to two names, then "and N others". `total` is the real head count when
- *  the list holds only the first few (the library sends four confirmed names
- *  and the full count). */
+/** Up to two names, then "and N others". `total` is the real head count when the list holds only
+ *  the first few (the library sends up to four confirmed names and the full count). */
 export function peopleLine(names: string[], total?: number): string {
-  const clean = names.filter(Boolean);
-  const count = Math.max(total ?? 0, clean.length);
-  if (count <= 2) return clean.join(', ');
-  const rest = count - Math.min(2, clean.length);
-  if (clean.length === 0) return `${count} people`;
-  return `${clean.slice(0, 2).join(', ')} and ${rest} ${rest === 1 ? 'other' : 'others'}`;
+  const shown = names.filter(Boolean).slice(0, 2);
+  const count = Math.max(total ?? 0, names.filter(Boolean).length);
+  const rest = count - shown.length;
+  if (shown.length === 0) return count > 0 ? `${count} ${count === 1 ? 'person' : 'people'}` : '';
+  if (rest <= 0) return shown.join(', ');
+  return `${shown.join(', ')} and ${rest} ${rest === 1 ? 'other' : 'others'}`;
 }
 
 /** "32 min" from a length in milliseconds (the service's `durationMs`). */
@@ -180,7 +179,7 @@ export function lastMetLine(startsAt: string[], now: Date = new Date()): string 
   if (diff <= 0) last = 'today';
   else if (diff === 1) last = 'yesterday';
   else if (diff < 30) last = shortDate(newest, now);
-  else if (diff < 365) last = `${Math.floor(diff / 30)} months ago`;
+  else if (diff < 365) { const mo = Math.floor(diff / 30); last = `${mo} ${mo === 1 ? 'month' : 'months'} ago`; }
   else last = `${Math.floor(diff / 365)} ${Math.floor(diff / 365) === 1 ? 'year' : 'years'} ago`;
   const oldest = dates[dates.length - 1]!;
   const since = dates.length > 1 ? ` ${dates.length} meetings since ${MONTH_NAMES[oldest.getMonth()]}.` : '';

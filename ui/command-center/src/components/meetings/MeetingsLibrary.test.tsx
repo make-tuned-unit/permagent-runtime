@@ -11,7 +11,7 @@ const listMeetings = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/api', () => ({ api: { listMeetings }, apiFetch: vi.fn(), getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
 
 import { MeetingsLibrary } from './MeetingsLibrary';
-import { NEW_MEETING_EVENT } from './newMeeting';
+import { NEW_MEETING_EVENT, onNewMeeting } from './newMeeting';
 import type { MeetingListItem } from '../../lib/api';
 import { byLabel, byText, click, flush, httpError, key, mount, type, type Mounted } from './testUtils';
 
@@ -47,7 +47,7 @@ describe('MeetingsLibrary', () => {
     expect(text).toContain('Writing notes');
     expect(text).toContain('Notes not written');
     await click(byLabel(m.container, /^Acme renewal sync, /));
-    expect(onOpen).toHaveBeenCalledWith('a', 'n-a');
+    expect(onOpen).toHaveBeenCalledWith('a', 'n-a', 'Acme renewal sync');
   });
 
   it('first run: one heading, one paragraph, no search field', async () => {
@@ -142,17 +142,25 @@ describe('MeetingsLibrary', () => {
 
   it('New meeting asks the recorder to open its start popover', async () => {
     listMeetings.mockResolvedValue({ meetings: [item('a')] });
+    const handler = vi.fn();
+    const off = onNewMeeting(handler); // the recorder registers its listener
     await render();
-    const seen = vi.fn();
-    window.addEventListener(NEW_MEETING_EVENT, seen);
     await click(byText(m.container, 'button', 'New meeting'));
-    window.removeEventListener(NEW_MEETING_EVENT, seen);
-    expect(seen).toHaveBeenCalled();
+    off();
+    expect(handler).toHaveBeenCalled();
+    expect(NEW_MEETING_EVENT).toBe('permagent:new-meeting');
   });
 
-  it('is exactly one filled button: New meeting', async () => {
+  it('shows no New meeting button until something can answer it (absent, not inert), and points first-run at Record', async () => {
+    listMeetings.mockResolvedValue({ meetings: [] });
+    await render();
+    expect(byText(m.container, 'button', 'New meeting')).toBeUndefined();
+    expect(m.container.textContent).toContain('Use Record in the sidebar');
+    m.unmount();
+    const off = onNewMeeting(() => {});
     listMeetings.mockResolvedValue({ meetings: [item('a')] });
     await render();
     expect(byText(m.container, 'button', 'New meeting')).toBeTruthy();
+    off();
   });
 });

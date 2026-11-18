@@ -34,7 +34,7 @@ describe('MeetingCardSource', () => {
     getMeeting.mockResolvedValue({ id: 'rec-1', title: 'Acme renewal sync', startedAt: null, updatedAt: 't' });
     await render();
     await click(byText(m.container, 'button', 'From Acme renewal sync'));
-    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-1', noteId: 'n1' });
+    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-1', noteId: 'n1', title: 'Acme renewal sync' });
     expect(onNavigate).toHaveBeenCalled();
   });
 
