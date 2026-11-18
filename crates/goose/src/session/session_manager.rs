@@ -3817,6 +3817,13 @@ impl SessionStorage {
                         Ok(created) => tracing::info!(created, "backfilled meetings from triage"),
                         Err(e) => tracing::warn!(error = %e, "meeting backfill failed"),
                     }
+                    // Meetings and triage rows whose note was deleted on its own
+                    // are dead records: remove up to 200 per start (database only).
+                    match crate::meeting_triage::purge_orphans(&self.pool, 200).await {
+                        Ok(0) => {}
+                        Ok(removed) => tracing::info!(removed, "removed orphaned meetings"),
+                        Err(e) => tracing::warn!(error = %e, "orphaned meeting sweep failed"),
+                    }
 
                     // Version-independent: people.archived_at (non-person
                     // bridge row archival). Additive + idempotent.

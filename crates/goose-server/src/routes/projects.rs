@@ -1237,6 +1237,32 @@ struct CreateNoteRequest {
     meeting: Option<serde_json::Value>,
 }
 
+/// Why a note create failed: the usual `(status, text)`, or a replayed save of a
+/// meeting the owner deleted (410, JSON `{ error, reason: "meeting_deleted" }`).
+enum CreateNoteError {
+    Plain(StatusCode, String),
+    MeetingDeleted(String),
+}
+
+impl From<(StatusCode, String)> for CreateNoteError {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        Self::Plain(status, message)
+    }
+}
+
+impl IntoResponse for CreateNoteError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Plain(status, message) => (status, message).into_response(),
+            Self::MeetingDeleted(message) => (
+                StatusCode::GONE,
+                Json(serde_json::json!({ "error": message, "reason": "meeting_deleted" })),
+            )
+                .into_response(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateNoteResponse {
@@ -1323,9 +1349,9 @@ async fn create_project_note_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(req): Json<CreateNoteRequest>,
-) -> Result<Json<CreateNoteResponse>, (StatusCode, String)> {
+) -> Result<Json<CreateNoteResponse>, CreateNoteError> {
     if req.body.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "note body is empty".to_string()));
+        return Err((StatusCode::BAD_REQUEST, "note body is empty".to_string()).into());
     }
 
     let pool = state
@@ -1357,16 +1383,21 @@ async fn create_project_note_handler(
             meeting_meta.as_ref(),
         )
         .await
-        .map_err(|e| match e {
-            permagent::meeting_triage::MeetingSaveError::EmptyBody => {
-                (StatusCode::BAD_REQUEST, e.message())
-            }
-            permagent::meeting_triage::MeetingSaveError::BodyConflict { .. } => {
-                (StatusCode::CONFLICT, e.message())
-            }
-            permagent::meeting_triage::MeetingSaveError::Database(msg) => {
-                tracing::error!(project = %project.id, error = %msg, "meeting note save failed");
-                (StatusCode::INTERNAL_SERVER_ERROR, msg)
+        .map_err(|e| -> CreateNoteError {
+            match e {
+                permagent::meeting_triage::MeetingSaveError::EmptyBody => {
+                    (StatusCode::BAD_REQUEST, e.message()).into()
+                }
+                permagent::meeting_triage::MeetingSaveError::BodyConflict { .. } => {
+                    (StatusCode::CONFLICT, e.message()).into()
+                }
+                permagent::meeting_triage::MeetingSaveError::Deleted => {
+                    CreateNoteError::MeetingDeleted(e.message())
+                }
+                permagent::meeting_triage::MeetingSaveError::Database(msg) => {
+                    tracing::error!(project = %project.id, error = %msg, "meeting save failed");
+                    (StatusCode::INTERNAL_SERVER_ERROR, msg).into()
+                }
             }
         })?;
         (saved.note, Some(saved.triage))
@@ -1463,9 +1494,10 @@ fn json_error(status: StatusCode, message: &str, extra: serde_json::Value) -> Js
 }
 
 fn note_internal(error: impl std::fmt::Display) -> JsonError {
+    tracing::error!(%error, "note edit failed");
     json_error(
         StatusCode::INTERNAL_SERVER_ERROR,
-        &error.to_string(),
+        "the note could not be saved; see the daemon log",
         serde_json::json!({}),
     )
 }
@@ -1475,15 +1507,47 @@ fn note_not_found(what: &str) -> JsonError {
 }
 
 /// PUT /api/projects/{id}/notes/{note_id} `{ body, expectedUpdatedAt }` — edit a
-/// NON-meeting note. `expectedUpdatedAt` is the note's `versionToken` (400 without
-/// it); 409 with the current token when the note changed since; 422 for a meeting
-/// note, whose text is edited through `PUT /api/meetings/{id}/summary`. Answers with
-/// the saved note and its new `versionToken`. Errors are `{ "error": ... }`.
+/// NON-meeting note. 422 for a meeting note (checked first: its text is edited
+/// through `PUT /api/meetings/{id}/summary`); then `expectedUpdatedAt` is the
+/// note's `versionToken` (400 without it); 409 with the current token when the note
+/// changed since. Answers with the saved note and its new `versionToken`. Errors
+/// are `{ "error": ... }`, including a malformed body.
 async fn update_project_note_handler(
     State(state): State<Arc<AppState>>,
     Path((id, note_id)): Path<(String, String)>,
-    Json(req): Json<UpdateNoteRequest>,
+    raw: axum::body::Bytes,
 ) -> Result<Json<SavedNote>, JsonError> {
+    let req: UpdateNoteRequest = serde_json::from_slice(&raw).map_err(|e| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            &format!("the request body is not the expected JSON: {e}"),
+            serde_json::json!({}),
+        )
+    })?;
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(note_internal)?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(|| note_not_found("Project not found"))?;
+    let missing = || note_not_found("Note not found");
+    project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(missing)?;
+    let meeting_id = permagent::meetings::meeting_id_for_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?;
+    if let Some(meeting_id) = meeting_id {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "this is a meeting note: edit its summary with PUT /api/meetings/{id}/summary",
+            serde_json::json!({ "reason": "meeting_note", "meetingId": meeting_id }),
+        ));
+    }
     let Some(expected) = req
         .expected_updated_at
         .as_deref()
@@ -1510,42 +1574,10 @@ async fn update_project_note_handler(
         ));
     }
 
-    let pool = state
-        .session_manager()
-        .pool_clone()
-        .await
-        .map_err(note_internal)?;
-    let project = projects::get_project_by_id_or_slug(&pool, &id)
-        .await
-        .map_err(note_internal)?
-        .ok_or_else(|| note_not_found("Project not found"))?;
-    let missing = || note_not_found("Note not found");
-    project_notes::get_note(&pool, &project.id, &note_id)
-        .await
-        .map_err(note_internal)?
-        .ok_or_else(missing)?;
-    let meeting_id = permagent::meetings::meeting_id_for_note(&pool, &project.id, &note_id)
-        .await
-        .map_err(note_internal)?;
-    if let Some(meeting_id) = meeting_id {
-        return Err(json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "this is a meeting note: edit its summary with PUT /api/meetings/{id}/summary",
-            serde_json::json!({ "reason": "meeting_note", "meetingId": meeting_id }),
-        ));
-    }
-
     let outcome =
         project_notes::update_note_body_if_version(&pool, &project.id, &note_id, body, expected)
             .await
-            .map_err(|e| {
-                let status = if e.contains("empty") {
-                    StatusCode::BAD_REQUEST
-                } else {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                };
-                json_error(status, &e, serde_json::json!({}))
-            })?;
+            .map_err(note_internal)?;
     match outcome {
         project_notes::NoteEdit::Saved => {}
         project_notes::NoteEdit::Conflict { current } => {
@@ -1664,7 +1696,8 @@ async fn get_meeting_triage_session_handler(
 }
 
 /// DELETE /api/projects/{id}/notes/{note_id} — delete a note (+ best-effort
-/// disassociate its Brain memory). 200 on delete, 404 if no such note.
+/// disassociate its Brain memory). 200 on delete, 404 if no such note. A meeting's
+/// note goes through the full meeting delete (see `routes/meetings.rs`).
 pub(crate) async fn delete_project_note_handler(
     State(state): State<Arc<AppState>>,
     Path((id, note_id)): Path<(String, String)>,
@@ -1678,6 +1711,19 @@ pub(crate) async fn delete_project_note_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+
+    // A meeting's note is not deleted on its own: that left the transcript, the
+    // summary and every attendee's notes behind. The meeting delete removes the
+    // note too (and answers 409 while a write-up is running).
+    if let Some(meeting_id) = permagent::meetings::meeting_id_for_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        return super::meetings::run_meeting_delete(&state, &pool, &meeting_id, Some(&project.id))
+            .await
+            .map(|_| StatusCode::OK)
+            .map_err(super::meetings::ApiError::into_plain);
+    }
 
     // Read first: the export's path is derived from the note row.
     let note = project_notes::get_note(&pool, &project.id, &note_id)

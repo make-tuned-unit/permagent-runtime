@@ -775,15 +775,17 @@ pub async fn delete_note(
 /// edits in the same millisecond would look alike. The counter is bumped by a
 /// trigger on every change of title, body or `updated_at`, so the pair
 /// `<updated_at>#<version>` (the note's version token) changes on EVERY write,
-/// whichever code path made it. Additive and idempotent; skipped when the table
-/// does not exist.
+/// whichever code path made it. Additive and idempotent; creates the notes table
+/// first when it is missing.
 pub async fn apply_version_column(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     let columns: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('project_notes')")
             .fetch_one(pool)
             .await?;
     if columns == 0 {
-        return Ok(());
+        // A database without the notes table gets it (idempotent) so the column and
+        // trigger below always exist.
+        crate::session::spectral_schema::apply_project_notes_schema(pool).await?;
     }
     let has_version: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pragma_table_info('project_notes') WHERE name = 'version'",

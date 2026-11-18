@@ -662,7 +662,7 @@ async fn list_meetings_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     // The links only add fields: a failed lookup leaves them null.
-    let mut links = permagent::person_meetings::recording_links_for_person(&pool, &uuid)
+    let mut links = permagent::person_meetings::meeting_ids_for_person(&pool, &uuid)
         .await
         .unwrap_or_default();
     let rows = rows

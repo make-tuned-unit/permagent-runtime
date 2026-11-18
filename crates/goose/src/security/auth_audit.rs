@@ -169,6 +169,11 @@ pub fn classify(method: &str, path: &str) -> RouteClass {
     if path.ends_with("/reply") {
         return RouteClass::Spend;
     }
+    // The local-only switch is a privacy setting: its write is classed like the
+    // generic config write (reads stay Read, so they are not audited).
+    if path == "/api/meetings/settings" && !matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        return RouteClass::Secrets;
+    }
     // A meeting write-up again is a model call (it can reach a paid route). The id
     // is mid-path, so the rule is scoped to the meetings tree.
     if path.starts_with("/api/meetings/") && path.ends_with("/regenerate") {
@@ -447,13 +452,16 @@ mod tests {
             ("POST", "/api/meetings/m1/attendees/a1/confirm"),
             ("POST", "/api/meetings/m1/attendees/a1/decline"),
             ("DELETE", "/api/meetings/m1/attendees/a1"),
-            ("PUT", "/api/meetings/settings"),
             ("PUT", "/api/projects/p1/notes/n1"),
         ] {
             let class = classify(method, path);
             assert_eq!(class, RouteClass::Mutate, "{method} {path}");
             assert!(class.is_audited_on_success(), "{method} {path}");
         }
+        // The privacy switch is classed like the generic config write; its GET is a read.
+        assert_eq!(classify("PUT", "/api/meetings/settings"), RouteClass::Secrets);
+        assert_eq!(classify("PUT", "/config/upsert"), RouteClass::Secrets);
+        assert!(RouteClass::Secrets.is_audited_on_success());
         // The write-up is a model call, next to the other model-spending routes.
         assert_eq!(
             classify("POST", "/api/meetings/m1/regenerate"),

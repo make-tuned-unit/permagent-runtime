@@ -390,7 +390,7 @@ pub async fn list_follow_ups(
 
 /// `person_meetings.id -> (meeting id, note id)` for a person's rows that came
 /// from a recording, so the person page can link a row to its meeting.
-pub async fn recording_links_for_person(
+pub async fn meeting_ids_for_person(
     pool: &Pool<Sqlite>,
     entity_uuid: &str,
 ) -> Result<HashMap<String, (Option<String>, Option<String>)>, String> {

@@ -25,12 +25,14 @@
 //! send it back unchanged as `expectedUpdatedAt`; `updatedAtTime` is the time.
 
 use crate::state::AppState;
+use crate::middleware::auth::AuthPrincipal;
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
+    body::Bytes,
+    extract::{FromRequest, FromRequestParts, Path, Query, Request, State},
+    http::{request::Parts, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
-    Json, Router,
+    Extension, Json, Router,
 };
 use permagent::config::Config;
 use permagent::events;
@@ -39,8 +41,10 @@ use permagent::meeting_triage::{
 };
 use permagent::meetings::{
     self, LibraryAttendee, LibraryExtras, Meeting, MeetingAttendee, MeetingCard, MeetingFilter,
-    MeetingPersonRow, MeetingSummary, NewAttendee,
+    MeetingPersonRow, MeetingSummary, NewAttendee, Tombstone,
 };
+use permagent::project_notes::{self, ProjectNote};
+use permagent::session::SessionType;
 use permagent::sqlx::{Pool, Sqlite};
 use permagent::{meeting_writeup, people, person_meetings, projects};
 use serde::{Deserialize, Serialize};
@@ -56,9 +60,9 @@ const MAX_FOLLOW_UP_LIMIT: usize = 500;
 
 // ── Errors ─────────────────────────────────────────────────────────────────
 
-struct ApiError {
-    status: StatusCode,
-    body: serde_json::Value,
+pub(crate) struct ApiError {
+    pub(crate) status: StatusCode,
+    pub(crate) body: serde_json::Value,
 }
 
 impl ApiError {
@@ -80,8 +84,19 @@ impl ApiError {
         Self { status, body }
     }
 
+    /// A 500. The cause goes to the daemon log; the body carries no database text.
     fn internal(error: impl std::fmt::Display) -> Self {
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        tracing::error!(%error, "meetings route failed");
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "something went wrong; see the daemon log",
+        )
+    }
+
+    /// The `(status, text)` form the older notes routes use.
+    pub(crate) fn into_plain(self) -> (StatusCode, String) {
+        let message = self.body["error"].as_str().unwrap_or("error").to_string();
+        (self.status, message)
     }
 
     fn not_found(what: &str) -> Self {
@@ -99,6 +114,42 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// A JSON body whose rejection is `{ "error": ... }` like every other error here.
+struct ApiJson<T>(T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(ApiError::new(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
+/// A query string whose rejection is `{ "error": ... }`.
+struct ApiQuery<T>(T);
+
+impl<S, T> FromRequestParts<S> for ApiQuery<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(value)) => Ok(Self(value)),
+            Err(rejection) => Err(ApiError::new(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
 /// Map a message from the core meeting functions (plain strings) to a status.
 fn core_error(error: String) -> ApiError {
     let lower = error.to_lowercase();
@@ -109,7 +160,7 @@ fn core_error(error: String) -> ApiError {
     } else if lower.contains("is linked") || lower.contains("already belongs") {
         StatusCode::CONFLICT
     } else {
-        StatusCode::INTERNAL_SERVER_ERROR
+        return ApiError::internal(error);
     };
     ApiError::new(status, error)
 }
@@ -419,6 +470,12 @@ fn notes_changed(project_id: &str) {
     events::emit(events::project_changed(project_id, "notes"));
 }
 
+/// The people of a meeting changed (attendees edited, rows filed or released): an
+/// open person page reloads. The person is not named, as in the calendar import.
+fn people_changed(project_id: &str) {
+    events::emit(events::person_changed(project_id, "", "meeting"));
+}
+
 // ── Library ────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -437,7 +494,7 @@ struct ListQuery {
 /// `transcriptSearch` is `false`). `next` is the cursor for the following page.
 async fn list_meetings_handler(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<ListQuery>,
+    ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = pool_of(&state).await?;
     let project_id = match query
@@ -498,6 +555,17 @@ struct HintQuery {
     project_id: Option<String>,
 }
 
+/// [`load_meeting`] with the optional `?projectId=` hint every `{id}` route takes
+/// (a meeting of another project reads as not found).
+async fn load_hinted(
+    pool: &Pool<Sqlite>,
+    id: &str,
+    hint: Option<String>,
+) -> Result<Meeting, ApiError> {
+    let hint = hinted_project(pool, hint).await?;
+    load_meeting(pool, id, hint.as_deref()).await
+}
+
 async fn hinted_project(
     pool: &Pool<Sqlite>,
     hint: Option<String>,
@@ -513,11 +581,10 @@ async fn hinted_project(
 async fn get_meeting_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Query(query): Query<HintQuery>,
+    ApiQuery(query): ApiQuery<HintQuery>,
 ) -> Result<Json<MeetingDetail>, ApiError> {
     let pool = pool_of(&state).await?;
-    let hint = hinted_project(&pool, query.project_id).await?;
-    let meeting = load_meeting(&pool, &id, hint.as_deref()).await?;
+    let meeting = load_hinted(&pool, &id, query.project_id).await?;
     Ok(Json(detail(&pool, meeting).await?))
 }
 
@@ -525,11 +592,10 @@ async fn get_meeting_handler(
 async fn get_transcript_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Query(query): Query<HintQuery>,
+    ApiQuery(query): ApiQuery<HintQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let pool = pool_of(&state).await?;
-    let hint = hinted_project(&pool, query.project_id).await?;
-    let meeting = load_meeting(&pool, &id, hint.as_deref()).await?;
+    let meeting = load_hinted(&pool, &id, query.project_id).await?;
     let parts = meeting_triage::ensure_meeting_parts(&pool, &meeting.id)
         .await
         .map_err(ApiError::internal)?;
@@ -551,7 +617,8 @@ struct TitleBody {
 async fn patch_meeting_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(body): Json<TitleBody>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+    ApiJson(body): ApiJson<TitleBody>,
 ) -> Result<Json<MeetingDetail>, ApiError> {
     let title = body.title.as_deref().map(str::trim).unwrap_or_default();
     if title.is_empty() {
@@ -563,7 +630,7 @@ async fn patch_meeting_handler(
         )));
     }
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
     let renamed = meetings::set_title(&pool, &meeting.id, title)
         .await
         .map_err(core_error)?;
@@ -584,7 +651,8 @@ struct SummaryBody {
 async fn put_summary_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(body): Json<SummaryBody>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+    ApiJson(body): ApiJson<SummaryBody>,
 ) -> Result<Json<MeetingDetail>, ApiError> {
     let Some(expected) = body
         .expected_updated_at
@@ -599,7 +667,7 @@ async fn put_summary_handler(
         return Err(ApiError::bad_request("summaryMarkdown is required"));
     };
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
     let saved = meeting_triage::set_owner_summary(&pool, &meeting.id, summary, expected)
         .await
         .map_err(summary_error)?;
@@ -627,9 +695,11 @@ async fn refresh_people(pool: &Pool<Sqlite>, meeting_id: &str) -> Result<(), Api
         .map(|_| ())
         .map_err(|error| {
             tracing::error!(meeting = %meeting_id, %error, "could not refile attendees");
-            ApiError::internal(format!(
-                "the attendees were saved, but the meeting could not be refiled under them: {error}"
-            ))
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the change was saved, but the meeting could not be refiled under its \
+                 people; try again",
+            )
         })
 }
 
@@ -639,7 +709,8 @@ async fn refresh_people(pool: &Pool<Sqlite>, meeting_id: &str) -> Result<(), Api
 async fn put_attendees_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    Json(body): Json<AttendeesBody>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+    ApiJson(body): ApiJson<AttendeesBody>,
 ) -> Result<Json<MeetingDetail>, ApiError> {
     let Some(attendees) = body.attendees else {
         return Err(ApiError::bad_request("attendees is required"));
@@ -651,12 +722,13 @@ async fn put_attendees_handler(
         )));
     }
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
     meetings::set_attendees(&pool, &meeting.id, &attendees)
         .await
         .map_err(core_error)?;
     refresh_people(&pool, &meeting.id).await?;
     notes_changed(&meeting.project_id);
+    people_changed(&meeting.project_id);
     Ok(Json(detail_of(&pool, &meeting.id).await?))
 }
 
@@ -666,7 +738,8 @@ async fn put_attendees_handler(
 async fn confirm_attendee_handler(
     State(state): State<Arc<AppState>>,
     Path((id, attendee_id)): Path<(String, String)>,
-    Json(body): Json<ConfirmBody>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+    ApiJson(body): ApiJson<ConfirmBody>,
 ) -> Result<Json<MeetingWithAttendee>, ApiError> {
     let Some(entity_uuid) = body
         .entity_uuid
@@ -677,7 +750,7 @@ async fn confirm_attendee_handler(
         return Err(ApiError::bad_request("entityUuid is required"));
     };
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
     let change = meetings::confirm_attendee(&pool, &meeting.id, &attendee_id, entity_uuid)
         .await
         .map_err(core_error)?;
@@ -700,14 +773,16 @@ async fn confirm_attendee_handler(
 async fn decline_attendee_handler(
     State(state): State<Arc<AppState>>,
     Path((id, attendee_id)): Path<(String, String)>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
 ) -> Result<Json<MeetingWithAttendee>, ApiError> {
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
     let declined = meetings::decline_suggestion(&pool, &meeting.id, &attendee_id)
         .await
         .map_err(core_error)?;
     refresh_people(&pool, &meeting.id).await?;
     notes_changed(&meeting.project_id);
+    people_changed(&meeting.project_id);
     Ok(Json(MeetingWithAttendee {
         meeting: detail_of(&pool, &meeting.id).await?,
         attendee: Some(attendee_view(&pool, declined).await),
@@ -718,14 +793,23 @@ async fn decline_attendee_handler(
 async fn remove_attendee_handler(
     State(state): State<Arc<AppState>>,
     Path((id, attendee_id)): Path<(String, String)>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
 ) -> Result<Json<MeetingDetail>, ApiError> {
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
-    meetings::remove_attendee(&pool, &meeting.id, &attendee_id)
-        .await
-        .map_err(core_error)?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
+    let removed = meetings::remove_attendee(&pool, &meeting.id, &attendee_id).await;
+    // A retry after "saved, but not refiled" finds the attendee already gone: refile
+    // before answering 404, so the removed person does not keep the meeting's notes.
+    if removed
+        .as_ref()
+        .is_err_and(|error| error.to_lowercase().contains("attendee not found"))
+    {
+        refresh_people(&pool, &meeting.id).await?;
+    }
+    removed.map_err(core_error)?;
     refresh_people(&pool, &meeting.id).await?;
     notes_changed(&meeting.project_id);
+    people_changed(&meeting.project_id);
     Ok(Json(detail_of(&pool, &meeting.id).await?))
 }
 
@@ -747,11 +831,19 @@ struct RegenerateBody {
 async fn regenerate_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-    body: Option<Json<RegenerateBody>>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+    raw: Bytes,
 ) -> Result<Json<MeetingTriageReceipt>, ApiError> {
-    let body = body.map(|Json(body)| body).unwrap_or_default();
+    // No body at all is allowed (a plain "write again"); anything else must be the JSON.
+    let body: RegenerateBody = if raw.iter().all(u8::is_ascii_whitespace) {
+        RegenerateBody::default()
+    } else {
+        serde_json::from_slice(&raw).map_err(|e| {
+            ApiError::bad_request(format!("the request body is not the expected JSON: {e}"))
+        })?
+    };
     let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
     let receipt = meeting_triage::regenerate_meeting(
         &pool,
         state.brain.as_ref(),
@@ -767,65 +859,244 @@ async fn regenerate_handler(
 // ── Delete ─────────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DeleteQuery {
     confirm: Option<String>,
+    project_id: Option<String>,
 }
 
-/// DELETE /api/meetings/{id}?confirm={id} — deletes the meeting, its note (through
-/// the note delete path, so the export and the memory are cleaned), and the
-/// per-person rows made from it (rows holding only generated text are deleted;
-/// rows carrying the owner's own follow-up are detached and emptied of the
-/// meeting's notes). Cards are left as they are, no longer linked to the meeting.
-/// 400 without the matching `confirm`; 409 while a write-up is running.
-async fn delete_meeting_handler(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Query(query): Query<DeleteQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let pool = pool_of(&state).await?;
-    let meeting = load_meeting(&pool, &id, None).await?;
-    if query.confirm.as_deref() != Some(meeting.id.as_str()) {
-        return Err(ApiError::with(
-            StatusCode::BAD_REQUEST,
-            "deleting a meeting needs ?confirm=<the meeting id>",
-            json!({ "reason": "confirm_required", "meetingId": meeting.id }),
-        ));
+/// Which stores the delete emptied. The audio recording is not one of them: it
+/// belongs to the desktop app, which deletes it (the answer says `audio:
+/// "not_handled"`).
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Removed {
+    /// The meeting, its attendees, triage row and per-person rows.
+    meeting: bool,
+    note: bool,
+    /// The note's markdown export file.
+    export: bool,
+    /// The note's Brain memory, and the feed rows still waiting to write it.
+    memory: bool,
+    /// The meeting's Brain record.
+    record: bool,
+    /// The hidden session that held the write-up prompt and reply.
+    session: bool,
+}
+
+async fn forget_in_brain(state: &Arc<AppState>, key: &str) -> bool {
+    let Some(brain) = state.brain.as_ref() else {
+        return true; // no Brain, nothing was written to one
+    };
+    match brain.forget(key).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%key, %error, "could not forget a deleted meeting's memory");
+            false
+        }
     }
-    let deleted = meeting_triage::delete_meeting(&pool, &meeting.id)
-        .await
-        .map_err(|error| match error {
-            DeleteMeetingError::NotFound => ApiError::not_found("Meeting"),
-            DeleteMeetingError::InProgress => ApiError::with(
-                StatusCode::CONFLICT,
-                "a write-up of this meeting is in progress; delete it when it has finished",
-                json!({ "reason": "in_progress" }),
-            ),
-            DeleteMeetingError::Database(message) => ApiError::internal(message),
-        })?;
-    if let Some(note_id) = deleted.note_id.clone() {
-        let removed = super::projects::delete_project_note_handler(
-            State(state.clone()),
-            Path((deleted.project_id.clone(), note_id)),
-        )
-        .await;
-        match removed {
-            Ok(_) => {}
-            Err((StatusCode::NOT_FOUND, _)) => {}
-            Err((status, message)) => {
-                return Err(ApiError::new(
-                    status,
-                    format!("the meeting was deleted, but its note was not removed: {message}"),
-                ));
+}
+
+/// Delete the hidden triage session (prompt and reply): the stored one (checked to
+/// be this recording's hidden session) and any other hidden session of the same name.
+async fn delete_triage_session(state: &Arc<AppState>, tomb: &Tombstone) -> Result<(), String> {
+    let manager = state.session_manager();
+    let name = meeting_triage::triage_session_name(&tomb.project_id, &tomb.recording_id);
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(stored) = tomb.session_id.as_deref() {
+        // A session that cannot be read is already gone.
+        if let Ok(session) = manager.get_session(stored, false).await {
+            if session.session_type == SessionType::Hidden && session.name == name {
+                ids.push(session.id);
             }
         }
     }
-    notes_changed(&deleted.project_id);
-    Ok(Json(json!({
-        "deleted": true,
-        "meetingId": meeting.id,
-        "noteId": deleted.note_id,
-        "released": deleted.released,
-    })))
+    let hidden = manager
+        .list_sessions_by_types(&[SessionType::Hidden])
+        .await
+        .map_err(|e| e.to_string())?;
+    for session in hidden {
+        if session.name == name && !ids.contains(&session.id) {
+            ids.push(session.id);
+        }
+    }
+    for id in ids {
+        manager.delete_session(&id).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Everything outside the meeting's own rows, from the tombstone, so a repeated
+/// DELETE finishes what a failed one left. Each store is idempotent.
+async fn finish_stores(
+    state: &Arc<AppState>,
+    pool: &Pool<Sqlite>,
+    tomb: &Tombstone,
+) -> (Removed, Vec<&'static str>) {
+    let mut removed = Removed {
+        meeting: true,
+        ..Default::default()
+    };
+    let mut failed: Vec<&'static str> = Vec::new();
+    let note_id = tomb.note_id.as_deref();
+
+    // The note row normally went with the meeting; a note that survived is removed now.
+    removed.note = match note_id {
+        None => true,
+        Some(note_id) => match project_notes::get_note(pool, &tomb.project_id, note_id).await {
+            Ok(None) => true,
+            Ok(Some(_)) => project_notes::delete_note(pool, &tomb.project_id, note_id)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        },
+    };
+    // The export file is found from the note's id, title and creation date.
+    removed.export = match note_id {
+        None => true,
+        Some(note_id) => match projects::get_project(pool, &tomb.project_id).await {
+            Ok(Some(project)) => {
+                let note = ProjectNote {
+                    id: note_id.to_string(),
+                    project_id: tomb.project_id.clone(),
+                    title: tomb.note_title.clone(),
+                    body: String::new(),
+                    memory_key: None,
+                    created_at: tomb.note_created_at.clone().unwrap_or_default(),
+                    updated_at: String::new(),
+                    export_path: None,
+                };
+                project_notes::remove_note_export(&project.slug, &note).await;
+                true
+            }
+            Ok(None) => true, // the project is gone, and its exports with it
+            Err(_) => false,
+        },
+    };
+    removed.memory = match note_id {
+        None => true,
+        Some(note_id) => {
+            let key = meeting_triage::note_memory_key(&tomb.project_id, note_id);
+            forget_in_brain(state, &key).await
+        }
+    };
+    removed.record = forget_in_brain(state, &meeting_triage::meeting_record_key(&tomb.recording_id))
+        .await;
+    removed.session = match delete_triage_session(state, tomb).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not delete a deleted meeting's hidden session");
+            false
+        }
+    };
+    for (done, name) in [
+        (removed.note, "note"),
+        (removed.export, "export"),
+        (removed.memory, "memory"),
+        (removed.record, "record"),
+        (removed.session, "session"),
+    ] {
+        if !done {
+            failed.push(name);
+        }
+    }
+    (removed, failed)
+}
+
+/// The one meeting delete, for `DELETE /api/meetings/{id}` and for deleting a
+/// meeting's note. The meeting's rows go in one transaction (409 while a write-up
+/// runs), then the stores outside the database. A repeated call for an id that was
+/// deleted finishes any store that is left. The answer is 200 `{ deleted: true, ... }`
+/// only when every store is empty; otherwise it is a 500 with the same body and
+/// `deleted: false`, `failed` naming the stores, and a repeat of the DELETE retries them.
+pub(crate) async fn run_meeting_delete(
+    state: &Arc<AppState>,
+    pool: &Pool<Sqlite>,
+    id: &str,
+    project_hint: Option<&str>,
+) -> Result<serde_json::Value, ApiError> {
+    let existing = meetings::ensure_meeting_for_recording(pool, id, project_hint)
+        .await
+        .map_err(ApiError::internal)?;
+    let (tombstone, released) = match existing {
+        Some(meeting) => {
+            if project_hint.is_some_and(|project| project != meeting.project_id) {
+                return Err(ApiError::not_found("Meeting"));
+            }
+            let deleted = meeting_triage::delete_meeting(pool, &meeting.id)
+                .await
+                .map_err(|error| match error {
+                    DeleteMeetingError::NotFound => ApiError::not_found("Meeting"),
+                    DeleteMeetingError::InProgress => ApiError::with(
+                        StatusCode::CONFLICT,
+                        "a write-up of this meeting is in progress; delete it when it has finished",
+                        json!({ "reason": "in_progress" }),
+                    ),
+                    DeleteMeetingError::Database(message) => ApiError::internal(message),
+                })?;
+            (deleted.tombstone, json!(deleted.released))
+        }
+        None => match meetings::get_tombstone(pool, id)
+            .await
+            .map_err(ApiError::internal)?
+        {
+            Some(tombstone) => (tombstone, json!({ "deleted": [], "detached": [] })),
+            None => return Err(ApiError::not_found("Meeting")),
+        },
+    };
+    let (removed, failed) = finish_stores(state, pool, &tombstone).await;
+    notes_changed(&tombstone.project_id);
+    people_changed(&tombstone.project_id);
+    let body = json!({
+        "deleted": failed.is_empty(),
+        "meetingId": tombstone.recording_id,
+        "noteId": tombstone.note_id,
+        "removed": removed,
+        "audio": "not_handled",
+        "released": released,
+        "failed": failed,
+    });
+    if failed.is_empty() {
+        return Ok(body);
+    }
+    Err(ApiError::with(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the meeting is deleted, but some stores could not be emptied; delete again to finish",
+        body,
+    ))
+}
+
+/// DELETE /api/meetings/{id}?confirm={id}[&projectId=] — deletes the meeting, its
+/// note (row and export), its Brain memory and record, its hidden session, and the
+/// per-person rows made from it (rows holding only generated text are deleted, rows
+/// carrying the owner's own follow-up are detached and emptied of the meeting's
+/// notes). Cards are left as they are, no longer linked. The recording id is kept as
+/// a tombstone: a replayed save of it is refused with 410. The audio recording is the
+/// desktop app's to delete and is NOT handled here (`audio: "not_handled"`).
+///
+/// 200 `{ deleted: true, meetingId, noteId, removed: {meeting, note, export, memory,
+/// record, session}, audio, released: {deleted, detached}, failed: [] }`. 400
+/// `{ reason: "confirm_required" }` without a matching `confirm` (nothing is read or
+/// created first). 409 `{ reason: "in_progress" }` while a write-up runs. 500 with the
+/// same body and `deleted: false` when a store failed; repeat the DELETE to finish.
+async fn delete_meeting_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ApiQuery(query): ApiQuery<DeleteQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id = id.trim().to_string();
+    if query.confirm.as_deref() != Some(id.as_str()) {
+        return Err(ApiError::with(
+            StatusCode::BAD_REQUEST,
+            "deleting a meeting needs ?confirm=<the meeting id>",
+            json!({ "reason": "confirm_required", "meetingId": id }),
+        ));
+    }
+    let pool = pool_of(&state).await?;
+    let hint = hinted_project(&pool, query.project_id).await?;
+    Ok(Json(
+        run_meeting_delete(&state, &pool, &id, hint.as_deref()).await?,
+    ))
 }
 
 // ── Settings ───────────────────────────────────────────────────────────────
@@ -835,18 +1106,21 @@ async fn delete_meeting_handler(
 struct SettingsView {
     /// Write-ups never leave this Mac (`meeting_writeup_local_only`).
     local_only: bool,
-    /// The environment variable overrides the saved value, so a change here has
-    /// no effect until it is unset.
+    /// A valid environment value overrides the saved one, so a change here has no
+    /// effect until it is unset. An unparseable value is ignored (reads as off) and
+    /// is not an override.
     overridden_by_env: bool,
 }
 
 fn settings_view() -> SettingsView {
+    let key = meeting_writeup::MEETING_WRITEUP_LOCAL_ONLY_KEY.to_uppercase();
+    let overridden_by_env = std::env::var(key).is_ok_and(|value| {
+        serde_json::from_str::<bool>(&value).is_ok()
+            || matches!(value.trim().to_lowercase().as_str(), "true" | "false")
+    });
     SettingsView {
         local_only: meeting_writeup::meeting_writeup_local_only(Config::global()),
-        overridden_by_env: std::env::var(
-            meeting_writeup::MEETING_WRITEUP_LOCAL_ONLY_KEY.to_uppercase(),
-        )
-        .is_ok(),
+        overridden_by_env,
     }
 }
 
@@ -860,16 +1134,37 @@ async fn get_settings_handler() -> Json<SettingsView> {
     Json(settings_view())
 }
 
-/// PUT /api/meetings/settings `{ localOnly }`.
+/// Only the owner's own app (the master token) may change the privacy switch, not a
+/// paired device.
+fn require_owner_app(principal: &AuthPrincipal) -> Result<(), ApiError> {
+    match principal {
+        AuthPrincipal::Master => Ok(()),
+        AuthPrincipal::Device(_) => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "The local-only switch can only be changed in the Permagent app on this Mac, \
+             not from a paired device",
+        )),
+    }
+}
+
+/// PUT /api/meetings/settings `{ localOnly }` (master token only). The new value is
+/// logged (target `permagent::audit`); the auth audit table has no detail column.
 async fn put_settings_handler(
-    Json(body): Json<SettingsBody>,
+    Extension(principal): Extension<AuthPrincipal>,
+    ApiJson(body): ApiJson<SettingsBody>,
 ) -> Result<Json<SettingsView>, ApiError> {
+    require_owner_app(&principal)?;
     let Some(local_only) = body.local_only else {
         return Err(ApiError::bad_request("localOnly is required"));
     };
     Config::global()
         .set_param(meeting_writeup::MEETING_WRITEUP_LOCAL_ONLY_KEY, local_only)
         .map_err(ApiError::internal)?;
+    tracing::warn!(
+        target: "permagent::audit",
+        local_only,
+        "meeting_writeup_local_only changed by the owner's app"
+    );
     Ok(Json(settings_view()))
 }
 
@@ -903,7 +1198,7 @@ fn follow_up_bound(
 /// existing `PATCH /api/people/{id}/meetings/{personMeetingId}`.
 async fn list_follow_ups_handler(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<FollowUpsQuery>,
+    ApiQuery(query): ApiQuery<FollowUpsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let from = follow_up_bound("from", query.from.as_deref())?;
     let to = follow_up_bound("to", query.to.as_deref())?;
@@ -1012,7 +1307,22 @@ mod tests {
         uri: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        call_with(app, method, uri, body, None).await
+    }
+
+    /// Like [`call`], with `Authorization: Bearer <token>` (for the full app, whose
+    /// auth layer also supplies the principal the settings PUT needs).
+    async fn call_with(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        bearer: Option<&str>,
+    ) -> (StatusCode, Value) {
         let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(token) = bearer {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
         let body = match body {
             Some(value) => {
                 builder = builder.header("content-type", "application/json");
@@ -1871,27 +2181,38 @@ mod tests {
         let (status, before) = call(&fx.app, "GET", "/api/meetings/settings", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(before["localOnly"].is_boolean() && before["overriddenByEnv"].is_boolean());
-        let settings = "/api/meetings/settings";
-        let (status, _) = call(&fx.app, "PUT", settings, Some(serde_json::json!({}))).await;
+        let full = crate::routes::configure(fx.state.clone());
+        let token = fx.state.daemon_token.clone().expect("test state has a token");
+        let put = |body: Value| {
+            let (full, token) = (full.clone(), token.clone());
+            async move {
+                let uri = "/api/meetings/settings";
+                call_with(&full, "PUT", uri, Some(body), Some(&token)).await
+            }
+        };
+        let (status, error) = put(serde_json::json!({})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error["error"].is_string());
         if before["overriddenByEnv"] == true {
             return; // the environment decides; nothing to round-trip
         }
         let was = before["localOnly"].as_bool().unwrap();
-        let (status, put) = call(
-            &fx.app,
-            "PUT",
-            "/api/meetings/settings",
-            Some(serde_json::json!({ "localOnly": !was })),
-        )
-        .await;
+        let (status, changed) = put(serde_json::json!({ "localOnly": !was })).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(put["localOnly"], !was);
+        assert_eq!(changed["localOnly"], !was);
         let (_, after) = call(&fx.app, "GET", "/api/meetings/settings", None).await;
         assert_eq!(after["localOnly"], !was);
         // Put the owner's setting back.
-        let restore = serde_json::json!({ "localOnly": was });
-        call(&fx.app, "PUT", settings, Some(restore)).await;
+        put(serde_json::json!({ "localOnly": was })).await;
+    }
+
+    #[test]
+    fn a_paired_device_cannot_change_the_privacy_switch() {
+        assert!(require_owner_app(&AuthPrincipal::Master).is_ok());
+        let refused = require_owner_app(&AuthPrincipal::Device("phone".to_string()))
+            .err()
+            .expect("a device is refused");
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2175,5 +2496,278 @@ mod tests {
         let list = send("GET", "/api/meetings".to_string(), Some(token.clone())).await;
         assert_eq!(list, StatusCode::OK);
         assert_eq!(send("GET", notes, Some(token)).await, StatusCode::OK);
+    }
+
+    // ── Delete means gone ──────────────────────────────────────────────────
+
+    async fn hidden_session(fx: &Fixture, recording: &str) -> String {
+        let name = meeting_triage::triage_session_name(PERSONAL_PROJECT_ID, recording);
+        fx.state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("."),
+                name,
+                SessionType::Hidden,
+                permagent::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_delete_empties_every_store_and_a_repeat_finishes_what_is_left() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "stores", vec![]).await;
+        let note_id = note_id_of(&fx.pool, &id).await;
+        // Brain-feed rows still waiting to write the note and the record.
+        let note_key = meeting_triage::note_memory_key(PERSONAL_PROJECT_ID, &note_id);
+        let record_key = meeting_triage::meeting_record_key(&id);
+        for key in [&note_key, &record_key] {
+            sqlx::query(
+                "INSERT INTO brain_feed_outbox (memory_key, source, wing, content) \
+                 VALUES (?, 'test', NULL, 'the transcript')",
+            )
+            .bind(key)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        }
+        // The hidden session that holds the write-up prompt and reply.
+        let session_id = hidden_session(&fx, &id).await;
+        sqlx::query("UPDATE meeting_triage SET session_id = ? WHERE recording_id = ?")
+            .bind(&session_id)
+            .bind(&id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+
+        let uri = format!("/api/meetings/{id}?confirm={id}");
+        let (status, done) = call(&fx.app, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        assert_eq!(done["deleted"], true);
+        assert_eq!(done["failed"], serde_json::json!([]));
+        assert_eq!(done["audio"], "not_handled");
+        assert_eq!(done["meetingId"], id.as_str());
+        assert_eq!(done["noteId"], note_id.as_str());
+        for store in ["meeting", "note", "export", "memory", "record", "session"] {
+            assert_eq!(done["removed"][store], true, "{store}");
+        }
+        let outbox = "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key = ?";
+        assert_eq!(count(&fx.pool, outbox, &note_key).await, 0, "feed row of the note");
+        assert_eq!(count(&fx.pool, outbox, &record_key).await, 0, "feed row of the record");
+        let manager = fx.state.session_manager();
+        assert!(manager.get_session(&session_id, false).await.is_err(), "hidden session");
+        let tombstone = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
+        assert_eq!(tombstone.note_id.as_deref(), Some(note_id.as_str()));
+
+        // A store that was left behind (here a hidden session of that name) is
+        // finished by repeating the DELETE, which does not answer 404.
+        let leftover = hidden_session(&fx, &id).await;
+        let (status, again) = call(&fx.app, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["deleted"], true);
+        assert_eq!(again["released"], serde_json::json!({ "deleted": [], "detached": [] }));
+        assert!(manager.get_session(&leftover, false).await.is_err(), "leftover session");
+        // An id that never existed is still a 404.
+        let (status, _) =
+            call(&fx.app, "DELETE", "/api/meetings/r4-never?confirm=r4-never", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_deleted_recording_cannot_be_saved_again() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "gone", vec![]).await;
+        let note_id = note_id_of(&fx.pool, &id).await;
+        let (status, _) =
+            call(&fx.app, "DELETE", &format!("/api/meetings/{id}?confirm={id}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let notes = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes");
+        let replay = serde_json::json!({
+            "title": "Replayed",
+            "body": "## Your notes\n\ntyped notes\n\n## Transcript\n\nwe said hello",
+            "kind": "meeting",
+            "recordingId": id,
+        });
+        let (status, refused) = call(&fx.app, "POST", &notes, Some(replay)).await;
+        assert_eq!(status, StatusCode::GONE, "{refused}");
+        assert_eq!(refused["reason"], "meeting_deleted");
+        assert!(refused["error"].is_string());
+        // Nothing was made for it: no meeting, no write-up, no note.
+        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 0);
+        let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
+        assert_eq!(count(&fx.pool, triage, &id).await, 0);
+        let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&fx.pool, note, &note_id).await, 0);
+        let titled = "SELECT COUNT(*) FROM project_notes WHERE title = ?";
+        assert_eq!(count(&fx.pool, titled, "Replayed").await, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_meetings_note_deletes_the_meeting() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "notedelete", vec![]).await;
+        let note_id = note_id_of(&fx.pool, &id).await;
+        let note_uri = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes/{note_id}");
+
+        // The note PUT refuses a meeting note before it looks at the token.
+        let (status, refused) =
+            call(&fx.app, "PUT", &note_uri, Some(serde_json::json!({ "body": "x" }))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        // Not while a write-up is running.
+        set_status(&fx.pool, &id, "running").await;
+        let (status, _) = call(&fx.app, "DELETE", &note_uri, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&fx.pool, note, &note_id).await, 1);
+        set_status(&fx.pool, &id, "completed").await;
+
+        let (status, _) = call(&fx.app, "DELETE", &note_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(count(&fx.pool, note, &note_id).await, 0);
+        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 0);
+        assert!(meetings::get_tombstone(&fx.pool, &id).await.unwrap().is_some());
+        let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&fx.app, "DELETE", &note_uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "the note is gone");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_recording_whose_note_is_gone_makes_no_ghost_and_is_swept_at_start() {
+        let fx = fixture().await;
+        // An old note delete that left the rows behind, and no meeting row yet.
+        let old = seed(&fx.pool, "ghost-old", vec![]).await;
+        // The same, with the meeting row present.
+        let recent = seed(&fx.pool, "ghost-new", vec![]).await;
+        for id in [&old, &recent] {
+            let note_id = note_id_of(&fx.pool, id).await;
+            sqlx::query("DELETE FROM project_notes WHERE id = ?")
+                .bind(&note_id)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+        }
+        for sql in [
+            "DELETE FROM meeting_attendees WHERE meeting_id = ?",
+            "DELETE FROM meetings WHERE id = ?",
+        ] {
+            sqlx::query(sql).bind(&old).execute(&fx.pool).await.unwrap();
+        }
+        // Reading it creates nothing: there is no note to be a meeting of.
+        let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{old}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let meeting = "SELECT COUNT(*) FROM meetings WHERE id = ?";
+        assert_eq!(count(&fx.pool, meeting, &old).await, 0);
+        assert_eq!(meetings::backfill_meetings_from_triage(&fx.pool).await.is_ok(), true);
+        assert_eq!(count(&fx.pool, meeting, &old).await, 0, "the backfill creates none either");
+
+        let removed = meeting_triage::purge_orphans(&fx.pool, 10_000).await.unwrap();
+        assert!(removed >= 2, "{removed}");
+        let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
+        for id in [&old, &recent] {
+            assert_eq!(count(&fx.pool, meeting, id).await, 0);
+            assert_eq!(count(&fx.pool, triage, id).await, 0);
+            assert!(meetings::get_tombstone(&fx.pool, id).await.unwrap().is_some());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_retried_attendee_removal_still_refiles_the_meeting() {
+        let fx = fixture().await;
+        let t = tag();
+        let bo = person(&fx.pool, &format!("Bo {t}"), None).await;
+        let id = seed(&fx.pool, "retry", vec![attendee(&format!("Bo {t}"), None)]).await;
+        let base = format!("/api/meetings/{id}");
+        let (_, m) = call(&fx.app, "GET", &base, None).await;
+        let aid = m["attendees"][0]["id"].as_str().unwrap().to_string();
+        let confirm = format!("{base}/attendees/{aid}/confirm");
+        let (status, _) =
+            call(&fx.app, "POST", &confirm, Some(serde_json::json!({ "entityUuid": bo }))).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = "SELECT COUNT(*) FROM person_meetings WHERE meeting_id = ?";
+        assert_eq!(count(&fx.pool, rows, &id).await, 1);
+
+        // The first attempt removed the attendee and then failed before refiling.
+        meetings::remove_attendee(&fx.pool, &id, &aid).await.unwrap();
+        assert_eq!(count(&fx.pool, rows, &id).await, 1, "still filed under Bo");
+        let (status, _) = call(&fx.app, "DELETE", &format!("{base}/attendees/{aid}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(count(&fx.pool, rows, &id).await, 0, "the retry refiled the meeting");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn rejections_are_json_and_a_project_hint_must_match() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "json", vec![]).await;
+        let raw = |method: &'static str, uri: String, body: &'static str| {
+            let app = fx.app.clone();
+            async move {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+            }
+        };
+        let (status, body) = raw("PATCH", format!("/api/meetings/{id}"), "{nope").await;
+        assert!(status.is_client_error(), "{status}");
+        assert!(body["error"].is_string(), "{body}");
+        let (status, body) = raw("POST", format!("/api/meetings/{id}/regenerate"), "{nope").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].is_string());
+        let (status, body) = call(&fx.app, "GET", "/api/meetings?limit=abc", None).await;
+        assert!(status.is_client_error(), "{status}");
+        assert!(body["error"].is_string(), "{body}");
+
+        // The project hint is honoured on the write routes too.
+        let hinted = format!("/api/meetings/{id}?projectId=no-such-project");
+        let (status, _) =
+            call(&fx.app, "PATCH", &hinted, Some(serde_json::json!({ "title": "x" }))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let again = format!("/api/meetings/{id}/regenerate?projectId=no-such-project");
+        let (status, _) = call(&fx.app, "POST", &again, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "nothing was changed or deleted");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_owners_due_date_wins_and_odd_card_metadata_is_tolerated() {
+        let fx = fixture().await;
+        let t = tag();
+        let ana = person(&fx.pool, &format!("Ana {t}"), None).await;
+        let id = seed(&fx.pool, "due", vec![]).await;
+        let both = serde_json::json!({
+            "owner_entity_uuid": ana, "due": "2026-01-01", "dueDate": "2026-02-02",
+        });
+        let dated = card_for(&fx.pool, &id, both).await;
+        // A number where text is expected must not take the request down.
+        let odd = serde_json::json!({ "owner_entity_uuid": ana, "due": 12345 });
+        let odd_card = card_for(&fx.pool, &id, odd).await;
+
+        let (status, owed) = call(&fx.app, "GET", &format!("/api/people/{ana}/owed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{owed}");
+        assert_eq!(row_with(&owed["cards"], "id", &dated)["due"], "2026-02-02");
+        row_with(&owed["cards"], "id", &odd_card);
+        let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(row_with(&m["cards"], "id", &dated)["due"], "2026-02-02");
+        row_with(&m["cards"], "id", &odd_card);
     }
 }

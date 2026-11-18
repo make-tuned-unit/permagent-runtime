@@ -498,6 +498,21 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     }
+    // Recording ids that were deleted on purpose. A replayed save of one is refused,
+    // and a retried delete can finish the stores it left (note, memory, session).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS meeting_tombstones (
+            recording_id    TEXT PRIMARY KEY,
+            project_id      TEXT NOT NULL,
+            note_id         TEXT,
+            note_title      TEXT,
+            note_created_at TEXT,
+            session_id      TEXT,
+            deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
     collapse_duplicate_attendees_and_index(pool).await?;
     // The note PUT compares a version token; notes get their change counter here
     // because this is the one schema step that already runs after `project_notes`.
@@ -1108,7 +1123,8 @@ const BACKFILL_BATCH: i64 = 500;
 /// title comes from the note, the project and note id from the triage row, the
 /// creation time from the triage row; the start is unknown (NULL), so listing
 /// falls back to `created_at`. Idempotent (a recording that already has a row is
-/// skipped) and bounded per boot: at most [`BACKFILL_BATCH`] rows, oldest first,
+/// skipped; a recording whose note is gone creates nothing) and bounded per boot:
+/// at most [`BACKFILL_BATCH`] rows, oldest first,
 /// so a very large history fills over a few boots. Run once at startup, after
 /// [`apply_schema`]. Returns the number of rows created.
 pub async fn backfill_meetings_from_triage(pool: &Pool<Sqlite>) -> Result<usize, String> {
@@ -1119,7 +1135,7 @@ pub async fn backfill_meetings_from_triage(pool: &Pool<Sqlite>) -> Result<usize,
                 COALESCE(NULLIF(substr(trim(n.title), 1, ?), ''), 'Meeting'), \
                 'auto', t.created_at, t.created_at \
          FROM meeting_triage t \
-         LEFT JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
+         JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
          WHERE NOT EXISTS (SELECT 1 FROM meetings m WHERE m.id = t.recording_id) \
            AND t.id = ( \
              SELECT t2.id FROM meeting_triage t2 WHERE t2.recording_id = t.recording_id \
@@ -2257,7 +2273,8 @@ const DONE_COLUMNS_SQL: &str = "'done','complete','completed','cancelled','cance
 /// reached) it is created from the recording's triage row, so a recording the
 /// notes list shows as a meeting is never "not found". With `project_id`, only
 /// that project's triage row is used. `None` when there is neither a meeting nor
-/// a triage row. Idempotent.
+/// a triage row, or when the recording's note is gone (nothing is created for a
+/// deleted note). Idempotent.
 pub async fn ensure_meeting_for_recording(
     pool: &Pool<Sqlite>,
     recording_id: &str,
@@ -2277,7 +2294,7 @@ pub async fn ensure_meeting_for_recording(
                 COALESCE(NULLIF(substr(trim(n.title), 1, ?), ''), 'Meeting'), \
                 'auto', t.created_at, t.created_at \
          FROM meeting_triage t \
-         LEFT JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
+         JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
          WHERE t.recording_id = ? AND (? IS NULL OR t.project_id = ?) \
          ORDER BY t.created_at ASC, t.id ASC LIMIT 1",
     )
@@ -2289,6 +2306,44 @@ pub async fn ensure_meeting_for_recording(
     .await
     .map_err(|e| e.to_string())?;
     get_meeting(pool, recording_id).await
+}
+
+/// A recording that was deleted on purpose (see [`crate::meeting_triage::delete_meeting`]).
+/// Kept so a replayed save is refused and a retried delete can finish the stores
+/// the first attempt left; it holds ids and the note's title and creation time (to
+/// locate its export file), never any meeting text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tombstone {
+    pub recording_id: String,
+    pub project_id: String,
+    pub note_id: Option<String>,
+    pub note_title: Option<String>,
+    pub note_created_at: Option<String>,
+    /// The hidden triage session that held the write-up prompt and reply.
+    pub session_id: Option<String>,
+}
+
+/// The tombstone of a recording id, if it was deleted.
+pub async fn get_tombstone(
+    pool: &Pool<Sqlite>,
+    recording_id: &str,
+) -> Result<Option<Tombstone>, String> {
+    let row = sqlx::query(
+        "SELECT recording_id, project_id, note_id, note_title, note_created_at, session_id \
+         FROM meeting_tombstones WHERE recording_id = ?",
+    )
+    .bind(recording_id.trim())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|r| Tombstone {
+        recording_id: r.get("recording_id"),
+        project_id: r.get("project_id"),
+        note_id: r.get("note_id"),
+        note_title: r.get("note_title"),
+        note_created_at: r.get("note_created_at"),
+        session_id: r.get("session_id"),
+    }))
 }
 
 /// The id of the meeting whose note this is (from the triage row or the meeting
@@ -2388,11 +2443,11 @@ pub async fn library_extras(
         "SELECT COUNT(DISTINCT c.id) FROM meeting_triage_items i \
          JOIN meeting_triage t ON t.id = i.triage_id \
          JOIN cards c ON c.id = i.card_id \
-         JOIN board_columns bc ON bc.id = c.column_id \
+         LEFT JOIN board_columns bc ON bc.id = c.column_id \
          WHERE t.recording_id = m.id AND t.project_id = m.project_id \
            AND c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.superseded') IS NULL \
-           AND lower(bc.name) NOT IN ({DONE_COLUMNS_SQL})"
+           AND lower(COALESCE(bc.name, '')) NOT IN ({DONE_COLUMNS_SQL})"
     );
     let sql = format!(
         "SELECT m.id AS id, COALESCE(p.name, m.project_id) AS project_name, \
@@ -2508,7 +2563,7 @@ pub async fn meeting_cards(
                 column_name,
                 owner_label: text("owner_label"),
                 owner_entity_uuid: text("owner_entity_uuid"),
-                due: text("due").or_else(|| text("dueDate")),
+                due: text("dueDate").or_else(|| text("due")),
                 archived: r.get::<i64, _>("archived") != 0,
                 superseded: metadata
                     .get("superseded")
@@ -2584,7 +2639,9 @@ pub async fn owed_by_person(
 ) -> Result<Vec<OwedCard>, String> {
     let sql = format!(
         "SELECT c.id AS id, c.title AS title, c.project_id AS project_id, \
-                bc.name AS column_name, json_extract(c.metadata_json, '$.due') AS due, \
+                COALESCE(bc.name, '') AS column_name, \
+                COALESCE(CAST(json_extract(c.metadata_json, '$.dueDate') AS TEXT), \
+                         CAST(json_extract(c.metadata_json, '$.due') AS TEXT)) AS due, \
                 (SELECT t.recording_id FROM meeting_triage_items i \
                    JOIN meeting_triage t ON t.id = i.triage_id \
                   WHERE i.card_id = c.id ORDER BY t.created_at ASC, t.id ASC LIMIT 1) \
@@ -2594,11 +2651,11 @@ pub async fn owed_by_person(
                      JOIN meeting_triage t ON t.id = i.triage_id \
                     WHERE i.card_id = c.id ORDER BY t.created_at ASC, t.id ASC LIMIT 1)) \
                   AS meeting_title \
-         FROM cards c JOIN board_columns bc ON bc.id = c.column_id \
+         FROM cards c LEFT JOIN board_columns bc ON bc.id = c.column_id \
          WHERE c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.owner_entity_uuid') = ? \
            AND json_extract(c.metadata_json, '$.superseded') IS NULL \
-           AND lower(bc.name) NOT IN ({DONE_COLUMNS_SQL}) \
+           AND lower(COALESCE(bc.name, '')) NOT IN ({DONE_COLUMNS_SQL}) \
          ORDER BY due IS NULL, due ASC, c.created_at ASC, c.id ASC LIMIT 200"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -2613,7 +2670,7 @@ pub async fn owed_by_person(
             title: r.get("title"),
             project_id: r.get("project_id"),
             column_name: r.get("column_name"),
-            due: r.get("due"),
+            due: r.try_get::<Option<String>, _>("due").ok().flatten(),
             meeting_id: r.get("meeting_id"),
             meeting_title: r.get("meeting_title"),
         })
