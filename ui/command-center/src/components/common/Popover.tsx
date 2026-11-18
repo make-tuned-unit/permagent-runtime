@@ -153,6 +153,10 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
     // never crosses the window's bottom margin, where its body scrolls instead.
     top = minTop;
     if (top + panel.height > vh - MARGIN) maxHeight = Math.max(0, vh - MARGIN - minTop);
+  } else if (side === 'bottom' && top + panel.height > vh - MARGIN) {
+    // Opens downward and does not fit (a short window, or Options grown open): the
+    // body scrolls inside, so its last row is never below the window.
+    maxHeight = Math.max(0, vh - MARGIN - top);
   }
   let left = align === 'start' ? anchor.left : anchor.right - panel.width;
   left = Math.min(Math.max(MARGIN, left), Math.max(MARGIN, vw - MARGIN - panel.width));
@@ -222,13 +226,13 @@ export function Popover({
 
   // Content that grows (Options opening, results arriving) applies the same rule.
   useEffect(() => {
-    if (!present || !beside || typeof ResizeObserver === 'undefined') return;
+    if (!present || typeof ResizeObserver === 'undefined') return;
     const el = panelRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => reposition());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [present, beside, panelRef, reposition]);
+  }, [present, panelRef, reposition]);
 
   useLayoutEffect(() => { if (present) reposition(); }, [present, reposition]);
 

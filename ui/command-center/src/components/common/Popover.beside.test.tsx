@@ -148,3 +148,28 @@ describe('a menu held below its heading', () => {
     heading.remove();
   });
 });
+
+describe('a popover that opens downward (bottom-end, under the library\'s New meeting button)', () => {
+  async function openBelow() {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 });
+    anchor.getBoundingClientRect = () => ({ top: 20, bottom: 52, left: 900, right: 1000, width: 100, height: 32, x: 900, y: 20, toJSON() {} }) as DOMRect;
+    const ref = createRef<HTMLElement>(); (ref as { current: HTMLElement | null }).current = anchor;
+    await act(async () => root.render(<Popover open onClose={() => {}} anchorRef={ref} placement="bottom-end"><div>content</div></Popover>));
+  }
+
+  it('grows downward past the window (Options opening): the body scrolls inside, and the cap holds across observer passes', async () => {
+    await openBelow();
+    expect(panel().style.maxHeight).toBe(''); // 300px fits
+    panelHeight = 700; // Options open
+    const cap = `${640 - space.md - (52 + space.sm)}px`;
+    for (let i = 0; i < 3; i++) {
+      resize();
+      expect(panel().style.maxHeight).toBe(cap);
+      expect(panel().style.overflowY).toBe('auto');
+      expect(top()).toBe(52 + space.sm);
+    }
+    panelHeight = 300; // closes again: the cap goes
+    resize();
+    expect(panel().style.maxHeight).toBe('');
+  });
+});
