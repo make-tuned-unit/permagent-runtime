@@ -9,10 +9,12 @@ import { FiAlertCircle } from 'react-icons/fi';
 import { duration, ease, font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { warningSentence } from './meetingFailureCopy';
 
 export type HintCode =
   | 'no-system-audio' | 'no-mic' | 'save-failing' | 'mic-switched' | 'mic-gone' | 'gap'
-  | 'far-silent' | 'near-silent' | 'other-side-lost' | 'pause-resume-failed' | 'stop-unconfirmed';
+  | 'far-silent' | 'near-silent' | 'other-side-lost' | 'pause-resume-failed' | 'stop-unconfirmed'
+  | 'audio-not-saved' | 'transcription-unavailable' | 'falling-behind' | 'end-failed';
 
 export interface LiveHintValue {
   code: HintCode;
@@ -38,10 +40,12 @@ export function hintText(h: LiveHintValue): string {
     case 'stop-unconfirmed': return 'Could not confirm the other side stopped recording.';
     case 'other-side-lost': return h.paused ? 'Cannot hear the other side right now.' : 'Cannot hear the other side right now. Your side is still being recorded.';
     case 'pause-resume-failed': return 'Could not pause or resume the recording. What was recorded so far and your notes are kept.';
+    case 'end-failed': return 'Could not end the meeting. Try End meeting again.';
+    case 'audio-not-saved': case 'transcription-unavailable': case 'falling-behind': return warningSentence(h.code, h.detail);
   }
 }
 
-const NEEDS_OWNER: HintCode[] = ['no-system-audio', 'no-mic', 'save-failing', 'mic-gone', 'stop-unconfirmed', 'other-side-lost', 'pause-resume-failed'];
+const NEEDS_OWNER: HintCode[] = ['no-system-audio', 'no-mic', 'save-failing', 'mic-gone', 'stop-unconfirmed', 'other-side-lost', 'pause-resume-failed', 'audio-not-saved', 'transcription-unavailable', 'end-failed'];
 
 export function LiveHint({ hint, onOpen }: { hint: LiveHintValue | null; onOpen?: (section: 'sound') => void }) {
   const { colors, reduceMotion } = useTheme();

@@ -25,7 +25,7 @@ import { SidesIndicator, type Sides } from './SidesIndicator';
 export type LiveState = 'recording' | 'pausing' | 'paused' | 'stop-unconfirmed' | 'resuming';
 export type LiveSection = 'people' | 'transcript' | 'sound';
 
-export interface TranscriptLine { who: 'You' | 'Them'; text: string }
+export interface TranscriptLine { who: 'You' | 'Them'; text: string; /** "12:04" on the meeting clock, when the recorder knows it. */ at?: string }
 
 /** Split the recorder's preview text into lines by who said them. Pure; tested.
  *  No times: the recorder does not know a moment per line yet. */
@@ -56,6 +56,8 @@ export interface LivePanelProps {
   hint: LiveHintValue | null;
   /** The recorder's preview text (see transcriptLines). */
   transcript: string;
+  /** Lines with their times, from the native recorder; used instead of `transcript` when given. */
+  lines?: TranscriptLine[];
   attendees: MeetingAttendeeInput[];
   onAddAttendee: (a: { entityUuid?: string; displayName: string; email?: string | null }) => boolean;
   onRemoveAttendee: (key: string) => void;
@@ -98,7 +100,8 @@ export function LivePanel(p: LivePanelProps) {
   }, [section]);
 
   const title = p.title || p.autoTitle;
-  const lines = useMemo(() => transcriptLines(p.transcript), [p.transcript]);
+  const parsed = useMemo(() => transcriptLines(p.transcript), [p.transcript]);
+  const lines = p.lines ?? parsed;
   const setNotepad = (el: HTMLTextAreaElement | null) => {
     ownNotepad.current = el;
     if (typeof p.notepadRef === 'function') p.notepadRef(el);
@@ -253,6 +256,7 @@ function TranscriptPeek({ lines }: { lines: TranscriptLine[] }) {
         <div style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass }}>Words appear here a few seconds after they are said.</div>
       ) : lines.map((l, i) => (
         <div key={i} style={{ fontSize: textSize.body, lineHeight: 1.4, color: colors.text }}>
+          {l.at && <span style={{ ...tabularNums, fontSize: textSize.caption, color: colors.textMutedOnGlass, marginRight: space.sm }}>{l.at}</span>}
           <span style={{ fontWeight: 600 }}>{l.who}</span>{' '}{l.text}
         </div>
       ))}

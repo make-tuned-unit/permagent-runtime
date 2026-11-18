@@ -39,7 +39,8 @@ import type { Project } from '../projects/types';
 import { AfterCardBody, type AfterStatus } from './AfterCard';
 import { type LiveHintValue } from './LiveHint';
 import { CouldNotStartBody, LivePanel } from './LivePanel';
-import { SYSTEM_SETTING_NAME, recoveredNotice, startFailureCopy } from './meetingFailureCopy';
+import { SYSTEM_SETTING_NAME, backfillNotice, recoveredNotice, startFailureCopy, systemSettingName } from './meetingFailureCopy';
+import { nativeHint } from '../../hooks/nativeMeeting';
 import { useExitFrame } from './meetingMotion';
 import { MeetingStartPopover } from './MeetingStartPopover';
 import { PanelFrame } from './PanelFrame';
@@ -180,7 +181,10 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     userNotes, setUserNotes,
     meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee, clearMeetingFields,
     triage, retryTriage, refreshTriage, dismissTriage,
+    pipeline, liveLines, levels, nativeWarnings, nativeHeard,
   } = useDictation();
+  /** The native recorder is in charge (levels, warnings and the other-side setting's name come from it). */
+  const recorder = pipeline === 'recorder';
   const [recovering, setRecovering] = useState<string | null>(null);
   // Whether this build carries the capture helper at all. Checked rather than
   // assumed so the other side is never offered where it cannot work.
@@ -392,12 +396,20 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     if (state === 'recording') baseline.current = { near: nearChunksHeard, far: farChunksHeard };
     lastState.current = state;
   }
-  const youHeard = nearChunksHeard > baseline.current.near;
-  const themHeard = farChunksHeard > baseline.current.far;
-  const hint = interimHint({
-    state, sources: activeSources, seconds: elapsedSeconds, near: nearChunksHeard, far: farChunksHeard,
-    draftPersistenceError, systemAudioCode: live ? systemAudioErrorCode : null, errorCode: live ? errorCode : null,
-  });
+  const youHeard = recorder ? Boolean(nativeHeard?.you) : nearChunksHeard > baseline.current.near;
+  const themHeard = recorder ? Boolean(nativeHeard?.them) : farChunksHeard > baseline.current.far;
+  const hint: LiveHintValue | null = recorder
+    ? (draftPersistenceError ? { code: 'save-failing' }
+      : live && errorCode === 'pause-resume-failed' ? { code: 'pause-resume-failed' }
+      : live && errorCode === 'end-failed' ? { code: 'end-failed' }
+      : nativeHint({
+        warnings: nativeWarnings ?? [], sides: meetingSidesOf(activeSources) ?? 'mic', paused: state !== 'recording' && state !== 'resuming',
+        now: Date.now(), heard: nativeHeard ?? { you: false, them: false, since: Date.now() }, settingName: systemSettingName(true),
+      }))
+    : interimHint({
+      state, sources: activeSources, seconds: elapsedSeconds, near: nearChunksHeard, far: farChunksHeard,
+      draftPersistenceError, systemAudioCode: live ? systemAudioErrorCode : null, errorCode: live ? errorCode : null,
+    });
 
   // One shake per failure: a card that merely remounts (the dock opening) stays still.
   const failureSeq = useRef(0);
@@ -426,6 +438,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             youHeard={youHeard} themHeard={themHeard}
             hint={hint}
             transcript={liveTranscript}
+            lines={recorder ? liveLines : undefined}
+            levels={recorder && levels ? levels : undefined}
             attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
             appName={activeSources?.app?.name ?? null}
             canResume={!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed}
@@ -470,7 +484,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           </PanelFrame>
         );
       }
-      const failure = startFailureCopy(errorCode, elapsedSeconds, Boolean(draftKept));
+      const failure = startFailureCopy(errorCode, elapsedSeconds, Boolean(draftKept), recorder);
       return (
         <PanelFrame docked={docked} label={failure.title}>
           <CouldNotStartBody
@@ -506,7 +520,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         <PanelFrame docked={docked} label={status === 'ready' ? 'Notes are ready' : 'Your notes'} role={status === 'ready' ? 'status' : 'group'}>
           <AfterCardBody
             meeting={{ title: triage.meeting.title || 'Meeting', durationSeconds: triage.meeting.durationSeconds }}
-            status={status} lines={summary.lines} todoCount={cards}
+            status={status} lines={summary.lines} todoCount={cards} notice={backfillNotice(triage.meeting.backfill)}
             onOpen={openLast} onRetry={retryTriage} onCheckAgain={refreshTriage} onDismiss={dismissTriage} onChooseModel={settings}
           />
         </PanelFrame>
