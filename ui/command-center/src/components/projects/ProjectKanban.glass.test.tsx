@@ -192,7 +192,7 @@ describe('kanban: the card carries a pointer ladder (D10)', () => {
     expect(hovered, 'hover must lift the card, not only recolour its border').not.toBe(rest);
 
     await act(async () => { pointer('pointerdown', el, 40, 40); });
-    expect(el.style.transform).toBe('scale(0.98)');
+    expect(el.style.transform).toBe('scale(0.97)'); // pressScale (motion rule 2)
     expect(el.style.cursor).toBe('grabbing');
     expect(el.style.boxShadow, 'press compresses the shadow back to flat').toBe(rest);
 
