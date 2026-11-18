@@ -653,7 +653,7 @@ impl MeetingsClient {
             return Err("meeting_id is required: pass the exact id from list_meetings".into());
         }
         let pool = self.pool().await?;
-        let Some(meeting) = meetings::ensure_meeting_for_recording(&pool, &meeting_id, None).await?
+        let Some(mut meeting) = meetings::ensure_meeting_for_recording(&pool, &meeting_id, None).await?
         else {
             if meetings::get_tombstone(&pool, &meeting_id).await?.is_some() {
                 return Ok(vec![Content::text("This meeting was deleted.".to_string())]);
@@ -662,6 +662,21 @@ impl MeetingsClient {
                 "No meeting has that id. Use list_meetings and pass the exact meeting_id.".into(),
             );
         };
+        // An older recording whose parts were never recovered: recover them first, as the
+        // HTTP route's load_meeting does (best effort; the meeting reads without on failure).
+        if !meeting.has_transcript {
+            match meeting_triage::ensure_meeting_parts(&pool, &meeting.id).await {
+                Ok(Some(_)) => {
+                    if let Some(fresh) = meetings::get_meeting(&pool, &meeting.id).await? {
+                        meeting = fresh;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(meeting = %meeting.id, %error, "could not recover the meeting parts");
+                }
+            }
+        }
         let mut fence = MeetingFence::default();
 
         let project = projects::get_project(&pool, &meeting.project_id)

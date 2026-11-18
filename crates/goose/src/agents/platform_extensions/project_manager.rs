@@ -1020,7 +1020,7 @@ impl ProjectManagerClient {
         let meetings = crate::meetings::recording_ids_for_project(&pool, &project.id).await?;
         if !meetings.is_empty() {
             return Err(format!(
-                "Project \"{}\" has meetings. Delete it from the app so their transcripts \
+                "Project \"{}\" has meetings. Delete its meetings first so their transcripts \
                  and notes are removed everywhere.",
                 project.name
             ));
