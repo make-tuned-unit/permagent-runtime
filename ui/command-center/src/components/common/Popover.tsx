@@ -40,7 +40,7 @@ import { useTheme } from '../../styles/useTheme';
 import { ShapeInsetContext, glassSurface } from './Glass';
 import { listenOutsideClick } from '../../lib/outsideClick';
 
-export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
+export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end' | 'right-start' | 'right-end';
 
 export interface PopoverProps {
   open: boolean;
@@ -61,6 +61,10 @@ export interface PopoverProps {
    *  first control would be the wrong first stop (EventPopover's Close pops
    *  its tooltip on every open). Default `auto`: see initialFocus(). */
   initialFocus?: 'auto' | 'panel';
+  /** Layer override, for a popover opened from a surface above `z.popover` (the meeting panel). */
+  zIndex?: number;
+  /** A menu opening upward stops below this element (the surface's heading). */
+  stopBelowRef?: RefObject<HTMLElement>;
   'data-testid'?: string;
 }
 
@@ -103,30 +107,69 @@ function initialFocus(panel: HTMLElement, role: string): HTMLElement | null {
 const GAP = space.sm;
 const MARGIN = space.md;
 
-interface Pos { top: number; left: number; origin: string; /** Rule 1: a point on the panel's near edge, under the anchor's centre. */ point: string }
+interface Pos { top: number; left: number; origin: string; /** Rule 1: a point on the panel's near edge, under the anchor's centre. */ point: string; /** Set when a menu is held below `minTop`: its body scrolls instead of reaching the anchor. */ maxHeight?: number }
 
-function place(anchor: DOMRect, panel: { width: number; height: number }, placement: PopoverPlacement): Pos {
+/** Rule 1 for beside placements: the panel's left edge, level with the anchor's centre. */
+function besidePoint(anchor: DOMRect, top: number, height: number): string {
+  return `0px ${Math.round(Math.min(Math.max(anchor.top + anchor.height / 2 - top, 0), height))}px`;
+}
+
+/** Beside-the-anchor placements keep this much clear of the window's edges. */
+const SIDE_EDGE = space.xxl;
+
+/**
+ * After the first placement a beside-the-anchor popover never re-aligns: it
+ * keeps its current top, moves up only by the amount it would cross
+ * `SIDE_EDGE` above the window's bottom, and never goes above `SIDE_EDGE` from
+ * the top. So content that grows (Options opening) moves Start by the
+ * overflow only, and a scroll or resize does not make it jump. Pure; tested.
+ */
+export function keepTop(currentTop: number, panelHeight: number, viewportHeight: number): number {
+  const overflow = currentTop + panelHeight - (viewportHeight - SIDE_EDGE);
+  return Math.max(SIDE_EDGE, currentTop - Math.max(0, overflow));
+}
+
+function place(anchor: DOMRect, panel: { width: number; height: number }, placement: PopoverPlacement, minTop?: number): Pos {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  if (placement === 'right-start' || placement === 'right-end') {
+    // Beside the anchor: its right edge plus a gap, top- or bottom-aligned to
+    // it, clamped 16px inside the window.
+    const edge = SIDE_EDGE;
+    const wantTop = placement === 'right-start' ? anchor.top : anchor.bottom - panel.height;
+    const top = Math.min(Math.max(edge, wantTop), Math.max(edge, vh - edge - panel.height));
+    // 16px clear of the anchor (the rail's row sits 8px inside the rail's edge).
+    const left = Math.min(Math.max(MARGIN, anchor.right + space.xxl), Math.max(MARGIN, vw - MARGIN - panel.width));
+    return { top, left, origin: `${placement === 'right-start' ? 'top' : 'bottom'} left`, point: besidePoint(anchor, top, panel.height) };
+  }
   let [side, align] = placement.split('-') as ['top' | 'bottom', 'start' | 'end'];
   if (side === 'bottom' && anchor.bottom + GAP + panel.height > vh - MARGIN && anchor.top - GAP - panel.height > MARGIN) side = 'top';
   else if (side === 'top' && anchor.top - GAP - panel.height < MARGIN && anchor.bottom + GAP + panel.height < vh - MARGIN) side = 'bottom';
-  const top = side === 'bottom' ? anchor.bottom + GAP : anchor.top - GAP - panel.height;
+  let top = side === 'bottom' ? anchor.bottom + GAP : anchor.top - GAP - panel.height;
+  // A menu that must not cover the surface's own heading: stop at `minTop`.
+  let maxHeight: number | undefined;
+  if (minTop !== undefined && side === 'top' && top < minTop) {
+    // Held below the heading: it may cover the anchor (the menu's own button) but
+    // never crosses the window's bottom margin, where its body scrolls instead.
+    top = minTop;
+    if (top + panel.height > vh - MARGIN) maxHeight = Math.max(0, vh - MARGIN - minTop);
+  }
   let left = align === 'start' ? anchor.left : anchor.right - panel.width;
   left = Math.min(Math.max(MARGIN, left), Math.max(MARGIN, vw - MARGIN - panel.width));
   // Rule 1: the origin is the trigger. x = the anchor's centre, in the panel's
-  // own coordinates; y = the edge facing the anchor.
+  // own coordinates; y = the edge facing the anchor (the held-down height when capped).
   const ax = Math.min(Math.max(anchor.left + anchor.width / 2 - left, 0), panel.width);
   return {
     top, left,
     origin: `${side === 'bottom' ? 'top' : 'bottom'} ${align === 'start' ? 'left' : 'right'}`,
-    point: `${Math.round(ax)}px ${side === 'bottom' ? '0px' : `${panel.height}px`}`,
+    point: `${Math.round(ax)}px ${side === 'bottom' ? '0px' : `${maxHeight ?? panel.height}px`}`,
+    ...(maxHeight !== undefined ? { maxHeight } : null),
   };
 }
 
 export function Popover({
   open, onClose, anchorRef, placement = 'bottom-start', kind = 'popover', role = 'dialog',
-  label, minWidth = 200, children, panelRef: externalRef, onKeyDown, initialFocus: focusMode = 'auto', ...rest
+  label, minWidth = 200, children, panelRef: externalRef, onKeyDown, initialFocus: focusMode = 'auto', zIndex, stopBelowRef, ...rest
 }: PopoverProps) {
   const { colors, glass, reduceTransparency, reduceMotion } = useTheme();
   const ownRef = useRef<HTMLDivElement>(null);
@@ -135,6 +178,11 @@ export function Popover({
   const [leaving, setLeaving] = useState(false);
   const wasOpen = useRef(open);
   const [pos, setPos] = useState<Pos | null>(null);
+  const beside = placement === 'right-start' || placement === 'right-end';
+  /** Where a beside-the-anchor popover sits now (see keepTop). */
+  const topRef = useRef<number | null>(null);
+  /** Taller than the window less its margins: the body scrolls inside. */
+  const [tall, setTall] = useState(false);
   const present = open || leaving;
   const token = useRef(Symbol('popover'));
 
@@ -152,8 +200,35 @@ export function Popover({
     const anchor = anchorRef.current;
     const panel = panelRef.current;
     if (!anchor || !panel) return;
-    setPos(place(anchor.getBoundingClientRect(), { width: panel.offsetWidth, height: panel.offsetHeight }, placement));
-  }, [anchorRef, panelRef, placement]);
+    // The uncapped height: once a max-height clips the box, offsetHeight is the cap,
+    // and measuring it would remove the cap on the next pass (it flips between two heights).
+    const size = { width: panel.offsetWidth, height: Math.max(panel.offsetHeight, panel.scrollHeight) };
+    const minTop = stopBelowRef?.current ? stopBelowRef.current.getBoundingClientRect().bottom + space.xs : undefined;
+    const next = place(anchor.getBoundingClientRect(), size, placement, minTop);
+    if (beside) {
+      // First placement as computed; every later one keeps the current top.
+      if (topRef.current !== null) next.top = keepTop(topRef.current, size.height, window.innerHeight);
+      next.point = besidePoint(anchor.getBoundingClientRect(), next.top, size.height);
+      topRef.current = next.top;
+      // From scrollHeight, not offsetHeight: once maxHeight applies the box is exactly
+      // the limit, so reading it would clear `tall` and the panel would flip between two heights.
+      setTall(panel.scrollHeight > window.innerHeight - 2 * SIDE_EDGE);
+    }
+    setPos(next);
+  }, [anchorRef, panelRef, placement, beside, stopBelowRef]);
+
+  // Forget the placement once it is gone, so the next open is a first placement.
+  useEffect(() => { if (!present) { topRef.current = null; setTall(false); } }, [present]);
+
+  // Content that grows (Options opening, results arriving) applies the same rule.
+  useEffect(() => {
+    if (!present || !beside || typeof ResizeObserver === 'undefined') return;
+    const el = panelRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => reposition());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [present, beside, panelRef, reposition]);
 
   useLayoutEffect(() => { if (present) reposition(); }, [present, reposition]);
 
@@ -240,7 +315,7 @@ export function Popover({
           position: 'fixed',
           top: pos?.top ?? -9999,
           left: pos?.left ?? -9999,
-          zIndex: z.popover,
+          zIndex: zIndex ?? z.popover,
           minWidth,
           maxWidth: `calc(100vw - ${2 * MARGIN}px)`,
           padding: pad,
@@ -251,6 +326,7 @@ export function Popover({
           '--pa-pop-origin': pos?.origin ?? 'top left',
           '--pa-origin': pos?.point,
           pointerEvents: leaving ? 'none' : undefined,
+          ...(beside && tall ? { maxHeight: window.innerHeight - 2 * SIDE_EDGE, overflowY: 'auto' } : pos?.maxHeight !== undefined ? { maxHeight: pos.maxHeight, overflowY: 'auto' } : null),
         } as CSSProperties}
       >
         {children}

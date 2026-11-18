@@ -1,8 +1,9 @@
 /**
  * @vitest-environment jsdom
  *
- * The rail Record button never stops a live meeting — while recording it
- * surfaces the panel — so its tooltip must not promise a stop.
+ * The pure helpers behind the meeting surfaces. Their invariants are the
+ * honesty rules: never claim a side that is not recording, never claim notes
+ * before the write-up says completed, and say what is saved before what failed.
  */
 import { describe, it, expect, vi } from 'vitest';
 
@@ -10,9 +11,18 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../../lib/api', () => ({ api: {}, apiFetch: vi.fn() }));
 
 import {
-  captureLine, meetingDraftExportJson, unsavedMeetingExportJson, noSpeechFeedback, focusables, pickerDescription, recordButtonTooltip, triageStatusLine,
+  meetingDraftExportJson, unsavedMeetingExportJson, interimHint, focusables, recordButtonTooltip, afterStatusOf, summaryLeadLines, INTERIM_SILENCE_SECONDS,
 } from './MeetingRecorder';
-import { appAvailability, describeSources, unavailableAppMessage } from '../../hooks/useMeetingDictation';
+import { appAvailability, describeSources, unavailableAppMessage, type MeetingTriageView } from '../../hooks/useMeetingDictation';
+import { sidesLabel } from './SidesIndicator';
+import { hintText } from './LiveHint';
+import { transcriptLines } from './LivePanel';
+import { startBlocker, startCaption, startCaptionParagraphs } from './MeetingStartPopover';
+import { OUTCOME_COPY, durationLabel } from './AfterCard';
+import { recoveredSummary } from './RecoveredMeetingCard';
+import { SYSTEM_SETTING_NAME, startFailureCopy } from './meetingFailureCopy';
+import { MAX_DRAFTS } from '../../hooks/useMeetingDictation';
+import type { MeetingTriageReceipt } from '../../lib/api';
 
 describe('appAvailability', () => {
   const app = { bundleId: 'x.app', name: 'X' };
@@ -41,20 +51,50 @@ describe('source labels name what is actually recording', () => {
     expect(describeSources({ mic: false, system: true, app: APP })).toBe('Record Practice audio only');
   });
 
-  it('captureLine never says "you" when the mic is off', () => {
-    const line = captureLine({ mic: false, system: true, app: APP }, 0, 1);
-    expect(line).toBe('Record Practice audio only — hearing Record Practice ✓');
-    expect(line).not.toMatch(/\byou\b/i);
-    expect(captureLine({ mic: true, system: false, app: null }, 1, 0)).toBe('Your microphone — hearing you ✓');
-    expect(captureLine({ mic: true, system: true, app: null }, 0, 0))
-      .toBe('Your microphone + all system audio — mic: listening… · waiting for system audio…');
+  it('the indicator label never says "you" when the microphone is off, and says both only after both were heard', () => {
+    expect(sidesLabel({ sides: 'system', youHeard: true, themHeard: true })).toBe('Hearing them');
+    expect(sidesLabel({ sides: 'system', youHeard: true, themHeard: false })).toBe('Listening…');
+    expect(sidesLabel({ sides: 'mic', youHeard: true, themHeard: true })).toBe('Hearing you');
+    expect(sidesLabel({ sides: 'both', youHeard: false, themHeard: false })).toBe('Listening…');
+    expect(sidesLabel({ sides: 'both', youHeard: true, themHeard: false })).toBe('Hearing you');
+    expect(sidesLabel({ sides: 'both', youHeard: false, themHeard: true })).toBe('Hearing them');
+    expect(sidesLabel({ sides: 'both', youHeard: true, themHeard: true })).toBe('Hearing both sides');
+    expect(sidesLabel({ sides: 'both', youHeard: true, themHeard: true, paused: true })).toBe('Not listening');
+    expect(sidesLabel({ sides: 'both', youHeard: true, themHeard: true, transitioning: 'pausing' })).toBe('Pausing…');
+    expect(sidesLabel({ sides: 'both', youHeard: true, themHeard: true, transitioning: 'resuming' })).toBe('Resuming…');
   });
 
-  it('pickerDescription states the sources and does not overclaim isolation', () => {
-    expect(pickerDescription({ mic: false, system: true, app: null })).toMatch(/^Records all of this Mac's audio output .* not your microphone/);
-    expect(pickerDescription({ mic: true, system: true, app: APP })).toMatch(/^Records your microphone and Record Practice's audio only\./);
-    expect(pickerDescription({ mic: true, system: false, app: null })).toMatch(/^Records your microphone only/);
-    expect(pickerDescription({ mic: false, system: false, app: null })).toBe('Nothing is selected to record.');
+  it('the Start caption states what is recorded without overclaiming, and always carries the three statements', () => {
+    const both = startCaption({ you: true, them: true, canHearOtherSide: true, checking: false });
+    expect(both).toMatch(/^Listens to both sides on this Mac, and the sound stays here\./);
+    expect(startCaption({ you: true, them: false, canHearOtherSide: true, checking: false })).toMatch(/^Listens to your side/);
+    expect(startCaption({ you: false, them: true, canHearOtherSide: true, checking: false })).toMatch(/^Listens to the other side/);
+    expect(startCaption({ you: true, them: true, canHearOtherSide: false, checking: false })).toContain('Hearing the other side needs macOS 14.4 or later.');
+    expect(startCaption({ you: true, them: true, canHearOtherSide: true, checking: true })).toMatch(/^Getting ready…/);
+    // Two paragraphs: the consent sentence stands apart, after "No bot joins the call."
+    const [one, two] = startCaptionParagraphs({ you: true, them: true, canHearOtherSide: true, checking: false });
+    expect(one.endsWith('No bot joins the call.')).toBe(true);
+    expect(two.startsWith('Afterwards the transcript text')).toBe(true);
+    for (const c of [both, startCaption({ you: true, them: false, canHearOtherSide: false, checking: true })]) {
+      expect(c).toContain('that model may be in the cloud');
+      expect(c).toContain('choose a model on this Mac in Settings');
+      expect(c.endsWith('Let people know you are recording.')).toBe(true);
+    }
+  });
+});
+
+describe('startBlocker', () => {
+  const base = { projectId: 'p', projects: [{ id: 'p', name: 'P' }], readiness: 'ready' as const, listenYou: true, listenThem: false, appProblem: null, canHearOtherSide: true };
+  it('is null only when everything Start needs is in place', () => {
+    expect(startBlocker(base)).toBeNull();
+    expect(startBlocker({ ...base, projectId: null })).toBe('no-project');
+    expect(startBlocker({ ...base, projects: [] })).toBe('no-projects');
+    expect(startBlocker({ ...base, projects: null })).toBe('no-projects');
+    expect(startBlocker({ ...base, readiness: 'checking' })).toBe('checking');
+    expect(startBlocker({ ...base, readiness: 'unavailable' })).toBe('not-ready');
+    expect(startBlocker({ ...base, listenYou: false })).toBe('no-side');
+    expect(startBlocker({ ...base, listenYou: false, listenThem: true, canHearOtherSide: false })).toBe('no-side');
+    expect(startBlocker({ ...base, listenThem: true, appProblem: 'Zoom is not open.' })).toBe('app-missing');
   });
 });
 
@@ -67,69 +107,17 @@ describe('focusables', () => {
     expect(focusables(root).map(el => el.id)).toEqual(['a', 'c', 'e', 'f']);
   });
 });
-import type { MeetingTriageView } from '../../hooks/useMeetingDictation';
-import type { MeetingTriageReceipt } from '../../lib/api';
-
-function view(receipt: Partial<MeetingTriageReceipt> | null, over: Partial<MeetingTriageView> = {}): MeetingTriageView {
-  return {
-    meeting: { projectId: 'p', projectName: 'P', recordingId: 'r', noteId: 'n', savedAt: '2026-10-07T10:00:00.000Z' },
-    receipt: receipt && {
-      id: 't', projectId: 'p', recordingId: 'r', noteId: 'n', status: 'pending',
-      attemptCount: 0, cardIds: [], truncated: false, created: true, ...receipt,
-    },
-    unavailable: false, stalled: false, error: null,
-    ...over,
-  };
-}
-
-describe('triageStatusLine', () => {
-  it('never claims the triage is done before the receipt says completed', () => {
-    for (const status of ['pending', 'running'] as const) {
-      expect(triageStatusLine(view({ status })).text).not.toMatch(/done|to-do card/i);
-    }
-    expect(triageStatusLine(view(null)).text).toMatch(/Checking/);
-  });
-
-  it('counts the cards a completed triage created', () => {
-    expect(triageStatusLine(view({ status: 'completed', cardIds: ['a', 'b'] })).text)
-      .toBe('Triage done — 2 to-do cards on the board.');
-    expect(triageStatusLine(view({ status: 'completed', cardIds: ['a'] })).text)
-      .toBe('Triage done — 1 to-do card on the board.');
-    expect(triageStatusLine(view({ status: 'completed' })).text).toBe('Triage done — no to-dos found.');
-  });
-
-  it('surfaces a failure with its reason, and a skip as a settings question', () => {
-    const failed = triageStatusLine(view({ status: 'failed', lastError: 'model timeout' }));
-    expect(failed).toEqual({ text: 'Triage failed: model timeout', tone: 'danger' });
-    expect(triageStatusLine(view({ status: 'skipped' })).text).toMatch(/skipped/);
-  });
-
-  it('says so when the daemon gave no triage status at all', () => {
-    expect(triageStatusLine(view(null, { unavailable: true })).text).toMatch(/didn't report triage status/);
-  });
-
-  it('says "check again" once polling has given up', () => {
-    expect(triageStatusLine(view({ status: 'running' }, { stalled: true })).text).toMatch(/check again/);
-  });
-});
 
 describe('recordButtonTooltip', () => {
-  it('while recording, points at the panel instead of claiming to stop', () => {
-    const tip = recordButtonTooltip('recording');
-    expect(tip).not.toMatch(/^Stop/);
-    expect(tip).toMatch(/panel/);
-  });
-
-  it('points paused and pausing actions at the live meeting panel', () => {
-    expect(recordButtonTooltip('paused')).toBe('Show the paused meeting panel');
-    expect(recordButtonTooltip('pausing')).toBe('Show the paused meeting panel');
-    expect(recordButtonTooltip('stop-unconfirmed')).toBe('Show the paused meeting panel');
+  it('while a meeting is live, points at the meeting instead of claiming to stop it', () => {
+    expect(recordButtonTooltip('recording')).toBe('Show the meeting');
+    for (const s of ['pausing', 'paused', 'stop-unconfirmed', 'resuming'] as const) expect(recordButtonTooltip(s)).toBe('Show the meeting');
   });
 
   it('describes the idle, error and saving actions plainly', () => {
-    expect(recordButtonTooltip('idle')).toBe('Record a meeting to a project note');
-    expect(recordButtonTooltip('error')).toBe('Record a meeting to a project note');
-    expect(recordButtonTooltip('finishing')).toBe('Transcribing & saving…');
+    expect(recordButtonTooltip('idle')).toBe('Start a meeting');
+    expect(recordButtonTooltip('error')).toBe('Start a meeting');
+    expect(recordButtonTooltip('finishing')).toBe('Saving the meeting…');
   });
 });
 
@@ -146,17 +134,127 @@ describe('recovery export', () => {
     const current = { title: 'Meeting', body: 'the exact unsaved words', recordingId: 'record-2' };
     expect(JSON.parse(unsavedMeetingExportJson(current))).toEqual(current);
   });
-});
 
-describe('no speech feedback', () => {
-  it('waits for the first chunk and names only sources without words, without claiming PCM silence', () => {
-    const sources = { mic: true, system: true, app: APP };
-    expect(noSpeechFeedback(sources, 59, 0, 0)).toBeNull();
-    expect(noSpeechFeedback(sources, 60, 1, 1)).toBeNull();
-    const feedback = noSpeechFeedback(sources, 60, 1, 0)!;
-    expect(feedback).toContain('No speech has been transcribed from Record Practice yet');
-    expect(feedback).toContain('may still be processing');
-    expect(feedback).toContain('typed notes are kept');
-    expect(noSpeechFeedback({ mic: false, system: true, app: APP }, 90, 0, 1)).toBeNull();
+  it('describes a recovered meeting by day and people, and keeps the cap on drafts', () => {
+    const d = { projectId: 'p', projectName: 'P', startedAt: '2026-11-16T09:00:00.000Z', parts: [], farParts: [], attendees: [{ displayName: 'Ines Okafor', source: 'manual' as const }], meeting: { title: 't', titleSource: 'auto' as const, endedAt: '2026-11-16T09:41:00.000Z', attendees: [{ displayName: 'Ines Okafor', source: 'manual' as const }] } };
+    expect(recoveredSummary(d)).toBe('Monday 16 Nov, 41 min, with Ines Okafor');
+    expect(recoveredSummary({ ...d, meeting: undefined, attendees: [] })).toBe('Monday 16 Nov');
+    expect(MAX_DRAFTS).toBe(5);
   });
 });
+
+describe('interimHint (what the recorder can justify today)', () => {
+  const live = { state: 'recording' as const, sources: { mic: true, system: true, app: null }, seconds: INTERIM_SILENCE_SECONDS, near: 1, far: 0, draftPersistenceError: null, systemAudioCode: null, errorCode: null };
+  it('waits a minute, names only the side without words, and says "yet"', () => {
+    expect(interimHint({ ...live, seconds: INTERIM_SILENCE_SECONDS - 1 })).toBeNull();
+    expect(interimHint(live)).toEqual({ code: 'far-silent' });
+    expect(hintText({ code: 'far-silent' })).toBe('Not hearing the other side yet. This clears as soon as someone speaks.');
+    expect(interimHint({ ...live, near: 0, far: 1 })).toEqual({ code: 'near-silent' });
+    expect(hintText({ code: 'near-silent' })).toBe('Not hearing you yet. This clears as soon as you speak.');
+    expect(interimHint({ ...live, far: 1 })).toBeNull();
+    expect(interimHint({ ...live, sources: { mic: false, system: true, app: null }, far: 1, near: 0 })).toBeNull();
+    expect(interimHint({ ...live, sources: { mic: true, system: false, app: null }, far: 0 })).toBeNull();
+  });
+  it('a failing safety copy, a refused or lost other side, and a failed pause show at once, in that order; a lost stop shows its own line', () => {
+    expect(interimHint({ ...live, seconds: 1, draftPersistenceError: 'disk' })).toEqual({ code: 'save-failing' });
+    // Today's helper needs Screen Recording, and the line says so.
+    expect(interimHint({ ...live, seconds: 1, systemAudioCode: 'other-side-refused' })).toEqual({ code: 'no-system-audio', detail: 'Screen Recording' });
+    expect(hintText({ code: 'no-system-audio', detail: 'Screen Recording' })).toBe('Cannot hear the other side. Turn on Screen Recording for Permagent in System Settings. Your side is still being recorded.');
+    expect(interimHint({ ...live, seconds: 1, systemAudioCode: 'other-side-failed' })).toEqual({ code: 'other-side-lost' });
+    expect(interimHint({ ...live, seconds: 1, errorCode: 'pause-resume-failed' })).toEqual({ code: 'pause-resume-failed' });
+    expect(interimHint({ ...live, seconds: 1, draftPersistenceError: 'disk', systemAudioCode: 'other-side-failed' })).toEqual({ code: 'save-failing' });
+    expect(interimHint({ ...live, state: 'stop-unconfirmed' })).toEqual({ code: 'stop-unconfirmed' });
+  });
+  it('while paused nothing is being recorded: the pause line comes first from either code, the other-side lines drop "your side is still being recorded"', () => {
+    const paused = { ...live, state: 'paused' as const, seconds: 1 };
+    // A failed pause: the hook sets only the system code.
+    expect(interimHint({ ...paused, systemAudioCode: 'pause-resume-failed' })).toEqual({ code: 'pause-resume-failed' });
+    // A failed resume: both codes, the pause one wins.
+    expect(interimHint({ ...paused, systemAudioCode: 'other-side-failed', errorCode: 'pause-resume-failed' })).toEqual({ code: 'pause-resume-failed' });
+    expect(hintText({ code: 'pause-resume-failed' })).not.toMatch(/still being recorded/);
+    const refused = interimHint({ ...paused, systemAudioCode: 'other-side-refused' })!;
+    expect(hintText(refused)).toBe('Cannot hear the other side. Turn on Screen Recording for Permagent in System Settings.');
+    const lost = interimHint({ ...paused, systemAudioCode: 'other-side-failed' })!;
+    expect(hintText(lost)).toBe('Cannot hear the other side right now.');
+    for (const h of [refused, lost, interimHint({ ...paused, errorCode: 'pause-resume-failed' })!]) expect(hintText(h)).not.toMatch(/still being recorded/);
+    // Recording: the sentence is true, and stays.
+    expect(hintText(interimHint({ ...live, seconds: 1, systemAudioCode: 'other-side-failed' })!)).toContain('Your side is still being recorded.');
+  });
+  it('a single piece that could not be transcribed is never shown during the call', () => {
+    expect(interimHint({ ...live, seconds: 1, errorCode: 'piece-failed' })).toBeNull();
+    expect(interimHint({ ...live, seconds: 1, errorCode: 'unknown' })).toBeNull();
+  });
+  it('is silent outside a live recording', () => {
+    expect(interimHint({ ...live, state: 'paused' })).toBeNull();
+    expect(interimHint({ ...live, sources: null })).toBeNull();
+  });
+});
+
+function view(receipt: Partial<MeetingTriageReceipt> | null, over: Partial<MeetingTriageView> = {}): MeetingTriageView {
+  return {
+    meeting: { projectId: 'p', projectName: 'P', recordingId: 'r', noteId: 'n', savedAt: '2026-10-07T10:00:00.000Z' },
+    receipt: receipt && {
+      id: 't', projectId: 'p', recordingId: 'r', noteId: 'n', status: 'pending',
+      attemptCount: 0, cardIds: [], truncated: false, created: true, ...receipt,
+    },
+    unavailable: false, stalled: false, error: null, ...over,
+  };
+}
+
+describe('afterStatusOf', () => {
+  it('never says ready before the receipt says completed', () => {
+    for (const status of ['pending', 'running'] as const) expect(afterStatusOf(view({ status }))).toBe('writing');
+    expect(afterStatusOf(view(null))).toBe('writing');
+    expect(afterStatusOf(view({ status: 'completed' }))).toBe('ready');
+  });
+  it('maps the other outcomes, and says "slow" once polling has given up', () => {
+    expect(afterStatusOf(view({ status: 'failed' }))).toBe('failed');
+    expect(afterStatusOf(view({ status: 'skipped' }))).toBe('no-model');
+    expect(afterStatusOf(view({ status: 'skipped', privacyRoute: 'local_unreachable' }))).toBe('local-unreachable');
+    expect(afterStatusOf(view({ status: 'running' }, { stalled: true }))).toBe('slow');
+    expect(afterStatusOf(view(null, { unavailable: true }))).toBe('unknown');
+  });
+});
+
+describe('after card copy', () => {
+  it('every outcome says what is saved before anything else could be read as loss, with no machinery words', () => {
+    for (const [status, copy] of Object.entries(OUTCOME_COPY)) {
+      expect(copy!.body, status).toMatch(/saved|safe|notes will be on the meeting|Open the meeting|nothing to keep/i);
+      expect(`${copy!.line} ${copy!.body}`, status).not.toMatch(/triage|orchestrator|daemon|provenance|receipt|queued|regenerate/i);
+    }
+    expect(durationLabel(1920)).toBe('32 min');
+    expect(durationLabel(20)).toBe('Under a minute');
+    expect(durationLabel(undefined)).toBeNull();
+  });
+  it('summaryLeadLines strips markdown and headings, and stops at two', () => {
+    expect(summaryLeadLines('## Decided\n\n- **Renew** for 12 months.\n- Pilot [the add-on](http://x).\n- Third')).toEqual(['Renew for 12 months.', 'Pilot the add-on.']);
+    expect(summaryLeadLines('')).toEqual([]);
+    expect(summaryLeadLines(null)).toEqual([]);
+  });
+});
+
+describe('live panel text', () => {
+  it('the transcript peek labels each line You or Them from the recorder markers, with no invented times', () => {
+    expect(transcriptLines('**Others (system audio):** We will send the agenda.\n\n**You (microphone):** I will share it.'))
+      .toEqual([{ who: 'Them', text: 'We will send the agenda.' }, { who: 'You', text: 'I will share it.' }]);
+    expect(transcriptLines('')).toEqual([]);
+  });
+});
+
+describe('the setting\'s name is one constant', () => {
+  it('feeds the hint and the failure card, so the switch to "System Audio Recording" is one edit', () => {
+    expect(SYSTEM_SETTING_NAME).toBe('Screen Recording');
+    expect(interimHint({ state: 'recording', sources: { mic: true, system: true, app: null }, seconds: 1, near: 1, far: 1, draftPersistenceError: null, systemAudioCode: 'other-side-refused', errorCode: null }))
+      .toMatchObject({ detail: SYSTEM_SETTING_NAME });
+    expect(startFailureCopy('other-side-refused', 0).body).toContain(SYSTEM_SETTING_NAME);
+  });
+  it('a meeting that stopped by itself keeps its words and says so; a failed start does not claim any', () => {
+    const stopped = startFailureCopy('other-side-failed', 600, true);
+    expect(stopped.stopped).toBe(true);
+    expect(stopped.body.endsWith('What was recorded is kept.')).toBe(true);
+    expect(startFailureCopy('other-side-failed', 600, false).body).not.toContain('is kept');
+    expect(startFailureCopy('other-side-failed', 0, true).body).not.toContain('is kept');
+    expect(startFailureCopy('previous-meeting-closing', 0).body).toBe('Permagent is still closing the last meeting. Try again in a moment.');
+  });
+});
+

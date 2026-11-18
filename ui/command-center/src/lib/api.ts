@@ -867,6 +867,38 @@ export interface ProviderCheckResult {
 /** Durable Orchestrator triage of one recorded meeting (`meeting_triage`). */
 export type MeetingTriageStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
 
+/** One person the user said was in a meeting. `entityUuid` is present ONLY when
+ *  the user picked an existing CRM person; a typed-in name never carries one —
+ *  the server decides whether an email matches exactly one person. */
+export interface MeetingAttendeeInput {
+  entityUuid?: string;
+  displayName: string;
+  email?: string;
+  source: 'manual';
+}
+
+/** The optional `meeting` object on a `kind:"meeting"` note save. A server
+ *  that predates it ignores the field. */
+export interface MeetingSaveMeta {
+  title: string;
+  titleSource: 'auto' | 'user';
+  startedAt?: string;
+  endedAt?: string;
+  sides?: 'mic' | 'system' | 'both';
+  attendees: MeetingAttendeeInput[];
+}
+
+/** A meeting's structured parts (`GET /api/meetings/{id}`, Contract v2). Only
+ *  the fields the notes panel reads are typed. */
+export interface MeetingParts {
+  summaryMarkdown?: string | null;
+  userNotes?: string | null;
+  provenance?: { provider?: string | null; model?: string | null; route?: string | null } | null;
+  summaryEdited?: boolean;
+  updatedAt?: string | null;
+  hasTranscript?: boolean;
+}
+
 export interface MeetingTriageReceipt {
   id: string;
   projectId: string;
@@ -884,16 +916,29 @@ export interface MeetingTriageReceipt {
   truncated: boolean;
   /** True when this save created the row (false on an idempotent replay). */
   created: boolean;
+  /** A write-up finished but the user's edited summary was kept. */
+  summaryKept?: boolean;
+  /** The user's edit arrived while the write-up ran; their version was kept. */
+  summaryConflict?: boolean;
 }
 
 export async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
   return apiFetchOnce<T>(endpoint, options, true);
 }
 
+/** For an OPTIONAL route a daemon may not have: a 401/404 there is "not
+ *  available", never "the credentials are dead". It does not invalidate the
+ *  token, count toward a rejected browser credential, or raise the banner;
+ *  the thrown error still carries `.status`. */
+export async function apiFetchOptional<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  return apiFetchOnce<T>(endpoint, options, false, true);
+}
+
 async function apiFetchOnce<T>(
   endpoint: string,
   options: RequestInit | undefined,
   mayRetryAuth: boolean,
+  quietAuth = false,
 ): Promise<T> {
   // Ensure the daemon token is loaded before making any authenticated request,
   // and send nothing at all when an unpaired browser has none.
@@ -913,7 +958,8 @@ async function apiFetchOnce<T>(
   } catch (e) {
     // The request never left the client (bad URL, daemon down, CORS). Without
     // this line such failures are indistinguishable from a backend reject.
-    console.error(`[api] ${method} ${endpoint} — request failed to send:`, e);
+    // An aborted request (a superseded search) is intended, not a failure.
+    if ((e as Error)?.name !== 'AbortError') console.error(`[api] ${method} ${endpoint} — request failed to send:`, e);
     throw e;
   }
 
@@ -937,8 +983,8 @@ async function apiFetchOnce<T>(
   // it asks for is ever answered. Re-read the token once (it may have rotated,
   // or been read before the secrets file existed) and retry; if it still fails,
   // say so out loud instead of turning it into a per-caller "Unauthorized".
-  const credentialDead = noteBrowserAuthResult(response.status, sentToken);
-  if (response.status === 401) {
+  const credentialDead = quietAuth ? false : noteBrowserAuthResult(response.status, sentToken);
+  if (response.status === 401 && !quietAuth) {
     const hadToken = sentToken !== null;
     invalidateDaemonToken();
     if (mayRetryAuth && hadToken && !credentialDead) {
@@ -947,7 +993,7 @@ async function apiFetchOnce<T>(
       // the retry can only be refused the same way, so it is not sent. The
       // desktop app always retries — its IPC read can return a rotated token.
       if (refreshed && (isTauri || refreshed !== sentToken)) {
-        return apiFetchOnce<T>(endpoint, options, false);
+        return apiFetchOnce<T>(endpoint, options, false, quietAuth);
       }
     }
     // A credential that worked seconds ago on another route is not a dead
@@ -2715,7 +2761,7 @@ export const api = {
    *  durable triage receipt. Older daemons omit `triage`. */
   createProjectNote: (
     projectId: string,
-    note: { title?: string; body: string; kind?: 'meeting'; recordingId?: string },
+    note: { title?: string; body: string; kind?: 'meeting'; recordingId?: string; meeting?: MeetingSaveMeta },
   ) =>
     apiFetch<ProjectNote & { triage?: MeetingTriageReceipt }>(
       `/api/projects/${encodeURIComponent(projectId)}/notes`,
@@ -2733,6 +2779,44 @@ export const api = {
     apiFetch<MeetingTriageReceipt>(
       `/api/projects/${encodeURIComponent(projectId)}/recordings/${encodeURIComponent(recordingId)}/triage/retry`,
       { method: 'POST' },
+    ),
+
+  /** Replace an ORDINARY note's body (`PUT /api/projects/{pid}/notes/{nid}`).
+   *  `expectedUpdatedAt` is the version the editor was opened on; the service
+   *  answers 409 when it moved, and 422 for a meeting note (use
+   *  `updateMeetingSummary`). Older daemons answer 404/405; the thrown error
+   *  carries `.status`. The response may be the saved note or empty. */
+  updateProjectNote: (projectId: string, noteId: string, body: string, expectedUpdatedAt: string) =>
+    apiFetch<ProjectNote | undefined>(
+      `/api/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}`,
+      { method: 'PUT', body: JSON.stringify({ body, expectedUpdatedAt }) },
+    ),
+
+  /** A meeting as structured parts (`GET /api/meetings/{id}`; the id is the
+   *  recording id). The transcript is fetched separately, on demand. */
+  getMeeting: (meetingId: string) =>
+    apiFetchOptional<MeetingParts>(`/api/meetings/${encodeURIComponent(meetingId)}`),
+
+  /** The transcript alone (`GET /api/meetings/{id}/transcript`). */
+  getMeetingTranscript: (meetingId: string) =>
+    apiFetchOptional<{ transcript: string }>(`/api/meetings/${encodeURIComponent(meetingId)}/transcript`),
+
+  /** Edit a meeting's summary only (`PUT /api/meetings/{id}/summary`). 409 when
+   *  `updatedAt` moved since `expectedUpdatedAt`. Returns the meeting. */
+  updateMeetingSummary: (meetingId: string, summaryMarkdown: string, expectedUpdatedAt: string) =>
+    apiFetch<MeetingParts | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/summary`,
+      { method: 'PUT', body: JSON.stringify({ summaryMarkdown, expectedUpdatedAt }) },
+    ),
+
+  /** Re-run a meeting's write-up (`POST /api/meetings/{id}/regenerate`); the id
+   *  is the recording id. Returns the receipt (with `attemptCount`) already set
+   *  to pending/running; 409 while a run is in flight; refused without `force`
+   *  when the summary was edited by hand. */
+  regenerateMeeting: (meetingId: string, instruction?: string, force?: boolean) =>
+    apiFetch<Partial<MeetingTriageReceipt> | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/regenerate`,
+      { method: 'POST', body: JSON.stringify({ ...(instruction ? { instruction } : {}), ...(force ? { force: true } : {}) }) },
     ),
 
   /** Delete a project note (and best-effort disassociate its Brain memory). */

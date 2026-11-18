@@ -50,7 +50,7 @@ import {
   TRIAGE_POLL_DELAYS_MS,
   draftKey,
   composeRecoveryDraftBody,
-  micStartErrorWithDeviceCheck,
+  micStartErrorWithDeviceCheck, micStartFailure,
   readDrafts,
   useMeetingDictation,
 } from './useMeetingDictation';
@@ -294,6 +294,36 @@ describe('microphone preflight error wording', () => {
     expect(await micStartErrorWithDeviceCheck(invalidConstraint)).toBe("Couldn't start the microphone (Invalid constraint)");
     vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([] as MediaDeviceInfo[]);
     expect(await micStartErrorWithDeviceCheck(invalidConstraint)).toBe('No microphone input device is available');
+  });
+});
+
+describe('typed failure codes (the UI maps these, never the prose)', () => {
+  it('a new meeting refused because the last one\'s helper has not confirmed it stopped says so', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    failStopSystemAudioCount = 1;
+    expect(await run(() => r.h.pause())).toBe(false);
+    failStopSystemAudioCount = 1;
+    act(() => r.h.discard());
+    await settle();
+    failStopSystemAudioCount = 1;
+    await run(() => r.h.start(PROJECT_B));
+    expect(r.h.state).toBe('error');
+    expect(r.h.errorCode).toBe('previous-meeting-closing');
+    expect(r.h.error).toContain('cannot start until system audio shutdown is confirmed');
+  });
+
+  it('a refusal, a missing device and a busy device are three different codes', async () => {
+    const named = (name: string, msg = name) => Object.assign(new Error(msg), { name });
+    expect((await micStartFailure(named('NotAllowedError'))).code).toBe('mic-refused');
+    expect((await micStartFailure(named('SecurityError'))).code).toBe('mic-refused');
+    expect((await micStartFailure(named('NotFoundError'))).code).toBe('no-mic');
+    expect((await micStartFailure(named('NotReadableError', 'Could not start audio source'))).code).toBe('mic-busy');
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([] as MediaDeviceInfo[]);
+    expect((await micStartFailure(named('OverconstrainedError', 'Invalid constraint'))).code).toBe('no-mic');
+    // The message is unchanged.
+    expect((await micStartFailure(named('NotAllowedError'))).message).toBe('Microphone access was blocked');
   });
 });
 
@@ -829,6 +859,7 @@ describe('notes', () => {
     expect(createProjectNote).not.toHaveBeenCalled();
     expect(r.h.state).toBe('error');
     expect(r.h.error).toMatch(/No speech was transcribed/);
+    expect(r.h.errorCode).toBe('nothing-said');
     expect(readDrafts()).toEqual([]);
   });
 
@@ -963,6 +994,7 @@ describe('both sides', () => {
 
     expect(r.h.state).toBe('error');
     expect(r.h.error).toBe('Microphone access was blocked');
+    expect(r.h.errorCode).toBe('mic-refused');
     expect(r.h.target).toBeNull();
     expect(invokeLog).not.toContain('start_system_audio');
     expect(handlers.system_audio_chunk ?? []).toHaveLength(0);

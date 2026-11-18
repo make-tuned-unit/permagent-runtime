@@ -12,6 +12,8 @@
 
 export const SYSTEM_AUDIO_CHUNK_EVENT = 'system_audio_chunk';
 export const SYSTEM_AUDIO_ERROR_EVENT = 'system_audio_error';
+/** Emitted by the shell once the helper reports it is capturing. */
+export const SYSTEM_AUDIO_READY_EVENT = 'system_audio_ready';
 
 export interface SystemAudioErrorPayload {
   kind: string;
@@ -175,6 +177,7 @@ export async function discardSystemAudioChunks(paths: string[]): Promise<void> {
 export async function listenSystemAudio(
   onChunk: (path: string) => void,
   onError: (e: SystemAudioErrorPayload) => void,
+  onReady?: () => void,
 ): Promise<() => void> {
   if (!inDesktopApp()) return () => {};
   const { listen } = await import('@tauri-apps/api/event');
@@ -183,6 +186,7 @@ export async function listenSystemAudio(
   try {
     offs.push(await listen<string>(SYSTEM_AUDIO_CHUNK_EVENT, e => onChunk(e.payload)));
     offs.push(await listen<SystemAudioErrorPayload>(SYSTEM_AUDIO_ERROR_EVENT, e => onError(e.payload)));
+    if (onReady) offs.push(await listen(SYSTEM_AUDIO_READY_EVENT, () => onReady()));
   } catch (e) {
     off();
     throw e;

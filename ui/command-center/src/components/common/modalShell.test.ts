@@ -68,13 +68,6 @@ const EXEMPT: Record<string, { count: number; why: string }> = {
       + 'is the wrong shape for it. It needs a focus trap of its own, which '
       + 'is a fix, not a migration',
   },
-  'components/voice/MeetingRecorder.tsx': {
-    count: 1,
-    why: 'portalled, dismissed by a click on its own scrim, and drawn on '
-      + "the dropdown gradient rather than the panel surface. It already "
-      + 'carries role/aria-modal/aria-label and Escape, so the shell would '
-      + 'buy restyling, not a floor',
-  },
 };
 
 // Empty: C5 moved the last two (ConfigureProviderModal, AddCustomProviderModal)

@@ -26,7 +26,8 @@
  * webview refuses; the WAV header always carries the REAL context rate.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type MeetingTriageReceipt, type MeetingTriageStatus } from '../lib/api';
+import { api, type MeetingAttendeeInput, type MeetingSaveMeta, type MeetingTriageReceipt, type MeetingTriageStatus } from '../lib/api';
+export type { MeetingAttendeeInput, MeetingSaveMeta };
 import { emitActivity } from '../lib/emitActivity';
 import {
   listSystemAudioApps,
@@ -40,6 +41,16 @@ import {
 } from '../lib/systemAudio';
 import { getDictationReadiness, useDictationReadiness } from '../lib/dictationReadiness';
 import { encodeWav } from './useDictation';
+
+/** What failed, as a code the UI maps to its own sentence — never parse the
+ *  prose in `error` / `systemAudioError`. Additive: those strings are unchanged. */
+export type MeetingFailureCode =
+  | 'mic-refused' | 'no-mic' | 'mic-busy'
+  | 'other-side-refused' | 'other-side-failed'
+  | 'nothing-said' | 'recovery-slots-full' | 'recovered-save-failed'
+  | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
+  | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed' | 'previous-meeting-closing'
+  | 'unknown';
 
 export type MeetingDictationState =
   | 'idle'
@@ -127,16 +138,16 @@ export function composeLiveMeetingPreview(
   return out.join('\n\n').trim();
 }
 
-/** Title for the saved note, e.g. "Meeting dictation — 20 Jul 2026, 14:05".
- *  Pure; tested via injection of a fixed date. */
+/** Automatic title for a meeting, e.g. "Meeting, Wed 18 Nov 2:04 PM" (spec
+ *  §4a: the Start field's placeholder, the live panel's title and the saved
+ *  note's title are the same words; "meeting dictation" is machinery). Pure;
+ *  tested via injection of a fixed date. */
 export function meetingNoteTitle(startedAt: Date): string {
-  const date = startedAt.toLocaleDateString(undefined, {
-    day: 'numeric', month: 'short', year: 'numeric',
-  });
-  const time = startedAt.toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit',
-  });
-  return `Meeting dictation — ${date}, ${time}`;
+  const weekday = startedAt.toLocaleDateString(undefined, { weekday: 'short' });
+  const day = startedAt.toLocaleDateString(undefined, { day: 'numeric' });
+  const month = startedAt.toLocaleDateString(undefined, { month: 'short' });
+  const time = startedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return `Meeting, ${weekday} ${day} ${month} ${time}`;
 }
 
 /** mm:ss (or h:mm:ss) for the recording indicator. Pure; tested. */
@@ -189,6 +200,125 @@ export interface MeetingTarget {
   projectName: string;
 }
 
+// ── Who is in the meeting, and what it is called ────────────────────────────
+
+/** Identity of an attendee for dedupe and removal: the CRM id when picked, else
+ *  the lower-cased email, else the lower-cased name. */
+export function attendeeKey(a: MeetingAttendeeInput): string {
+  if (a.entityUuid) return `id:${a.entityUuid}`;
+  if (a.email) return `email:${a.email.trim().toLowerCase()}`;
+  return `name:${a.displayName.trim().toLowerCase()}`;
+}
+
+/** Whether two attendee entries are the same person. When BOTH carry a CRM id,
+ *  the ids decide and nothing else does (two different people can share a team
+ *  address). Otherwise the same email (case-insensitive) is the same person, and
+ *  — only when NEITHER has an id or an email — so is the same name. Pure; tested. */
+export function sameAttendee(a: MeetingAttendeeInput, b: MeetingAttendeeInput): boolean {
+  if (a.entityUuid && b.entityUuid) return a.entityUuid === b.entityUuid;
+  const ae = a.email?.trim().toLowerCase();
+  const be = b.email?.trim().toLowerCase();
+  if (ae && be && ae === be) return true;
+  if (!a.entityUuid && !ae && !b.entityUuid && !be) {
+    return a.displayName.trim().toLowerCase() === b.displayName.trim().toLowerCase();
+  }
+  return false;
+}
+
+/** Add `next` unless it duplicates someone already listed. Entries are
+ *  normalised (trimmed; an empty email or id is dropped, never invented). A
+ *  nameless entry is refused. A directory pick whose email AND name match a
+ *  typed-in entry REPLACES that entry (it gains the CRM id); with a different
+ *  name both are kept.
+ *  Pure; tested. */
+export function addAttendeeTo(
+  list: MeetingAttendeeInput[],
+  next: { entityUuid?: string; displayName: string; email?: string | null },
+): { list: MeetingAttendeeInput[]; added: boolean } {
+  const displayName = next.displayName.trim();
+  if (!displayName) return { list, added: false };
+  const email = next.email?.trim();
+  const entry: MeetingAttendeeInput = {
+    ...(next.entityUuid ? { entityUuid: next.entityUuid } : {}),
+    displayName,
+    ...(email ? { email } : {}),
+    source: 'manual',
+  };
+  // The same CRM id is the same person wherever it sits in the list.
+  const byId = entry.entityUuid ? list.findIndex(x => x.entityUuid === entry.entityUuid) : -1;
+  if (byId !== -1) return { list, added: false };
+  const at = list.findIndex(x => sameAttendee(x, entry));
+  if (at === -1) return { list: [...list, entry], added: true };
+  if (entry.entityUuid && !list[at].entityUuid) {
+    // The same email is only the same PERSON when the names agree too.
+    if (list[at].displayName.trim().toLowerCase() === displayName.toLowerCase()) {
+      const copy = list.slice();
+      copy[at] = entry;
+      return { list: copy, added: true };
+    }
+    return { list: [...list, entry], added: true };
+  }
+  return { list, added: false };
+}
+
+/** `sides` for the save body, from the sources a recording actually had. */
+export function meetingSidesOf(s: RecordingSources | null | undefined): 'mic' | 'system' | 'both' | undefined {
+  if (!s) return undefined;
+  if (s.mic && s.system) return 'both';
+  if (s.system) return 'system';
+  if (s.mic) return 'mic';
+  return undefined;
+}
+
+/** `sides` from what a recording actually captured, with the same honesty rule
+ *  `composeTranscriptBody` uses: the far side counts only if far-side words
+ *  exist or system capture was confirmed running; the mic only if it was opened
+ *  and did not produce nothing but gap markers. What was REQUESTED does not
+ *  count. Pure; tested. */
+export function sidesCaptured(o: {
+  micOpened: boolean;
+  micParts: string[];
+  /** Far-side capture was CONFIRMED (the helper's ready event or a real chunk),
+   *  not merely spawned: a spawned helper can still fail on permission. */
+  systemReady: boolean;
+  farParts: string[];
+}): 'mic' | 'system' | 'both' | undefined {
+  const mic = o.micOpened && !(o.micParts.length > 0 && o.micParts.every(p => p === GAP_MARKER));
+  // A gap marker records a failure, not far-side words.
+  const system = o.systemReady || o.farParts.some(p => p.trim().length > 0 && p !== GAP_MARKER);
+  return meetingSidesOf({ mic, system, app: null });
+}
+
+/** Longest meeting title a save will carry (the service bounds it too). */
+export const MEETING_TITLE_MAX = 200;
+
+/** Names a recovered draft will be filed under, from the frozen `meeting` object
+ *  when the stop got that far, else from what was stashed. */
+export function recoveryAttendeeNames(d: MeetingDraft): string[] {
+  return recoveryMeetingMeta(d).attendees.map(a => a.displayName);
+}
+
+/** The `meeting` object a save carries. A typed title wins and is marked
+ *  `user`; otherwise the automatic title goes out as `auto`. Pure; tested. */
+export function buildMeetingMeta(o: {
+  userTitle?: string | null;
+  autoTitle: string;
+  startedAt?: string;
+  endedAt?: string;
+  sides?: 'mic' | 'system' | 'both';
+  attendees: MeetingAttendeeInput[];
+}): MeetingSaveMeta {
+  const typed = o.userTitle?.trim();
+  return {
+    title: typed || o.autoTitle,
+    titleSource: typed ? 'user' : 'auto',
+    ...(o.startedAt ? { startedAt: o.startedAt } : {}),
+    ...(o.endedAt ? { endedAt: o.endedAt } : {}),
+    ...(o.sides ? { sides: o.sides } : {}),
+    attendees: o.attendees,
+  };
+}
+
 /** Where in-flight transcripts are stashed so an app quit/crash mid-meeting
  *  cannot destroy them (2026-08-06: an install mid-call ate half a meeting —
  *  the module's own contract says words are never dropped). Updated after
@@ -233,6 +363,35 @@ export interface MeetingDraft {
    * durably written. A crash can interrupt audio before a transcription
    * result exists, so recovery must say that coverage is incomplete. */
   captureInFlightSources?: { mic: boolean; system: boolean };
+  /** A title the user typed (picker or live panel). Absent = automatic. */
+  meetingTitle?: string;
+  /** Who the user said is in the meeting. Absent = nobody listed. */
+  attendees?: MeetingAttendeeInput[];
+  /** Sources the recording actually had. */
+  sides?: 'mic' | 'system' | 'both';
+  /** The exact `meeting` object the stop composed, frozen with `title`/`body`. */
+  meeting?: MeetingSaveMeta;
+}
+
+/** The `meeting` object a recovered draft is saved with: the frozen one when
+ *  the stop got that far, otherwise rebuilt from what was stashed (the end
+ *  time is unknown after a crash and is left out). Pure; tested. */
+export function recoveryMeetingMeta(d: MeetingDraft): MeetingSaveMeta {
+  if (d.meeting) return d.meeting;
+  return buildMeetingMeta({
+    userTitle: d.meetingTitle,
+    autoTitle: d.title ?? `${meetingNoteTitle(new Date(d.startedAt))} (recovered)`,
+    startedAt: d.startedAt,
+    sides: d.sides,
+    attendees: d.attendees ?? [],
+  });
+}
+
+/** Whole seconds between a meeting's start and end, when both are known. */
+export function durationOf(meeting?: MeetingSaveMeta): number | undefined {
+  if (!meeting?.startedAt || !meeting.endedAt) return undefined;
+  const ms = Date.parse(meeting.endedAt) - Date.parse(meeting.startedAt);
+  return Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) : undefined;
 }
 
 /** A fresh recording identity. */
@@ -275,6 +434,9 @@ export interface LastSavedMeeting {
   recordingId: string;
   noteId: string;
   savedAt: string; // ISO
+  /** Shown on the after card. Absent on entries stored before they existed. */
+  title?: string;
+  durationSeconds?: number;
 }
 
 const LAST_SAVED_KEY = 'permagent-meeting-last-saved';
@@ -360,13 +522,27 @@ export async function micStartErrorWithDeviceCheck(e: unknown): Promise<string> 
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       if (Array.isArray(devices) && !devices.some(device => device.kind === 'audioinput')) {
-        return 'No microphone input device is available';
+        return NO_INPUT_DEVICE;
       }
     } catch {
       // Enumeration can be unavailable or denied; keep the original error.
     }
   }
   return micStartError(e);
+}
+
+const NO_INPUT_DEVICE = 'No microphone input device is available';
+
+/** The same message `micStartErrorWithDeviceCheck` gives, with a typed code:
+ *  a refusal is `mic-refused`, a missing device `no-mic`, anything else (a busy
+ *  or unreadable device) `mic-busy`. */
+export async function micStartFailure(e: unknown): Promise<{ message: string; code: MeetingFailureCode }> {
+  const message = await micStartErrorWithDeviceCheck(e);
+  const name = (e as { name?: string } | null)?.name;
+  const code: MeetingFailureCode = name === 'NotAllowedError' || name === 'SecurityError' ? 'mic-refused'
+    : name === 'NotFoundError' || message === NO_INPUT_DEVICE ? 'no-mic'
+    : 'mic-busy';
+  return { message, code };
 }
 
 /** Preserve the setup/provider reason while making the missing segment explicit. */
@@ -481,7 +657,13 @@ export function useMeetingDictation() {
   const captureAcceptingRef = useRef(false);
   const micCaptureGenerationRef = useRef(0);
   const lifecycleGenerationRef = useRef(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorText] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<MeetingFailureCode | null>(null);
+  /** Sets `error` with the code of what failed; `null` clears both. */
+  const setError = useCallback((message: string | null, code: MeetingFailureCode = 'unknown') => {
+    setErrorText(message);
+    setErrorCode(message === null ? null : code);
+  }, []);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [pendingTranscriptions, setPendingTranscriptions] = useState(0);
   const [transcriptRevision, setTranscriptRevision] = useState(0);
@@ -492,7 +674,12 @@ export function useMeetingDictation() {
   // interleaved and labelled; `farQueueRef` serialises its transcription for
   // the same reason the mic queue does (one local Whisper, ordering matters).
   const [systemAudio, setSystemAudio] = useState(false);
-  const [systemAudioError, setSystemAudioError] = useState<string | null>(null);
+  const [systemAudioError, setSystemAudioErrorText] = useState<string | null>(null);
+  const [systemAudioErrorCode, setSystemAudioErrorCode] = useState<MeetingFailureCode | null>(null);
+  const setSystemAudioError = useCallback((message: string | null, code: MeetingFailureCode = 'other-side-failed') => {
+    setSystemAudioErrorText(message);
+    setSystemAudioErrorCode(message === null ? null : code);
+  }, []);
   /** Record this machine's microphone. On by default — the original
    *  behaviour; off makes a system-audio-only recording (no mic is opened). */
   const [recordMic, setRecordMic] = useState(true);
@@ -501,7 +688,18 @@ export function useMeetingDictation() {
   const [systemAudioApp, setSystemAudioApp] = useState<SystemAudioApp | null>(null);
   /** What the recording in hand is actually capturing, fixed at Start — the
    *  panel labels come from this, never from the (editable) picker toggles. */
-  const [activeSources, setActiveSources] = useState<RecordingSources | null>(null);
+  const [activeSources, setActiveSourcesState] = useState<RecordingSources | null>(null);
+  // The ref is written together with the state (never from a render), so a new
+  // recording can clear it before its first draft is stashed.
+  const activeSourcesRef = useRef<RecordingSources | null>(null);
+  const setActiveSources = useCallback((v: RecordingSources | null) => {
+    activeSourcesRef.current = v;
+    setActiveSourcesState(v);
+  }, []);
+  /** System capture was confirmed started for the recording in hand. */
+  const systemReadyRef = useRef(false);
+  /** The instant of the first stop attempt, kept across a retry after an unconfirmed stop. */
+  const stopInstantRef = useRef<string | null>(null);
   // Count only far-side chunks transcribed to words. An arriving silent WAV
   // or failed transcription must not light the panel's "hearing" indicator.
   const [farChunksHeard, setFarChunksHeard] = useState(0);
@@ -539,6 +737,49 @@ export function useMeetingDictation() {
   const [userNotes, setUserNotes] = useState('');
   const userNotesRef = useRef('');
   userNotesRef.current = userNotes;
+  // The meeting's title (only when the user typed one) and who is in it. Both
+  // are editable in the picker and while recording, stashed with the notes.
+  const [meetingTitle, setMeetingTitleState] = useState('');
+  const meetingTitleRef = useRef('');
+  const [attendees, setAttendees] = useState<MeetingAttendeeInput[]>([]);
+  const attendeesRef = useRef<MeetingAttendeeInput[]>([]);
+  const setMeetingTitle = useCallback((v: string) => {
+    const bounded = v.slice(0, MEETING_TITLE_MAX);
+    meetingTitleRef.current = bounded;
+    setMeetingTitleState(bounded);
+  }, []);
+  /** Returns false for a duplicate (or nameless) entry. */
+  const addAttendee = useCallback((a: { entityUuid?: string; displayName: string; email?: string | null }): boolean => {
+    const r = addAttendeeTo(attendeesRef.current, a);
+    if (r.added) { attendeesRef.current = r.list; setAttendees(r.list); }
+    return r.added;
+  }, []);
+  const removeAttendee = useCallback((key: string) => {
+    const next = attendeesRef.current.filter(x => attendeeKey(x) !== key);
+    attendeesRef.current = next;
+    setAttendees(next);
+  }, []);
+  const resetMeetingFields = useCallback(() => {
+    meetingTitleRef.current = ''; setMeetingTitleState('');
+    attendeesRef.current = []; setAttendees([]);
+  }, []);
+  useEffect(() => { if (state === 'recording') stopInstantRef.current = null; }, [state]);
+  /** `sides` of the recording in hand, from what it has actually captured. */
+  const currentSides = () => sidesCaptured({
+    micOpened: !!activeSourcesRef.current?.mic,
+    micParts: partsRef.current,
+    systemReady: systemReadyRef.current,
+    farParts: liveFarParts(),
+  });
+  /** The title/attendee/sides fields a draft carries. */
+  const meetingDraftFields = (): Pick<MeetingDraft, 'meetingTitle' | 'attendees' | 'sides'> => {
+    const sides = currentSides();
+    return {
+      ...(meetingTitleRef.current.trim() ? { meetingTitle: meetingTitleRef.current.trim() } : {}),
+      ...(attendeesRef.current.length ? { attendees: attendeesRef.current } : {}),
+      ...(sides ? { sides } : {}),
+    };
+  };
 
   const ctxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -555,7 +796,7 @@ export function useMeetingDictation() {
   const pausedMillisecondsRef = useRef(0);
   const pausePromiseRef = useRef<Promise<boolean> | null>(null);
   // Retained transcript when the note save failed (retrySave re-attempts).
-  const unsavedRef = useRef<{ title: string; body: string; recordingId: string } | null>(null);
+  const unsavedRef = useRef<{ title: string; body: string; recordingId: string; meeting?: MeetingSaveMeta } | null>(null);
   // In-flight guards. `state` is a render-time snapshot, so two clicks inside
   // one frame both saw 'recording' (or 'error') and each saved a note — two
   // copies of the meeting, and the kanban pass ran twice.
@@ -589,7 +830,7 @@ export function useMeetingDictation() {
   /** The live recording's stable identity (see `MeetingDraft.recordingId`). */
   const meetingIdRef = useRef('');
   const captureInFlightRef = useRef({ mic: false, system: false });
-  const stashDraft = useCallback((final?: { title: string; body: string }): boolean => {
+  const stashDraft = useCallback((final?: { title: string; body: string; meeting?: MeetingSaveMeta }): boolean => {
     const t = targetRef.current;
     if (!t) return false;
     const startedAt = startedAtRef.current.toISOString();
@@ -606,6 +847,7 @@ export function useMeetingDictation() {
         userNotes: userNotesRef.current,
         recordingId: meetingIdRef.current,
         captureInFlightSources: { ...captureInFlightRef.current },
+        ...meetingDraftFields(),
         ...final,
       } satisfies MeetingDraft));
       setDraftPersistenceError(null);
@@ -626,7 +868,7 @@ export function useMeetingDictation() {
     if (state !== 'recording' && state !== 'paused' && state !== 'stop-unconfirmed') return;
     const t = setTimeout(() => stashDraft(), NOTES_STASH_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [userNotes, state, stashDraft]);
+  }, [userNotes, meetingTitle, attendees, state, stashDraft]);
 
 
   /** Is the ScreenCaptureKit sidecar present in this build? */
@@ -659,7 +901,7 @@ export function useMeetingDictation() {
   }, []);
   /** Ends a system-audio-only recording whose helper failed after Start.
    *  Assigned below, once the stop machinery it needs exists. */
-  const systemOnlyFailRef = useRef<((recordingId: number, message: string) => Promise<void>) | null>(null);
+  const systemOnlyFailRef = useRef<((recordingId: number, message: string, code?: MeetingFailureCode) => Promise<void>) | null>(null);
   /** Set when a failed recording's draft was handed to the recovery card, so
    *  dismissing the error panel does not delete it. Cleared by Start. */
   const draftKeptRef = useRef(false);
@@ -694,6 +936,8 @@ export function useMeetingDictation() {
         || farCaptureGenerationRef.current !== generation) return;
       if (stash.seen!.has(path)) return;
       stash.seen!.add(path);
+      // A real far-side chunk is proof the capture is running.
+      systemReadyRef.current = true;
       const slot = stash.parts.length;
       stash.parts.push('');
       stash.pending!.add(slot);
@@ -732,7 +976,7 @@ export function useMeetingDictation() {
           stash.pending!.delete(slot);
           setTranscriptRevision(n => n + 1);
           setFailedChunks(n => n + 1);
-          setError(transcriptionError(e, 'system audio'));
+          setError(transcriptionError(e, 'system audio'), 'piece-failed');
         } finally {
           if (recordingIdRef.current === recordingId) {
             setPendingTranscriptions(n => Math.max(0, n - 1));
@@ -779,7 +1023,8 @@ export function useMeetingDictation() {
           // "Recording" indicator over nothing. End the recording instead.
           void systemOnlyFailRef.current?.(recordingId, payload.kind === 'permission'
             ? 'Screen Recording permission is off, and system audio was the only source, so recording stopped. Grant it to Permagent in System Settings → Privacy & Security → Screen Recording, then start again.'
-            : `System audio capture failed (${payload.detail}), and it was the only source, so recording stopped.`);
+            : `System audio capture failed (${payload.detail}), and it was the only source, so recording stopped.`,
+          payload.kind === 'permission' ? 'other-side-refused' : 'other-side-failed');
           return;
         }
         // A helper write/stream failure may never produce a WAV. Preserve
@@ -791,7 +1036,12 @@ export function useMeetingDictation() {
           payload.kind === 'permission'
             ? 'Screen Recording permission is off, so the other participants are not being recorded. Grant it to Permagent in System Settings → Privacy & Security → Screen Recording, then restart the recording.'
             : `System audio capture failed (${payload.detail}).${stillRecording}`,
+          payload.kind === 'permission' ? 'other-side-refused' : 'other-side-failed',
         );
+      }, () => {
+        // The helper reported it is capturing (not merely spawned).
+        if (recordingIdRef.current !== recordingId || farCaptureGenerationRef.current !== generation) return;
+        systemReadyRef.current = true;
       });
       unlistenRef.current = [off];
       farIntakeRef.current = intake;
@@ -884,7 +1134,7 @@ export function useMeetingDictation() {
     void stopSystemAudio(false);
     const message = 'Recording stopped because its recovery draft could not be updated on this device. The last saved draft is kept; free storage before recording again.';
     setDraftPersistenceError(message);
-    setError(message);
+    setError(message, 'draft-unwritable');
     // Capture has stopped, but keep Stop & save available so the user can
     // explicitly preserve transcript text already held in memory. Resume is
     // separately blocked while draft writes are failing.
@@ -900,7 +1150,7 @@ export function useMeetingDictation() {
    * with a clear error. Nothing is auto-saved: a meeting cut off by a
    * permission prompt is the user's to save or let go, not ours to file.
    */
-  systemOnlyFailRef.current = async (recordingId: number, message: string) => {
+  systemOnlyFailRef.current = async (recordingId: number, message: string, code: MeetingFailureCode = 'other-side-failed') => {
     // Already ended (or ending) — the stop path owns it.
     if (recordingIdRef.current !== recordingId || stoppingRef.current) return;
     lifecycleGenerationRef.current += 1;
@@ -941,7 +1191,7 @@ export function useMeetingDictation() {
         : '';
       setError(`${shutdownMessage}${message} ${recoverable
         ? 'The recording draft is kept — save it from the recovered-recording card. It may contain transcript segments, your notes, or capture-gap details.'
-        : 'Nothing had been captured yet, so there is nothing to save.'}`);
+        : 'Nothing had been captured yet, so there is nothing to save.'}`, code);
       setState('error');
     } finally {
       stoppingRef.current = false;
@@ -1004,7 +1254,7 @@ export function useMeetingDictation() {
         pendingMicSlotsRef.current.delete(slot);
         setTranscriptRevision(n => n + 1);
         setFailedChunks(n => n + 1);
-        setError(transcriptionError(e, 'microphone'));
+        setError(transcriptionError(e, 'microphone'), 'piece-failed');
       } finally {
         if (recordingIdRef.current === recordingId) {
           setPendingTranscriptions(n => Math.max(0, n - 1));
@@ -1019,19 +1269,24 @@ export function useMeetingDictation() {
       || startingRef.current || savingRef.current || stoppingRef.current || resumingRef.current) return;
     if (unsavedRef.current) {
       setError('This meeting still has an unsaved transcript. Retry the save, download its transcript, or explicitly discard it before starting another recording.');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
     const existingDrafts = readDrafts();
     setRecoveredDrafts(existingDrafts);
     if (existingDrafts.length >= MAX_DRAFTS) {
-      setError(`All ${MAX_DRAFTS} recovery slots are in use. Save or discard a recovered recording before starting another.`);
+      setError(`All ${MAX_DRAFTS} recovery slots are in use. Save or discard a recovered recording before starting another.`, 'recovery-slots-full');
+      // The picker already closed on Start: what was chosen in it must not
+      // ride into some later session.
+      resetMeetingFields();
       setState('idle');
       return;
     }
     const readiness = getDictationReadiness();
     if (readiness.status !== 'ready') {
-      setError(readiness.message || 'Local transcription is not ready. Check recording setup and retry.');
+      setError(readiness.message || 'Local transcription is not ready. Check recording setup and retry.', 'transcription-not-ready');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
@@ -1040,7 +1295,8 @@ export function useMeetingDictation() {
     if (!micWanted && !systemAudio) {
       // Nothing to record. The picker disables Start for this; the hook
       // refuses too rather than "recording" silence into an empty note.
-      setError('Choose at least one source to record.');
+      setError('Choose at least one source to record.', 'no-side-chosen');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
@@ -1056,8 +1312,9 @@ export function useMeetingDictation() {
       }
       if (nativeStopUnresolvedRef.current) {
         const reason = stopError || 'the native helper still has not confirmed shutdown';
-        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`);
+        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`, 'previous-meeting-closing');
         stateRef.current = 'error';
+        resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');
         startingRef.current = false;
         return;
@@ -1076,6 +1333,11 @@ export function useMeetingDictation() {
     setPendingTranscriptions(0);
     setTranscriptRevision(0);
     partsRef.current = [];
+    // Nothing of the previous recording describes this one: its sources, its
+    // system-capture state and its stop time must not reach the seed draft.
+    activeSourcesRef.current = null;
+    systemReadyRef.current = false;
+    stopInstantRef.current = null;
     pendingMicSlotsRef.current = new Set<number>();
     queueRef.current = Promise.resolve();
     setNearChunksHeard(0);
@@ -1111,12 +1373,14 @@ export function useMeetingDictation() {
         userNotes: '',
         recordingId: meetingIdRef.current,
         captureInFlightSources: { mic: false, system: false },
+        ...meetingDraftFields(),
       } satisfies MeetingDraft));
     } catch {
       targetRef.current = null;
       const message = 'A recovery draft could not be saved on this device, so recording did not start. Save or discard an existing recovered draft, or free device storage, then try again.';
       setDraftPersistenceError(message);
-      setError(message);
+      setError(message, 'draft-unwritable');
+      resetMeetingFields();
       setState(existingDrafts.length > 0 ? 'idle' : 'error');
       startingRef.current = false;
       return;
@@ -1149,6 +1413,9 @@ export function useMeetingDictation() {
             captureInFlightSources: { ...captureInFlightRef.current },
             ...(persisted?.title ? { title: persisted.title } : {}),
             ...(persisted?.body ? { body: persisted.body } : {}),
+            ...(persisted?.meeting ? { meeting: persisted.meeting } : {}),
+            ...(persisted?.sides ? { sides: persisted.sides } : {}),
+            ...meetingDraftFields(),
           } satisfies MeetingDraft));
           draftKeptRef.current = true;
           if (mountedRef.current) setRecoveredDrafts(readDrafts());
@@ -1182,7 +1449,8 @@ export function useMeetingDictation() {
         settleCanceledStart();
         recordingIdRef.current += 1;
         setTarget(null);
-        setError(unavailableAppMessage(app, running));
+        setError(unavailableAppMessage(app, running), 'single-app-unavailable');
+        resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');
         startingRef.current = false;
         return;
@@ -1194,7 +1462,8 @@ export function useMeetingDictation() {
       settleCanceledStart();
       recordingIdRef.current += 1;
       setTarget(null);
-      setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.");
+      setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.", 'other-side-failed');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       startingRef.current = false;
       return;
@@ -1262,13 +1531,14 @@ export function useMeetingDictation() {
       const failedStartIdentity = recordingIdRef.current;
       const failedStartGeneration = lifecycleGenerationRef.current;
       setTarget(null);
-      const message = await micStartErrorWithDeviceCheck(e);
+      const { message, code: micCode } = await micStartFailure(e);
       if (!mountedRef.current || recordingIdRef.current !== failedStartIdentity
         || lifecycleGenerationRef.current !== failedStartGeneration) {
         startingRef.current = false;
         return;
       }
-      setError(message);
+      setError(message, micCode);
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       startingRef.current = false;
       return;
@@ -1310,7 +1580,8 @@ export function useMeetingDictation() {
       recordingIdRef.current += 1;
       setTarget(null);
       setActiveSources(null);
-      setError(farError);
+      setError(farError, 'other-side-failed');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
@@ -1318,7 +1589,7 @@ export function useMeetingDictation() {
     setState('recording');
   }, [
     stopSystemAudio, state, flushChunk, teardownAudio, startSystemAudio, systemAudio,
-    systemAudioApp, recordMic, stashDraft, clearDraft,
+    systemAudioApp, recordMic, stashDraft, clearDraft, resetMeetingFields,
   ]);
 
   /** Stop capture immediately and preserve the same meeting. Its ordered
@@ -1353,7 +1624,7 @@ export function useMeetingDictation() {
             farStashRef.current.parts.push(GAP_MARKER);
             setFailedChunks(n => n + 1);
           }
-          setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
+          setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`, 'pause-resume-failed');
         }
         if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
         captureInFlightRef.current = {
@@ -1381,7 +1652,7 @@ export function useMeetingDictation() {
           draftWriteFailureRef.current();
           return false;
         }
-        setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`);
+        setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`, 'pause-resume-failed');
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
         stateRef.current = nextState;
         setState(nextState);
@@ -1427,8 +1698,8 @@ export function useMeetingDictation() {
           || !resumingRef.current) return false;
         if (nativeStopUnresolvedRef.current) {
           const message = stopError || 'The native capture helper has not confirmed shutdown.';
-          setSystemAudioError(`System audio capture is still unconfirmed: ${message}`);
-          setError(`Couldn't resume while system audio shutdown is unconfirmed: ${message}`);
+          setSystemAudioError(`System audio capture is still unconfirmed: ${message}`, 'pause-resume-failed');
+          setError(`Couldn't resume while system audio shutdown is unconfirmed: ${message}`, 'pause-resume-failed');
           stateRef.current = 'stop-unconfirmed';
           setState('stop-unconfirmed');
           return false;
@@ -1505,7 +1776,7 @@ export function useMeetingDictation() {
           if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
             || !resumingRef.current) return false;
           setSystemAudioError(farError);
-          setError(`Couldn't resume system audio capture: ${farError}`);
+          setError(`Couldn't resume system audio capture: ${farError}`, 'pause-resume-failed');
           const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
           stateRef.current = nextState;
           setState(nextState);
@@ -1537,7 +1808,7 @@ export function useMeetingDictation() {
         }
       } else teardownAudio();
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return false;
-      setError(`Couldn't resume recording: ${(e as Error).message || 'capture could not restart'}. Your earlier transcript and notes are still saved as a draft.`);
+      setError(`Couldn't resume recording: ${(e as Error).message || 'capture could not restart'}. Your earlier transcript and notes are still saved as a draft.`, 'pause-resume-failed');
       const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
       stateRef.current = nextState;
       setState(nextState);
@@ -1658,11 +1929,11 @@ export function useMeetingDictation() {
   }, [stopTriagePolling]);
 
   const saveNote = useCallback(
-    async (projectId: string, title: string, body: string, recordingId: string) => {
+    async (projectId: string, title: string, body: string, recordingId: string, meeting?: MeetingSaveMeta) => {
       // kind:'meeting' hands the note to the daemon's durable Orchestrator
       // triage. `recordingId` makes the save idempotent: a retry after a lost
       // response comes back as the same note, not a second one.
-      const created = await api.createProjectNote(projectId, { title, body, kind: 'meeting', recordingId });
+      const created = await api.createProjectNote(projectId, { title, body, kind: 'meeting', recordingId, ...(meeting ? { meeting } : {}) });
       unsavedRef.current = null;
       stopRequestedRef.current = false;
       setDraftPersistenceError(null);
@@ -1677,31 +1948,34 @@ export function useMeetingDictation() {
   /** One save attempt. Failure keeps the transcript for `retrySave`; a save
    *  already in flight makes a second attempt a no-op, not a second note. */
   const attemptSave = useCallback(
-    async (t: MeetingTarget, title: string, body: string, recordingId: string): Promise<SavedNoteRef | null> => {
+    async (t: MeetingTarget, title: string, body: string, recordingId: string, meeting?: MeetingSaveMeta): Promise<SavedNoteRef | null> => {
       if (savingRef.current) return null;
       savingRef.current = true;
       const { projectId } = t;
       try {
-        const created = await saveNote(projectId, title, body, recordingId);
+        const created = await saveNote(projectId, title, body, recordingId, meeting);
         const noteId = created.id;
         // Usage-only signal (no transcript in the payload) — mirrors useDictation.
         emitActivity('dictation_completed', 'voice', { char_count: body.length });
         noteSaved({
           projectId, projectName: t.projectName, recordingId, noteId,
           savedAt: new Date().toISOString(),
+          title: meeting?.title ?? title,
+          ...(durationOf(meeting) !== undefined ? { durationSeconds: durationOf(meeting) } : {}),
         }, created.triage);
+        resetMeetingFields();
         setState('idle');
         setTarget(null);
         return { projectId, noteId };
       } catch (e) {
-        setError(`Couldn't save the meeting note: ${(e as Error).message || 'request failed'}. Your transcript is kept — retry the save.`);
+        setError(`Couldn't save the meeting note: ${(e as Error).message || 'request failed'}. Your transcript is kept — retry the save.`, 'save-failed');
         setState('error');
         return null;
       } finally {
         savingRef.current = false;
       }
     },
-    [saveNote, noteSaved]
+    [saveNote, noteSaved, resetMeetingFields]
   );
 
   /** Stop recording, transcribe the tail, and save the note. Resolves to the
@@ -1713,6 +1987,13 @@ export function useMeetingDictation() {
       || resumingRef.current || pausePromiseRef.current) return null;
     const recordingId = recordingIdRef.current;
     const lifecycleGeneration = ++lifecycleGenerationRef.current;
+    // The recording's real end: the pause instant when stopping from paused
+    // (nothing was captured after it), otherwise now.
+    // A retry after an unconfirmed stop keeps the ORIGINAL stop instant.
+    if (currentState !== 'stop-unconfirmed' || !stopInstantRef.current) {
+      stopInstantRef.current = new Date(currentState !== 'recording' && pausedAtRef.current ? pausedAtRef.current : Date.now()).toISOString();
+    }
+    const endedAt = stopInstantRef.current;
     stopRequestedRef.current = true;
     stoppingRef.current = true;
     try {
@@ -1744,7 +2025,7 @@ export function useMeetingDictation() {
       const composed = meetingNoteBody(transcript, userNotesRef.current);
       if (!composed) {
         if (farStopError && nativeStopUnresolvedRef.current) {
-          setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`);
+          setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`, 'other-side-failed');
           stateRef.current = 'stop-unconfirmed';
           setState('stop-unconfirmed');
           return null;
@@ -1752,11 +2033,21 @@ export function useMeetingDictation() {
         // Nothing heard and nothing typed — honest outcome, no empty note.
         clearDraft(startedAtRef.current.toISOString());
         targetRef.current = null;
-        setError('No speech was transcribed — no note was saved.');
+        setError('No speech was transcribed — no note was saved.', 'nothing-said');
         setState('error');
         return null;
       }
-      const title = meetingNoteTitle(startedAtRef.current);
+      const autoTitle = meetingNoteTitle(startedAtRef.current);
+      const meeting = buildMeetingMeta({
+        userTitle: meetingTitleRef.current,
+        autoTitle,
+        startedAt: startedAtRef.current.toISOString(),
+        endedAt,
+        sides: currentSides(),
+        attendees: attendeesRef.current,
+      });
+      // The note keeps the same name the meeting row gets.
+      const title = meeting.title;
       const noteRecordingId = meetingIdRef.current;
       // Freeze the exact title and body (and the latest notes) into the draft
       // BEFORE the save can fail or its response be lost: a recovery then
@@ -1770,17 +2061,17 @@ export function useMeetingDictation() {
         // Keep the draft composable with its interruption notice until native
         // shutdown is confirmed; a frozen body would hide uncertain coverage.
         if (!stashDraft()) draftWriteFailureRef.current();
-      } else if (!stashDraft({ title, body: composed })) {
+      } else if (!stashDraft({ title, body: composed, meeting })) {
         draftWriteFailureRef.current();
       }
-      unsavedRef.current = { title, body: composed, recordingId: noteRecordingId };
+      unsavedRef.current = { title, body: composed, recordingId: noteRecordingId, meeting };
       if (farStopError && nativeStopUnresolvedRef.current) {
-        setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
+        setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`, 'other-side-failed');
         stateRef.current = 'stop-unconfirmed';
         setState('stop-unconfirmed');
         return null;
       }
-      return await attemptSave(targetForSave, title, composed, noteRecordingId);
+      return await attemptSave(targetForSave, title, composed, noteRecordingId, meeting);
     } finally {
       stoppingRef.current = false;
     }
@@ -1794,7 +2085,7 @@ export function useMeetingDictation() {
     setState('finishing');
     // The SAME recording id as the failed attempt — never a fresh one: if the
     // first save landed and only its response was lost, this returns it.
-    return attemptSave(target, unsaved.title, unsaved.body, unsaved.recordingId);
+    return attemptSave(target, unsaved.title, unsaved.body, unsaved.recordingId, unsaved.meeting);
   }, [target, attemptSave]);
 
   /** Discard the recording (and any unsaved transcript) without saving. */
@@ -1823,35 +2114,39 @@ export function useMeetingDictation() {
     setNearChunksHeard(0);
     setPendingTranscriptions(0);
     setUserNotes('');
+    resetMeetingFields();
     // A draft already handed to the recovery card is the user's to save or
     // dismiss there — closing the error panel must not delete it.
     if (!draftKeptRef.current) clearDraft(startedAtRef.current.toISOString());
     setTarget(null);
     setError(null);
     setState('idle');
-  }, [teardownAudio, clearDraft, stopSystemAudio]);
+  }, [teardownAudio, clearDraft, stopSystemAudio, resetMeetingFields]);
 
   /** Save a crash-recovered transcript as the meeting note it should have
    *  been. Same path as a live save, so the kanban extraction runs too. */
   const recoverDraft = useCallback(async (d: MeetingDraft): Promise<SavedNoteRef | null> => {
     const body = draftBody(d);
-    const title = d.title ?? `${meetingNoteTitle(new Date(d.startedAt))} (recovered)`;
+    const meeting = recoveryMeetingMeta(d);
+    const title = d.title ?? meeting.title;
     // The id the recording was minted with (or, for an old draft, one derived
     // from its start time) — so a meeting whose live save actually landed is
     // matched to that note instead of filed twice.
     const recordingId = draftRecordingId(d);
     try {
-      const created = await api.createProjectNote(d.projectId, { title, body, kind: 'meeting', recordingId });
+      const created = await api.createProjectNote(d.projectId, { title, body, kind: 'meeting', recordingId, meeting });
       emitActivity('dictation_completed', 'voice', { char_count: body.length });
       clearDraft(d.startedAt);
       setRecoveredDrafts(list => list.filter(x => x.startedAt !== d.startedAt));
       noteSaved({
         projectId: d.projectId, projectName: d.projectName, recordingId, noteId: created.id,
         savedAt: new Date().toISOString(),
+        title,
+        ...(durationOf(meeting) !== undefined ? { durationSeconds: durationOf(meeting) } : {}),
       }, created.triage);
       return { projectId: d.projectId, noteId: created.id };
     } catch (e) {
-      setError(`Couldn't save the recovered transcript: ${(e as Error).message || 'request failed'}.`);
+      setError(`Couldn't save the recovered transcript: ${(e as Error).message || 'request failed'}.`, 'recovered-save-failed');
       return null;
     }
   }, [clearDraft, noteSaved]);
@@ -1871,6 +2166,11 @@ export function useMeetingDictation() {
     dictationReadiness,
     state,
     error,
+    /** What failed, for `error`; map this, not the prose. */
+    errorCode,
+    /** This meeting's own words were kept as a recoverable draft when it failed. */
+    draftKept: draftKeptRef.current,
+    systemAudioErrorCode,
     elapsedSeconds,
     failedChunks,
     target,
@@ -1908,6 +2208,15 @@ export function useMeetingDictation() {
     /** The notepad the user types into while recording. */
     userNotes,
     setUserNotes,
+    /** A title the user typed ('' = use the automatic one). */
+    meetingTitle,
+    setMeetingTitle,
+    /** Who the user says is in the meeting; zero is valid. */
+    attendees,
+    addAttendee,
+    removeAttendee,
+    /** Forget the title and attendees (an abandoned picker must not leak them into the next meeting). */
+    clearMeetingFields: resetMeetingFields,
     /** Transcripts stranded by a crash/quit, newest first, awaiting save or
      *  dismissal. One slot per recording — a later meeting never buries an
      *  earlier one that was not recovered. */
