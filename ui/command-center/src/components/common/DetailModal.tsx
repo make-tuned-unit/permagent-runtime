@@ -23,6 +23,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { FiX } from 'react-icons/fi';
 import { duration, ease, exitScale, font, icon, radius, shape, space, textSize, z } from '../../styles/tokens';
 import { originFromTrigger } from '../../lib/motion';
+import { lastTrigger } from '../../lib/lastTrigger';
 import { useTheme } from '../../styles/useTheme';
 import { Tooltip } from './Tooltip';
 import { IconButton } from './IconButton';
@@ -202,7 +203,9 @@ export function DetailModal({
   useLayoutEffect(() => {
     if (!modal) return;
     const panel = panelRef.current;
-    const opener = document.activeElement as HTMLElement | null;
+    // The control the user pressed, not document.activeElement (WebKit does not
+    // focus a button on click, and an autofocused child has already taken focus).
+    const opener = lastTrigger() ?? (document.activeElement as HTMLElement | null);
     if (!panel || !opener || opener === document.body || panel.contains(opener)) return;
     const origin = originFromTrigger(opener.getBoundingClientRect(), panel.getBoundingClientRect());
     if (origin) panel.style.setProperty('--pa-origin', origin);

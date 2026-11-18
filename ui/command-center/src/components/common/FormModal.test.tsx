@@ -220,11 +220,11 @@ async function submitForm() {
   return form;
 }
 
-it('shakes the form once on a failed submit, with the error announced politely', async () => {
+it('shakes the form once on a failed submit; the failure stays an assertive alert (no aria-live override)', async () => {
   render({ onSubmit: () => false, failureLabel: "Couldn't create it" });
   const form = await submitForm();
   expect(form.classList.contains('pa-shake')).toBe(true);
-  expect(document.body.querySelector('[role="alert"]')?.getAttribute('aria-live')).toBe('polite');
+  expect(document.body.querySelector('[role="alert"]')?.hasAttribute('aria-live')).toBe(false);
   act(() => { form.dispatchEvent(new Event('animationend')); });
   expect(form.classList.contains('pa-shake')).toBe(false);
 });

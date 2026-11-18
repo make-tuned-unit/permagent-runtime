@@ -32,6 +32,7 @@ type Why = 'drag' | 'feedback' | 'tracking' | 'hold' | 'interrupt' | 'helper' | 
  */
 const ALLOWED: Record<string, [Why, string]> = {
   "lib/outsideClick.ts|addEventListener('pointerdown', down)": ['helper', 'records where a press began; the close happens on the click'],
+  "lib/lastTrigger.ts|addEventListener('pointerdown', record)": ['tracking', 'records the pressed control so a modal can grow from it (motion rule 1); executes nothing'],
   "lib/outsideClick.ts|addEventListener('mousedown', down)": ['helper', 'the same, for mouse events'],
   'components/projects/ProjectsView.tsx|<CardItem onPointerDown=(e) => handleCardPointerDown(e, card.id, card.titl': ['drag', 'a kanban card drag starts on the press'],
   'components/projects/ProjectsView.tsx|<div onPointerDown=e => { const el = e.currentTarget as HTMLElement;': ['drag', 'the card body forwards the press to the drag'],

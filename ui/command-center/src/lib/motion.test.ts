@@ -7,7 +7,7 @@ import { act } from 'react-dom/test-utils';
 
 import {
   animateSpring, createTooltipGroup, directionBetween, NO_TRANSITIONS_CLASS, originFromTrigger,
-  releaseVelocity, rubberBand, rubberBandClamp, shakeElement, slideClass, springStep, switchThemeInstantly,
+  prefersReducedMotion, releaseVelocity, rubberBand, rubberBandClamp, shakeElement, slideClass, springStep, switchThemeInstantly,
   useDirection, useShake,
 } from './motion';
 import { releaseSpring, rubberBandC, tooltipDelay, tooltipSkip } from '../styles/tokens';
@@ -70,10 +70,33 @@ describe('spring (rule 9)', () => {
     expect(s).toEqual({ x: 100, v: 0 });
     expect(springStep(s, 100, 1 / 60)).toEqual({ x: 100, v: 0 });
   });
-  it('is deterministic and independent of frame timing', () => {
-    const run = (dt: number) => { let s = { x: 0, v: 300 }; for (let t = 0; t < 1; t += dt) s = springStep(s, 50, dt); return s; };
-    expect(run(1 / 60).x).toBeCloseTo(run(1 / 120).x, 1);
-    expect(run(1 / 60)).toEqual(run(1 / 60));
+  it('is deterministic, and mid-flight states agree across frame rates (the internal step is fixed)', () => {
+    // 0.1 s into the motion, nowhere near settled: 6 x 1/60 against 12 x 1/120.
+    const at = (dt: number, n: number) => { let s = { x: 0, v: 300 }; for (let i = 0; i < n; i++) s = springStep(s, 50, dt); return s; };
+    const a = at(1 / 60, 6); const b = at(1 / 120, 12);
+    expect(Math.abs(a.x - 50)).toBeGreaterThan(1);
+    expect(a.x).toBeCloseTo(b.x, 1);
+    expect(at(1 / 60, 6)).toEqual(a);
+  });
+  it('rests at a visible threshold (0.5 px, 5 px/s) instead of creeping for another quarter second', () => {
+    expect(springStep({ x: 99.7, v: 2 }, 100, 1 / 240)).toEqual({ x: 100, v: 0 });
+    expect(springStep({ x: 98, v: 2 }, 100, 1 / 240).x).not.toBe(100);
+  });
+  it('releaseVelocity: zero when the pointer was held still before release, clamped to 4000 px/s', () => {
+    expect(releaseVelocity({ pos: 0, t: 0 }, { pos: 10, t: 10 }, 200)).toBe(0);
+    expect(releaseVelocity({ pos: 0, t: 0 }, { pos: 10, t: 10 }, 20)).toBe(1000);
+    expect(releaseVelocity({ pos: 0, t: 0 }, { pos: 500, t: 1 }, 2)).toBe(4000);
+    expect(releaseVelocity({ pos: 500, t: 0 }, { pos: 0, t: 1 }, 2)).toBe(-4000);
+  });
+  it('one reduced-motion truth: an explicit in-app "off" beats the OS', () => {
+    localStorage.setItem('permagent-reduce-motion', 'false');
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try { expect(prefersReducedMotion()).toBe(false); } finally { vi.unstubAllGlobals(); localStorage.removeItem('permagent-reduce-motion'); }
+  });
+  it('useDirection keeps the direction in state: a re-render for another reason does not flip it', () => {
+    const { result, rerender } = renderHook(({ i, n }) => { void n; return useDirection(i); }, { initialProps: { i: 3, n: 0 } });
+    rerender({ i: 1, n: 0 }); expect(result.current).toBe('back');
+    rerender({ i: 1, n: 1 }); expect(result.current).toBe('back');
   });
   it('carries initial velocity: a push away goes further out than a standing start', () => {
     const peak = (v: number) => { let s = { x: 0, v }; let max = 0; for (let i = 0; i < 120; i++) { s = springStep(s, 0, 1 / 60); max = Math.max(max, s.x); } return max; };
@@ -162,6 +185,16 @@ describe('shake (rule 3)', () => {
     el.dispatchEvent(new Event('animationend'));
     expect(el.classList.contains('pa-shake')).toBe(false);
     el.remove();
+  });
+  it('a descendant\'s animationend does not cut the shake short', () => {
+    const el = document.createElement('div');
+    const child = document.createElement('span');
+    el.appendChild(child);
+    shakeElement(el);
+    child.dispatchEvent(new Event('animationend', { bubbles: true }));
+    expect(el.classList.contains('pa-shake')).toBe(true);
+    el.dispatchEvent(new Event('animationend'));
+    expect(el.classList.contains('pa-shake')).toBe(false);
   });
   it('restarts rather than stacking when called twice', () => {
     const el = document.createElement('div');

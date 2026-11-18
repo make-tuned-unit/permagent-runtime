@@ -11,7 +11,7 @@
  *   switchThemeInstantly  rule 7  - a theme flip lands on one frame
  *   createTooltipGroup    rule 8  - first tip waits, a neighbour shows at once
  */
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
 import { getReduceMotion, releaseSpring, rubberBandC, tooltipDelay, tooltipSkip } from '../styles/tokens';
@@ -47,8 +47,8 @@ export interface SpringOptions { stiffness?: number; damping?: number; mass?: nu
  *  same inputs settle identically however the frames were timed. */
 const SUBSTEP = 1 / 240;
 /** At rest when within this of the target and slower than this (px, px/s). */
-const REST_DISTANCE = 0.01;
-const REST_SPEED = 0.01;
+const REST_DISTANCE = 0.5;
+const REST_SPEED = 5;
 
 /**
  * Advance a damped spring by `dt` seconds (semi-implicit Euler in 1/240 s
@@ -104,7 +104,8 @@ export function animateSpring(
   const tick = (now: number) => {
     if (cancelled) return;
     // Clamp dt: a backgrounded tab must not teleport the spring.
-    const dt = last == null ? 0 : Math.min((now - last) / 1000, 1 / 30);
+    // First frame: one nominal frame, so release never costs a still frame.
+    const dt = last == null ? 1 / 60 : Math.min((now - last) / 1000, 1 / 30);
     last = now;
     elapsed += dt;
     state = springStep(state, to, dt, opts);
@@ -167,7 +168,12 @@ export function shakeElement(el: HTMLElement | null): void {
   // Force a reflow so re-adding the class restarts the keyframe.
   void el.offsetWidth;
   el.classList.add('pa-shake');
-  const done = () => { el.classList.remove('pa-shake'); el.removeEventListener('animationend', done); };
+  // Only our own animation ends the shake (a descendant's animationend bubbles).
+  const done = (e: Event) => {
+    if (e.target !== el) return;
+    el.classList.remove('pa-shake');
+    el.removeEventListener('animationend', done);
+  };
   el.addEventListener('animationend', done);
 }
 
@@ -193,13 +199,14 @@ export function directionBetween(from: number, to: number, fallback: SlideDirect
  * for another reason does not flip it. Pair with `slideClass()`.
  */
 export function useDirection(index: number): SlideDirection {
-  const prev = useRef(index);
-  const dir = useRef<SlideDirection>('forward');
-  if (index !== prev.current) {
-    dir.current = directionBetween(prev.current, index, dir.current);
-    prev.current = index;
-  }
-  return dir.current;
+  // Stored in state (derived during render, React's sanctioned pattern), so a
+  // re-render for another reason cannot flip it and StrictMode double renders
+  // are harmless.
+  const [held, setHeld] = useState<{ index: number; dir: SlideDirection }>({ index, dir: 'forward' });
+  if (held.index === index) return held.dir;
+  const next = { index, dir: directionBetween(held.index, index, held.dir) };
+  setHeld(next);
+  return next.dir;
 }
 
 /** The class that slides a newly mounted view in from the direction of travel. */
@@ -215,8 +222,8 @@ export { NO_TRANSITIONS_CLASS, switchThemeInstantly } from './themeFlip';
 export interface TooltipGroup {
   /**
    * Ask to show a tooltip. Calls `show(instant)` once: at once with
-   * `instant = true` (no animation) when one was visible or hidden within the
-   * skip window, else after the delay with `instant = false`. Returns a cancel.
+   * `instant = true` (no animation) when one was HIDDEN within the skip window
+   * (moving from one tip to its neighbour hides the first, then asks for the second), else after the delay with `instant = false`. Returns a cancel.
    * `immediate` (keyboard focus) always shows at once but still animates.
    */
   schedule: (show: (instant: boolean) => void, opts?: { immediate?: boolean; delay?: number }) => () => void;

@@ -168,7 +168,6 @@ export function FormModal({
       {failure && (
         <div
           role="alert"
-          aria-live="polite"
           style={{
             marginTop: space.xl, fontFamily: font.body, ...type.caption,
             color: colors.danger, lineHeight: 1.5,

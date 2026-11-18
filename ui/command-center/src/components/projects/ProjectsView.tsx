@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, z, transition } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale } from '../../styles/tokens';
 import { Button, sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { Menu, MenuItem } from '../common/Popover';
@@ -1257,7 +1257,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
         // Press feedback first, then the parent's drag bookkeeping — a press
         // that never travels is a click, and it still gets its press state.
         const el = e.currentTarget as HTMLElement;
-        el.style.transform = 'scale(0.98)';
+        el.style.transform = `scale(${pressScale})`;
         el.style.boxShadow = restShadow;
         el.style.cursor = 'grabbing';
         onPointerDown(e);

@@ -1108,6 +1108,9 @@ a[href]:active,
   .pa-start { transition-duration: var(--pa-dur-fade, 150ms) !important; }
 }
 :root[data-reduce-motion='true'] .pa-start { transition-duration: var(--pa-dur-fade, 150ms) !important; }
+@starting-style {
+  :root[data-reduce-motion='true'] .pa-start { transform: none; }
+}
 
 @keyframes pa-exit {
   from { opacity: 1; transform: scale(1); }
@@ -1122,13 +1125,14 @@ a[href]:active,
    removes it on animationend; the pattern is 4 oscillations that decay. */
 @keyframes pa-shake {
   0%, 100% { transform: translateX(0); }
-  12.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -1)); }
-  25%   { transform: translateX(var(--pa-shake-px, 6px)); }
-  37.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.85)); }
-  50%   { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.85)); }
-  62.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.6)); }
-  75%   { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.6)); }
-  87.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.3)); }
+  11.1% { transform: translateX(calc(var(--pa-shake-px, 6px) * -1)); }
+  22.2% { transform: translateX(var(--pa-shake-px, 6px)); }
+  33.3% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.85)); }
+  44.4% { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.85)); }
+  55.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.6)); }
+  66.6% { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.6)); }
+  77.7% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.3)); }
+  88.8% { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.3)); }
 }
 .pa-shake {
   animation: pa-shake var(--pa-shake-ms, 350ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
@@ -1169,12 +1173,18 @@ a[href]:active,
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth),
+    grid-template-rows var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy),
     opacity var(--pa-dur-base, 200ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .pa-expand[data-open='true'] {
   grid-template-rows: 1fr;
   opacity: 1;
+}
+/* Once open and settled (Expand.tsx sets data-settled) nothing clips: focus
+   rings and non-portalled dropdowns inside the body stay visible. */
+.pa-expand[data-settled='true'],
+.pa-expand[data-settled='true'] > .pa-expand__inner {
+  overflow: visible;
 }
 .pa-expand > .pa-expand__inner {
   min-height: 0;
@@ -1187,7 +1197,7 @@ a[href]:active,
     height: 0;
     overflow: hidden;
     transition:
-      height var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth),
+      height var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy),
       opacity var(--pa-dur-base, 200ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
   .pa-expand[data-open='true'] { height: auto; }
@@ -1199,20 +1209,25 @@ a[href]:active,
     height: 0;
     overflow: clip;
     transition:
-      height var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth),
-      content-visibility var(--pa-dur-smooth, 400ms) allow-discrete;
+      height var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy),
+      content-visibility var(--pa-dur-snappy, 462ms) allow-discrete;
   }
   details[open]::details-content { height: auto; }
 }
+/* Reduced motion: the body appears/disappears at once and fades (opacity only);
+   no height travel under either mechanism. */
 @media (prefers-reduced-motion: reduce) {
-  .pa-expand, details::details-content {
+  .pa-expand {
+    transition-property: opacity !important;
     transition-duration: var(--pa-dur-fade, 150ms) !important;
   }
+  details::details-content { transition: none !important; }
 }
-:root[data-reduce-motion='true'] .pa-expand,
-:root[data-reduce-motion='true'] details::details-content {
+:root[data-reduce-motion='true'] .pa-expand {
+  transition-property: opacity !important;
   transition-duration: var(--pa-dur-fade, 150ms) !important;
 }
+:root[data-reduce-motion='true'] details::details-content { transition: none !important; }
 
 /* Rule 7 - a theme flip lands on one frame. switchThemeInstantly() puts this
    class on <html> for the length of the flip; the next frame removes it. */

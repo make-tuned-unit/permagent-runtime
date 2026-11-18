@@ -317,7 +317,8 @@ export const duration = {
  * Where a duration or spring already existed above, that token is the value;
  * these are the ones the app had none for. Bridged to CSS by `cssScaleVars()`
  * as `--pa-enter-scale`, `--pa-exit-scale`, `--pa-press-scale`,
- * `--pa-shake-ms`, `--pa-shake-px`, `--pa-shake-cycles`.
+ * `--pa-shake-ms`, `--pa-shake-px`, `--pa-slide-distance` (the shake's 4 cycles
+ * are the keyframe's 8 swings; `shake.cycles` is pinned against them in tests).
  *
  *   enterScale   an element appears from 0.97, never from 0 (rule 1)
  *   exitScale    ... and leaves to 0.98
@@ -333,6 +334,8 @@ export const enterScale = 0.97;
 export const exitScale = 0.98;
 export const pressScale = 0.97;
 export const shake = { ms: 350, px: 6, cycles: 4 } as const;
+/** How far a newly mounted ordered view travels in from (rule 4), px. */
+export const slideDistance = 16;
 export const tooltipDelay = 400;
 export const tooltipSkip = 300;
 export const releaseSpring = { stiffness: 400, damping: 35 } as const;
@@ -1554,7 +1557,7 @@ export function cssScaleVars(): Record<string, string> {
   out['--pa-press-scale'] = String(pressScale);
   out['--pa-shake-ms'] = `${shake.ms}ms`;
   out['--pa-shake-px'] = `${shake.px}px`;
-  out['--pa-shake-cycles'] = String(shake.cycles);
+  out['--pa-slide-distance'] = `${slideDistance}px`;
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
   out['--pa-ease-in'] = ease.in;

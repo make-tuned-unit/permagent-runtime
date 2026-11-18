@@ -47,7 +47,7 @@ it('stays mounted for the close, inert and aria-hidden, then unmounts', () => {
   expect(body()!.dataset.open).toBe('false');
   expect(body()!.getAttribute('aria-hidden')).toBe('true');
   expect(body()!.hasAttribute('inert')).toBe(true);
-  flush(duration.smooth);
+  flush(duration.snappy);
   expect(body()).toBeNull();
 });
 
@@ -57,4 +57,27 @@ it('mounts and unmounts at once under Reduce Motion', () => {
   expect(body()!.dataset.open).toBe('true');
   act(() => root.render(<Expand open={false}><p>x</p></Expand>));
   expect(body()).toBeNull();
+});
+
+it('stops clipping once open and settled (focus rings and dropdowns stay visible), and clips again while closing', () => {
+  act(() => root.render(<Expand open={false}><p>x</p></Expand>));
+  act(() => root.render(<Expand open><p>x</p></Expand>));
+  expect(body()!.dataset.settled).toBeUndefined();
+  flush(duration.snappy + 80);
+  expect(body()!.dataset.settled).toBe('true');
+  act(() => root.render(<Expand open={false}><p>x</p></Expand>));
+  expect(body()!.dataset.settled).toBeUndefined();
+});
+
+it('keepMounted keeps the children (and their state) through a close, inert and hidden', () => {
+  act(() => root.render(<Expand open keepMounted><input id="keep" defaultValue="draft" /></Expand>));
+  flush();
+  const input = container.querySelector<HTMLInputElement>('#keep')!;
+  input.value = 'typed';
+  act(() => root.render(<Expand open={false} keepMounted><input id="keep" defaultValue="draft" /></Expand>));
+  flush(duration.snappy * 2);
+  expect(container.querySelector('#keep')).toBe(input);
+  expect(input.value).toBe('typed');
+  expect(body()!.hasAttribute('inert')).toBe(true);
+  expect(body()!.getAttribute('aria-hidden')).toBe('true');
 });

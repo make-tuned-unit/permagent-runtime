@@ -49,7 +49,8 @@ describe('motion tokens', () => {
     expect(v['--pa-press-scale']).toBe('0.97');
     expect(v['--pa-shake-ms']).toBe('350ms');
     expect(v['--pa-shake-px']).toBe('6px');
-    expect(v['--pa-shake-cycles']).toBe('4');
+    expect(v['--pa-slide-distance']).toBe('16px');
+    expect(v['--pa-shake-cycles']).toBeUndefined();
   });
 });
 
@@ -96,8 +97,9 @@ describe('no transition: all (rule 7)', () => {
   });
   it('no component writes one either', () => {
     const offenders = sourceFiles(SRC, /\.(tsx?|css)$/)
-      .filter(f => /transition\s*:\s*['"`]all\b|transitionProperty\s*:\s*['"`]all\b|\btransition-all\b/.test(stripComments(readFileSync(f, 'utf8'))
-        .replace(/\/\/.*$/gm, '')))
+      // Plain CSS (`transition: all`, `transition-property: all`) and JS/JSX (quoted) forms alike.
+      .filter(f => /transition(?:-property)?\s*:\s*['"`]?all\b|transitionProperty\s*:\s*['"`]all\b|\btransition-all\b/.test(stripComments(readFileSync(f, 'utf8'))
+        .replace(/^\s*\/\/.*$/gm, '')))
       .map(f => f.slice(SRC.length + 1));
     expect(offenders).toEqual([]);
   });
@@ -127,9 +129,12 @@ describe('no layout animation (rule 6)', () => {
     }
   });
 
-  it('the allow-list is exactly the rule-5 disclosure selectors', () => {
+  it('the allow-list is exactly the rule-5 disclosure selectors: nothing else in the file matches it', () => {
     const hits = rules(bare).filter(r => ALLOWED.some(a => a.test(r.sel)) && /transition/.test(r.body));
     expect(hits.length).toBeGreaterThan(0);
+    const known = new Set(['.pa-expand', 'details::details-content', ":root[data-reduce-motion='true'] .pa-expand",
+      ":root[data-reduce-motion='true'] details::details-content"]);
+    for (const h of hits) expect(known.has(h.sel), `unexpected allow-listed selector: ${h.sel}`).toBe(true);
   });
 
   /** Inline-style transitions in components. Allow-list with reasons. */
@@ -140,16 +145,41 @@ describe('no layout animation (rule 6)', () => {
     // Owned by the meetings rebuild in flight on another branch; converted there.
     'components/voice/MeetingRecorder.tsx': 'owned by the meeting-screens worker (not touched here)',
   };
-  it('components: no inline transition on width/height/left/top/margin, except the documented ones', () => {
+  const LAYOUT_WORD = /(?:^|['"`\s,(])(width|height|left|top|right|bottom|margin[\w-]*|padding[\w-]*|max-height|max-width|min-width|min-height|inset|flex-basis|grid-template-rows)(?=[\s,'"`)]|$)/;
+  /** The statement a `transition...:` key starts: up to the first later line indented no deeper than the key. */
+  function statements(text: string): string[] {
+    const out: string[] = [];
+    const lines = text.split('\n');
+    lines.forEach((line, i) => {
+      const m = /^(\s*)(?:[\w.]+\s*=\s*)?['"]?transition[A-Za-z]*['"]?\s*:/.exec(line);
+      if (!m) return;
+      const indent = m[1].length;
+      let end = i + 1;
+      while (end < lines.length && (lines[end].trim() === '' || lines[end].search(/\S/) > indent)) end += 1;
+      out.push(lines.slice(i, end).join('\n'));
+    });
+    return out;
+  }
+  it('components (inline styles, multi-line statements included): no transition on a layout property, except the documented ones', () => {
     const bad: string[] = [];
     for (const f of sourceFiles(join(SRC, 'components'), /\.tsx?$/)) {
       const rel = f.slice(SRC.length + 1);
       if (INLINE_ALLOW[rel]) continue;
-      const text = readFileSync(f, 'utf8');
-      for (const m of text.matchAll(/transition[A-Za-z]*\s*:[^\n]*/g)) {
-        const line = m[0].replace(/\$\{[^}]*\}/g, '');
-        if (/['"`](?:[^'"`]*\s)?(width|height|left|top|margin[A-Za-z-]*|padding[A-Za-z-]*|max-height|inset)\s/.test(line)
-          || /\btransition\([^)]*'(width|height|left|top|margin|padding)'/.test(line)) bad.push(`${rel}: ${m[0].trim()}`);
+      for (const st of statements(readFileSync(f, 'utf8'))) {
+        const q = st.replace(/\$\{[^}]*\}/g, '').replace(/\/\/.*$/gm, '');
+        if (LAYOUT_WORD.test(q)) bad.push(`${rel}: ${st.split('\n')[0].trim()}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+  it('component stylesheets (*.css beside the components): no transition on a layout property', () => {
+    const bad: string[] = [];
+    for (const f of sourceFiles(join(SRC, 'components'), /\.css$/)) {
+      for (const { sel, body } of rules(stripComments(readFileSync(f, 'utf8')))) {
+        for (const d of body.split(';')) {
+          const m = /^\s*transition(?:-property)?\s*:\s*([\s\S]*)$/.exec(d);
+          if (m && LAYOUT_WORD.test(' ' + m[1].replace(/var\([^)]*\)/g, ''))) bad.push(`${f.slice(SRC.length + 1)}: ${sel} { ${d.trim()} }`);
+        }
       }
     }
     expect(bad).toEqual([]);
@@ -163,8 +193,12 @@ describe('.pa-shake (rule 3)', () => {
     const kf = bare.slice(bare.indexOf('@keyframes pa-shake'), bare.indexOf('.pa-shake {'));
     expect(kf).toContain('var(--pa-shake-px, 6px)');
     expect(kf).not.toMatch(/translateX\(-?\d+px\)/);
-    // 4 cycles: eight half-swings between the rest frames
-    expect(kf.match(/\d+(?:\.\d+)?%\s*{/g)!.length).toBeGreaterThanOrEqual(8);
+    // shake.cycles = 4: eight alternating extremes between the two rest frames.
+    const stops = rules(kf).filter(r => !/^0%,\s*100%$/.test(r.sel.replace(/\s+/g, ' ').trim()));
+    expect(stops.length).toBe(shake.cycles * 2);
+    const signs = stops.map(r => (/\*\s*-/.test(r.body) || /\(\s*var\([^)]*\)\s*\*\s*-1\s*\)/.test(r.body) ? -1 : 1));
+    // alternates (-, +, -, +, ...) with decaying amplitude
+    signs.forEach((sg, i) => expect(sg).toBe(i % 2 === 0 ? -1 : 1));
   });
   it('is dropped under prefers-reduced-motion', () => {
     expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*{\s*\.pa-shake\s*{\s*animation:\s*none !important;/);
@@ -181,9 +215,11 @@ describe('reduced motion replaces the new movement with the 150ms fade (both mec
     expect(bare).toMatch(/:root\[data-reduce-motion='true'\] \.pa-slide-back\s*{\s*animation-name: pa-fade-in !important/);
     expect(bare).toMatch(/:root\[data-reduce-motion='true'\] \.pa-exit\s*{\s*animation-name: pa-fade-out !important/);
   });
-  it('the expand body shortens to the fade under both', () => {
-    expect(bare).toMatch(/\.pa-expand, details::details-content \{\s*transition-duration: var\(--pa-dur-fade, 150ms\) !important/);
-    expect(bare).toMatch(/:root\[data-reduce-motion='true'\] \.pa-expand,\s*:root\[data-reduce-motion='true'\] details::details-content \{\s*transition-duration: var\(--pa-dur-fade/);
+  it('the expand body has no height travel under either mechanism: an opacity fade only', () => {
+    expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*{\s*\.pa-expand\s*{\s*transition-property: opacity !important;\s*transition-duration: var\(--pa-dur-fade, 150ms\) !important;/);
+    expect(bare).toMatch(/:root\[data-reduce-motion='true'\] \.pa-expand\s*{\s*transition-property: opacity !important;/);
+    expect(bare).toMatch(/details::details-content \{ transition: none !important; \}/);
+    expect(bare).toMatch(/:root\[data-reduce-motion='true'\] details::details-content \{ transition: none !important; \}/);
   });
 });
 
@@ -222,7 +258,10 @@ describe('.pa-no-transitions (rule 7)', () => {
 describe('.pa-start (rule 1, @starting-style form)', () => {
   it('starts from the enter scale token and fades only; reduced motion drops the scale', () => {
     expect(bare).toMatch(/@starting-style\s*{\s*\.pa-start\s*{\s*opacity:\s*0;\s*transform:\s*scale\(var\(--pa-enter-scale, 0\.97\)\)/);
+    // both mechanisms drop the scale ...
     expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*{\s*@starting-style \{ \.pa-start \{ transform: none; \} \}/);
+    expect(bare).toMatch(/@starting-style\s*{\s*:root\[data-reduce-motion='true'\] \.pa-start\s*{\s*transform: none;/);
+    // ... and shorten to the fade
     expect(bare).toMatch(/:root\[data-reduce-motion='true'\] \.pa-start \{ transition-duration: var\(--pa-dur-fade/);
   });
   it('--pa-origin does not leak into descendants', () => {

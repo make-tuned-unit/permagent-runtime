@@ -259,3 +259,27 @@ it('re-observes the title span after it clamps, instead of leaving the ResizeObs
 
   (globalThis as Record<string, unknown>).ResizeObserver = prevRO;
 });
+
+// Motion rule 1: the modal grows from the control that was PRESSED, even when
+// the browser never focused that button (WebKit) and the dialog autofocuses a field.
+it('sets --pa-origin from the pressed trigger, not from document.activeElement (autofocused child, unfocused button)', () => {
+  const trigger = document.createElement('button');
+  trigger.id = 'opener';
+  document.body.appendChild(trigger);
+  const real = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this === trigger) return { left: 100, top: 300, width: 40, height: 20, right: 140, bottom: 320, x: 100, y: 300, toJSON() {} } as DOMRect;
+    if (this.getAttribute?.('role') === 'dialog') return { left: 50, top: 100, width: 400, height: 300, right: 450, bottom: 400, x: 50, y: 100, toJSON() {} } as DOMRect;
+    return real.call(this);
+  };
+  try {
+    // A mouse press: pointerdown on the button, but focus never moves to it.
+    trigger.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    render(<input autoFocus data-testid="field" />);
+    // centre of the trigger (120, 310) in the panel's coordinates (50, 100) = (70, 210)
+    expect(dialog().style.getPropertyValue('--pa-origin')).toBe('70px 210px');
+  } finally {
+    Element.prototype.getBoundingClientRect = real;
+    trigger.remove();
+  }
+});
