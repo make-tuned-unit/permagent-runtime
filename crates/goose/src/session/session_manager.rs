@@ -3809,6 +3809,7 @@ impl SessionStorage {
                     // Existing installations also need the durable meeting queue;
                     // init_spectral_db only runs for a brand-new database.
                     crate::meeting_triage::apply_schema(&self.pool).await?;
+                    crate::meetings::apply_schema(&self.pool).await?;
 
                     // Version-independent: people.archived_at (non-person
                     // bridge row archival). Additive + idempotent.

@@ -76,6 +76,7 @@ pub mod market_data;
 pub mod mcp_utils;
 pub mod meeting_triage;
 pub mod meeting_writeup;
+pub mod meetings;
 pub mod mesh;
 pub mod model;
 pub mod model_review;

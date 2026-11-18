@@ -1228,6 +1228,10 @@ struct CreateNoteRequest {
     /// Client-stable recording identity — required for `kind: "meeting"`.
     #[serde(default, rename = "recordingId")]
     recording_id: Option<String>,
+    /// Optional meeting details for `kind: "meeting"` (title, times, attendees).
+    /// Absent: the meeting is created from the note title alone.
+    #[serde(default)]
+    meeting: Option<permagent::meetings::NewMeetingMeta>,
 }
 
 #[derive(Serialize)]
@@ -1293,7 +1297,7 @@ async fn create_project_note_handler(
     let (note, triage) = if is_meeting {
         let (recording_id, idempotent_recording) =
             permagent::meeting_triage::resolve_recording_id(req.recording_id.as_deref());
-        let saved = permagent::meeting_triage::save_meeting_note(
+        let saved = permagent::meeting_triage::save_meeting_note_with_meta(
             &pool,
             state.brain.as_ref(),
             &project.id,
@@ -1301,6 +1305,7 @@ async fn create_project_note_handler(
             idempotent_recording,
             req.title.as_deref(),
             &req.body,
+            req.meeting.as_ref(),
         )
         .await
         .map_err(|e| match e {

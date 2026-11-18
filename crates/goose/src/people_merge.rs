@@ -592,12 +592,17 @@ pub async fn merge_people(
             .map_err(|e| e.to_string())?;
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE person_meetings SET entity_uuid = ? WHERE entity_uuid = ?")
+    // OR IGNORE: when both people attended the same recorded meeting the
+    // (entity_uuid, meeting_id) unique index would collide; the duplicate's
+    // row is then left behind and falls away with the duplicate below.
+    sqlx::query("UPDATE OR IGNORE person_meetings SET entity_uuid = ? WHERE entity_uuid = ?")
         .bind(survivor_uuid)
         .bind(duplicate_uuid)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    // Recorded-meeting attendee links follow the same re-pointing, same txn.
+    crate::meetings::repoint_person(&mut tx, survivor_uuid, duplicate_uuid).await?;
 
     // 2. Project links. INSERT OR IGNORE keeps the survivor's own role when
     //    both are on a project; the duplicate's row then falls away with it.
