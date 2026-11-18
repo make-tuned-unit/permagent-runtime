@@ -98,6 +98,11 @@ pub struct MeetingTriageReceipt {
     /// run was working (so it was kept even if the run was forced).
     #[serde(default)]
     pub summary_conflict: bool,
+    /// `true` when a write-up exists for this meeting (a summary is on file),
+    /// whatever the latest run's status says: a failed or skipped regenerate
+    /// leaves the earlier write-up in place.
+    #[serde(default)]
+    pub has_writeup: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,6 +363,7 @@ fn row_to_receipt(row: &TriageRow, created: bool) -> MeetingTriageReceipt {
         // Filled by `receipt_with_flags` where a receipt is read back.
         summary_kept: false,
         summary_conflict: false,
+        has_writeup: false,
     }
 }
 
@@ -474,6 +480,16 @@ async fn receipt_with_flags(pool: &Pool<Sqlite>, row: &TriageRow) -> MeetingTria
         receipt.summary_conflict =
             flags.try_get::<i64, _>("summary_conflict").unwrap_or(0) != 0;
     }
+    let summaries: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meetings \
+         WHERE id = ? AND project_id = ? AND COALESCE(summary_markdown, '') != ''",
+    )
+    .bind(&row.recording_id)
+    .bind(&row.project_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    receipt.has_writeup = summaries > 0 || row.result_json.is_some();
     receipt
 }
 
@@ -637,8 +653,27 @@ pub async fn save_meeting_note_with_meta(
             });
         }
         let note = repair_note_catalogue(pool, brain, project_id, &existing.note_id).await?;
+        let attendees_before = meetings::list_attendees(pool, recording_id)
+            .await
+            .map_or(0, |rows| rows.len());
         crate::meetings::ensure_meeting_for_note(pool, project_id, recording_id, &note, meeting)
             .await;
+        // A save that fills an empty attendee list after the write-up was filed
+        // must file the new confirmed attendees too (best effort, after the note
+        // transaction).
+        let attendees_after = meetings::list_attendees(pool, recording_id)
+            .await
+            .map_or(0, |rows| rows.len());
+        if existing.status == TriageStatus::Completed && attendees_after > attendees_before {
+            if let Err(e) = refresh_meeting_people(pool, recording_id).await {
+                tracing::warn!(
+                    target: "permagent::meetings",
+                    recording = %recording_id,
+                    error = %e,
+                    "could not file the attendees of a replayed save"
+                );
+            }
+        }
         // `body` hashes to the body first saved, so it IS the client-composed
         // original: a recording saved before parts were stored gets them here.
         // Parts already stored are never replaced.
@@ -1169,6 +1204,8 @@ pub(crate) async fn reset_abandoned_running_rows(
 ) -> Result<(u64, u64), String> {
     let pending = sqlx::query(
         "UPDATE meeting_triage SET status = 'pending', last_error = NULL,
+         expected_edit_count = CASE WHEN regenerate_pending = 1
+           THEN expected_edit_count ELSE NULL END,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
          WHERE status = 'running' AND attempt_count < ?",
     )
@@ -1509,6 +1546,28 @@ fn one_line(text: &str, max_chars: usize) -> String {
 /// A failure reason that is safe to store in `last_error` and show: one bounded
 /// line, replaced by a fixed sentence when any 32-character run of it also
 /// occurs in the meeting text (a provider error can echo its input).
+/// The reason a failed run shows on the receipt: one fixed sentence per class of
+/// error. The provider's own text can echo the meeting, so it goes to the log only.
+fn receipt_reason(error: &str) -> &'static str {
+    if error.contains("could not be summarised") {
+        "A part of the recording could not be summarised."
+    } else if error.contains("reply was cut off") {
+        "The model's reply was cut off before the notes were complete."
+    } else if error.contains("did not contain a valid meeting summary") {
+        "The model's reply was not a usable meeting summary."
+    } else if error.contains("too long for the model") {
+        "This recording is too long for the model's window."
+    } else if error.contains("meeting_writeup_local_only") {
+        "Write-up is limited to this machine and your device pool."
+    } else if error.contains("write-up skipped") {
+        "No route is available for the write-up."
+    } else if error.contains("task identity") || error.contains("hidden recording session") {
+        "The recording's session could not be verified."
+    } else {
+        "The write-up failed; the reason is in the daemon log."
+    }
+}
+
 fn safe_error(error: &str, meeting_text: &[&str]) -> String {
     let line = one_line(error, MAX_ERROR_CHARS);
     let chars: Vec<char> = line.chars().collect();
@@ -2451,12 +2510,11 @@ fn post_commit_apply_side_effects(input: &ApplyInput<'_>, new_cards: &[NewCardFe
 /// still filed, because that write-up is the one the owner is waiting for.
 ///
 /// A summary the owner edited WHILE the run was working (the meeting's edit
-/// counter is no longer the one the run started from) is kept even with
-/// `force`, and that run's write-up is shown nowhere: no summary, no note
-/// body, no cards, no per-person notes, no Brain record, and the stored result
-/// is dropped. The row completes with `summary_kept` and `summary_conflict`
-/// set and its cards as they were;
-/// the owner regenerates (with `force`) to get a write-up over the new text.
+/// counter is no longer the one the run started from) is treated the same way,
+/// and is kept even with `force`: the summary and the note body stay the
+/// owner's, the cards and the per-person rows are still filed, the result stays
+/// on file, and the row completes with BOTH `summary_kept` and
+/// `summary_conflict` set.
 async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, String> {
     if !meeting_writeup::valid_extraction(input.parsed) {
         return Err("invalid meeting extraction; refusing to complete triage".to_string());
@@ -2538,23 +2596,19 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
             .await?;
     }
 
-    let (card_ids, new_cards) = if summary_conflict {
-        (Vec::new(), Vec::new())
-    } else {
-        materialize_cards_in_tx(
-            &mut tx,
-            &input.project.id,
-            input.row,
-            &writeup.todos,
-            &input.row.note_id,
-            &numbered,
-            true,
-        )
-        .await?
-    };
+    let (card_ids, new_cards) = materialize_cards_in_tx(
+        &mut tx,
+        &input.project.id,
+        input.row,
+        &writeup.todos,
+        &input.row.note_id,
+        &numbered,
+        true,
+    )
+    .await?;
 
     let people = match (&meeting, attendees.as_deref()) {
-        (Some(meeting), Some(rows)) if !summary_conflict => {
+        (Some(meeting), Some(rows)) => {
             sync_person_rows_in_tx(
                 &mut tx,
                 meeting,
@@ -2602,7 +2656,7 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
         )
         .await?;
     }
-    if let (Some(meeting), false) = (&meeting, summary_conflict) {
+    if let Some(meeting) = &meeting {
         feed_meeting_record_tx(
             &mut tx,
             meeting,
@@ -2619,8 +2673,8 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
     let result_json = serde_json::to_string(input.parsed).map_err(|e| e.to_string())?;
     sqlx::query(
         "UPDATE meeting_triage SET status = 'completed', last_error = NULL,
-         result_json = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(result_json, ?) END,
-         card_ids_json = CASE WHEN ? = 1 THEN card_ids_json ELSE ? END,
+         result_json = COALESCE(result_json, ?),
+         card_ids_json = ?,
          truncated = CASE WHEN ? = 1 THEN 1 ELSE truncated END,
          session_id = COALESCE(?, session_id), privacy_route = COALESCE(?, privacy_route),
          orchestrator_name = COALESCE(?, orchestrator_name),
@@ -2630,12 +2684,7 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
          WHERE id = ?",
     )
-    // A write-up that lost to an owner edit is kept nowhere, not even as the
-    // stored result (nothing may be re-filed from it later), and it made no
-    // cards: the row keeps the ones it had.
-    .bind(summary_conflict as i64)
     .bind(&result_json)
-    .bind(summary_conflict as i64)
     .bind(serde_json::to_string(&card_ids).unwrap_or_else(|_| "[]".into()))
     .bind(input.truncated as i64)
     .bind(input.session_id)
@@ -2683,8 +2732,8 @@ pub enum SummaryEditError {
     NotFound,
     Empty,
     TooLong { chars: usize, max: usize },
-    /// The meeting changed after the owner read it. Carries the `updated_at`
-    /// it has now, so the client can reload and try again.
+    /// The meeting changed after the owner read it. Carries the version token
+    /// (`<updated_at>#<version>`) it has now, so the client can reload and try again.
     Conflict { updated_at: String },
     Database(String),
 }
@@ -2705,8 +2754,9 @@ impl SummaryEditError {
     }
 }
 
-/// Save the owner's own summary of a meeting. Compare-and-swap on the
-/// meeting's `updated_at`: when it is no longer `expected_updated_at` nothing
+/// Save the owner's own summary of a meeting. Compare-and-swap on the meeting's
+/// version token (`<updated_at>#<version>`, the `updatedAt` the API exposes): when
+/// it is no longer `expected_updated_at` nothing
 /// is written and [`SummaryEditError::Conflict`] is returned.
 ///
 /// Sets `summary_edited`, after which no write-up replaces the text unless the
@@ -2756,11 +2806,32 @@ pub async fn set_owner_summary(
             .map_err(SummaryEditError::Database)?
             .map(|parts| (parts.user_notes, parts.transcript)),
     };
-    // Who wrote the text the owner started from, when a write-up is on record.
-    let provenance = row
-        .as_ref()
-        .filter(|row| row.writeup_provider.is_some())
-        .map(provenance_from_row);
+    // Who wrote the text the owner started from: the meeting row's own provider and
+    // model, which change only when a generated summary is actually stored (the
+    // triage row's columns also change for a run whose summary was kept). The
+    // privacy tag comes from the triage row only while it names the same model.
+    let provenance = match (
+        meeting.writeup_provider.as_deref(),
+        meeting.writeup_model.as_deref(),
+    ) {
+        (Some(provider), Some(model)) => {
+            let privacy = row
+                .as_ref()
+                .filter(|row| {
+                    row.writeup_provider.as_deref() == Some(provider)
+                        && row.writeup_model.as_deref() == Some(model)
+                })
+                .map_or(meeting_writeup::WriteupPrivacy::Unknown, |row| {
+                    provenance_from_row(row).privacy
+                });
+            Some(meeting_writeup::WriteupProvenance {
+                provider: provider.to_string(),
+                model: model.to_string(),
+                privacy,
+            })
+        }
+        _ => None,
+    };
     let attribution = match &provenance {
         Some(provenance) => format!(
             "{} {OWNER_EDIT_LINE}",
@@ -2805,7 +2876,7 @@ pub async fn set_owner_summary(
                 .map_err(SummaryEditError::Database)?
                 .ok_or(SummaryEditError::NotFound)?;
             return Err(SummaryEditError::Conflict {
-                updated_at: current.updated_at,
+                updated_at: current.version_token,
             });
         }
         Err(error) => {
@@ -2870,8 +2941,11 @@ async fn owner_summary_in_tx(
 /// of a run that lost to an owner edit is dropped when that run completes, so
 /// it is never re-filed from here.)
 fn stored_writeup(row: Option<&TriageRow>) -> Option<(Vec<String>, ParsedWriteup)> {
-    let value = row
-        .and_then(|row| row.result_json.as_deref())
+    stored_writeup_text(row.and_then(|row| row.result_json.as_deref()))
+}
+
+fn stored_writeup_text(text: Option<&str>) -> Option<(Vec<String>, ParsedWriteup)> {
+    let value = text
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .filter(meeting_writeup::valid_extraction)?;
     let snapshot_ids = snapshot_attendee_ids(&value);
@@ -2897,7 +2971,6 @@ pub async fn refresh_meeting_people(
         .await?
         .ok_or_else(|| "Meeting not found".to_string())?;
     let row = fetch_by_recording(pool, &meeting.project_id, &meeting.id).await?;
-    let stored = stored_writeup(row.as_ref());
     let Some(note_id) = row
         .as_ref()
         .map(|row| row.note_id.clone())
@@ -2916,6 +2989,18 @@ pub async fn refresh_meeting_people(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
+    // The stored result is read under the write lock: a run that committed since
+    // the read above must not be followed by notes re-filed from the old result.
+    let fresh: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT result_json FROM meeting_triage WHERE project_id = ? AND recording_id = ?",
+    )
+    .bind(&meeting.project_id)
+    .bind(&meeting.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .flatten();
+    let stored = stored_writeup_text(fresh.as_deref());
     let result = refresh_people_in_tx(
         &mut tx,
         &meeting.id,
@@ -3273,8 +3358,15 @@ async fn process_triage_probed(
 
 impl TriageWork {
     fn safe_error(&self, error: &str) -> String {
+        tracing::warn!(
+            target: "permagent::meeting_triage",
+            recording = %self.row.recording_id,
+            %error,
+            "write-up failed"
+        );
+        // A fixed sentence per class; the overlap check stays as a second guard.
         safe_error(
-            error,
+            receipt_reason(error),
             &[
                 self.transcript.as_str(),
                 self.user_notes.as_deref().unwrap_or_default(),
@@ -3494,8 +3586,6 @@ async fn run_triage(
         }
     };
 
-    persist_session_turn(&manager, &session.id, &run.prompt, &run.raw_text).await?;
-
     // Route and provenance are those of the plan that produced the result,
     // which is the fallback plan when the first route failed.
     let run_route = privacy_route_label(&run.plan);
@@ -3512,6 +3602,17 @@ async fn run_triage(
         &run.provenance,
     )
     .await?;
+    // The paid result is on file; the turn on the recording's session is a courtesy
+    // and must not be able to lose it.
+    let turn = persist_session_turn(&manager, &session.id, &run.prompt, &run.raw_text).await;
+    if let Err(error) = turn {
+        tracing::warn!(
+            target: "permagent::meeting_triage",
+            triage = %triage_id,
+            %error,
+            "could not record the write-up turn on the recording's session"
+        );
+    }
 
     let card_ids = apply_extraction_effects(ApplyInput {
         pool,
@@ -4269,7 +4370,7 @@ mod tests {
         for malformed in [
             "{}",
             "not JSON",
-            r#"{"summary_markdown":"ok","todos":[{"title":" "}]}"#,
+            r#"{"summary_markdown":"ok","todos":{}}"#,
         ] {
             sqlx::query(
                 "UPDATE meeting_triage SET result_json = ?, writeup_provider = 'old',
@@ -5572,7 +5673,7 @@ mod tests {
         assert!(!meeting.summary_edited);
         assert_eq!(meeting.writeup_model.as_deref(), Some("test-model"));
 
-        let edited = set_owner_summary(&pool, "rec-edit", "My own summary", &meeting.updated_at)
+        let edited = set_owner_summary(&pool, "rec-edit", "My own summary", &meeting.version_token)
             .await
             .unwrap();
         assert!(edited.summary_edited);
@@ -5664,7 +5765,7 @@ mod tests {
             .unwrap();
         assert_eq!(first_cards.len(), 1);
         let meeting = meetings::get_meeting(&pool, "rec-race").await.unwrap().unwrap();
-        let edited = set_owner_summary(&pool, "rec-race", "First edit", &meeting.updated_at)
+        let edited = set_owner_summary(&pool, "rec-race", "First edit", &meeting.version_token)
             .await
             .unwrap();
 
@@ -5675,7 +5776,7 @@ mod tests {
             Some(saved.triage.id.as_str())
         );
         // ... and edits again while the model is working.
-        set_owner_summary(&pool, "rec-race", "Second edit", &edited.updated_at)
+        set_owner_summary(&pool, "rec-race", "Second edit", &edited.version_token)
             .await
             .unwrap();
         let owner_body = note_body(&pool, &project, &saved.note.id).await;
@@ -5683,32 +5784,26 @@ mod tests {
         let second = writeup(
             &ids,
             "## Pricing\n- written meanwhile",
-            serde_json::json!([{"title": "A card nobody should see", "context": "c"}]),
-            serde_json::json!([{"attendee": 1, "notes_markdown": "- Notes nobody should see",
-                "follow_up": {"text": "Unseen follow-up", "due": null}}]),
+            serde_json::json!([{"title": "A card from the run that lost", "context": "c"}]),
+            serde_json::json!([{"attendee": 1, "notes_markdown": "- Notes written meanwhile",
+                "follow_up": {"text": "Follow-up written meanwhile", "due": null}}]),
         );
         let made = finish_writeup(&pool, &project, &saved.triage.id, &second)
             .await
             .unwrap();
-        assert!(made.is_empty(), "the losing write-up is shown nowhere");
-        let cards: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards WHERE project_id = ?")
-            .bind(&project)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(cards, 1);
-        // Not later either: re-filing people does not draw on that write-up.
+        assert_eq!(made.len(), 1, "the cards are still filed");
+        // The per-person rows are filed from it too, and the result stays on file.
         refresh_meeting_people(&pool, "rec-race").await.unwrap();
         let rows = person_meetings::list_for_person(&pool, &ana).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].notes.contains("First notes"));
-        assert_eq!(rows[0].follow_up_note, "");
+        assert!(rows[0].notes.contains("Notes written meanwhile"));
+        assert_eq!(rows[0].follow_up_note, "Follow-up written meanwhile");
         let meeting = meetings::get_meeting(&pool, "rec-race").await.unwrap().unwrap();
         assert_eq!(meeting.summary_markdown.as_deref(), Some("Second edit"));
         assert!(meeting.summary_edited);
         let body = note_body(&pool, &project, &saved.note.id).await;
         assert_eq!(body, owner_body);
-        assert!(!body.contains("written meanwhile"));
+        assert!(!body.contains("written meanwhile"), "the owner's note body is untouched");
         let receipt = get_triage_receipt(&pool, &project, "rec-race")
             .await
             .unwrap()
@@ -5717,9 +5812,10 @@ mod tests {
         assert!(receipt.summary_kept);
         assert!(receipt.summary_conflict, "the receipt records the conflict");
         assert!(receipt.last_error.is_none());
-        assert_eq!(receipt.card_ids, first_cards, "the row keeps the cards it had");
+        assert_eq!(receipt.card_ids, made);
+        assert!(receipt.has_writeup);
         let row = fetch_by_id(&pool, &saved.triage.id).await.unwrap().unwrap();
-        assert!(row.result_json.is_none(), "the losing write-up is not kept at all");
+        assert!(row.result_json.is_some(), "the result is kept");
     }
 
     #[tokio::test]
@@ -5738,11 +5834,11 @@ mod tests {
                 .await
                 .unwrap_err(),
             SummaryEditError::Conflict {
-                updated_at: meeting.updated_at.clone()
+                updated_at: meeting.version_token.clone()
             }
         );
         assert_eq!(
-            set_owner_summary(&pool, "rec-owner", "   ", &meeting.updated_at)
+            set_owner_summary(&pool, "rec-owner", "   ", &meeting.version_token)
                 .await
                 .unwrap_err(),
             SummaryEditError::Empty
@@ -5758,7 +5854,7 @@ mod tests {
             &pool,
             "rec-owner",
             "My summary\n\n## Transcript\n\nYou: something else entirely",
-            &meeting.updated_at,
+            &meeting.version_token,
         )
         .await
         .unwrap();
@@ -6163,6 +6259,8 @@ mod tests {
             writeup_model: None,
             created_at: "2026-11-18T15:00:00.000Z".into(),
             updated_at: "2026-11-18T15:00:00.000Z".into(),
+            version_token: "2026-11-18T15:00:00.000Z#0".into(),
+            version: 0,
             user_notes: None,
             has_transcript: true,
             summary_edit_count: 0,

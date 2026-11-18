@@ -29,7 +29,7 @@ const MAX_NAME_CHARS: usize = 200;
 const MEETING_COLS: &str = "id, project_id, note_id, title, title_source, started_at, ended_at, \
      source, sides, calendar_uid, summary_markdown, summary_edited, writeup_provider, \
      writeup_model, created_at, updated_at, user_notes, \
-     (transcript IS NOT NULL) AS has_transcript, summary_edit_count";
+     (transcript IS NOT NULL) AS has_transcript, summary_edit_count, version";
 
 const ATTENDEE_COLS: &str = "id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, \
      email, source, match_kind, confirmed, person_meeting_id, created_at";
@@ -57,7 +57,17 @@ pub struct Meeting {
     pub writeup_provider: Option<String>,
     pub writeup_model: Option<String>,
     pub created_at: String,
+    /// Time of the last change.
+    #[serde(rename = "updatedAtTime")]
     pub updated_at: String,
+    /// The compare-and-swap token, `<updated_at>#<version>` (see [`version_token`]).
+    /// This is what the API exposes as `updatedAt`.
+    #[serde(rename = "updatedAt", default)]
+    pub version_token: String,
+    /// Bumped by every change that moves `updated_at`, so two writes in the same
+    /// millisecond still give different tokens.
+    #[serde(default, skip_serializing)]
+    pub version: i64,
     /// What the owner typed during the recording, stored once at first save.
     #[serde(default)]
     pub user_notes: Option<String>,
@@ -404,6 +414,10 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
         ),
         // Who last decided the attendee list: `save` (a client's save request) or
         // `owner` (an edit in the app). A save never overwrites an owner's list.
+        (
+            "version",
+            "ALTER TABLE meetings ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+        ),
         (
             "attendees_source",
             "ALTER TABLE meetings ADD COLUMN attendees_source TEXT NOT NULL DEFAULT 'save'",
@@ -795,7 +809,15 @@ async fn lookup_for(
 
 // ── Row mapping ────────────────────────────────────────────────────────────
 
+/// The one version string of a meeting: its `updated_at` and change counter. Used by
+/// the `Meeting` wire struct, by `set_owner_summary_tx` and by its conflict error.
+pub fn version_token(updated_at: &str, version: i64) -> String {
+    format!("{updated_at}#{version}")
+}
+
 fn row_to_meeting(r: &sqlx::sqlite::SqliteRow) -> Meeting {
+    let updated_at: String = r.get("updated_at");
+    let version: i64 = r.try_get::<i64, _>("version").unwrap_or(0);
     Meeting {
         id: r.get("id"),
         project_id: r.get("project_id"),
@@ -812,7 +834,9 @@ fn row_to_meeting(r: &sqlx::sqlite::SqliteRow) -> Meeting {
         writeup_provider: r.get("writeup_provider"),
         writeup_model: r.get("writeup_model"),
         created_at: r.get("created_at"),
-        updated_at: r.get("updated_at"),
+        version_token: version_token(&updated_at, version),
+        updated_at,
+        version,
         user_notes: r
             .try_get::<Option<String>, _>("user_notes")
             .ok()
@@ -1180,7 +1204,7 @@ async fn upsert_meeting_conn(
             incoming_title.as_ref().map(|(t, s)| (t.as_str(), *s)),
         );
         sqlx::query(
-            "UPDATE meetings SET \
+            "UPDATE meetings SET version = version + 1, \
                note_id = COALESCE(?, note_id), title = ?, title_source = ?, \
                started_at = COALESCE(?, started_at), ended_at = COALESCE(?, ended_at), \
                sides = COALESCE(?, sides), calendar_uid = COALESCE(?, calendar_uid), \
@@ -1885,7 +1909,7 @@ pub async fn set_title(
         return Err("title must not be empty".to_string());
     }
     let result = sqlx::query(
-        "UPDATE meetings SET title = ?, title_source = 'user', \
+        "UPDATE meetings SET version = version + 1, title = ?, title_source = 'user', \
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
          WHERE id = ?",
     )
@@ -1917,7 +1941,8 @@ pub async fn set_summary(
 ) -> Result<(), String> {
     let result = if edited {
         sqlx::query(
-            "UPDATE meetings SET summary_markdown = ?, summary_edited = 1, \
+            "UPDATE meetings SET version = version + 1, summary_markdown = ?, \
+               summary_edited = 1, \
                summary_edit_count = summary_edit_count + 1, \
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
              WHERE id = ?",
@@ -1928,7 +1953,8 @@ pub async fn set_summary(
         .await
     } else {
         sqlx::query(
-            "UPDATE meetings SET summary_markdown = ?, summary_edited = 0, \
+            "UPDATE meetings SET version = version + 1, summary_markdown = ?, \
+               summary_edited = 0, \
                writeup_provider = ?, writeup_model = ?, \
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
              WHERE id = ?",
@@ -2100,7 +2126,8 @@ pub async fn set_summary_tx(
 ) -> Result<(), String> {
     let query = if edited {
         sqlx::query(
-            "UPDATE meetings SET summary_markdown = ?, summary_edited = 1, \
+            "UPDATE meetings SET version = version + 1, summary_markdown = ?, \
+               summary_edited = 1, \
                summary_edit_count = summary_edit_count + 1, \
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
              WHERE id = ?",
@@ -2109,7 +2136,8 @@ pub async fn set_summary_tx(
         .bind(meeting_id)
     } else {
         sqlx::query(
-            "UPDATE meetings SET summary_markdown = ?, summary_edited = 0, \
+            "UPDATE meetings SET version = version + 1, summary_markdown = ?, \
+               summary_edited = 0, \
                writeup_provider = ?, writeup_model = ?, \
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
              WHERE id = ?",
@@ -2130,7 +2158,7 @@ pub async fn set_summary_tx(
 }
 
 /// The owner's own summary, written only when the meeting is still at the
-/// version the owner read (`expected_updated_at`). Returns `false`, changing
+/// version the owner read (`expected_updated_at`, a [`version_token`]). Returns `false`, changing
 /// nothing, when the meeting moved or does not exist. Sets `summary_edited`
 /// and bumps `summary_edit_count`, which is how a write-up that was running
 /// meanwhile learns it must not replace this text.
@@ -2141,10 +2169,11 @@ pub async fn set_owner_summary_tx(
     expected_updated_at: &str,
 ) -> Result<bool, String> {
     let result = sqlx::query(
-        "UPDATE meetings SET summary_markdown = ?, summary_edited = 1, \
+        "UPDATE meetings SET version = version + 1, summary_markdown = ?, \
+               summary_edited = 1, \
            summary_edit_count = summary_edit_count + 1, \
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
-         WHERE id = ? AND updated_at = ?",
+         WHERE id = ? AND updated_at || '#' || version = ?",
     )
     .bind(markdown)
     .bind(meeting_id)

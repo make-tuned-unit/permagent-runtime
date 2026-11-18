@@ -1622,7 +1622,8 @@ mod tests {
             .unwrap();
         let row = list_for_person(&pool, &uuid).await.unwrap();
         assert_eq!(row[0].follow_up_note, "Send the deck");
-        assert!(row[0].follow_up_at.as_deref().unwrap().starts_with("2026-09-01"));
+        let expected = parse_rfc3339_or_date("2026-09-01").unwrap().to_rfc3339();
+        assert_eq!(row[0].follow_up_at.as_deref(), Some(expected.as_str()));
 
         // ...and clears it when the new write-up has none.
         upsert_for_meeting(&pool, &link(&uuid, None, None)).await.unwrap();
