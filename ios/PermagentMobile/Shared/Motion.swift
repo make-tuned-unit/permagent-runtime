@@ -234,39 +234,51 @@ private struct SlideModifier: ViewModifier {
 }
 
 extension AnyTransition {
+    /// The animation a transition carries. A transition's own animation wins
+    /// over the transaction's, so Reduce Motion has to be resolved here, when
+    /// the transition is built (inside a view body): the quick opacity fade
+    /// instead of a spring.
+    @MainActor
+    private static func carried(_ animation: Animation) -> Animation {
+        Motion.resolved(animation, reduceMotion: Motion.reduceMotionEnabled)
+    }
+
     /// Grows from the trigger (`anchor`) at 0.97, fades in; leaves at 0.98.
     /// Never scales from 0. Insertion animates with `Motion.enter`, removal with
-    /// the quicker `Motion.exit`.
+    /// the quicker `Motion.exit`; Reduce Motion keeps only a 150 ms fade.
+    @MainActor
     static func enterFrom(_ anchor: UnitPoint) -> AnyTransition {
         .asymmetric(
             insertion: .modifier(
                 active: ScaleFadeModifier(scale: Motion.enterScale, anchor: anchor, isActive: true),
                 identity: ScaleFadeModifier(scale: Motion.enterScale, anchor: anchor, isActive: false)
-            ).animation(Motion.enter),
+            ).animation(carried(Motion.enter)),
             removal: .modifier(
                 active: ScaleFadeModifier(scale: Motion.exitScale, anchor: anchor, isActive: true),
                 identity: ScaleFadeModifier(scale: Motion.exitScale, anchor: anchor, isActive: false)
-            ).animation(Motion.exit)
+            ).animation(carried(Motion.exit))
         )
     }
 
     /// `enterFrom(.center)` for things with no single trigger (a banner, a card).
+    @MainActor
     static var enterFromTrigger: AnyTransition { enterFrom(.center) }
 
     /// Forward comes in from the trailing side and the old view leaves to the
     /// leading side; back is the mirror. Store `forward` in state and set it
     /// BEFORE the change that swaps the views.
+    @MainActor
     static func directional(forward: Bool) -> AnyTransition {
         let incoming: CGFloat = forward ? 1 : -1
         return .asymmetric(
             insertion: .modifier(
                 active: SlideModifier(side: incoming, isActive: true),
                 identity: SlideModifier(side: incoming, isActive: false)
-            ).animation(Motion.slide),
+            ).animation(carried(Motion.slide)),
             removal: .modifier(
                 active: SlideModifier(side: -incoming, isActive: true),
                 identity: SlideModifier(side: -incoming, isActive: false)
-            ).animation(Motion.slide)
+            ).animation(carried(Motion.slide))
         )
     }
 }
