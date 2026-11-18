@@ -958,6 +958,13 @@ pub async fn create_browser_webview(
         // prevents Build + detached panes from each opening a tab. Matching
         // page_load's emit path keeps popup delivery on the channel that is
         // known to reach the shell.
+        // NEVER return the Allow response from this closure (or add an
+        // on_new_window to any app window): wry would build a bare WKWebView
+        // from the opener's configuration, sharing its scripts and `ipc`
+        // handler, so its messages would arrive under the opener's label and
+        // the IPC guard would judge them by the opener's URL. Only Deny and
+        // Create (a webview we built, with its own filters) are acceptable.
+        // Pinned by ipc_origin::tests::no_new_window_allow_and_no_app_window_on_new_window.
         .on_new_window(move |url, features| {
             // Say so, every time. The three prior regressions (#240, #709,
             // #973) all survived because a dropped popup left NO trace: the

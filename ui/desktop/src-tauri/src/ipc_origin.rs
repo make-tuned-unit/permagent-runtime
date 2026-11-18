@@ -156,9 +156,30 @@ pub fn popup_may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
 ///     (the sandboxed PDF frame). Everything else, remote pages included, is
 ///     refused, so an app window cannot be sent to a remote document.
 pub fn app_window_may_navigate(current: &Url, target: &Url, dev_url: Option<&Url>) -> bool {
-    if !is_app_origin(current, dev_url) {
+    app_window_may_navigate_sticky(Some(current), false, target, dev_url)
+}
+
+/// Sticky form of the app-window rule. `ever_app_origin` is true when this
+/// webview has EVER been seen on the app origin; such a webview keeps the
+/// target restriction whatever its current URL reads as (unreadable, a
+/// top-level `about:blank`, an app `blob:` page), so the hook cannot be
+/// switched off by getting the current URL to stop looking like the app.
+/// A webview never seen on the app origin is left to its own filters.
+pub fn app_window_may_navigate_sticky(
+    current: Option<&Url>,
+    ever_app_origin: bool,
+    target: &Url,
+    dev_url: Option<&Url>,
+) -> bool {
+    let on_app = ever_app_origin || current.is_some_and(|c| is_app_origin(c, dev_url));
+    if !on_app {
         return true;
     }
+    // Reuse the stateless rule with an app-origin `current`.
+    app_window_target_allowed(target, dev_url)
+}
+
+fn app_window_target_allowed(target: &Url, dev_url: Option<&Url>) -> bool {
     if is_app_origin(target, dev_url) {
         return true;
     }
@@ -169,19 +190,79 @@ pub fn app_window_may_navigate(current: &Url, target: &Url, dev_url: Option<&Url
     }
 }
 
-/// Global `on_navigation` hook (plugin builder). Fails open when the current
-/// URL cannot be read: that only happens before the first load (WebKit's URL
-/// is nil), and the first load of an app window must work. A nil URL makes
-/// wry panic inside `url()` (wry-0.55.0 `wkwebview/mod.rs:1349`), hence the
-/// `catch_unwind`; the hook runs on the main thread, so `url()` runs inline
-/// (tauri-runtime-wry-2.11.0 `lib.rs:239`).
+/// Labels of webviews that have ever had an app-origin current URL.
+fn ever_app_origin_labels() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    static SET: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    match SET.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// The webview's current URL, read without ever panicking. wry's own `url()`
+/// panics on a nil `WKWebView.URL` or an unparseable one, and a caught panic
+/// poisons tauri-runtime-wry's per-webview mutex (`lib.rs:197-248`), after
+/// which every dispatcher call panics. So on macOS read `-[WKWebView URL]`
+/// directly through `with_webview`, which runs inline on the main thread
+/// (`lib.rs:239`; the navigation hook is on the main thread) and fills a slot.
+/// `None` = unreadable. Elsewhere (WebView2, WebKitGTK) `url()` is used: those
+/// do not report a nil URL.
+#[cfg(target_os = "macos")]
+pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<Url> {
+    use std::sync::Arc;
+    let slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let out = slot.clone();
+    webview
+        .with_webview(move |w| {
+            let read = objc2::exception::catch(std::panic::AssertUnwindSafe(|| unsafe {
+                use objc2::msg_send;
+                use objc2::runtime::AnyObject;
+                use objc2_foundation::NSString;
+                let wk: *mut AnyObject = w.inner() as *mut _ as *mut AnyObject;
+                if wk.is_null() {
+                    return None;
+                }
+                let url: *mut AnyObject = msg_send![wk, URL];
+                if url.is_null() {
+                    return None;
+                }
+                let text: *mut AnyObject = msg_send![url, absoluteString];
+                if text.is_null() {
+                    return None;
+                }
+                Some((&*(text as *const NSString)).to_string())
+            }));
+            if let Ok(Some(value)) = read {
+                if let Ok(mut guard) = out.lock() {
+                    *guard = Some(value);
+                }
+            }
+        })
+        .ok()?;
+    let text = slot.lock().ok().and_then(|g| g.clone())?;
+    Url::parse(&text).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<Url> {
+    webview.url().ok()
+}
+
+/// Global `on_navigation` hook (plugin builder). Fail-closed once a webview has
+/// been on the app origin (see [`app_window_may_navigate_sticky`]); a webview
+/// never seen there is left to its own filters.
 pub fn app_window_hook<R: Runtime>(webview: &tauri::Webview<R>, target: &Url) -> bool {
-    let current = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| webview.url())) {
-        Ok(Ok(url)) => url,
-        _ => return true,
-    };
     let dev = dev_url_for(webview.config().build.dev_url.as_ref());
-    let ok = app_window_may_navigate(&current, target, dev);
+    let current = current_url_nil_safe(webview);
+    let label = webview.label().to_string();
+    let ever = {
+        let mut labels = ever_app_origin_labels();
+        if current.as_ref().is_some_and(|c| is_app_origin(c, dev)) && labels.len() < 4096 {
+            labels.insert(label.clone());
+        }
+        labels.contains(&label)
+    };
+    let ok = app_window_may_navigate_sticky(current.as_ref(), ever, target, dev);
     if !ok {
         log_refused_navigation(target);
     }
@@ -589,6 +670,64 @@ mod tests {
 
     /// Source guard: the handler must stay wrapped, otherwise the whole file
     /// is dead code. Needles are assembled so they do not match this test.
+    #[test]
+    fn once_app_origin_the_target_rule_applies_whatever_the_current_url() {
+        let app_target = u("tauri://localhost/index.html");
+        let remote = u("https://example.com/");
+        // Never seen on the app: left to its own filters, even if unreadable.
+        assert!(app_window_may_navigate_sticky(None, false, &remote, None));
+        assert!(app_window_may_navigate_sticky(Some(&u("about:blank")), false, &remote, None));
+        // Seen on the app before: unreadable, top-level about:blank and an app
+        // blob: page all keep the restriction.
+        for cur in [None, Some(u("about:blank")), Some(u("blob:tauri://localhost/abc")), Some(u("https://evil.com/"))] {
+            assert!(!app_window_may_navigate_sticky(cur.as_ref(), true, &remote, None), "{cur:?}");
+            assert!(!app_window_may_navigate_sticky(cur.as_ref(), true, &u("tauri.localhost://x/"), None));
+            assert!(app_window_may_navigate_sticky(cur.as_ref(), true, &app_target, None), "{cur:?}");
+            assert!(app_window_may_navigate_sticky(cur.as_ref(), true, &u("about:blank"), None));
+        }
+        // Currently on the app origin counts as "ever" even if the flag is unset.
+        assert!(!app_window_may_navigate_sticky(Some(&u("tauri://localhost/")), false, &remote, None));
+        // Dev origin.
+        let d = dev();
+        assert!(!app_window_may_navigate_sticky(None, true, &remote, Some(&d)));
+        assert!(app_window_may_navigate_sticky(None, true, &u("http://localhost:5273/x"), Some(&d)));
+    }
+
+    /// The Allow response to a new-window request makes wry build a bare WKWebView from the
+    /// opener's configuration, sharing its scripts and `ipc` handler, so its
+    /// messages arrive under the opener's label and the guard would accept the
+    /// opener's app-origin URL. Nothing here may return it, and only the
+    /// browser's child webview installs `on_new_window`; main/chat/pane
+    /// windows (config / JS-created, no Rust builder) install none, so WebKit
+    /// creates no new webview for them.
+    #[test]
+    fn no_new_window_allow_and_no_app_window_on_new_window() {
+        let allow = concat!("NewWindowResponse", "::Allow");
+        let hook = concat!(".on_new_", "window(");
+        for (name, src) in [
+            ("accessibility.rs", include_str!("accessibility.rs")),
+            ("activity.rs", include_str!("activity.rs")),
+            ("browser.rs", include_str!("browser.rs")),
+            ("calendar.rs", include_str!("calendar.rs")),
+            ("chrome.rs", include_str!("chrome.rs")),
+            ("daemon.rs", include_str!("daemon.rs")),
+            ("files.rs", include_str!("files.rs")),
+            ("ipc_origin.rs", include_str!("ipc_origin.rs")),
+            ("main.rs", include_str!("main.rs")),
+            ("menu.rs", include_str!("menu.rs")),
+            ("runtime_target.rs", include_str!("runtime_target.rs")),
+            ("system_audio.rs", include_str!("system_audio.rs")),
+            ("system_audio_lifecycle.rs", include_str!("system_audio_lifecycle.rs")),
+            ("terminal.rs", include_str!("terminal.rs")),
+        ] {
+            assert!(!src.contains(allow), "{name} must never return the new-window Allow response");
+            if name != "browser.rs" {
+                assert!(!src.contains(hook), "{name}: app windows must install no on_new_window");
+            }
+        }
+        assert_eq!(include_str!("browser.rs").matches(hook).count(), 1);
+    }
+
     #[test]
     fn main_installs_the_app_window_navigation_hook() {
         let main = include_str!("main.rs");

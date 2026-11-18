@@ -89,7 +89,10 @@ export function DocumentViewer({ projectId, doc, onClose }: {
   const download = async () => {
     try {
       const blob = await api.fetchProjectDocumentBlob(projectId, doc.id);
-      const url = URL.createObjectURL(blob);
+      // Always octet-stream: the bytes can be an attacker's HTML file, and on
+      // macOS 11.0-11.2 (no WKDownload) a download click could instead render
+      // the blob as a top-level document on the app origin.
+      const url = URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
       const a = document.createElement('a');
       a.href = url;
       a.download = doc.filename;
