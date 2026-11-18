@@ -2878,16 +2878,22 @@ mod tests {
         // Brain-feed rows still waiting to write the note and the record.
         let note_key = meeting_triage::note_memory_key(PERSONAL_PROJECT_ID, &note_id);
         let record_key = meeting_triage::meeting_record_key(&id);
+        // The save already queued the note's key (the catalogue enqueue is part of the
+        // save transaction), so this upserts like the real feed does.
         for key in [&note_key, &record_key] {
             sqlx::query(
                 "INSERT INTO brain_feed_outbox (memory_key, source, wing, content) \
-                 VALUES (?, 'test', NULL, 'the transcript')",
+                 VALUES (?, 'test', NULL, 'the transcript') \
+                 ON CONFLICT(memory_key) DO UPDATE SET content = excluded.content",
             )
             .bind(key)
             .execute(&fx.pool)
             .await
             .unwrap();
         }
+        let outbox = "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key = ?";
+        assert_eq!(count(&fx.pool, outbox, &note_key).await, 1, "waiting to be delivered");
+        assert_eq!(count(&fx.pool, outbox, &record_key).await, 1, "waiting to be delivered");
         // The hidden session that holds the write-up prompt and reply.
         let session_id = hidden_session(&fx, &id).await;
         sqlx::query("UPDATE meeting_triage SET session_id = ? WHERE recording_id = ?")
@@ -2947,7 +2953,6 @@ mod tests {
             let tomb = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
             assert!(!tomb.stores_done, "{finished} finished without a Brain");
         }
-        let outbox = "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key = ?";
         assert_eq!(count(&fx.pool, outbox, &note_key).await, 0, "feed row of the note");
         assert_eq!(count(&fx.pool, outbox, &record_key).await, 0, "feed row of the record");
         let manager = fx.state.session_manager();
