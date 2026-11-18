@@ -37,7 +37,15 @@ import type { Project, ProjectNote } from './types';
 
 import { Tooltip } from '../common/Tooltip';
 
-type PartsState = { kind: 'server'; m: MeetingParts } | { kind: 'legacy' };
+type PartsState = { kind: 'server'; m: MeetingParts } | { kind: 'legacy'; status?: number };
+
+/** The minimum a meeting response must be before it is trusted: an object with a version. */
+function validMeetingParts(m: unknown): m is MeetingParts {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+  const o = m as Record<string, unknown>;
+  const optStr = (v: unknown) => v == null || typeof v === 'string';
+  return typeof o.updatedAt === 'string' && o.updatedAt !== '' && optStr(o.summaryMarkdown) && optStr(o.userNotes);
+}
 /** `key` is the note's `updated_at` the parts were fetched for. */
 interface PartsEntry { key: string; state: PartsState }
 
@@ -111,12 +119,20 @@ export function NotesPanel({ project }: { project: Project }) {
   // edited (its summary has no route to be written through).
   const [parts, setParts] = useState<Record<string, PartsEntry>>({});
   const partsInflight = useRef(new Set<string>());
+  // Once a service answers 401/404/405 for the meetings route it is remembered
+  // as unavailable for this panel's life: no more probing on every open.
+  const partsUnavailable = useRef(false);
   const fetchParts = useCallback(async (note: ProjectNote): Promise<PartsState> => {
+    if (partsUnavailable.current) return { kind: 'legacy', status: 404 };
     try {
       const m = await api.getMeeting(note.recording_id as string);
-      if (m && typeof m === 'object') return { kind: 'server', m };
-    } catch { /* older service or unreachable: fall back to the body */ }
-    return { kind: 'legacy' };
+      if (validMeetingParts(m)) return { kind: 'server', m };
+      return { kind: 'legacy', status: 404 }; // wrapped, partial or version-less: not usable
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (status === 401 || status === 404 || status === 405) partsUnavailable.current = true;
+      return { kind: 'legacy', status };
+    }
   }, []);
   useEffect(() => {
     for (const note of notes) {
@@ -157,6 +173,10 @@ export function NotesPanel({ project }: { project: Project }) {
   // Meeting notes whose summary was edited by hand in this session (the list
   // may also say so via `summary_edited`).
   const [editedLocal, setEditedLocal] = useState<Set<string>>(new Set());
+  const editingRef = useRef<EditingState | null>(null);
+  editingRef.current = editing;
+  // A message about one note's Edit, shown in that note's row.
+  const [rowNotice, setRowNotice] = useState<{ id: string; text: string } | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const [focusEditFor, setFocusEditFor] = useState<string | null>(null);
 
@@ -169,6 +189,12 @@ export function NotesPanel({ project }: { project: Project }) {
     setFocusEditFor(null);
   }, [focusEditFor]);
 
+  // Park a dirty editor (its draft survives switching away and back).
+  const parkCurrent = () => {
+    const cur = editingRef.current;
+    if (!cur || cur.phase === 'saving') return;
+    if (cur.draft !== cur.original) setParked(prev => ({ ...prev, [cur.id]: { ...cur, confirmDiscard: false } }));
+  };
   const dropParked = (id: string) =>
     setParked(prev => { if (!(id in prev)) return prev; const { [id]: _drop, ...rest } = prev; return rest; });
   const closeEditor = (id: string) => {
@@ -176,42 +202,52 @@ export function NotesPanel({ project }: { project: Project }) {
     dropParked(id);
     setFocusEditFor(id);
   };
-  // Park a dirty editor (its draft survives switching away and back).
-  const parkCurrent = () => {
-    if (!editing || editing.phase === 'saving') return;
-    const cur = { ...editing, confirmDiscard: false };
-    if (cur.draft !== cur.original) setParked(prev => ({ ...prev, [cur.id]: cur }));
-  };
-
   const startEdit = async (note: ProjectNote) => {
-    if (editing?.phase === 'saving' || running.has(note.id)) return;
-    if (editing?.id === note.id) { editorRef.current?.focus(); return; }
+    if (editingRef.current?.phase === 'saving' || running.has(note.id)) return;
+    if (editingRef.current?.id === note.id) { editorRef.current?.focus(); return; }
+    setRowNotice(null);
     const resume = parked[note.id];
     let next: EditingState;
     if (resume) {
       next = resume;
     } else if (isMeetingNote(note)) {
-      const state = note.recording_id ? await fetchParts(note) : ({ kind: 'legacy' } as PartsState);
+      setExpanded(prev => new Set(prev).add(note.id)); // so a notice shows in the row
+      const state: PartsState = note.recording_id ? await fetchParts(note) : { kind: 'legacy', status: 404 };
       if (state.kind !== 'server') {
-        setError('Editing a meeting needs a newer Permagent service');
+        const missing = state.status === undefined ? false : (state.status === 404 || state.status === 405 || state.status === 401);
+        setRowNotice({
+          id: note.id,
+          text: missing
+            ? 'Editing a meeting needs a newer Permagent service'
+            : "Couldn't open this meeting for editing. Try again.",
+        });
         return;
       }
       setParts(prev => ({ ...prev, [note.id]: { key: note.updated_at, state } }));
-      const text = state.m.summaryMarkdown ?? '';
-      next = newEditing(note.id, 'meeting', text, state.m.updatedAt ?? null);
+      next = newEditing(note.id, 'meeting', state.m.summaryMarkdown ?? '', state.m.updatedAt ?? null);
     } else {
       next = newEditing(note.id, 'note', note.body, note.updated_at ?? null);
     }
+    // Read the editor as it is NOW (typing may have happened during the fetch)
+    // and park it through that, never from the state captured at click time.
+    const cur = editingRef.current;
+    if (cur?.phase === 'saving') return;
+    if (cur && cur.draft !== cur.original) {
+      const keep = { ...cur, confirmDiscard: false };
+      setParked(prev => ({ ...prev, [keep.id]: keep }));
+    }
     setError(null);
-    parkCurrent();
     setExpanded(prev => new Set(prev).add(note.id));
     dropParked(note.id);
     setEditing(next);
   };
 
-  const requestCancel = () => {
+  /** Cancel button, or Esc (`fromKey`). A held key must never confirm: the
+   *  second step of the discard is the button only. */
+  const requestCancel = (fromKey = false) => {
     if (!editing || editing.phase === 'saving') return;
-    if (editing.draft === editing.original || editing.confirmDiscard) { closeEditor(editing.id); return; }
+    if (editing.draft === editing.original) { closeEditor(editing.id); return; }
+    if (editing.confirmDiscard) { if (!fromKey) closeEditor(editing.id); return; }
     setEditing({ ...editing, confirmDiscard: true });
   };
 
@@ -231,9 +267,15 @@ export function NotesPanel({ project }: { project: Project }) {
     const id = cur.id;
     const note = notes.find(n => n.id === id);
     if (!note) { setEditing({ ...cur, error: 'This note was deleted elsewhere. Your draft is kept here.' }); return; }
+    // Never write without the version the edit was based on.
+    const base = cur.baseUpdatedAt;
+    if (!base) {
+      setEditing({ ...cur, error: "This version can't be saved safely. Copy your draft, reload the note and try again." });
+      return;
+    }
     // Changed under the open editor (a reload, another device): do not rebase silently.
     const known = knownVersion(cur);
-    if (known && cur.baseUpdatedAt && known.updatedAt && known.updatedAt !== cur.baseUpdatedAt) {
+    if (known && known.updatedAt && known.updatedAt !== base) {
       setEditing({ ...cur, error: null, conflict: { server: known, loading: false, failed: false } });
       return;
     }
@@ -242,7 +284,7 @@ export function NotesPanel({ project }: { project: Project }) {
       setEditing(e => (e && e.id === id && e.phase === 'saving' ? { ...e, phase: 'editing', ...patch } : e));
     try {
       if (cur.kind === 'meeting') {
-        const saved = await api.updateMeetingSummary(note.recording_id as string, cur.draft, cur.baseUpdatedAt);
+        const saved = await api.updateMeetingSummary(note.recording_id as string, cur.draft, base);
         setParts(prev => {
           const old = prev[id];
           const base = old?.state.kind === 'server' ? old.state.m : {};
@@ -252,7 +294,7 @@ export function NotesPanel({ project }: { project: Project }) {
         setEditedLocal(prev => new Set(prev).add(id));
         void load();
       } else {
-        const saved = await api.updateProjectNote(project.id, id, cur.draft, cur.baseUpdatedAt);
+        const saved = await api.updateProjectNote(project.id, id, cur.draft, base);
         const newVersion = saved && typeof saved === 'object' && saved.updated_at ? saved.updated_at : null;
         setNotes(prev => prev.map(n => (n.id === id ? { ...n, body: cur.draft, updated_at: newVersion ?? n.updated_at } : n)));
         if (!newVersion) void load(); // never guess the new version
@@ -309,6 +351,7 @@ export function NotesPanel({ project }: { project: Project }) {
   };
 
   const toggleExpanded = (id: string) => {
+    setRowNotice(n => (n?.id === id ? null : n));
     if (editing?.id === id && expanded.has(id)) {
       if (editing.phase === 'saving') return;
       // Collapsing keeps a dirty draft (no prompt); Edit brings it back.
@@ -642,6 +685,9 @@ export function NotesPanel({ project }: { project: Project }) {
                       />
                     ) : (
                       <>
+                        {rowNotice?.id === note.id && (
+                          <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.xs }}>{rowNotice.text}</div>
+                        )}
                         {parked[note.id] && (
                           <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.xs }}>
                             You have an unsaved draft of this note. Choose Edit to continue it.
@@ -734,6 +780,8 @@ const ROUTE_STATEMENT: Record<string, string> = {
   trusted_pool: 'Written on a trusted machine in your device pool.',
   cloud_session: 'Written via your configured session provider.',
   unknown: 'Write-up provenance was not recorded.',
+  local_unreachable: 'The local model was unreachable.',
+  skipped: 'No write-up was made.',
 };
 
 /** The caption under a summary, built from structured provenance fields (never from note text). */
@@ -751,7 +799,7 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
   textareaRef: React.RefObject<HTMLTextAreaElement>;
   onDraft: (draft: string) => void;
   onSave: () => void;
-  onCancel: () => void;
+  onCancel: (fromKey?: boolean) => void;
   onReload: () => void;
   onKeepDraft: () => void;
 }) {
@@ -773,8 +821,9 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
         readOnly={saving}
         onChange={e => onDraft(e.target.value)}
         onKeyDown={e => {
+          if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); return; }
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); onSave(); }
-          if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+          if (e.key === 'Escape') { e.preventDefault(); onCancel(true); }
         }}
         aria-label={meeting ? 'Edit summary content' : 'Edit note content'}
         rows={10}
@@ -808,8 +857,11 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
               </section>
               <div>
                 <Button size="regular" colors={colors} variant="ghost" onClick={onKeepDraft}>
-                  Keep my draft and save over it
+                  Use my draft
                 </Button>
+                <span style={{ marginLeft: space.sm, color: colors.textDim }}>
+                  Your next Save will replace the newer version.
+                </span>
               </div>
             </>
           )}
@@ -821,7 +873,7 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
           style={{ '--pa-btn-bg': colors.cyanSoft, '--pa-btn-border': colors.borderHi, '--pa-btn-weight': 600, fontFamily: font.body } as CSSProperties}>
           {saving ? 'Saving…' : 'Save changes'}
         </Button>
-        <Button size="regular" colors={colors} variant="ghost" onClick={onCancel} disabled={saving}
+        <Button size="regular" colors={colors} variant="ghost" onClick={() => onCancel(false)} disabled={saving}
           style={editing.confirmDiscard ? ({ '--pa-btn-fg': colors.danger } as CSSProperties) : undefined}>
           {editing.confirmDiscard ? 'Discard changes — sure?' : 'Cancel'}
         </Button>
@@ -1005,10 +1057,12 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
   const [confirmReplace, setConfirmReplace] = useState(false);
   const alive = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // A terminal receipt counts as this run's result only once its attempt
-  // counter is past this value (undefined: accept any, for services that
-  // do not report one).
-  const floor = useRef<number | undefined>(undefined);
+  // A terminal receipt counts as THIS run's result only once this run has been
+  // seen pending/running (the POST's own receipt counts) — never by comparing
+  // `attemptCount`, which is a retry budget the server resets, not a run counter.
+  const seenActive = useRef(false);
+  // Which mount-time read is current (StrictMode runs the effect twice).
+  const mountGen = useRef(0);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const cb = useRef({ onDone, onRunningChange });
@@ -1022,13 +1076,17 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
       try {
         const r = await api.getMeetingTriage(projectId, meetingId);
         if (!alive.current) return;
+        if (ACTIVE_STATUS.includes(r.status)) seenActive.current = true;
         const terminal = r.status === 'completed' || r.status === 'failed' || r.status === 'skipped';
-        const advanced = floor.current === undefined || typeof r.attemptCount !== 'number' || r.attemptCount > floor.current;
-        if (terminal && advanced) {
+        if (terminal && seenActive.current) {
           setPhase('idle');
           const detail = r.lastError ? `: ${String(r.lastError).replace(/\s+/g, ' ').slice(0, 160)}` : '.';
           setMessage(r.status === 'completed'
-            ? { text: 'Write-up updated.', error: false }
+            ? (r.summaryConflict
+              ? { text: 'Your edit arrived while it was writing — your version was kept.', error: false }
+              : r.summaryKept
+                ? { text: 'Your edited summary was kept.', error: false }
+                : { text: 'Write-up updated.', error: false })
             : { text: `Write-up ${r.status}${detail}`, error: true });
           cb.current.onDone();
           return;
@@ -1047,21 +1105,25 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
     // Set true here, not only at creation: StrictMode runs cleanup and then the
     // effect again on the same instance.
     alive.current = true;
+    const gen = ++mountGen.current;
     void (async () => {
       try {
         const r = await api.getMeetingTriage(projectId, meetingId);
-        if (!alive.current) return;
+        // A superseded effect run (StrictMode) must not start a second poll chain.
+        if (!alive.current || mountGen.current !== gen) return;
         if (ACTIVE_STATUS.includes(r.status)) {
-          floor.current = undefined;
+          seenActive.current = true;
+          if (timer.current) clearTimeout(timer.current);
           setPhase('running');
           poll(1);
         }
       } catch { /* no receipt: nothing is running */ }
     })();
-    return () => { alive.current = false; if (timer.current) clearTimeout(timer.current); };
+    return () => { alive.current = false; mountGen.current += 1; if (timer.current) clearTimeout(timer.current); };
   }, [projectId, meetingId, poll]);
 
-  useEffect(() => { cb.current.onRunningChange(phase !== 'idle'); }, [phase]);
+  // Stalled does not lock Edit: the server guards the write.
+  useEffect(() => { cb.current.onRunningChange(phase === 'running'); }, [phase]);
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
   useEffect(() => { if (blocked) { setOpen(false); setConfirmReplace(false); } }, [blocked]);
 
@@ -1069,16 +1131,16 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
     if (tooLong || phase !== 'idle' || blocked) return;
     setMessage(null);
     setConfirmReplace(false);
+    seenActive.current = false;
     setPhase('running');
-    let before: number | undefined;
-    try {
-      const r = await api.getMeetingTriage(projectId, meetingId);
-      if (typeof r.attemptCount === 'number') before = r.attemptCount;
-    } catch { /* no receipt yet */ }
     try {
       const trimmed = instruction.trim();
-      const r = await api.regenerateMeeting(meetingId, trimmed || undefined, force || undefined);
-      floor.current = before ?? (typeof r?.attemptCount === 'number' ? r.attemptCount - 1 : undefined);
+      await api.regenerateMeeting(meetingId, trimmed || undefined, force || undefined);
+      // The service answers with the receipt already pending/running for THIS
+      // run (or, for an older one with no receipt, we fall back to taking the
+      // first terminal status): either way the first terminal status from here
+      // is this run's result.
+      seenActive.current = true;
       setOpen(false);
       setInstruction('');
       poll(1);
@@ -1089,14 +1151,15 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
         let r: Awaited<ReturnType<typeof api.getMeetingTriage>> | null = null;
         try { r = await api.getMeetingTriage(projectId, meetingId); } catch { /* unknown */ }
         if (r && ACTIVE_STATUS.includes(r.status)) {
-          floor.current = typeof r.attemptCount === 'number' ? r.attemptCount - 1 : undefined;
+          seenActive.current = true;
           setMessage({ text: 'A write-up is already running. Following it.', error: false });
           setOpen(false);
           poll(1);
           return;
         }
         setPhase('idle');
-        setMessage({ text: "The write-up wasn't started. The summary may have changed elsewhere; check it and try again.", error: true });
+        setMessage({ text: "The write-up wasn't started. The summary may have changed elsewhere; the note is reloading, then try again.", error: true });
+        cb.current.onDone(); // the note refreshes so the next try sees the edited summary
         return;
       }
       setPhase('idle');
@@ -1150,7 +1213,9 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
             value={instruction}
             onChange={e => { setInstruction(e.target.value); setConfirmReplace(false); }}
             onKeyDown={e => {
-              if (e.key === 'Enter') { e.preventDefault(); submit(); }
+              if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); return; }
+              // The second step of the replace-confirm is a button only.
+              if (e.key === 'Enter') { e.preventDefault(); if (!confirmReplace) submit(); }
               if (e.key === 'Escape') { e.preventDefault(); closeField(); }
             }}
             aria-label="Instruction for this write-up (optional)"

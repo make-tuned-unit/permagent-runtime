@@ -217,8 +217,9 @@ export function sameAttendee(a: MeetingAttendeeInput, b: MeetingAttendeeInput): 
 
 /** Add `next` unless it duplicates someone already listed. Entries are
  *  normalised (trimmed; an empty email or id is dropped, never invented). A
- *  nameless entry is refused. A directory pick whose email matches a typed-in
- *  entry REPLACES that entry (it gains the CRM id) instead of being refused.
+ *  nameless entry is refused. A directory pick whose email AND name match a
+ *  typed-in entry REPLACES that entry (it gains the CRM id); with a different
+ *  name both are kept.
  *  Pure; tested. */
 export function addAttendeeTo(
   list: MeetingAttendeeInput[],
@@ -236,9 +237,13 @@ export function addAttendeeTo(
   const at = list.findIndex(x => sameAttendee(x, entry));
   if (at === -1) return { list: [...list, entry], added: true };
   if (entry.entityUuid && !list[at].entityUuid) {
-    const copy = list.slice();
-    copy[at] = entry;
-    return { list: copy, added: true };
+    // The same email is only the same PERSON when the names agree too.
+    if (list[at].displayName.trim().toLowerCase() === displayName.toLowerCase()) {
+      const copy = list.slice();
+      copy[at] = entry;
+      return { list: copy, added: true };
+    }
+    return { list: [...list, entry], added: true };
   }
   return { list, added: false };
 }
@@ -260,11 +265,14 @@ export function meetingSidesOf(s: RecordingSources | null | undefined): 'mic' | 
 export function sidesCaptured(o: {
   micOpened: boolean;
   micParts: string[];
+  /** Far-side capture was CONFIRMED (the helper's ready event or a real chunk),
+   *  not merely spawned: a spawned helper can still fail on permission. */
   systemReady: boolean;
   farParts: string[];
 }): 'mic' | 'system' | 'both' | undefined {
   const mic = o.micOpened && !(o.micParts.length > 0 && o.micParts.every(p => p === GAP_MARKER));
-  const system = o.systemReady || o.farParts.some(p => p.trim().length > 0);
+  // A gap marker records a failure, not far-side words.
+  const system = o.systemReady || o.farParts.some(p => p.trim().length > 0 && p !== GAP_MARKER);
   return meetingSidesOf({ mic, system, app: null });
 }
 
@@ -880,6 +888,8 @@ export function useMeetingDictation() {
         || farCaptureGenerationRef.current !== generation) return;
       if (stash.seen!.has(path)) return;
       stash.seen!.add(path);
+      // A real far-side chunk is proof the capture is running.
+      systemReadyRef.current = true;
       const slot = stash.parts.length;
       stash.parts.push('');
       stash.pending!.add(slot);
@@ -978,6 +988,10 @@ export function useMeetingDictation() {
             ? 'Screen Recording permission is off, so the other participants are not being recorded. Grant it to Permagent in System Settings → Privacy & Security → Screen Recording, then restart the recording.'
             : `System audio capture failed (${payload.detail}).${stillRecording}`,
         );
+      }, () => {
+        // The helper reported it is capturing (not merely spawned).
+        if (recordingIdRef.current !== recordingId || farCaptureGenerationRef.current !== generation) return;
+        systemReadyRef.current = true;
       });
       unlistenRef.current = [off];
       farIntakeRef.current = intake;
@@ -1212,6 +1226,9 @@ export function useMeetingDictation() {
     setRecoveredDrafts(existingDrafts);
     if (existingDrafts.length >= MAX_DRAFTS) {
       setError(`All ${MAX_DRAFTS} recovery slots are in use. Save or discard a recovered recording before starting another.`);
+      // The picker already closed on Start: what was chosen in it must not
+      // ride into some later session.
+      resetMeetingFields();
       setState('idle');
       return;
     }
@@ -1309,6 +1326,7 @@ export function useMeetingDictation() {
       const message = 'A recovery draft could not be saved on this device, so recording did not start. Save or discard an existing recovered draft, or free device storage, then try again.';
       setDraftPersistenceError(message);
       setError(message);
+      resetMeetingFields();
       setState(existingDrafts.length > 0 ? 'idle' : 'error');
       startingRef.current = false;
       return;
@@ -1485,7 +1503,6 @@ export function useMeetingDictation() {
       ? await startSystemAudio(recordingId, { micLive: micWanted, appBundleId: app?.bundleId ?? null })
       : null;
     startingRef.current = false;
-    systemReadyRef.current = systemAudio && farError === null;
     if (draftWriteFailedRef.current) return;
     if (recordingIdRef.current !== recordingId) {
       // Unmounted while the helper was starting: neither source may outlive us.
@@ -1514,7 +1531,7 @@ export function useMeetingDictation() {
     setState('recording');
   }, [
     stopSystemAudio, state, flushChunk, teardownAudio, startSystemAudio, systemAudio,
-    systemAudioApp, recordMic, stashDraft, clearDraft,
+    systemAudioApp, recordMic, stashDraft, clearDraft, resetMeetingFields,
   ]);
 
   /** Stop capture immediately and preserve the same meeting. Its ordered

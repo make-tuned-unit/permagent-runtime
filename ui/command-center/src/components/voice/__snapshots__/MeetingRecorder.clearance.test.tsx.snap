@@ -100,7 +100,6 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -253,7 +252,6 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -435,7 +433,6 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -588,7 +585,6 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -770,7 +766,6 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -923,7 +918,6 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -1105,7 +1099,6 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"
@@ -1258,7 +1251,6 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     />
     <div>
       <button
-        aria-controls=":id2:"
         aria-expanded="false"
         class="pa-btn pa-btn--ghost"
         data-size="regular"

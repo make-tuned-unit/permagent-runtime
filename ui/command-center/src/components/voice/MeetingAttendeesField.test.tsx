@@ -186,10 +186,27 @@ describe('MeetingAttendeesField (review fixes)', () => {
 
   it('offers a directory person whose email matches a typed-in entry, and picking links it', async () => {
     apiFetch.mockResolvedValue([person(1, { display_name: 'Ada Lovelace', email: 'ada@x.com' })]);
-    render([{ displayName: 'Ada', email: 'ada@x.com', source: 'manual' }]);
+    render([{ displayName: 'ada lovelace', email: 'ada@x.com', source: 'manual' }]);
     await search('ada');
     act(() => button('Ada Lovelace').click());
     expect(latest).toEqual([{ entityUuid: 'ent-1', displayName: 'Ada Lovelace', email: 'ada@x.com', source: 'manual' }]);
+  });
+
+  it('same email but a different name keeps the typed-in person and says so', async () => {
+    apiFetch.mockResolvedValue([person(1, { display_name: 'Alice', email: 'team@x.com' })]);
+    render([{ displayName: 'Bob', email: 'team@x.com', source: 'manual' }]);
+    await search('alice');
+    act(() => button('Alice').click());
+    expect(latest.map(a => a.displayName)).toEqual(['Bob', 'Alice']);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('Kept the typed-in Bob as well');
+  });
+
+  it('aria-controls is set only while the form is open', () => {
+    render();
+    const toggle = () => button('Add someone not in the list');
+    expect(toggle().hasAttribute('aria-controls')).toBe(false);
+    act(() => toggle().click());
+    expect(toggle().getAttribute('aria-controls')).toBe(host.querySelector('[role="group"][aria-label="Add someone not in the list"]')!.id);
   });
 
   it('chips show the email and linked versus typed-in as visible text', () => {

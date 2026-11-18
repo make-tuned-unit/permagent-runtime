@@ -98,10 +98,28 @@ describe('untrusted', () => {
     expect(openInBrowser).toHaveBeenCalledWith('https://example.com/a');
   });
 
-  it('shows the real host when the visible text looks like a different URL', () => {
-    const el = render('[https://zoom.us/rec/1](https://evil.example/login) and [Zoom recording](https://zoom.us/rec/2) and [zoom.us](https://zoom.us/x)', true);
-    expect(el.textContent).toContain('https://zoom.us/rec/1 (evil.example)');
-    expect(el.textContent).not.toContain('(zoom.us)');
+  it('shows the real host on every link whose text is not exactly where it goes', () => {
+    const el = render([
+      '[https://zoom.us/rec/1](https://evil.example/login)',
+      '[Open zoom.us/rec/1](https://evil.two/x)',
+      '[zoom.us recording](https://evil.three/x)',
+      '[![zoom](https://zoom.us/a.png)](https://evil.four/x)',
+      '[https://zoom.us@evil.five/login](https://zoom.us@evil.five/login)',
+      '[Zoom recording](https://zoom.us/rec/2)',
+    ].join('\n\n'), true);
+    const t = el.textContent!;
+    expect(t).toContain('(evil.example)');
+    expect(t).toContain('(evil.two)');
+    expect(t).toContain('(evil.three)');
+    expect(t).toContain('(evil.four)');
+    expect(t).toContain('(evil.five)');
+    expect(t).toContain('(zoom.us)');
+    expect(t).not.toContain('(zoom.us@');
+  });
+
+  it('adds no hint when the text is the address itself or names the same host', () => {
+    const el = render('[https://zoom.us/rec/1](https://zoom.us/rec/1) and [zoom.us/rec/2](https://zoom.us/rec/2) and www.example.com/a', true);
+    expect(el.textContent).not.toMatch(/\(zoom\.us\)|\(www\.example\.com\)/);
   });
 
   it('preserves single line breaks in paragraphs and list items', () => {

@@ -83,11 +83,16 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
     .slice(0, MAX_RESULTS);
 
   const pick = useCallback((p: DirectoryPerson) => {
+    // A typed-in entry with this person's email but another name stays listed.
+    const kept = attendees.find(a => !a.entityUuid && a.email && p.email
+      && a.email.trim().toLowerCase() === p.email.trim().toLowerCase()
+      && a.displayName.trim().toLowerCase() !== p.display_name.trim().toLowerCase());
     const added = onAdd({ entityUuid: p.entity_uuid, displayName: p.display_name, email: p.email });
-    setNote(added ? null : `${p.display_name} is already listed.`);
+    setNote(!added ? `${p.display_name} is already listed.`
+      : kept ? `Kept the typed-in ${kept.displayName} as well: same email, different name.` : null);
     if (added) { setQuery(''); setResults([]); setStatus('idle'); }
     searchRef.current?.focus();
-  }, [onAdd]);
+  }, [onAdd, attendees]);
 
   const addManual = useCallback(() => {
     const n = name.trim();
@@ -182,7 +187,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
       )}
 
       <div>
-        <Button size="regular" colors={colors} flashSuccess={false} aria-expanded={manualOpen} aria-controls={manualId}
+        <Button size="regular" colors={colors} flashSuccess={false} aria-expanded={manualOpen} aria-controls={manualOpen ? manualId : undefined}
           onClick={() => {
             if (manualOpen) { setManualOpen(false); setManualError(null); return; }
             setManualOpen(true);

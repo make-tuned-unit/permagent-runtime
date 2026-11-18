@@ -44,8 +44,12 @@ export function MarkdownContent({ content, untrusted = false }: { content: strin
       const host = typeof href === 'string' && /^https?:\/\//i.test(href) ? hostOf(href) : null;
       if (!host) return <span>{children}</span>;
       const text = nodeText(children).trim();
-      const shownHost = URLISH_TEXT.test(text) ? (hostOf(/^https?:\/\//i.test(text) ? text : `http://${text}`) ?? '') : null;
-      const mismatch = shownHost !== null && shownHost !== host;
+      const textHost = URLISH_TEXT.test(text) ? hostOf(/^https?:\/\//i.test(text) ? text : `http://${text}`) : null;
+      // `host` never includes userinfo (`https://zoom.us@evil.example` is evil.example).
+      let hasUserinfo = false;
+      try { const u = new URL(href!); hasUserinfo = !!(u.username || u.password); } catch { /* host parsed above */ }
+      // Anything whose visible text is not exactly where it goes shows the real host.
+      const mismatch = hasUserinfo || !(text === href || (textHost !== null && textHost === host));
       return (
         <>
           <a

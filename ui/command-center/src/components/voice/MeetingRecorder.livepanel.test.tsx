@@ -49,3 +49,29 @@ it('edits the title and the attendees from the live panel', async () => {
   act(() => Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Add')!.click());
   expect(mockDictation.addAttendee).toHaveBeenCalledWith({ displayName: 'Late Joiner', email: null });
 });
+
+it.each(['paused', 'pausing', 'resuming', 'stop-unconfirmed'])(
+  'the rail Record button in "%s" shows the meeting panel, never the picker, and leaves the meeting\'s fields alone',
+  async state => {
+    mockDictation.state = state;
+    try {
+      await act(async () => root.render(<MeetingRecorder open />));
+      act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(mockDictation.clearMeetingFields).not.toHaveBeenCalled();
+    } finally { mockDictation.state = 'recording'; }
+  },
+);
+
+it('closing the picker while idle clears what was chosen in it; closing it any other time never does', async () => {
+  mockDictation.state = 'idle';
+  try {
+    await act(async () => root.render(<MeetingRecorder open />));
+    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(mockDictation.clearMeetingFields).toHaveBeenCalledTimes(1);
+  } finally { mockDictation.state = 'recording'; }
+});

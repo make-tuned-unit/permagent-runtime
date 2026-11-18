@@ -290,6 +290,8 @@ async function settle() {
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
+/** The helper reports it is capturing (the shell's `system_audio_ready`). */
+const helperReady = () => act(() => { emit('system_audio_ready', undefined); });
 const sentMeeting = (call = 0) => createProjectNote.mock.calls[call][1].meeting as import('../lib/api').MeetingSaveMeta | undefined;
 const ADA = { entityUuid: 'ent-ada', displayName: 'Ada Lovelace', email: 'ada@example.com' };
 
@@ -403,6 +405,7 @@ describe('save body: meeting object', () => {
     const both = mount();
     act(() => both.h.setSystemAudio(true));
     await run(() => both.h.start(PROJECT_A));
+    helperReady();
     await recordAndStop(both);
     expect(sentMeeting(1)!.sides).toBe('both');
     both.unmount();
@@ -410,6 +413,7 @@ describe('save body: meeting object', () => {
     const sys = mount();
     act(() => { sys.h.setSystemAudio(true); sys.h.setRecordMic(false); });
     await run(() => sys.h.start(PROJECT_A));
+    helperReady();
     act(() => sys.h.setUserNotes('typed while only the call was captured'));
     await run(() => sys.h.stop());
     expect(sentMeeting(2)!.sides).toBe('system');
@@ -525,8 +529,8 @@ describe('attendee dedupe (review B2)', () => {
     expect(sameAttendee({ ...ALICE, source: 'manual' }, { ...BOBBY, source: 'manual' })).toBe(false);
   });
 
-  it('a directory pick whose email equals a typed-in entry REPLACES it and gains the id', () => {
-    const typed = addAttendeeTo(addAttendeeTo([], { displayName: 'Early' }).list, { displayName: 'Ada', email: 'Ada@X.com' }).list;
+  it('a directory pick with the same email AND name as a typed-in entry REPLACES it and gains the id', () => {
+    const typed = addAttendeeTo(addAttendeeTo([], { displayName: 'Early' }).list, { displayName: ' ada lovelace ', email: 'Ada@X.com' }).list;
     const r = addAttendeeTo(typed, { entityUuid: 'id-ada', displayName: 'Ada Lovelace', email: 'ada@x.com' });
     expect(r.added).toBe(true);
     expect(r.list).toEqual([
@@ -547,6 +551,16 @@ describe('attendee dedupe (review B2)', () => {
   });
 });
 
+describe('same email, different name (review)', () => {
+  it('keeps the typed-in person and adds the picked one', () => {
+    const typed = addAttendeeTo([], { displayName: 'Bob', email: 'team@acme.com' }).list;
+    const r = addAttendeeTo(typed, { entityUuid: 'id-alice', displayName: 'Alice', email: 'team@acme.com' });
+    expect(r.added).toBe(true);
+    expect(r.list.map(a => a.displayName)).toEqual(['Bob', 'Alice']);
+    expect(r.list[0]).not.toHaveProperty('entityUuid');
+  });
+});
+
 describe('sidesCaptured (review B3)', () => {
   it('counts what was captured, not what was requested', () => {
     expect(sidesCaptured({ micOpened: true, micParts: ['hi'], systemReady: false, farParts: [] })).toBe('mic');
@@ -555,10 +569,29 @@ describe('sidesCaptured (review B3)', () => {
     expect(sidesCaptured({ micOpened: false, micParts: [], systemReady: true, farParts: [] })).toBe('system');
     expect(sidesCaptured({ micOpened: true, micParts: [GAP_MARKER], systemReady: true, farParts: [] })).toBe('system');
     expect(sidesCaptured({ micOpened: false, micParts: [], systemReady: false, farParts: [' '] })).toBeUndefined();
+    // Helper spawned, then failed before it was ever ready: the gap marker is a failure, not far-side words.
+    expect(sidesCaptured({ micOpened: true, micParts: ['hi'], systemReady: false, farParts: [GAP_MARKER] })).toBe('mic');
+    // A system-only recording whose helper failed captured nothing: no sides at all.
+    expect(sidesCaptured({ micOpened: false, micParts: [], systemReady: false, farParts: [GAP_MARKER] })).toBeUndefined();
   });
 });
 
 describe('abandoned picker session (review B1)', () => {
+  it('start() refusing (all recovery slots in use) clears the fields so they cannot ride into a later session', async () => {
+    for (let i = 0; i < 5; i++) {
+      localStorage.setItem(draftKey(`2026-11-0${i + 1}T10:00:00.000Z`), JSON.stringify({
+        projectId: 'p', projectName: 'P', startedAt: `2026-11-0${i + 1}T10:00:00.000Z`, parts: ['x'], farParts: [],
+      }));
+    }
+    const r = mount();
+    act(() => { r.h.addAttendee(ADA); r.h.setMeetingTitle('Stale'); });
+    await run(() => r.h.start(PROJECT_A));
+    expect(r.h.state).toBe('idle');
+    expect(r.h.error).toMatch(/recovery slots/);
+    expect(r.h.attendees).toEqual([]);
+    expect(r.h.meetingTitle).toBe('');
+  });
+
   it('clearMeetingFields drops the title and attendees, so the next meeting saves with none and an auto title', async () => {
     const r = mount();
     act(() => { r.h.addAttendee(ADA); r.h.setMeetingTitle('Stale title'); });
@@ -591,10 +624,43 @@ describe('sides and times are what happened (review B3)', () => {
     expect(sentMeeting()!.sides).toBe('mic');
   });
 
+  it('a helper that was spawned but never reported ready (permission failure) is not counted as the far side', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A)); // start_system_audio returned OK; no ready event follows
+    act(() => emit('system_audio_error', { kind: 'permission', detail: 'denied' }));
+    await recordAndStop(r);
+    expect(sentMeeting()!.sides).toBe('mic');
+  });
+
+  it('a real far-side chunk counts the far side even without a ready event', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    farTexts.set('/tmp/c1.wav', 'they said hello');
+    act(() => emit('system_audio_chunk', '/tmp/c1.wav'));
+    await settle();
+    await recordAndStop(r);
+    expect(sentMeeting()!.sides).toBe('both');
+  });
+
+  it('a system-only recording whose helper failed saves no sides', async () => {
+    const r = mount();
+    act(() => { r.h.setSystemAudio(true); r.h.setRecordMic(false); });
+    await run(() => r.h.start(PROJECT_A));
+    act(() => emit('system_audio_error', { kind: 'permission', detail: 'denied' }));
+    await settle();
+    // The recording ends itself; whatever was saved or kept, no far side was captured.
+    const call = createProjectNote.mock.calls[0]?.[1]?.meeting;
+    if (call) expect(call.sides).toBeUndefined();
+    expect(readDrafts().every(d => d.sides === undefined || d.sides === 'mic')).toBe(true);
+  });
+
   it('the seed draft never carries the previous recording\'s sides', async () => {
     const first = mount();
     act(() => first.h.setSystemAudio(true));
     await run(() => first.h.start(PROJECT_A));
+    helperReady();
     await recordAndStop(first);
     expect(sentMeeting(0)!.sides).toBe('both');
     first.unmount();

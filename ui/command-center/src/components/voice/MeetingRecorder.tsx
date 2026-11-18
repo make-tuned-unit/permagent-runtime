@@ -179,8 +179,10 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const closePicker = useCallback(() => {
     setPickerOpen(false);
     setFilter('');
-    clearMeetingFields();
-  }, [clearMeetingFields]);
+    // Only when no meeting is in hand: a paused or live meeting's title and
+    // people belong to IT, not to this picker session.
+    if (state === 'idle') clearMeetingFields();
+  }, [clearMeetingFields, state]);
   const recordOpenRequest = useAppNavigationRequests(s => s.recordOpen);
   useEffect(() => {
     if (!recordOpenRequest) return;
@@ -364,8 +366,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   }, [pickerOpen, projects]);
 
   const onButton = () => {
-    if (state === 'recording') {
-      // While recording, the rail button SURFACES the panel (docked in the
+    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') {
+      // While a meeting is live or paused, the rail button SURFACES the panel (docked in the
       // chat sidebar) instead of stop-saving — a collapsed-rail misclick must
       // never end a live meeting. Stop & save lives on the panel.
       useCommandCenter.getState().openChatDock();

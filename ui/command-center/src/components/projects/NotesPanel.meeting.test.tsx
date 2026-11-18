@@ -163,7 +163,7 @@ describe('markdown rendering', () => {
 });
 
 describe('editing', () => {
-  it('PUTs the raw markdown and updates the view optimistically', async () => {
+  it('PUTs the raw markdown and shows the saved text once the request settles', async () => {
     await render();
     await open('Plain');
     await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[1]);
@@ -176,7 +176,7 @@ describe('editing', () => {
     expect(q('h2')?.textContent).toBe('Changed');
   });
 
-  it('rolls back and keeps the draft when the save fails', async () => {
+  it('keeps the draft and the stored body when the save fails', async () => {
     updateProjectNote.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
     await render();
     await open('Plain');
@@ -402,7 +402,7 @@ describe('meeting notes from structured parts', () => {
     expect(q('section[aria-label="Current version"]')?.textContent).toContain('server text');
     expect(textarea()!.value).toBe('my draft');
     updateMeetingSummary.mockResolvedValue({ ...PARTS, summaryMarkdown: 'my draft', updatedAt: 'v10' });
-    await click(byText('Keep my draft and save over it'));
+    await click(byText('Use my draft'));
     expect(updateMeetingSummary).toHaveBeenCalledTimes(1); // nothing sent until Save
     await click(byText('Save changes'));
     expect(updateMeetingSummary).toHaveBeenLastCalledWith('rec-1', 'my draft', 'v9');
@@ -514,7 +514,7 @@ describe('editing safety', () => {
     expect(q('[role="alert"]')?.textContent).toContain('changed since you opened it');
     expect(q('section[aria-label="Current version"]')?.textContent).toContain('theirs');
     expect(textarea()!.value).toBe('my edit');
-    await click(byText('Keep my draft and save over it'));
+    await click(byText('Use my draft'));
     await click(byText('Save changes'));
     expect(updateProjectNote).toHaveBeenCalledWith('p1', 'n1', 'my edit', '2026-08-10T12:30:00Z');
   });
@@ -564,7 +564,9 @@ describe('editing safety', () => {
     const esc = () => act(async () => { textarea()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await esc();
     expect(byText('Discard changes — sure?')).toBeDefined();
-    await esc();
+    await esc(); // a second Esc (a held key) is not the confirmation
+    expect(textarea()).not.toBeNull();
+    await click(byText('Discard changes — sure?'));
     expect(textarea()).toBeNull();
     expect(document.activeElement).toBe(editButtons()[1]);
   });
@@ -579,22 +581,70 @@ describe('write again hardening', () => {
   }
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
-  it('does not take a stale "completed" as the result: waits for the attempt counter to advance', async () => {
+  it('completes against the real counter: it resets to 0 on regenerate, then 1 when claimed, and ends at 1 again', async () => {
     await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', attemptCount: 2 });
-    regenerateMeeting.mockResolvedValue({ status: 'running', attemptCount: 3 });
+    // Before the click the receipt reads completed with attemptCount 1 (first run succeeded first try).
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', attemptCount: 1 });
+    regenerateMeeting.mockResolvedValue({ status: 'pending', attemptCount: 0 });
     await click(byText('Write again'));
     vi.useFakeTimers();
     await click(byText('Rewrite summary'));
     listProjectNotes.mockClear();
+    getMeetingTriage.mockResolvedValue({ status: 'running', attemptCount: 1 });
     await advance(2100);
     expect(container.textContent).toContain('Writing…');
-    expect(container.textContent).not.toContain('Write-up updated.');
     expect(listProjectNotes).not.toHaveBeenCalled();
-    getMeetingTriage.mockResolvedValue({ status: 'completed', attemptCount: 3 });
+    getMeetingTriage.mockResolvedValue({ status: 'completed', attemptCount: 1 });
     await advance(2100);
     expect(container.textContent).toContain('Write-up updated.');
     expect(listProjectNotes).toHaveBeenCalled();
+  });
+
+  it('says so when the edited summary was kept or an edit arrived mid-run', async () => {
+    await openMeeting();
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', summaryKept: true });
+    regenerateMeeting.mockResolvedValue({ status: 'pending' });
+    await click(byText('Write again'));
+    vi.useFakeTimers();
+    await click(byText('Rewrite summary'));
+    await advance(2100);
+    expect(container.textContent).toContain('Your edited summary was kept');
+    expect(container.textContent).not.toContain('Write-up updated.');
+  });
+
+  it('reports the conflict wording when the edit arrived during the run', async () => {
+    await openMeeting();
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', summaryConflict: true });
+    regenerateMeeting.mockResolvedValue({ status: 'pending' });
+    await click(byText('Write again'));
+    vi.useFakeTimers();
+    await click(byText('Rewrite summary'));
+    await advance(2100);
+    expect(container.textContent).toContain('Your edit arrived while it was writing — your version was kept.');
+  });
+
+  it('allows Edit once the watch has stalled (the server guards the write)', async () => {
+    await openMeeting();
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
+    regenerateMeeting.mockResolvedValue({ status: 'running', attemptCount: 1 });
+    await click(byText('Write again'));
+    vi.useFakeTimers();
+    await click(byText('Rewrite summary'));
+    expect(editButtons()[0].disabled).toBe(true);
+    await advance(2000 * 92);
+    expect(container.textContent).toContain('Still running');
+    expect(editButtons()[0].disabled).toBe(false);
+  });
+
+  it('refreshes the note when a 409 is not a running job (an edit the client did not know about)', async () => {
+    await openMeeting();
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', attemptCount: 1 });
+    regenerateMeeting.mockRejectedValue(Object.assign(new Error('edited'), { status: 409 }));
+    await click(byText('Write again'));
+    listProjectNotes.mockClear();
+    await click(byText('Rewrite summary'));
+    expect(listProjectNotes).toHaveBeenCalled();
+    expect(container.textContent).toContain("wasn't started");
   });
 
   it('attaches to the running job on a 409', async () => {
@@ -650,5 +700,126 @@ describe('write again hardening', () => {
     await click(byText('Rewrite summary'));
     await advance(2100);
     expect(container.textContent).toContain('Write-up updated.');
+  });
+});
+
+
+describe('review follow-ups', () => {
+  beforeEach(() => {
+    getMeeting.mockResolvedValue(PARTS);
+    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, plain]);
+  });
+
+  it('does not ask for meeting parts until the note is expanded', async () => {
+    await render();
+    expect(getMeeting).not.toHaveBeenCalled();
+    await open('Weekly sync');
+    expect(getMeeting).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers a 404 from the optional route and stops probing', async () => {
+    getMeeting.mockReset().mockRejectedValue(Object.assign(new Error('nf'), { status: 404 }));
+    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, { ...meeting, id: 'm2', title: 'Second', recording_id: 'rec-2', kind: 'meeting' }]);
+    await render();
+    await open('Weekly sync');
+    await open('Second');
+    expect(getMeeting).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to edit a meeting whose parts have no version, and says so in the note row', async () => {
+    getMeeting.mockResolvedValue({ summaryMarkdown: 'x' }); // no updatedAt
+    await render();
+    await open('Weekly sync');
+    await click(editButtons()[0]);
+    expect(textarea()).toBeNull();
+    const alert = q('#note-body-m1 [role="alert"]');
+    expect(alert?.textContent).toContain('needs a newer Permagent service');
+    expect(updateMeetingSummary).not.toHaveBeenCalled();
+  });
+
+  it('a transient failure opening the editor is retryable, not "needs a newer service"', async () => {
+    await render();
+    getMeeting.mockReset().mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+    await click(editButtons()[0]);
+    const alert = q('#note-body-m1 [role="alert"]');
+    expect(alert?.textContent).toContain('Try again');
+    expect(alert?.textContent).not.toContain('newer Permagent service');
+    getMeeting.mockResolvedValue(PARTS);
+    await click(editButtons()[0]);
+    expect(textarea()?.value).toBe(PARTS.summaryMarkdown);
+  });
+
+  it('never PUTs without the version it was based on', async () => {
+    listProjectNotes.mockResolvedValue([meeting, { ...plain, updated_at: undefined as unknown as string }]);
+    getMeeting.mockRejectedValue(Object.assign(new Error('nf'), { status: 404 }));
+    await render();
+    await open('Plain');
+    await click(editButtons()[1]);
+    await type(textarea()!, 'x');
+    await click(byText('Save changes'));
+    expect(updateProjectNote).not.toHaveBeenCalled();
+    expect(q('[role="alert"]')?.textContent).toContain("can't be saved safely");
+  });
+
+  it('collapsing a note parks a dirty draft and Edit brings it back', async () => {
+    await render();
+    await open('Plain');
+    await click(editButtons()[1]);
+    await type(textarea()!, 'half-written');
+    await open('Plain'); // collapse: no prompt, draft kept
+    expect(textarea()).toBeNull();
+    await open('Plain');
+    expect(container.textContent).toContain('You have an unsaved draft');
+    await click(editButtons()[1]);
+    expect(textarea()!.value).toBe('half-written');
+  });
+
+  it('typing in an open editor during a slow Edit click on another note is not lost', async () => {
+    const releases: Array<(v: unknown) => void> = [];
+    getMeeting.mockImplementation(() => new Promise(r => { releases.push(r); }));
+    await render();
+    await open('Plain'); // plain is collapsed-then-open; the meeting stays collapsed
+    await click(editButtons()[1]);
+    await type(textarea()!, 'typed before');
+    await act(async () => { editButtons()[0].click(); }); // the meeting fetch is now pending
+    await type(textarea()!, 'typed before, and during the fetch');
+    await act(async () => { releases.forEach(r => r(PARTS)); });
+    expect(textarea()!.value).toBe(PARTS.summaryMarkdown); // meeting editor is open now
+    await click(editButtons()[1]);
+    expect(textarea()!.value).toBe('typed before, and during the fetch');
+  });
+
+  it('ignores a held Enter in the instruction field: replace is confirmed by its button only', async () => {
+    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting', summary_edited: true }]);
+    await render();
+    await open('Weekly sync');
+    await click(byText('Write again'));
+    const input = q('input[aria-label^="Instruction"]')!;
+    const enter = (repeat: boolean) => act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat })); });
+    await enter(false);
+    expect(container.textContent).toContain('replaces your edits');
+    await enter(true);
+    await enter(false);
+    expect(regenerateMeeting).not.toHaveBeenCalled();
+    await click(byText('Replace my edits'));
+    expect(regenerateMeeting).toHaveBeenCalledWith('rec-1', undefined, true);
+  });
+
+  it('shows friendly text for unknown provenance routes', async () => {
+    getMeeting.mockResolvedValue({ ...PARTS, provenance: { provider: 'local', model: 'q', route: 'local_unreachable' } });
+    await render();
+    await open('Weekly sync');
+    expect(container.textContent).toContain('The local model was unreachable.');
+    expect(container.textContent).not.toContain('Route:');
+  });
+
+  it('under StrictMode a job already running at mount follows ONE poll chain', async () => {
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
+    await act(async () => root.render(<StrictMode><NotesPanel project={project} /></StrictMode>));
+    vi.useFakeTimers();
+    await open('Weekly sync');
+    getMeetingTriage.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    expect(getMeetingTriage.mock.calls.length).toBeLessThanOrEqual(1);
   });
 });
