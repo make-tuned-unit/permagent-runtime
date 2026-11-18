@@ -475,7 +475,14 @@ async fn delete_project_handler(
         .map_err(IntoResponse::into_response)?;
     let deleted = projects::delete_project(&pool, &project.id)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?;
+        .map_err(|e| {
+            // A meeting saved while the project was being deleted: nothing was deleted.
+            if e == projects::MEETINGS_REMAIN {
+                let body = serde_json::json!({ "error": e, "reason": "meetings_remain" });
+                return (StatusCode::CONFLICT, Json(body)).into_response();
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
+        })?;
     // `projects::delete_project` emits `project_changed(deleted)`.
     Ok(Json(DeleteResponse { deleted }))
 }

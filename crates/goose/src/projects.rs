@@ -532,6 +532,9 @@ pub async fn update_project(
     Ok(updated)
 }
 
+/// The refusal of [`delete_project`] while meetings of the project remain.
+pub const MEETINGS_REMAIN: &str = "This project still has meetings; delete them first";
+
 pub async fn delete_project(pool: &Pool<Sqlite>, id: &str) -> Result<bool, String> {
     if id == PERSONAL_PROJECT_ID {
         return Err("Cannot delete the Personal project".to_string());
@@ -541,18 +544,26 @@ pub async fn delete_project(pool: &Pool<Sqlite>, id: &str) -> Result<bool, Strin
     // A project's meetings are deleted first (their transcripts do not cascade). A
     // meeting or triage row that is still here, or was saved meanwhile, stops the
     // delete; a database without the meeting tables has none.
-    let meetings: i64 = sqlx::query_scalar(
+    let counted = sqlx::query_scalar::<_, i64>(
         "SELECT (SELECT COUNT(*) FROM meetings WHERE project_id = ?) \
               + (SELECT COUNT(*) FROM meeting_triage WHERE project_id = ?)",
     )
     .bind(id)
     .bind(id)
     .fetch_one(&mut *tx)
-    .await
-    .unwrap_or(0);
+    .await;
+    let meetings = match counted {
+        Ok(count) => count,
+        // Only a database without the meeting tables counts as having none.
+        Err(error) if error.to_string().contains("no such table") => 0,
+        Err(error) => {
+            let _ = tx.rollback().await;
+            return Err(error.to_string());
+        }
+    };
     if meetings > 0 {
         let _ = tx.rollback().await;
-        return Err("This project still has meetings; delete them first".to_string());
+        return Err(MEETINGS_REMAIN.to_string());
     }
     sqlx::query("DELETE FROM project_intel WHERE project_id = ?")
         .bind(id)

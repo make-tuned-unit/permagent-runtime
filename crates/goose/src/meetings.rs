@@ -520,6 +520,28 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // A database that ran an earlier shape of the table is upgraded in place, so the
+    // tombstone read at the start of every save with a recording id keeps working.
+    for (column, ddl) in [
+        (
+            "stores_done",
+            "ALTER TABLE meeting_tombstones ADD COLUMN stores_done INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "project_slug",
+            "ALTER TABLE meeting_tombstones ADD COLUMN project_slug TEXT",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('meeting_tombstones') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(pool)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
     collapse_duplicate_attendees_and_index(pool).await?;
     // The note PUT compares a version token; notes get their change counter here
     // because this is the one schema step that already runs after `project_notes`.
@@ -3569,6 +3591,53 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(found.meetings.len(), 2);
+    }
+
+    /// A database that ran an earlier shape of the tombstone table (ids and times
+    /// only) is upgraded by `apply_schema`: reads and inserts of the new shape work.
+    #[tokio::test]
+    async fn an_older_tombstone_table_is_upgraded_in_place() {
+        let pool = fresh().await;
+        sqlx::query("DROP TABLE meeting_tombstones")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE meeting_tombstones (
+                recording_id    TEXT PRIMARY KEY,
+                project_id      TEXT NOT NULL,
+                note_id         TEXT,
+                note_title      TEXT,
+                note_created_at TEXT,
+                session_id      TEXT,
+                deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO meeting_tombstones (recording_id, project_id) VALUES ('old', 'p')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(get_tombstone(&pool, "old").await.is_err(), "the old shape cannot be read");
+
+        apply_schema(&pool).await.unwrap();
+        apply_schema(&pool).await.unwrap(); // idempotent
+        let old = get_tombstone(&pool, "old").await.unwrap().unwrap();
+        assert!(!old.stores_done);
+        assert_eq!(old.project_slug, None);
+        sqlx::query(
+            "INSERT INTO meeting_tombstones \
+             (recording_id, project_id, note_id, session_id, project_slug) \
+             VALUES ('new', 'p', 'n', 's', 'slug')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let new = get_tombstone(&pool, "new").await.unwrap().unwrap();
+        assert_eq!(new.project_slug.as_deref(), Some("slug"));
+        assert_eq!(pending_tombstones(&pool, 10).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
