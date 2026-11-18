@@ -232,7 +232,7 @@ export const BUILT: Record<string, BuiltScreen> = {
     name: 'U3 meeting page, conflict with the other version',
     render: () => {
       let calls = 0;
-      return <Page m={meeting()} extra={{ getMeeting: async () => (++calls > 1 ? meeting({ summaryMarkdown: SUMMARY.replace('at the current price', 'with a price hold to 2028'), updatedAt: '2026-11-18T14:50:00.000Z#2' }) : meeting()) }} steps={[
+      return <Page m={meeting()} extra={{ getMeeting: async () => (++calls > 1 ? meeting({ summaryMarkdown: SUMMARY.replace('at the current price', 'with a price hold to 2028'), updatedAt: '2026-11-18T14:50:00.000Z#2', updatedAtTime: at(0, 14, 41) }) : meeting()) }} steps={[
         { wait: 400, key: { key: 'e', meta: true } },
         { type: { selector: 'textarea[aria-label="Edit the notes"]', value: SUMMARY.replace('12 months', '12 months (24 only with a price hold)') } },
         { click: 'Save' }, { wait: 300, click: 'Show the other version' },
