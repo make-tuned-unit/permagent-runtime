@@ -174,6 +174,41 @@ describe('views and keyboard', () => {
     expect(title()).toBe(start);
   });
 
+  // Motion rule 4 must not cost the keyboard: the tabpanel is a tab stop and
+  // stays the same node across date steps; focus never falls to <body>.
+  it('keeps the tabpanel node and focus when paging twice from inside the body', async () => {
+    await render({ initialView: 'month' });
+    const body = q('calendar-body')!;
+    body.focus();
+    expect(document.activeElement).toBe(body);
+    await key('ArrowRight', document.activeElement!);
+    await key('ArrowRight', document.activeElement!);
+    expect(q('calendar-title')!.textContent).toMatch(/December/);
+    expect(q('calendar-body')).toBe(body);
+    expect(host.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(body);
+  });
+
+  it('moves focus from an event button in the old body to the tabpanel when paging', async () => {
+    await render({ initialView: 'month' });
+    const inner = q('calendar-body')!.querySelector<HTMLElement>('button')!;
+    inner.focus();
+    await key('ArrowRight', inner);
+    expect(q('calendar-title')!.textContent).toMatch(/November/);
+    expect(host.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('Today when already on today does not slide', async () => {
+    await render({ initialView: 'month' });
+    await key('t');
+    expect(q('calendar-body')!.querySelector('.pa-slide-fwd, .pa-slide-back')).toBeNull();
+    await key('ArrowRight');
+    expect(q('calendar-body')!.querySelector('.pa-slide-fwd')).not.toBeNull();
+    await key('ArrowLeft');
+    expect(q('calendar-body')!.querySelector('.pa-slide-back')).not.toBeNull();
+  });
+
   it('ignores shortcuts with a modifier held', async () => {
     await render();
     await act(async () => {
