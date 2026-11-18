@@ -370,7 +370,7 @@ describe('save body: meeting object', () => {
     await run(() => r.h.start(PROJECT_A));
     await recordAndStop(r);
     expect(sentMeeting()!.titleSource).toBe('auto');
-    expect(sentMeeting()!.title).toMatch(/^Meeting dictation — /);
+    expect(sentMeeting()!.title).toMatch(/^Meeting, /);
     expect(createProjectNote.mock.calls[0][1].title).toBe(sentMeeting()!.title);
 
     createProjectNote.mockClear();

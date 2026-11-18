@@ -116,10 +116,11 @@ describe('joinTranscript', () => {
 });
 
 describe('meetingNoteTitle', () => {
-  it('names the note as a meeting dictation with the start date', () => {
+  it('names the meeting plainly, with the weekday, day, month and time', () => {
     const title = meetingNoteTitle(new Date(2026, 6, 20, 14, 5));
-    expect(title.startsWith('Meeting dictation — ')).toBe(true);
-    expect(title).toContain('2026');
+    expect(title.startsWith('Meeting, ')).toBe(true);
+    expect(title).toContain('20');
+    expect(title).not.toMatch(/dictation/i);
   });
 });
 

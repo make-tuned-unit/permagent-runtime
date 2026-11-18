@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  *
- * The picker carries an optional title and attendee list. Neither blocks Start,
+ * Title and people live in the Start popover's Options. Neither blocks Start,
  * and a failing people search does not either. Rendered for real; only the
  * network is mocked.
  */
@@ -19,14 +19,16 @@ vi.mock('../../lib/systemAudio', async orig => ({
 }));
 vi.mock('../../lib/dictationReadiness', () => ({ useDictationReadiness: () => readiness, getDictationReadiness: () => readiness }));
 
-import { ATTENDEES_HELPER, MeetingRecorder } from './MeetingRecorder';
+import { MeetingRecorder } from './MeetingRecorder';
 import { PEOPLE_SEARCH_DEBOUNCE_MS } from './MeetingAttendeesField';
+import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   localStorage.clear();
+  act(() => useCommandCenter.setState({ currentProjectId: 'p1' }));
   apiFetch.mockImplementation(async (url: string) => {
     if (url.startsWith('/api/people')) throw new Error('directory unavailable');
     return [{ id: 'p1', name: 'Synthetic One', status: 'active' }];
@@ -36,93 +38,79 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
-const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
-async function openPicker() {
+const popover = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New meeting"]');
+const flush = () => act(async () => { await new Promise(r => setTimeout(r, 0)); await new Promise(r => requestAnimationFrame(() => r(null))); });
+async function openStart(options = true) {
   act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());
-  await act(async () => { await new Promise(r => setTimeout(r, 0)); await new Promise(r => requestAnimationFrame(() => r(null))); });
+  await flush();
+  if (options) { act(() => btn('Options').click()); await flush(); }
 }
+const btn = (text: string) => Array.from(popover()!.querySelectorAll('button')).find(b => b.textContent?.trim() === text)!;
+const titleInput = () => popover()!.querySelector<HTMLInputElement>('input[placeholder^="Meeting, "]')!;
+const searchInput = () => popover()!.querySelector<HTMLInputElement>('input[aria-label="Search people to add to this meeting"]')!;
+const setValue = (el: HTMLInputElement, v: string) => {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  act(() => { set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); });
+};
+const wait = (ms: number) => act(async () => { await new Promise(r => setTimeout(r, ms)); });
 
-describe('Record picker: title and attendees', () => {
-  it('offers an optional title (placeholder is the automatic one), the people field and the helper line', async () => {
-    await openPicker();
-    const title = dialog().querySelector<HTMLInputElement>('input[placeholder^="Meeting dictation"]');
-    expect(title).not.toBeNull();
-    expect(dialog().textContent).toContain('Meeting title (optional)');
-    expect(dialog().textContent).toContain('Who is in this meeting?');
-    expect(dialog().textContent).toContain(ATTENDEES_HELPER);
-    expect(ATTENDEES_HELPER).toMatch(/Nothing is sent to anyone/);
-    expect(ATTENDEES_HELPER).toMatch(/typed-in name is linked only if their email matches exactly one contact/);
+describe('Start popover: title and people (in Options)', () => {
+  it('offers an optional title (placeholder is the automatic one) and the people field, with no helper essay', async () => {
+    await openStart();
+    expect(titleInput()).not.toBeNull();
+    expect(popover()!.textContent).toContain('Who is in it');
+    expect(popover()!.textContent).not.toContain('Optional');
+    expect(popover()!.textContent).not.toContain('Nothing is sent to anyone');
+    expect(popover()!.textContent).not.toContain('Meeting dictation');
   });
 
-  it('Start is enabled with no attendees and no title, even when the people search fails', async () => {
-    await openPicker();
-    const search = dialog().querySelector<HTMLInputElement>('input[aria-label="Search people to add to this meeting"]')!;
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-    act(() => { set.call(search, 'ada'); search.dispatchEvent(new Event('input', { bubbles: true })); });
-    await act(async () => { await new Promise(r => setTimeout(r, PEOPLE_SEARCH_DEBOUNCE_MS + 60)); });
-    expect(dialog().textContent).toContain("Couldn't search people");
-    act(() => Array.from(dialog().querySelectorAll('button')).find(b => b.textContent === 'Synthetic One')!.click());
-    const start = Array.from(dialog().querySelectorAll('button')).find(b => b.textContent?.includes('Start recording'))!;
-    expect(start.hasAttribute('disabled')).toBe(false);
+  it('Start is enabled with no people and no title, even when the people search fails', async () => {
+    await openStart();
+    setValue(searchInput(), 'ada');
+    await wait(PEOPLE_SEARCH_DEBOUNCE_MS + 60);
+    expect(popover()!.textContent).toContain('Could not search your contacts. You can still add a name.');
+    expect(popover()!.querySelector<HTMLButtonElement>('[data-testid="meeting-start"]')!.disabled).toBe(false);
   });
 });
 
-describe('an abandoned picker session does not carry into the next one (review B1)', () => {
-  const chips = () => dialog().querySelector('ul[aria-label="People in this meeting"]');
-  const titleInput = () => dialog().querySelector<HTMLInputElement>('input[placeholder^="Meeting dictation"]')!;
-  const setValue = (el: HTMLInputElement, v: string) => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-    act(() => { set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); });
-  };
-  const btn = (text: string) => Array.from(dialog().querySelectorAll('button')).find(b => b.textContent?.trim() === text)!;
+describe('an abandoned Start session does not carry into the next one (review B1)', () => {
+  const chips = () => popover()!.querySelector('ul[aria-label="People listed"]');
   async function fill() {
-    await openPicker();
+    await openStart();
     setValue(titleInput(), 'Stale title');
-    act(() => btn('Add someone not in the list').click());
-    setValue(dialog().querySelector<HTMLInputElement>('input[aria-label="Name"]')!, 'Alice');
-    act(() => btn('Add').click());
+    setValue(searchInput(), 'Alice');
+    await wait(PEOPLE_SEARCH_DEBOUNCE_MS + 60);
+    act(() => btn('Add “Alice” as a new name').click());
     expect(chips()?.textContent).toContain('Alice');
   }
   async function reopenAndExpectEmpty() {
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await openPicker();
+    await wait(250);
+    expect(popover()).toBeNull();
+    await openStart();
     expect(chips()).toBeNull();
     expect(titleInput().value).toBe('');
   }
 
-  it('Cancel', async () => {
-    await fill();
-    act(() => btn('Cancel').click());
-    await reopenAndExpectEmpty();
-  });
-
   it('Esc', async () => {
     await fill();
-    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await reopenAndExpectEmpty();
   });
 
-  it('a click outside the dialog', async () => {
+  it('a click outside the popover', async () => {
     await fill();
-    act(() => {
-      for (const type of ['mousedown', 'mouseup', 'click']) document.body.dispatchEvent(new MouseEvent(type, { bubbles: true }));
-    });
+    act(() => { for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) document.body.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
     await reopenAndExpectEmpty();
   });
 
-  it('chips show the email and whether the person is linked or typed in', async () => {
-    await openPicker();
-    act(() => btn('Add someone not in the list').click());
-    setValue(dialog().querySelector<HTMLInputElement>('input[aria-label="Name"]')!, 'Alice');
-    setValue(dialog().querySelector<HTMLInputElement>('input[aria-label="Email"]')!, 'alice@acme.com');
-    act(() => btn('Add').click());
-    expect(chips()?.textContent).toContain('alice@acme.com');
-    expect(chips()?.textContent).toContain('Typed in');
+  it('chips tell a typed-in name from a contact without reading a word of help', async () => {
+    await fill();
+    expect(popover()!.querySelector('[aria-label="Alice, typed in, not in your contacts"]')).not.toBeNull();
   });
 });
 
-describe('recovery card names who the draft will be filed under (review)', () => {
-  it('lists the attendees before saving', async () => {
+describe('recovery card names who the meeting was with (review)', () => {
+  it('lists the people and the day before saving, and says the end may be missing', async () => {
     act(() => root.unmount());
     localStorage.setItem('permagent-meeting-draft:2026-11-17T10:00:00.000Z', JSON.stringify({
       projectId: 'p1', projectName: 'Synthetic One', startedAt: '2026-11-17T10:00:00.000Z',
@@ -131,6 +119,10 @@ describe('recovery card names who the draft will be filed under (review)', () =>
     }));
     act(() => { root = createRoot(host); root.render(<MeetingRecorder open />); });
     await act(async () => { await new Promise(r => setTimeout(r, 0)); });
-    expect(document.body.textContent).toContain('Filed with: Ada Lovelace, Cy.');
+    const text = document.body.textContent!;
+    expect(text).toContain('This meeting ended before it was saved.');
+    expect(text).toContain('with Ada Lovelace, Cy');
+    expect(text).toContain('Some of the end may be missing.');
+    expect(text).toContain('Save it');
   });
 });

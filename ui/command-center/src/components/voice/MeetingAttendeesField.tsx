@@ -1,27 +1,25 @@
 /**
- * MeetingAttendeesField — "Who is in this meeting?" for the recorder picker
- * and the live panel (people join late, so it stays editable while recording).
+ * MeetingAttendeesField — "Who is in it" for the Start popover and the live
+ * panel's People section: the people listed as chips (PersonChip), then one
+ * PersonPicker field.
  *
- * Two ways in: search the CRM (`GET /api/people?q=`, debounced) and pick a
- * person — the entry then carries their `entityUuid` — or add someone who is
- * not in the list by name (email optional). A typed-in entry NEVER carries an
- * `entityUuid`: whether an email matches exactly one person is the server's
- * decision, and this field does not claim a link it was not given.
- *
- * Zero attendees is valid. A failed directory search is a message beside the
- * field, never a block: the manual form works without the directory.
+ * Linking rules are unchanged: picking a CRM person carries their `entityUuid`;
+ * a typed-in name NEVER carries one — whether an email matches exactly one
+ * person is the server's decision, and this field does not claim a link it was
+ * not given. Zero people is valid. A failed directory search is a line in the
+ * results, never a block: adding a typed name works without the directory.
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
-import { FiX } from 'react-icons/fi';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { FiSearch } from 'react-icons/fi';
 import { apiFetch } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, shape, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { attendeeKey, sameAttendee, type MeetingAttendeeInput } from '../../hooks/useMeetingDictation';
 import { Button } from '../common/Button';
-import { IconButton } from '../common/IconButton';
 import { TextField } from '../common/Field';
 import type { DirectoryPerson } from '../projects/types';
+import { PersonChip } from './PersonChip';
 
 /** Quiet time after a keystroke before the directory is asked. Exported for tests. */
 export const PEOPLE_SEARCH_DEBOUNCE_MS = 250;
@@ -29,30 +27,41 @@ const MAX_RESULTS = 6;
 /** Most rows asked of (and kept from) the directory per search. */
 const FETCH_LIMIT = 12;
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_TOKEN = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+
+/** What a typed line means as a new name: an email in it is kept with the
+ *  name; with no other words the name is the email's local part. */
+export function parseTypedPerson(text: string): { name: string; email: string | null; badEmail: boolean } | null {
+  const t = text.trim();
+  if (!t) return null;
+  const token = t.match(EMAIL_TOKEN)?.[0];
+  if (token) {
+    const rest = t.replace(token, '').replace(/[<>,]/g, ' ').replace(/\s+/g, ' ').trim();
+    return { name: rest || token.split('@')[0], email: token, badEmail: false };
+  }
+  if (t.includes('@')) return { name: t, email: null, badEmail: !EMAIL_SHAPE.test(t) };
+  return { name: t, email: null, badEmail: false };
+}
 
 export interface MeetingAttendeesFieldProps {
   attendees: MeetingAttendeeInput[];
   /** Returns false when the entry duplicates someone already listed. */
   onAdd: (a: { entityUuid?: string; displayName: string; email?: string | null }) => boolean;
   onRemove: (key: string) => void;
-  /** One short line under the field. */
+  /** A line under the field (kept for callers that want one; none by default). */
   helper?: string;
+  placeholder?: string;
 }
 
-export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: MeetingAttendeesFieldProps) {
-  const { colors } = useTheme();
-  const headingId = useId();
+export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, placeholder = 'Add a person' }: MeetingAttendeesFieldProps) {
+  const { colors, gradient } = useTheme();
+  const listId = useId();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<DirectoryPerson[]>([]);
   const [status, setStatus] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   const [note, setNote] = useState<string | null>(null);
-  const [manualOpen, setManualOpen] = useState(false);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [manualError, setManualError] = useState<string | null>(null);
-  const nameRef = useRef<HTMLInputElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const manualId = useId();
+  const listRef = useRef<HTMLUListElement | null>(null);
 
   useEffect(() => {
     const q = query.trim();
@@ -82,6 +91,8 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
     })))
     .slice(0, MAX_RESULTS);
 
+  const reset = () => { setQuery(''); setResults([]); setStatus('idle'); };
+
   const pick = useCallback((p: DirectoryPerson) => {
     // A typed-in entry with this person's email but another name stays listed.
     const kept = attendees.find(a => !a.entityUuid && a.email && p.email
@@ -90,91 +101,86 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
     const added = onAdd({ entityUuid: p.entity_uuid, displayName: p.display_name, email: p.email });
     setNote(!added ? `${p.display_name} is already listed.`
       : kept ? `Kept the typed-in ${kept.displayName} as well: same email, different name.` : null);
-    if (added) { setQuery(''); setResults([]); setStatus('idle'); }
+    if (added) reset();
     searchRef.current?.focus();
   }, [onAdd, attendees]);
 
-  const addManual = useCallback(() => {
-    const n = name.trim();
-    const e = email.trim();
-    if (!n) { setManualError('Enter a name.'); nameRef.current?.focus(); return; }
-    if (e && !EMAIL_SHAPE.test(e)) { setManualError('That email does not look right — fix it or leave it blank.'); return; }
-    const added = onAdd({ displayName: n, email: e || null });
-    if (!added) {
-      setManualError(e ? 'Someone with that email is already listed.' : `A person named ${n} with no email is already listed.`);
-      return;
+  const typed = parseTypedPerson(query);
+  const addTyped = useCallback(() => {
+    if (!typed || typed.badEmail) return;
+    const added = onAdd({ displayName: typed.name, email: typed.email });
+    if (!added) { setNote(typed.email ? 'Someone with that email is already listed.' : `A person named ${typed.name} with no email is already listed.`); return; }
+    setNote(null); reset();
+    searchRef.current?.focus();
+  }, [typed, onAdd]);
+
+  const rows = () => Array.from(listRef.current?.querySelectorAll<HTMLElement>('button') ?? []);
+  const onFieldKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); rows()[0]?.focus(); }
+    else if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); reset(); setNote(null); }
+    else if (e.key === 'Enter') {
+      // Enter here belongs to the field: never the popover's Start.
+      e.preventDefault(); e.stopPropagation();
+      if (candidates.length === 1 && status === 'ready') pick(candidates[0]);
+      else if (typed && !typed.badEmail && status !== 'loading' && candidates.length === 0) addTyped();
     }
-    setName(''); setEmail(''); setManualError(null); setNote(null);
-    nameRef.current?.focus();
-  }, [name, email, onAdd]);
+  };
+  const onRowKey = (e: KeyboardEvent<HTMLElement>) => {
+    const items = rows(); const i = items.indexOf(e.target as HTMLElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[Math.min(i + 1, items.length - 1)]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (i <= 0) searchRef.current?.focus(); else items[i - 1].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); searchRef.current?.focus(); }
+  };
 
   const small: CSSProperties = { fontSize: textSize.micro, lineHeight: 1.5 };
+  const rowStyle = { '--pa-btn-fg': colors.text, '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-weight': 'inherit', alignItems: 'center', justifyContent: 'flex-start', gap: space.md, textAlign: 'left', width: '100%', fontFamily: font.body } as CSSProperties;
+  const open = query.trim().length > 0;
 
   return (
-    <div role="group" aria-labelledby={headingId} style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-      <div id={headingId} style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.text }}>
-        Who is in this meeting? <span style={{ fontWeight: 400, color: colors.textDim }}>Optional</span>
-      </div>
-
+    <div role="group" aria-label="People in this meeting" style={{ display: 'flex', flexDirection: 'column', gap: space.md, position: 'relative' }}>
       {attendees.length > 0 && (
-        <ul aria-label="People in this meeting" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
+        <ul aria-label="People listed" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
           {attendees.map(a => (
-            <li key={attendeeKey(a)} style={{
-              display: 'inline-flex', alignItems: 'center', gap: space.xs, maxWidth: '100%',
-              padding: `${space.xxs}px ${space.xs}px ${space.xxs}px ${space.md}px`,
-              border: `1px solid ${colors.border}`, borderRadius: radius.pill, background: colors.cyanSoft,
-              fontSize: textSize.micro, color: colors.text, fontFamily: font.body,
-            }}>
-              <span style={{ minWidth: 0, display: 'inline-flex', flexDirection: 'column', lineHeight: 1.3 }}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.displayName}</span>
-                <span style={{ color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {[a.email, a.entityUuid ? 'In your contacts' : 'Typed in'].filter(Boolean).join(' · ')}
-                </span>
-              </span>
-              <IconButton colors={colors} size="small"
-                label={`Remove ${a.displayName}${a.email ? ` (${a.email})` : ''}`}
-                onClick={() => { onRemove(attendeeKey(a)); searchRef.current?.focus(); }}>
-                <FiX size={12} />
-              </IconButton>
+            <li key={attendeeKey(a)} style={{ display: 'inline-flex', maxWidth: '100%' }}>
+              <PersonChip
+                kind={a.entityUuid ? 'linked' : 'typed'}
+                name={a.displayName}
+                removeLabel={`Remove ${a.displayName}${a.email ? ` (${a.email})` : ''}`}
+                onRemove={() => { onRemove(attendeeKey(a)); searchRef.current?.focus(); }}
+              />
             </li>
           ))}
         </ul>
       )}
-
       <TextField
         ref={searchRef}
         value={query}
         onChange={e => { setQuery(e.target.value); setNote(null); }}
-        placeholder="Search people…"
+        onKeyDown={onFieldKey}
+        placeholder={placeholder}
         aria-label="Search people to add to this meeting"
+        aria-controls={open ? listId : undefined}
+        autoComplete="off"
+        prefix={<FiSearch size={13} aria-hidden="true" />}
       />
-      <div role="status" aria-live="polite" style={{ ...small, color: status === 'error' ? colors.danger : colors.textDim }}>
-        {status === 'loading' && 'Searching…'}
-        {status === 'error' && "Couldn't search people right now. You can still add someone by name below."}
-        {status === 'ready' && candidates.length === 0 && 'No one matches that.'}
-        {status === 'ready' && candidates.length > 0 && `${candidates.length} ${candidates.length === 1 ? 'person' : 'people'} found.`}
-        {note}
-      </div>
-      {candidates.length > 0 && (
-        <ul aria-label="People found" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: space.xxs, maxHeight: 150, overflowY: 'auto' }}>
+      {/* Results float under the field (not portalled, so the popover that holds
+          the field does not see a click outside it) and never resize the panel. */}
+      {open && (
+        <ul id={listId} aria-label="People found" onKeyDown={onRowKey} style={{
+          listStyle: 'none', margin: 0, padding: space.xs, position: 'absolute', left: 0, right: 0, top: '100%', zIndex: 2,
+          marginTop: space.xs, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: space.xxs,
+          background: gradient.dropdownSolid, border: `1px solid ${colors.borderHi}`, borderRadius: shape.menu, boxShadow: colors.elevationFloating,
+        }}>
+          {status === 'loading' && <li role="status" style={{ ...small, color: colors.textMuted, padding: `${space.sm}px ${space.md}px` }}>Searching…</li>}
+          {status === 'error' && <li role="status" style={{ ...small, color: colors.danger, padding: `${space.sm}px ${space.md}px` }}>Could not search your contacts. You can still add a name.</li>}
+          {status === 'ready' && candidates.length === 0 && typed && (
+            <li role="status" style={{ ...small, color: colors.textMuted, padding: `${space.sm}px ${space.md}px` }}>No one called “{typed.name}” in your contacts.</li>
+          )}
           {candidates.map(p => {
             const sub = [p.role, p.company].filter(Boolean).join(' · ');
             return (
               <li key={p.entity_uuid}>
-                <Button
-                  colors={colors}
-                  variant="bare"
-                  size="regular"
-                  className="pa-btn--row"
-                  onClick={() => pick(p)}
-                  style={{
-                    '--pa-btn-fg': colors.text,
-                    '--pa-btn-bg-hover': colors.cyanSoft,
-                    '--pa-btn-weight': 'inherit',
-                    alignItems: 'center', justifyContent: 'flex-start', gap: space.md,
-                    textAlign: 'left', width: '100%', fontFamily: font.body,
-                  } as CSSProperties}
-                >
+                <Button colors={colors} variant="bare" size="regular" className="pa-btn--row" onClick={() => pick(p)} style={rowStyle}>
                   <span style={{ fontSize: textSize.caption, flexShrink: 0 }}>{p.display_name}</span>
                   <span style={{ fontSize: textSize.micro, color: colors.textDim, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {[sub, p.email].filter(Boolean).join(' · ')}
@@ -183,52 +189,19 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
               </li>
             );
           })}
+          {typed && !typed.badEmail && (
+            <li>
+              <Button colors={colors} variant="bare" size="regular" className="pa-btn--row" onClick={addTyped} style={rowStyle}>
+                <span style={{ fontSize: textSize.caption }}>Add “{typed.name}” as a new name</span>
+                {typed.email && <span style={{ fontSize: textSize.micro, color: colors.textDim }}>{typed.email}</span>}
+              </Button>
+            </li>
+          )}
+          {typed?.badEmail && <li role="alert" style={{ ...small, color: colors.danger, padding: `${space.sm}px ${space.md}px` }}>That email does not look right.</li>}
         </ul>
       )}
-
-      <div>
-        <Button size="regular" colors={colors} flashSuccess={false} aria-expanded={manualOpen} aria-controls={manualOpen ? manualId : undefined}
-          onClick={() => {
-            if (manualOpen) { setManualOpen(false); setManualError(null); return; }
-            setManualOpen(true);
-            requestAnimationFrame(() => nameRef.current?.focus());
-          }}>
-          Add someone not in the list
-        </Button>
-      </div>
-      {manualOpen && (
-        <div id={manualId} role="group" aria-label="Add someone not in the list" style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-          <TextField
-            ref={nameRef}
-            value={name}
-            maxLength={120}
-            onChange={e => { setName(e.target.value); setManualError(null); }}
-            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addManual(); } }}
-            placeholder="Name (required)"
-            aria-label="Name"
-            aria-required="true"
-            autoComplete="off"
-          />
-          <TextField
-            type="email"
-            value={email}
-            maxLength={254}
-            onChange={e => { setEmail(e.target.value); setManualError(null); }}
-            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addManual(); } }}
-            placeholder="Email (optional)"
-            aria-label="Email"
-            autoComplete="off"
-          />
-          {manualError && <div role="alert" style={{ ...small, color: colors.danger }}>{manualError}</div>}
-          <div style={{ display: 'flex', gap: space.md }}>
-            <Button size="regular" colors={colors} flashSuccess={false} onClick={addManual}>Add</Button>
-            <Button size="regular" colors={colors} flashSuccess={false}
-              onClick={() => { setManualOpen(false); setManualError(null); requestAnimationFrame(() => searchRef.current?.focus()); }}>Done</Button>
-          </div>
-        </div>
-      )}
-
-      {helper && <div style={{ ...small, color: colors.textMuted }}>{helper}</div>}
+      <div role="status" aria-live="polite" style={{ ...small, color: colors.textMutedOnGlass, display: note ? 'block' : 'none' }}>{note}</div>
+      {helper && <div style={{ ...small, color: colors.textMutedOnGlass }}>{helper}</div>}
     </div>
   );
 }

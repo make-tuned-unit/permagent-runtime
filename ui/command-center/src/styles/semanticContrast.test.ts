@@ -679,7 +679,7 @@ describe('10px metadata text (C2.2)', () => {
   it('finds the 10px sites (the scan is not silently empty)', () => {
     // Exact on purpose (it was a floor of 60, then 50): the count can only
     // change deliberately, with this number, never by a quiet drift.
-    expect(scan().sites).toBe(57);
+    expect(scan().sites).toBe(52);
   });
 
   it('rejects what it should', () => {

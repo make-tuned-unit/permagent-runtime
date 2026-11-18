@@ -2,1332 +2,1140 @@
 
 exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
 <div
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="false"
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border: 1px solid rgb(255, 180, 162); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(255, 180, 162); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(255, 255, 255);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-    <button
-      aria-label="Expand the notepad"
-      class="pa-btn pa-btn--bare"
-      data-icon-size="small"
-      data-size="small"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; height: 20px; --pa-btn-fg-hover: #FFFFFF; width: 20px; flex: 0 0 auto; margin-left: auto;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        <svg
-          fill="none"
-          height="14"
-          stroke="currentColor"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          stroke-width="2"
-          style="transform: none; transition: none;"
-          viewBox="0 0 24 24"
-          width="14"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <polyline
-            points="6 9 12 15 18 9"
-          />
-        </svg>
-      </span>
-    </button>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(176, 183, 195);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(255, 255, 255);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(140, 150, 168);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(140, 150, 168);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(176, 183, 195); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(176, 183, 195);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(255, 255, 255); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(176, 183, 195);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(140, 150, 168);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(140, 150, 168);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1024x640 dark dock-open 1`] = `
 <div
-  style="background: rgb(30, 36, 51); border: 1px solid rgb(255, 180, 162); border-radius: 8px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 100%; transition: none; position: relative; right: auto; bottom: auto; z-index: 1; box-shadow: none;"
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="true"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(255, 180, 162); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(255, 255, 255);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(176, 183, 195);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(255, 255, 255);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(140, 150, 168);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(140, 150, 168);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(176, 183, 195); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(176, 183, 195);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(255, 255, 255); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(176, 183, 195);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(140, 150, 168);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(140, 150, 168);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
 <div
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="false"
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border: 1px solid rgb(220, 38, 38); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(220, 38, 38); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(30, 37, 48);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-    <button
-      aria-label="Expand the notepad"
-      class="pa-btn pa-btn--bare"
-      data-icon-size="small"
-      data-size="small"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; height: 20px; --pa-btn-fg-hover: #1E2530; width: 20px; flex: 0 0 auto; margin-left: auto;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        <svg
-          fill="none"
-          height="14"
-          stroke="currentColor"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          stroke-width="2"
-          style="transform: none; transition: none;"
-          viewBox="0 0 24 24"
-          width="14"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <polyline
-            points="6 9 12 15 18 9"
-          />
-        </svg>
-      </span>
-    </button>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(75, 85, 99);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(30, 37, 48);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(101, 111, 127);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(101, 111, 127);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(75, 85, 99); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(75, 85, 99);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(30, 37, 48); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(75, 85, 99);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #1E2530; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(101, 111, 127);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(101, 111, 127);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1024x640 silver dock-open 1`] = `
 <div
-  style="background: rgb(255, 255, 255); border: 1px solid rgb(220, 38, 38); border-radius: 8px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 100%; transition: none; position: relative; right: auto; bottom: auto; z-index: 1; box-shadow: none;"
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="true"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(220, 38, 38); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(30, 37, 48);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(75, 85, 99);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(30, 37, 48);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(101, 111, 127);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(101, 111, 127);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(75, 85, 99); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(75, 85, 99);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(30, 37, 48); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(75, 85, 99);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #1E2530; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(101, 111, 127);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(101, 111, 127);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
 <div
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="false"
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border: 1px solid rgb(255, 180, 162); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(255, 180, 162); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(255, 255, 255);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-    <button
-      aria-label="Expand the notepad"
-      class="pa-btn pa-btn--bare"
-      data-icon-size="small"
-      data-size="small"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; height: 20px; --pa-btn-fg-hover: #FFFFFF; width: 20px; flex: 0 0 auto; margin-left: auto;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        <svg
-          fill="none"
-          height="14"
-          stroke="currentColor"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          stroke-width="2"
-          style="transform: none; transition: none;"
-          viewBox="0 0 24 24"
-          width="14"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <polyline
-            points="6 9 12 15 18 9"
-          />
-        </svg>
-      </span>
-    </button>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(176, 183, 195);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(255, 255, 255);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(140, 150, 168);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(140, 150, 168);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(176, 183, 195); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(176, 183, 195);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(255, 255, 255); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(176, 183, 195);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(140, 150, 168);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(140, 150, 168);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1280x800 dark dock-open 1`] = `
 <div
-  style="background: rgb(30, 36, 51); border: 1px solid rgb(255, 180, 162); border-radius: 8px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 100%; transition: none; position: relative; right: auto; bottom: auto; z-index: 1; box-shadow: none;"
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="true"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(255, 180, 162); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(255, 255, 255);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(176, 183, 195);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(255, 255, 255);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(140, 150, 168);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(140, 150, 168);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(176, 183, 195); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(176, 183, 195);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(255, 255, 255); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(176, 183, 195);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00D5FF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(140, 150, 168);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #1E2433; --pa-field-fg: #FFFFFF; --pa-field-rim: rgba(255,255,255,0.16); --pa-field-rim-hover: rgba(0,213,255,0.18); --pa-field-invalid: #FFB4A2; --pa-field-placeholder: #B0B7C3; --pa-field-rim-ic: rgba(255,255,255,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(140, 150, 168);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
 <div
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="false"
   data-pa-launcher-footer=""
-  style="position: fixed; right: 16px; bottom: 16px; z-index: 999; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border: 1px solid rgb(220, 38, 38); border-radius: 12px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 360px; max-width: calc(100vw - 32px); transition: none;"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(220, 38, 38); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(30, 37, 48);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-    <button
-      aria-label="Expand the notepad"
-      class="pa-btn pa-btn--bare"
-      data-icon-size="small"
-      data-size="small"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; height: 20px; --pa-btn-fg-hover: #1E2530; width: 20px; flex: 0 0 auto; margin-left: auto;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        <svg
-          fill="none"
-          height="14"
-          stroke="currentColor"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          stroke-width="2"
-          style="transform: none; transition: none;"
-          viewBox="0 0 24 24"
-          width="14"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <polyline
-            points="6 9 12 15 18 9"
-          />
-        </svg>
-      </span>
-    </button>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(75, 85, 99);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(30, 37, 48);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(101, 111, 127);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(101, 111, 127);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(75, 85, 99); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(75, 85, 99);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(30, 37, 48); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(75, 85, 99);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #1E2530; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(101, 111, 127);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(101, 111, 127);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;
 
 exports[`DOM recorder 1280x800 silver dock-open 1`] = `
 <div
-  style="background: rgb(255, 255, 255); border: 1px solid rgb(220, 38, 38); border-radius: 8px; padding: 10px 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 100%; transition: none; position: relative; right: auto; bottom: auto; z-index: 1; box-shadow: none;"
+  aria-label="Meeting in progress"
+  class="pa-mtg-in"
+  data-docked="true"
+  data-surface=""
+  role="group"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
 >
-  <style>
-    @keyframes pa-rec-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }@media (prefers-reduced-motion: reduce) { .pa-rec-dot { animation: none !important; } }
-  </style>
   <div
-    style="display: flex; align-items: center; gap: 8px;"
-  >
-    <span
-      class="pa-rec-dot"
-      style="width: 9px; height: 9px; border-radius: 50%; background: rgb(220, 38, 38); animation: pa-rec-pulse 1.4s ease-in-out infinite; flex-shrink: 0;"
-    />
-    <span
-      style="font-size: 12px; font-weight: 600; color: rgb(30, 37, 48);"
-    >
-      Recording 0:12
-    </span>
-    <span
-      style="font-size: 11px; color: rgb(101, 111, 127); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-    >
-      → 
-      Synthetic review
-    </span>
-  </div>
-  <div
-    style="font-size: 10px; color: rgb(75, 85, 99);"
-  >
-    Your microphone — hearing you ✓
-     · transcribed locally on this device
-  </div>
-  <input
-    aria-label="Meeting title"
-    autocomplete="off"
-    class="pa-field"
-    maxlength="200"
-    placeholder="Meeting title — automatic if left blank"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-    value=""
-  />
-  <div
-    aria-labelledby=":id1:"
-    role="group"
-    style="display: flex; flex-direction: column; gap: 6px;"
+    style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
     <div
-      id=":id1:"
-      style="font-size: 11px; font-weight: 600; color: rgb(30, 37, 48);"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      Who is in this meeting? 
       <span
-        style="font-weight: 400; color: rgb(101, 111, 127);"
-      >
-        Optional
-      </span>
-    </div>
-    <input
-      aria-label="Search people to add to this meeting"
-      class="pa-field"
-      placeholder="Search people…"
-      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6);"
-      value=""
-    />
-    <div
-      aria-live="polite"
-      role="status"
-      style="font-size: 11px; line-height: 1.5; color: rgb(101, 111, 127);"
-    />
-    <div>
+        aria-hidden="true"
+        style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
+      />
       <button
-        aria-expanded="false"
-        class="pa-btn pa-btn--ghost"
+        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        class="pa-btn pa-btn--bare"
         data-size="regular"
-        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
+        style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
       >
         <span
           class="pa-btn__label"
         >
-          Add someone not in the list
+          <span
+            style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          >
+            Meeting, Wed 18 Nov 1:51 p.m.
+          </span>
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        style="font-variant-numeric: tabular-nums; font-size: 12px; color: rgb(75, 85, 99); white-space: nowrap;"
+      >
+        0:12
+      </span>
+    </div>
+    <div
+      style="display: flex; align-items: center; gap: 16px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      <span
+        style="display: inline-flex; align-items: center; gap: 6px;"
+      >
+        <span
+          style="font-size: 11px; color: rgb(75, 85, 99);"
+        >
+          You
+        </span>
+        <span
+          aria-hidden="true"
+          style="width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box; background: rgb(30, 37, 48); opacity: 0.9;"
+        />
+      </span>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <span
+        aria-live="polite"
+        role="status"
+        style="font-size: 11px; color: rgb(75, 85, 99);"
+      >
+        Hearing you
+      </span>
+    </div>
+    <textarea
+      aria-label="Your notes"
+      class="pa-field"
+      placeholder="Jot what matters. Your notes shape the write-up."
+      style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; height: 112px; resize: none; line-height: 1.6; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+    >
+      Synthetic notes
+    </textarea>
+    <div
+      style="display: flex; align-items: center; gap: 8px;"
+    >
+      <button
+        class="pa-btn pa-btn--primary"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #00BFEF; --pa-btn-pad: 0 14px; --pa-btn-weight: 600; height: 28px; font-size: 13px;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          End meeting
+        </span>
+      </button>
+      <span
+        style="flex: 1 1 0%;"
+      />
+      <button
+        aria-expanded="false"
+        aria-haspopup="menu"
+        aria-label="More: pause, people, transcript, sound"
+        class="pa-btn pa-btn--bare"
+        data-icon-size="large"
+        data-size="large"
+        style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 0; height: 28px; --pa-btn-fg-hover: #1E2530; width: 28px; flex: 0 0 auto;"
+      >
+        <span
+          class="pa-btn__label"
+        >
+          <svg
+            fill="none"
+            height="16"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            viewBox="0 0 24 24"
+            width="16"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+            <circle
+              cx="5"
+              cy="12"
+              r="1"
+            />
+          </svg>
         </span>
       </button>
     </div>
-  </div>
-  <section
-    aria-label="Live transcript preview"
-    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
-  >
-    <div
-      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
-    >
-      Completed transcript chunks · updates in 45-second audio windows
-    </div>
-    <div
-      style="font-size: 11px; color: rgb(101, 111, 127);"
-    >
-      Transcript appears after the first audio window is transcribed.
-    </div>
-  </section>
-  <textarea
-    aria-label="Meeting notepad"
-    class="pa-field"
-    placeholder="Jot what matters — I'll build the notes around it"
-    style="--pa-field-h: 24px; --pa-field-font: 13px; --pa-field-bg: #EEF2F7; --pa-field-fg: #1E2530; --pa-field-rim: rgba(30,37,48,0.16); --pa-field-rim-hover: rgba(0,191,239,0.40); --pa-field-invalid: #DC2626; --pa-field-placeholder: #4B5563; --pa-field-rim-ic: rgba(30,37,48,0.6); width: 100%; resize: vertical; height: 96px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; line-height: 1.6; transition: none;"
-  >
-    Synthetic notes
-  </textarea>
-  <div
-    style="font-size: 11px; color: rgb(101, 111, 127);"
-  >
-    Your notes stay verbatim and steer the write-up · saved as you type
-  </div>
-  <div
-    style="display: flex; gap: 8px;"
-  >
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Pause
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Stop & save
-      </span>
-    </button>
-    <button
-      class="pa-btn pa-btn--ghost"
-      data-size="regular"
-      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
-    >
-      <span
-        class="pa-btn__label"
-      >
-        Discard
-      </span>
-    </button>
   </div>
 </div>
 `;

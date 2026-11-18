@@ -128,16 +128,16 @@ export function composeLiveMeetingPreview(
   return out.join('\n\n').trim();
 }
 
-/** Title for the saved note, e.g. "Meeting dictation — 20 Jul 2026, 14:05".
- *  Pure; tested via injection of a fixed date. */
+/** Automatic title for a meeting, e.g. "Meeting, Wed 18 Nov 2:04 PM" (spec
+ *  §4a: the Start field's placeholder, the live panel's title and the saved
+ *  note's title are the same words; "meeting dictation" is machinery). Pure;
+ *  tested via injection of a fixed date. */
 export function meetingNoteTitle(startedAt: Date): string {
-  const date = startedAt.toLocaleDateString(undefined, {
-    day: 'numeric', month: 'short', year: 'numeric',
-  });
-  const time = startedAt.toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit',
-  });
-  return `Meeting dictation — ${date}, ${time}`;
+  const weekday = startedAt.toLocaleDateString(undefined, { weekday: 'short' });
+  const day = startedAt.toLocaleDateString(undefined, { day: 'numeric' });
+  const month = startedAt.toLocaleDateString(undefined, { month: 'short' });
+  const time = startedAt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return `Meeting, ${weekday} ${day} ${month} ${time}`;
 }
 
 /** mm:ss (or h:mm:ss) for the recording indicator. Pure; tested. */
@@ -377,6 +377,13 @@ export function recoveryMeetingMeta(d: MeetingDraft): MeetingSaveMeta {
   });
 }
 
+/** Whole seconds between a meeting's start and end, when both are known. */
+export function durationOf(meeting?: MeetingSaveMeta): number | undefined {
+  if (!meeting?.startedAt || !meeting.endedAt) return undefined;
+  const ms = Date.parse(meeting.endedAt) - Date.parse(meeting.startedAt);
+  return Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 1000) : undefined;
+}
+
 /** A fresh recording identity. */
 export function newRecordingId(): string {
   const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
@@ -417,6 +424,9 @@ export interface LastSavedMeeting {
   recordingId: string;
   noteId: string;
   savedAt: string; // ISO
+  /** Shown on the after card. Absent on entries stored before they existed. */
+  title?: string;
+  durationSeconds?: number;
 }
 
 const LAST_SAVED_KEY = 'permagent-meeting-last-saved';
@@ -1913,6 +1923,8 @@ export function useMeetingDictation() {
         noteSaved({
           projectId, projectName: t.projectName, recordingId, noteId,
           savedAt: new Date().toISOString(),
+          title: meeting?.title ?? title,
+          ...(durationOf(meeting) !== undefined ? { durationSeconds: durationOf(meeting) } : {}),
         }, created.triage);
         resetMeetingFields();
         setState('idle');
@@ -2092,6 +2104,8 @@ export function useMeetingDictation() {
       noteSaved({
         projectId: d.projectId, projectName: d.projectName, recordingId, noteId: created.id,
         savedAt: new Date().toISOString(),
+        title,
+        ...(durationOf(meeting) !== undefined ? { durationSeconds: durationOf(meeting) } : {}),
       }, created.triage);
       return { projectId: d.projectId, noteId: created.id };
     } catch (e) {
