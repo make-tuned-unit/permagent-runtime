@@ -17,7 +17,7 @@ const { mockDictation } = vi.hoisted(() => ({
     recoveredDrafts: [], triage: null, userNotes: '', setUserNotes: vi.fn(),
     meetingTitle: 'Planning', setMeetingTitle: vi.fn(),
     attendees: [{ entityUuid: 'ent-ada', displayName: 'Ada Lovelace', source: 'manual' as const }],
-    addAttendee: vi.fn(() => true), removeAttendee: vi.fn(),
+    addAttendee: vi.fn(() => true), removeAttendee: vi.fn(), clearMeetingFields: vi.fn(),
     activeSources: { mic: true, system: false, app: null }, nearChunksHeard: 1, farChunksHeard: 0,
     liveTranscript: '', pendingTranscriptions: 0,
   },

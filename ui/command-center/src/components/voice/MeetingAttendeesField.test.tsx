@@ -45,7 +45,12 @@ afterEach(() => { act(() => root?.unmount()); host.remove(); });
 
 const render = (initial: MeetingAttendeeInput[] = []) => { act(() => { root = createRoot(host); root.render(<Harness initial={initial} />); }); };
 const byLabel = (l: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${l}"]`)!;
-const button = (text: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes(text) || b.getAttribute('aria-label')?.includes(text))!;
+const button = (text: string) => {
+  const all = Array.from(host.querySelectorAll('button'));
+  // An exact label wins ("Add" is also the start of "Add someone not in the list").
+  return all.find(b => b.textContent?.trim() === text || b.getAttribute('aria-label') === text)
+    ?? all.find(b => b.textContent?.includes(text) || b.getAttribute('aria-label')?.includes(text))!;
+};
 function type(el: HTMLInputElement, value: string) {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
   act(() => { set.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -61,7 +66,7 @@ describe('MeetingAttendeesField', () => {
     expect(apiFetch).not.toHaveBeenCalled();
     await wait(PEOPLE_SEARCH_DEBOUNCE_MS + 40);
     expect(apiFetch).toHaveBeenCalledTimes(1);
-    expect(apiFetch).toHaveBeenCalledWith('/api/people?q=ada');
+    expect(apiFetch).toHaveBeenCalledWith('/api/people?q=ada&limit=12', { signal: expect.any(AbortSignal) });
     const found = host.querySelector('ul[aria-label="People found"]')!;
     expect(found.textContent).toContain('Ada Lovelace');
     expect(found.textContent).toContain('Engineer · Analytical Co · ada@example.com');
@@ -123,3 +128,110 @@ describe('MeetingAttendeesField', () => {
     expect(host.textContent).toContain('helper line');
   });
 });
+
+describe('MeetingAttendeesField (review fixes)', () => {
+  const person = (n: number, over: Record<string, unknown> = {}) => ({
+    entity_uuid: `ent-${n}`, canonical_id: `c${n}`, display_name: `Person ${n}`, role: null, company: null, email: `p${n}@x.com`, ...over,
+  });
+  const search = async (q: string) => {
+    type(byLabel('Search people to add to this meeting'), q);
+    await wait(PEOPLE_SEARCH_DEBOUNCE_MS + 40);
+  };
+
+  it('never offers the owner\'s own record, and caps what it shows', async () => {
+    apiFetch.mockResolvedValue([
+      person(0, { is_self: true }), person(1, { kind: 'self' }),
+      ...Array.from({ length: 10 }, (_, i) => person(i + 2)),
+    ]);
+    render();
+    await search('p');
+    const names = Array.from(host.querySelectorAll('ul[aria-label="People found"] li')).map(li => li.textContent);
+    expect(names.some(t => t?.includes('Person 0') || t?.includes('Person 1'))).toBe(false);
+    expect(names.length).toBe(6);
+  });
+
+  it('announces the result count in the polite live region', async () => {
+    apiFetch.mockResolvedValue([person(2), person(3)]);
+    render();
+    await search('p');
+    const live = host.querySelector('[role="status"]')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toContain('2 people found');
+  });
+
+  it('ignores and aborts a superseded search', async () => {
+    const signals: AbortSignal[] = [];
+    let resolveFirst!: (v: unknown) => void;
+    apiFetch.mockImplementationOnce((_u: string, init: { signal: AbortSignal }) => { signals.push(init.signal); return new Promise(r => { resolveFirst = r; }); });
+    apiFetch.mockImplementationOnce(async (_u: string, init: { signal: AbortSignal }) => { signals.push(init.signal); return [person(9)]; });
+    render();
+    await search('a');
+    await search('ab');
+    expect(signals[0].aborted).toBe(true);
+    await act(async () => { resolveFirst([person(1)]); });
+    const list = host.querySelector('ul[aria-label="People found"]')!.textContent;
+    expect(list).toContain('Person 9');
+    expect(list).not.toContain('Person 1');
+  });
+
+  it('shows two people with the same email as separate offers (ids decide)', async () => {
+    apiFetch.mockResolvedValue([person(1, { email: 'team@x.com' }), person(2, { email: 'team@x.com' })]);
+    render();
+    await search('team');
+    act(() => button('Person 1').click());
+    await search('team');
+    expect(host.querySelector('ul[aria-label="People found"]')?.textContent).toContain('Person 2');
+    expect(host.querySelector('ul[aria-label="People found"]')?.textContent).not.toContain('Person 1');
+  });
+
+  it('offers a directory person whose email matches a typed-in entry, and picking links it', async () => {
+    apiFetch.mockResolvedValue([person(1, { display_name: 'Ada Lovelace', email: 'ada@x.com' })]);
+    render([{ displayName: 'Ada', email: 'ada@x.com', source: 'manual' }]);
+    await search('ada');
+    act(() => button('Ada Lovelace').click());
+    expect(latest).toEqual([{ entityUuid: 'ent-1', displayName: 'Ada Lovelace', email: 'ada@x.com', source: 'manual' }]);
+  });
+
+  it('chips show the email and linked versus typed-in as visible text', () => {
+    render([
+      { entityUuid: 'ent-1', displayName: 'Sam A', email: 'sam.a@x.com', source: 'manual' },
+      { displayName: 'Sam B', email: 'sam.b@x.com', source: 'manual' },
+    ]);
+    const items = Array.from(host.querySelectorAll('ul[aria-label="People in this meeting"] li')).map(li => li.textContent);
+    expect(items[0]).toContain('sam.a@x.com');
+    expect(items[0]).toContain('In your contacts');
+    expect(items[1]).toContain('sam.b@x.com');
+    expect(items[1]).toContain('Typed in');
+    expect(host.querySelector('button[aria-label="Remove Sam A (sam.a@x.com)"]')).not.toBeNull();
+  });
+
+  it('aria-expanded follows the manual form, and focus returns to the search field after pick, remove and Done', async () => {
+    apiFetch.mockResolvedValue([person(1)]);
+    render([{ displayName: 'Zed', source: 'manual' }]);
+    const toggle = button('Add someone not in the list');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => toggle.click());
+    expect(button('Add someone not in the list').getAttribute('aria-expanded')).toBe('true');
+    const searchEl = byLabel('Search people to add to this meeting');
+    act(() => button('Done').click());
+    await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))); });
+    expect(document.activeElement).toBe(searchEl);
+    expect(button('Add someone not in the list').getAttribute('aria-expanded')).toBe('false');
+    await search('p');
+    (document.activeElement as HTMLElement | null)?.blur();
+    act(() => button('Person 1').click());
+    expect(document.activeElement).toBe(searchEl);
+    (document.activeElement as HTMLElement).blur();
+    act(() => button('Remove Zed').click());
+    expect(document.activeElement).toBe(searchEl);
+  });
+
+  it('truthful duplicate message for a typed-in name with no email', () => {
+    render([{ displayName: 'Sam', source: 'manual' }]);
+    act(() => button('Add someone not in the list').click());
+    type(byLabel('Name'), 'sam');
+    act(() => button('Add').click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('A person named sam with no email is already listed.');
+  });
+});
+

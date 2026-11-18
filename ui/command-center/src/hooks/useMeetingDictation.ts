@@ -200,11 +200,12 @@ export function attendeeKey(a: MeetingAttendeeInput): string {
   return `name:${a.displayName.trim().toLowerCase()}`;
 }
 
-/** Whether two attendee entries are the same person: same CRM id, or same
- *  email (case-insensitive), or — only when NEITHER has an id or an email —
- *  the same name. Pure; tested. */
+/** Whether two attendee entries are the same person. When BOTH carry a CRM id,
+ *  the ids decide and nothing else does (two different people can share a team
+ *  address). Otherwise the same email (case-insensitive) is the same person, and
+ *  — only when NEITHER has an id or an email — so is the same name. Pure; tested. */
 export function sameAttendee(a: MeetingAttendeeInput, b: MeetingAttendeeInput): boolean {
-  if (a.entityUuid && b.entityUuid && a.entityUuid === b.entityUuid) return true;
+  if (a.entityUuid && b.entityUuid) return a.entityUuid === b.entityUuid;
   const ae = a.email?.trim().toLowerCase();
   const be = b.email?.trim().toLowerCase();
   if (ae && be && ae === be) return true;
@@ -216,7 +217,9 @@ export function sameAttendee(a: MeetingAttendeeInput, b: MeetingAttendeeInput): 
 
 /** Add `next` unless it duplicates someone already listed. Entries are
  *  normalised (trimmed; an empty email or id is dropped, never invented). A
- *  nameless entry is refused. Pure; tested. */
+ *  nameless entry is refused. A directory pick whose email matches a typed-in
+ *  entry REPLACES that entry (it gains the CRM id) instead of being refused.
+ *  Pure; tested. */
 export function addAttendeeTo(
   list: MeetingAttendeeInput[],
   next: { entityUuid?: string; displayName: string; email?: string | null },
@@ -230,8 +233,14 @@ export function addAttendeeTo(
     ...(email ? { email } : {}),
     source: 'manual',
   };
-  if (list.some(x => sameAttendee(x, entry))) return { list, added: false };
-  return { list: [...list, entry], added: true };
+  const at = list.findIndex(x => sameAttendee(x, entry));
+  if (at === -1) return { list: [...list, entry], added: true };
+  if (entry.entityUuid && !list[at].entityUuid) {
+    const copy = list.slice();
+    copy[at] = entry;
+    return { list: copy, added: true };
+  }
+  return { list, added: false };
 }
 
 /** `sides` for the save body, from the sources a recording actually had. */
@@ -241,6 +250,31 @@ export function meetingSidesOf(s: RecordingSources | null | undefined): 'mic' | 
   if (s.system) return 'system';
   if (s.mic) return 'mic';
   return undefined;
+}
+
+/** `sides` from what a recording actually captured, with the same honesty rule
+ *  `composeTranscriptBody` uses: the far side counts only if far-side words
+ *  exist or system capture was confirmed running; the mic only if it was opened
+ *  and did not produce nothing but gap markers. What was REQUESTED does not
+ *  count. Pure; tested. */
+export function sidesCaptured(o: {
+  micOpened: boolean;
+  micParts: string[];
+  systemReady: boolean;
+  farParts: string[];
+}): 'mic' | 'system' | 'both' | undefined {
+  const mic = o.micOpened && !(o.micParts.length > 0 && o.micParts.every(p => p === GAP_MARKER));
+  const system = o.systemReady || o.farParts.some(p => p.trim().length > 0);
+  return meetingSidesOf({ mic, system, app: null });
+}
+
+/** Longest meeting title a save will carry (the service bounds it too). */
+export const MEETING_TITLE_MAX = 200;
+
+/** Names a recovered draft will be filed under, from the frozen `meeting` object
+ *  when the stop got that far, else from what was stashed. */
+export function recoveryAttendeeNames(d: MeetingDraft): string[] {
+  return recoveryMeetingMeta(d).attendees.map(a => a.displayName);
 }
 
 /** The `meeting` object a save carries. A typed title wins and is marked
@@ -598,9 +632,18 @@ export function useMeetingDictation() {
   const [systemAudioApp, setSystemAudioApp] = useState<SystemAudioApp | null>(null);
   /** What the recording in hand is actually capturing, fixed at Start — the
    *  panel labels come from this, never from the (editable) picker toggles. */
-  const [activeSources, setActiveSources] = useState<RecordingSources | null>(null);
+  const [activeSources, setActiveSourcesState] = useState<RecordingSources | null>(null);
+  // The ref is written together with the state (never from a render), so a new
+  // recording can clear it before its first draft is stashed.
   const activeSourcesRef = useRef<RecordingSources | null>(null);
-  activeSourcesRef.current = activeSources;
+  const setActiveSources = useCallback((v: RecordingSources | null) => {
+    activeSourcesRef.current = v;
+    setActiveSourcesState(v);
+  }, []);
+  /** System capture was confirmed started for the recording in hand. */
+  const systemReadyRef = useRef(false);
+  /** The instant of the first stop attempt, kept across a retry after an unconfirmed stop. */
+  const stopInstantRef = useRef<string | null>(null);
   // Count only far-side chunks transcribed to words. An arriving silent WAV
   // or failed transcription must not light the panel's "hearing" indicator.
   const [farChunksHeard, setFarChunksHeard] = useState(0);
@@ -644,7 +687,11 @@ export function useMeetingDictation() {
   const meetingTitleRef = useRef('');
   const [attendees, setAttendees] = useState<MeetingAttendeeInput[]>([]);
   const attendeesRef = useRef<MeetingAttendeeInput[]>([]);
-  const setMeetingTitle = useCallback((v: string) => { meetingTitleRef.current = v; setMeetingTitleState(v); }, []);
+  const setMeetingTitle = useCallback((v: string) => {
+    const bounded = v.slice(0, MEETING_TITLE_MAX);
+    meetingTitleRef.current = bounded;
+    setMeetingTitleState(bounded);
+  }, []);
   /** Returns false for a duplicate (or nameless) entry. */
   const addAttendee = useCallback((a: { entityUuid?: string; displayName: string; email?: string | null }): boolean => {
     const r = addAttendeeTo(attendeesRef.current, a);
@@ -660,9 +707,17 @@ export function useMeetingDictation() {
     meetingTitleRef.current = ''; setMeetingTitleState('');
     attendeesRef.current = []; setAttendees([]);
   }, []);
+  useEffect(() => { if (state === 'recording') stopInstantRef.current = null; }, [state]);
+  /** `sides` of the recording in hand, from what it has actually captured. */
+  const currentSides = () => sidesCaptured({
+    micOpened: !!activeSourcesRef.current?.mic,
+    micParts: partsRef.current,
+    systemReady: systemReadyRef.current,
+    farParts: liveFarParts(),
+  });
   /** The title/attendee/sides fields a draft carries. */
   const meetingDraftFields = (): Pick<MeetingDraft, 'meetingTitle' | 'attendees' | 'sides'> => {
-    const sides = meetingSidesOf(activeSourcesRef.current);
+    const sides = currentSides();
     return {
       ...(meetingTitleRef.current.trim() ? { meetingTitle: meetingTitleRef.current.trim() } : {}),
       ...(attendeesRef.current.length ? { attendees: attendeesRef.current } : {}),
@@ -1207,6 +1262,11 @@ export function useMeetingDictation() {
     setPendingTranscriptions(0);
     setTranscriptRevision(0);
     partsRef.current = [];
+    // Nothing of the previous recording describes this one: its sources, its
+    // system-capture state and its stop time must not reach the seed draft.
+    activeSourcesRef.current = null;
+    systemReadyRef.current = false;
+    stopInstantRef.current = null;
     pendingMicSlotsRef.current = new Set<number>();
     queueRef.current = Promise.resolve();
     setNearChunksHeard(0);
@@ -1425,6 +1485,7 @@ export function useMeetingDictation() {
       ? await startSystemAudio(recordingId, { micLive: micWanted, appBundleId: app?.bundleId ?? null })
       : null;
     startingRef.current = false;
+    systemReadyRef.current = systemAudio && farError === null;
     if (draftWriteFailedRef.current) return;
     if (recordingIdRef.current !== recordingId) {
       // Unmounted while the helper was starting: neither source may outlive us.
@@ -1851,7 +1912,11 @@ export function useMeetingDictation() {
     const lifecycleGeneration = ++lifecycleGenerationRef.current;
     // The recording's real end: the pause instant when stopping from paused
     // (nothing was captured after it), otherwise now.
-    const endedAt = new Date(currentState !== 'recording' && pausedAtRef.current ? pausedAtRef.current : Date.now()).toISOString();
+    // A retry after an unconfirmed stop keeps the ORIGINAL stop instant.
+    if (currentState !== 'stop-unconfirmed' || !stopInstantRef.current) {
+      stopInstantRef.current = new Date(currentState !== 'recording' && pausedAtRef.current ? pausedAtRef.current : Date.now()).toISOString();
+    }
+    const endedAt = stopInstantRef.current;
     stopRequestedRef.current = true;
     stoppingRef.current = true;
     try {
@@ -1901,7 +1966,7 @@ export function useMeetingDictation() {
         autoTitle,
         startedAt: startedAtRef.current.toISOString(),
         endedAt,
-        sides: meetingSidesOf(activeSourcesRef.current),
+        sides: currentSides(),
         attendees: attendeesRef.current,
       });
       // The note keeps the same name the meeting row gets.
@@ -2066,6 +2131,8 @@ export function useMeetingDictation() {
     attendees,
     addAttendee,
     removeAttendee,
+    /** Forget the title and attendees (an abandoned picker must not leak them into the next meeting). */
+    clearMeetingFields: resetMeetingFields,
     /** Transcripts stranded by a crash/quit, newest first, awaiting save or
      *  dismissal. One slot per recording — a later meeting never buries an
      *  earlier one that was not recovered. */

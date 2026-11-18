@@ -55,6 +55,11 @@ import {
   buildMeetingMeta,
   meetingSidesOf,
   recoveryMeetingMeta,
+  sameAttendee,
+  sidesCaptured,
+  recoveryAttendeeNames,
+  MEETING_TITLE_MAX,
+  GAP_MARKER,
 } from './useMeetingDictation';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -502,5 +507,130 @@ describe('drafts', () => {
     act(() => r.h.discard());
     expect(r.h.attendees).toEqual([]);
     expect(r.h.meetingTitle).toBe('');
+  });
+});
+
+// ─── Review fixes (U2 re-review) ────────────────────────────────────────────
+
+describe('attendee dedupe (review B2)', () => {
+  const ALICE = { entityUuid: 'id-alice', displayName: 'Alice', email: 'team@acme.com' };
+  const BOBBY = { entityUuid: 'id-bob', displayName: 'Bob', email: 'team@acme.com' };
+
+  it('two different CRM people sharing a team address are both allowed; the same id twice is not', () => {
+    const l1 = addAttendeeTo([], ALICE).list;
+    const r = addAttendeeTo(l1, BOBBY);
+    expect(r.added).toBe(true);
+    expect(r.list.map(a => a.entityUuid)).toEqual(['id-alice', 'id-bob']);
+    expect(addAttendeeTo(r.list, { ...ALICE, displayName: 'Alice L.' }).added).toBe(false);
+    expect(sameAttendee({ ...ALICE, source: 'manual' }, { ...BOBBY, source: 'manual' })).toBe(false);
+  });
+
+  it('a directory pick whose email equals a typed-in entry REPLACES it and gains the id', () => {
+    const typed = addAttendeeTo(addAttendeeTo([], { displayName: 'Early' }).list, { displayName: 'Ada', email: 'Ada@X.com' }).list;
+    const r = addAttendeeTo(typed, { entityUuid: 'id-ada', displayName: 'Ada Lovelace', email: 'ada@x.com' });
+    expect(r.added).toBe(true);
+    expect(r.list).toEqual([
+      { displayName: 'Early', source: 'manual' },
+      { entityUuid: 'id-ada', displayName: 'Ada Lovelace', email: 'ada@x.com', source: 'manual' },
+    ]);
+  });
+
+  it('a typed-in entry whose email matches a picked person is refused (already listed)', () => {
+    const l = addAttendeeTo([], { entityUuid: 'id-ada', displayName: 'Ada', email: 'ada@x.com' }).list;
+    expect(addAttendeeTo(l, { displayName: 'Someone', email: 'ADA@x.com' }).added).toBe(false);
+  });
+
+  it('typed-in entries with the same name and no email collapse to one', () => {
+    const l = addAttendeeTo([], { displayName: 'Sam' }).list;
+    expect(addAttendeeTo(l, { displayName: ' sam ' }).added).toBe(false);
+    expect(addAttendeeTo(l, { displayName: 'Sam', email: 's@x.com' }).added).toBe(true);
+  });
+});
+
+describe('sidesCaptured (review B3)', () => {
+  it('counts what was captured, not what was requested', () => {
+    expect(sidesCaptured({ micOpened: true, micParts: ['hi'], systemReady: false, farParts: [] })).toBe('mic');
+    expect(sidesCaptured({ micOpened: true, micParts: ['hi'], systemReady: true, farParts: [] })).toBe('both');
+    expect(sidesCaptured({ micOpened: true, micParts: [], systemReady: false, farParts: ['they said'] })).toBe('both');
+    expect(sidesCaptured({ micOpened: false, micParts: [], systemReady: true, farParts: [] })).toBe('system');
+    expect(sidesCaptured({ micOpened: true, micParts: [GAP_MARKER], systemReady: true, farParts: [] })).toBe('system');
+    expect(sidesCaptured({ micOpened: false, micParts: [], systemReady: false, farParts: [' '] })).toBeUndefined();
+  });
+});
+
+describe('abandoned picker session (review B1)', () => {
+  it('clearMeetingFields drops the title and attendees, so the next meeting saves with none and an auto title', async () => {
+    const r = mount();
+    act(() => { r.h.addAttendee(ADA); r.h.setMeetingTitle('Stale title'); });
+    expect(r.h.attendees).toHaveLength(1);
+    act(() => r.h.clearMeetingFields());
+    expect(r.h.attendees).toEqual([]);
+    expect(r.h.meetingTitle).toBe('');
+    await run(() => r.h.start(PROJECT_A));
+    await recordAndStop(r);
+    expect(sentMeeting()!.attendees).toEqual([]);
+    expect(sentMeeting()!.titleSource).toBe('auto');
+  });
+
+  it('bounds the title to 200 characters', () => {
+    const r = mount();
+    act(() => r.h.setMeetingTitle('x'.repeat(500)));
+    expect(r.h.meetingTitle).toHaveLength(MEETING_TITLE_MAX);
+  });
+});
+
+describe('sides and times are what happened (review B3)', () => {
+  it('system audio failing to start with the mic live saves sides "mic"', async () => {
+    failStartSystemAudio = true;
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    expect(r.h.state).toBe('recording');
+    expect(r.h.systemAudioError).toMatch(/Couldn't start system audio capture/);
+    await recordAndStop(r);
+    expect(sentMeeting()!.sides).toBe('mic');
+  });
+
+  it('the seed draft never carries the previous recording\'s sides', async () => {
+    const first = mount();
+    act(() => first.h.setSystemAudio(true));
+    await run(() => first.h.start(PROJECT_A));
+    await recordAndStop(first);
+    expect(sentMeeting(0)!.sides).toBe('both');
+    first.unmount();
+    const second = mount();
+    await run(() => second.h.start(PROJECT_B));
+    expect(readDrafts()[0].sides).not.toBe('both');
+    act(() => second.h.discard());
+  });
+
+  it('a retry after an unconfirmed stop keeps the ORIGINAL stop instant as endedAt', async () => {
+    const t0 = Date.now();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const r = mount();
+      act(() => r.h.setSystemAudio(true));
+      await run(() => r.h.start(PROJECT_A));
+      speak(1);
+      stopReturns = [{ unreadPaths: [], error: 'capture helper exited unsuccessfully (exit status: 7)' }];
+      now.mockReturnValue(t0 + 5_000);
+      expect(await run(() => r.h.stop())).toBeNull();
+      expect(r.h.state).toBe('stop-unconfirmed');
+      now.mockReturnValue(t0 + 600_000);
+      expect(await run(() => r.h.stop())).not.toBeNull();
+      expect(sentMeeting()!.endedAt).toBe(new Date(t0 + 5_000).toISOString());
+    } finally { now.mockRestore(); }
+  });
+});
+
+describe('recovered drafts show who they file under (review)', () => {
+  it('names come from the frozen meeting object, else from the stash', () => {
+    const base = { projectId: 'p', projectName: 'P', startedAt: '2026-11-18T10:00:00.000Z', parts: [], farParts: [] };
+    expect(recoveryAttendeeNames({ ...base, attendees: [{ displayName: 'Ada', source: 'manual' }] })).toEqual(['Ada']);
+    expect(recoveryAttendeeNames({
+      ...base,
+      meeting: { title: 't', titleSource: 'auto', attendees: [{ displayName: 'Bob', source: 'manual' }] },
+    })).toEqual(['Bob']);
+    expect(recoveryAttendeeNames(base)).toEqual([]);
   });
 });

@@ -35,7 +35,7 @@ import { toast } from '../../lib/notifications';
 import { duration, ease, font, radius, space, textSize, alpha, shape, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
-  useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage, meetingNoteTitle,
+  useMeetingDictation, MEETING_TITLE_MAX, recoveryAttendeeNames, formatElapsed, describeSources, appAvailability, unavailableAppMessage, meetingNoteTitle,
   type MeetingDictationState, type MeetingDraft, type MeetingTriageView, type RecordingSources,
 } from '../../hooks/useMeetingDictation';
 import type { SystemAudioApp } from '../../lib/systemAudio';
@@ -49,7 +49,7 @@ import type { Project } from '../projects/types';
 import { MeetingAttendeesField } from './MeetingAttendeesField';
 
 /** The one line under the people field. Exported for tests. */
-export const ATTENDEES_HELPER = "People you choose here get this meeting's notes filed on their page. Nothing is sent to them.";
+export const ATTENDEES_HELPER = "People picked from your contacts get this meeting's notes on their page. A typed-in name is linked only if their email matches exactly one contact. Nothing is sent to anyone.";
 
 import { isPopoverOpen } from '../common/Popover';
 import { listenOutsideClick } from '../../lib/outsideClick';
@@ -162,7 +162,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     liveTranscript, pendingTranscriptions,
     recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError, captureRecoveryWriteFailed,
     userNotes, setUserNotes,
-    meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee,
+    meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee, clearMeetingFields,
     triage, retryTriage, refreshTriage, dismissTriage,
   } = useMeetingDictation();
   const [recovering, setRecovering] = useState<string | null>(null);
@@ -172,6 +172,15 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => { void systemAudioAvailable().then(setCanCaptureSystem); }, [systemAudioAvailable]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [filter, setFilter] = useState('');
+  // Closing the picker without starting abandons that session: the title and
+  // people chosen in it must not ride into the NEXT meeting (a wrong person
+  // would be filed on it). Starting keeps them; every other way out clears.
+  const closePicker = useCallback(() => {
+    setPickerOpen(false);
+    setFilter('');
+    clearMeetingFields();
+  }, [clearMeetingFields]);
   const recordOpenRequest = useAppNavigationRequests(s => s.recordOpen);
   useEffect(() => {
     if (!recordOpenRequest) return;
@@ -226,8 +235,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     return listenOutsideClick(
       t => Boolean(dialogRef.current?.contains(t)),
       e => {
-        setPickerOpen(false);
-        setFilter('');
+        closePicker();
         if (e.type !== 'click') return;
         const scrim = scrimRef.current;
         const under = document.elementsFromPoint?.(e.clientX, e.clientY)?.find(el => el !== scrim && !scrim?.contains(el));
@@ -238,7 +246,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
         }
       },
     );
-  }, [pickerOpen]);
+  }, [pickerOpen, closePicker]);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!pickerOpen) return;
@@ -271,7 +279,6 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   /** The notepad given room to write in. Sticky for the session. */
   const [expanded, setExpanded] = useState(false);
@@ -332,7 +339,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => {
     if (!pickerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isPopoverOpen()) { e.stopPropagation(); setPickerOpen(false); setFilter(''); }
+      if (e.key === 'Escape' && !isPopoverOpen()) { e.stopPropagation(); closePicker(); }
       // Native controls own Enter. In particular Cancel/Retry must never
       // have their activation intercepted into acquiring microphone access.
       const shortcutTarget = e.target === filterRef.current || e.target === dialogRef.current;
@@ -344,7 +351,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [pickerOpen, selectedId, handleStart, hasSource, canStart]);
+  }, [pickerOpen, selectedId, handleStart, hasSource, canStart, closePicker]);
 
   // A single match after filtering is unambiguous — preselect it so Enter works.
   useEffect(() => {
@@ -802,6 +809,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               <TextField
                 value={meetingTitle}
                 onChange={e => setMeetingTitle(e.target.value)}
+                maxLength={MEETING_TITLE_MAX}
                 label="Meeting title (optional)"
                 placeholder={meetingNoteTitle(new Date())}
                 autoComplete="off"
@@ -820,7 +828,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               </span>
               <Button
                 colors={colors}
-                onClick={() => { setPickerOpen(false); setFilter(''); }}
+                onClick={closePicker}
                 size="large"
                 style={{
                   '--pa-btn-bg': 'transparent',
@@ -879,6 +887,13 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           <div style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
             A recording for "{newestDraft.projectName}" was interrupted before it was saved.
             {' '}{recoveryInterruptionNotice} Save it as a meeting note, or discard it.
+          </div>
+          {/* Who the notes will be filed under is shown before saving: a draft
+              can be days old, and a person may since have been merged or removed. */}
+          <div style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
+            {recoveryAttendeeNames(newestDraft).length > 0
+              ? `Filed with: ${recoveryAttendeeNames(newestDraft).join(', ')}.`
+              : 'No people are listed on this meeting.'}
           </div>
           {/* A failed recovery save used to set an error that nothing on screen
               could render: the button simply sprang back to "Save the
@@ -1069,6 +1084,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               <TextField
                 value={meetingTitle}
                 onChange={e => setMeetingTitle(e.target.value)}
+                maxLength={MEETING_TITLE_MAX}
                 aria-label="Meeting title"
                 placeholder="Meeting title — automatic if left blank"
                 autoComplete="off"

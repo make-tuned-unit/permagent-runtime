@@ -21,11 +21,13 @@ import { attendeeKey, sameAttendee, type MeetingAttendeeInput } from '../../hook
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
 import { TextField } from '../common/Field';
-import type { Person } from '../projects/types';
+import type { DirectoryPerson } from '../projects/types';
 
 /** Quiet time after a keystroke before the directory is asked. Exported for tests. */
 export const PEOPLE_SEARCH_DEBOUNCE_MS = 250;
 const MAX_RESULTS = 6;
+/** Most rows asked of (and kept from) the directory per search. */
+const FETCH_LIMIT = 12;
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface MeetingAttendeesFieldProps {
@@ -41,7 +43,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
   const { colors } = useTheme();
   const headingId = useId();
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<Person[]>([]);
+  const [results, setResults] = useState<DirectoryPerson[]>([]);
   const [status, setStatus] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   const [note, setNote] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
@@ -49,31 +51,42 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
   const [email, setEmail] = useState('');
   const [manualError, setManualError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const manualId = useId();
 
   useEffect(() => {
     const q = query.trim();
     if (!q) { setResults([]); setStatus('idle'); return; }
     let live = true;
+    const ctl = new AbortController();
     setStatus('loading');
     const t = setTimeout(() => {
-      apiFetch<Person[]>(`/api/people?q=${encodeURIComponent(q)}`)
+      apiFetch<DirectoryPerson[]>(`/api/people?q=${encodeURIComponent(q)}&limit=${FETCH_LIMIT}`, { signal: ctl.signal })
         .then(rows => {
           if (!Array.isArray(rows)) throw new Error('Invalid people response');
-          if (live) { setResults(rows); setStatus('ready'); }
+          if (live) { setResults(rows.slice(0, FETCH_LIMIT)); setStatus('ready'); }
         })
         .catch(() => { if (live) { setResults([]); setStatus('error'); } });
     }, PEOPLE_SEARCH_DEBOUNCE_MS);
-    return () => { live = false; clearTimeout(t); };
+    // A newer query supersedes this one: ignore its answer and cancel the request.
+    return () => { live = false; ctl.abort(); clearTimeout(t); };
   }, [query]);
 
+  // Not offered: the owner's own record, and anyone already listed as that
+  // CRM person. A typed-in entry with the same email stays offered — picking
+  // it links that entry to the person.
   const candidates = results
-    .filter(p => !attendees.some(a => sameAttendee(a, { entityUuid: p.entity_uuid, displayName: p.display_name, source: 'manual' })))
+    .filter(p => !(p.is_self === true || p.kind === 'self'))
+    .filter(p => !attendees.some(a => a.entityUuid && sameAttendee(a, {
+      entityUuid: p.entity_uuid, displayName: p.display_name, email: p.email ?? undefined, source: 'manual',
+    })))
     .slice(0, MAX_RESULTS);
 
-  const pick = useCallback((p: Person) => {
+  const pick = useCallback((p: DirectoryPerson) => {
     const added = onAdd({ entityUuid: p.entity_uuid, displayName: p.display_name, email: p.email });
     setNote(added ? null : `${p.display_name} is already listed.`);
     if (added) { setQuery(''); setResults([]); setStatus('idle'); }
+    searchRef.current?.focus();
   }, [onAdd]);
 
   const addManual = useCallback(() => {
@@ -82,7 +95,10 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
     if (!n) { setManualError('Enter a name.'); nameRef.current?.focus(); return; }
     if (e && !EMAIL_SHAPE.test(e)) { setManualError('That email does not look right — fix it or leave it blank.'); return; }
     const added = onAdd({ displayName: n, email: e || null });
-    if (!added) { setManualError(`${n} is already listed.`); return; }
+    if (!added) {
+      setManualError(e ? 'Someone with that email is already listed.' : `A person named ${n} with no email is already listed.`);
+      return;
+    }
     setName(''); setEmail(''); setManualError(null); setNote(null);
     nameRef.current?.focus();
   }, [name, email, onAdd]);
@@ -104,11 +120,15 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
               border: `1px solid ${colors.border}`, borderRadius: radius.pill, background: colors.cyanSoft,
               fontSize: textSize.micro, color: colors.text, fontFamily: font.body,
             }}>
-              <span title={a.email ? `${a.displayName} <${a.email}>` : a.displayName}
-                style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {a.displayName}
+              <span style={{ minWidth: 0, display: 'inline-flex', flexDirection: 'column', lineHeight: 1.3 }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.displayName}</span>
+                <span style={{ color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {[a.email, a.entityUuid ? 'In your contacts' : 'Typed in'].filter(Boolean).join(' · ')}
+                </span>
               </span>
-              <IconButton colors={colors} size="small" label={`Remove ${a.displayName}`} onClick={() => onRemove(attendeeKey(a))}>
+              <IconButton colors={colors} size="small"
+                label={`Remove ${a.displayName}${a.email ? ` (${a.email})` : ''}`}
+                onClick={() => { onRemove(attendeeKey(a)); searchRef.current?.focus(); }}>
                 <FiX size={12} />
               </IconButton>
             </li>
@@ -117,6 +137,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
       )}
 
       <TextField
+        ref={searchRef}
         value={query}
         onChange={e => { setQuery(e.target.value); setNote(null); }}
         placeholder="Search people…"
@@ -126,6 +147,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
         {status === 'loading' && 'Searching…'}
         {status === 'error' && "Couldn't search people right now. You can still add someone by name below."}
         {status === 'ready' && candidates.length === 0 && 'No one matches that.'}
+        {status === 'ready' && candidates.length > 0 && `${candidates.length} ${candidates.length === 1 ? 'person' : 'people'} found.`}
         {note}
       </div>
       {candidates.length > 0 && (
@@ -159,11 +181,22 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
         </ul>
       )}
 
-      {manualOpen ? (
-        <div role="group" aria-label="Add someone not in the list" style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+      <div>
+        <Button size="regular" colors={colors} flashSuccess={false} aria-expanded={manualOpen} aria-controls={manualId}
+          onClick={() => {
+            if (manualOpen) { setManualOpen(false); setManualError(null); return; }
+            setManualOpen(true);
+            requestAnimationFrame(() => nameRef.current?.focus());
+          }}>
+          Add someone not in the list
+        </Button>
+      </div>
+      {manualOpen && (
+        <div id={manualId} role="group" aria-label="Add someone not in the list" style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
           <TextField
             ref={nameRef}
             value={name}
+            maxLength={120}
             onChange={e => { setName(e.target.value); setManualError(null); }}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addManual(); } }}
             placeholder="Name (required)"
@@ -174,6 +207,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
           <TextField
             type="email"
             value={email}
+            maxLength={254}
             onChange={e => { setEmail(e.target.value); setManualError(null); }}
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addManual(); } }}
             placeholder="Email (optional)"
@@ -183,15 +217,9 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper }: Me
           {manualError && <div role="alert" style={{ ...small, color: colors.danger }}>{manualError}</div>}
           <div style={{ display: 'flex', gap: space.md }}>
             <Button size="regular" colors={colors} flashSuccess={false} onClick={addManual}>Add</Button>
-            <Button size="regular" colors={colors} flashSuccess={false} onClick={() => { setManualOpen(false); setManualError(null); }}>Done</Button>
+            <Button size="regular" colors={colors} flashSuccess={false}
+              onClick={() => { setManualOpen(false); setManualError(null); requestAnimationFrame(() => searchRef.current?.focus()); }}>Done</Button>
           </div>
-        </div>
-      ) : (
-        <div>
-          <Button size="regular" colors={colors} flashSuccess={false} aria-expanded={false}
-            onClick={() => { setManualOpen(true); requestAnimationFrame(() => nameRef.current?.focus()); }}>
-            Add someone not in the list
-          </Button>
         </div>
       )}
 

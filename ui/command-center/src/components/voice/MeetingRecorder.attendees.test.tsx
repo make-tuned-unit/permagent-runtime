@@ -50,7 +50,8 @@ describe('Record picker: title and attendees', () => {
     expect(dialog().textContent).toContain('Meeting title (optional)');
     expect(dialog().textContent).toContain('Who is in this meeting?');
     expect(dialog().textContent).toContain(ATTENDEES_HELPER);
-    expect(ATTENDEES_HELPER).toMatch(/Nothing is sent to them/);
+    expect(ATTENDEES_HELPER).toMatch(/Nothing is sent to anyone/);
+    expect(ATTENDEES_HELPER).toMatch(/typed-in name is linked only if their email matches exactly one contact/);
   });
 
   it('Start is enabled with no attendees and no title, even when the people search fails', async () => {
@@ -63,5 +64,73 @@ describe('Record picker: title and attendees', () => {
     act(() => Array.from(dialog().querySelectorAll('button')).find(b => b.textContent === 'Synthetic One')!.click());
     const start = Array.from(dialog().querySelectorAll('button')).find(b => b.textContent?.includes('Start recording'))!;
     expect(start.hasAttribute('disabled')).toBe(false);
+  });
+});
+
+describe('an abandoned picker session does not carry into the next one (review B1)', () => {
+  const chips = () => dialog().querySelector('ul[aria-label="People in this meeting"]');
+  const titleInput = () => dialog().querySelector<HTMLInputElement>('input[placeholder^="Meeting dictation"]')!;
+  const setValue = (el: HTMLInputElement, v: string) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => { set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); });
+  };
+  const btn = (text: string) => Array.from(dialog().querySelectorAll('button')).find(b => b.textContent?.trim() === text)!;
+  async function fill() {
+    await openPicker();
+    setValue(titleInput(), 'Stale title');
+    act(() => btn('Add someone not in the list').click());
+    setValue(dialog().querySelector<HTMLInputElement>('input[aria-label="Name"]')!, 'Alice');
+    act(() => btn('Add').click());
+    expect(chips()?.textContent).toContain('Alice');
+  }
+  async function reopenAndExpectEmpty() {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await openPicker();
+    expect(chips()).toBeNull();
+    expect(titleInput().value).toBe('');
+  }
+
+  it('Cancel', async () => {
+    await fill();
+    act(() => btn('Cancel').click());
+    await reopenAndExpectEmpty();
+  });
+
+  it('Esc', async () => {
+    await fill();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await reopenAndExpectEmpty();
+  });
+
+  it('a click outside the dialog', async () => {
+    await fill();
+    act(() => {
+      for (const type of ['mousedown', 'mouseup', 'click']) document.body.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    });
+    await reopenAndExpectEmpty();
+  });
+
+  it('chips show the email and whether the person is linked or typed in', async () => {
+    await openPicker();
+    act(() => btn('Add someone not in the list').click());
+    setValue(dialog().querySelector<HTMLInputElement>('input[aria-label="Name"]')!, 'Alice');
+    setValue(dialog().querySelector<HTMLInputElement>('input[aria-label="Email"]')!, 'alice@acme.com');
+    act(() => btn('Add').click());
+    expect(chips()?.textContent).toContain('alice@acme.com');
+    expect(chips()?.textContent).toContain('Typed in');
+  });
+});
+
+describe('recovery card names who the draft will be filed under (review)', () => {
+  it('lists the attendees before saving', async () => {
+    act(() => root.unmount());
+    localStorage.setItem('permagent-meeting-draft:2026-11-17T10:00:00.000Z', JSON.stringify({
+      projectId: 'p1', projectName: 'Synthetic One', startedAt: '2026-11-17T10:00:00.000Z',
+      parts: ['we talked'], farParts: [], userNotes: '', recordingId: 'rec-x',
+      attendees: [{ entityUuid: 'ent-ada', displayName: 'Ada Lovelace', source: 'manual' }, { displayName: 'Cy', source: 'manual' }],
+    }));
+    act(() => { root = createRoot(host); root.render(<MeetingRecorder open />); });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(document.body.textContent).toContain('Filed with: Ada Lovelace, Cy.');
   });
 });
