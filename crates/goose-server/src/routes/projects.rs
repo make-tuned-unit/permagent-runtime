@@ -18,6 +18,7 @@
 //!   DELETE /api/projects/:id/memories/:memory_id — Disassociate a memory
 //!   GET    /api/projects/:id/notes               — List a project's notes
 //!   POST   /api/projects/:id/notes               — Create a note ({title?, body}), indexed into the Brain
+//!   PUT    /api/projects/:id/notes/:note_id      — Edit a NON-meeting note (body + version token)
 //!   DELETE /api/projects/:id/notes/:note_id      — Delete a note
 //!   POST   /api/projects/:id/index-code          — Parse the project's codebase into a Brain code map (?scope=map: map only, knowledge ingest detached)
 //!   GET    /api/projects/:id/stack               — List the project's stack entries (#512)
@@ -1243,13 +1244,33 @@ struct CreateNoteResponse {
     note: ProjectNote,
     #[serde(skip_serializing_if = "Option::is_none")]
     triage: Option<permagent::meeting_triage::MeetingTriageReceipt>,
+    /// The note's version token, for a later `PUT` (`expectedUpdatedAt`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_token: Option<String>,
+}
+
+/// One entry of the notes list: the note (snake_case fields, as always) plus, for a
+/// meeting note, `kind`, `recording_id` (= the meeting id) and `summary_edited`
+/// (also for notes saved before meetings existed), and `versionToken` for every note.
+#[derive(Serialize)]
+struct NoteListItem {
+    #[serde(flatten)]
+    note: ProjectNote,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary_edited: Option<bool>,
+    #[serde(rename = "versionToken", skip_serializing_if = "Option::is_none")]
+    version_token: Option<String>,
 }
 
 /// GET /api/projects/{id}/notes — notes attached to a project, newest first.
 async fn list_project_notes_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<Vec<ProjectNote>>, (StatusCode, String)> {
+) -> Result<Json<Vec<NoteListItem>>, (StatusCode, String)> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -1262,9 +1283,31 @@ async fn list_project_notes_handler(
     let notes = project_notes::list_notes(&pool, &project.id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let notes: Vec<_> = notes
+    // Both lookups only add fields: a failure is logged and the list still loads.
+    let meeting_fields = permagent::meetings::note_meeting_fields(&pool, &project.id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(project = %project.id, error = %e, "meeting fields of the notes list");
+            Default::default()
+        });
+    let tokens = project_notes::note_version_tokens(&pool, &project.id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(project = %project.id, error = %e, "version tokens of the notes list");
+            Default::default()
+        });
+    let notes: Vec<NoteListItem> = notes
         .into_iter()
-        .map(|n| project_notes::with_export_path(n, &project.slug))
+        .map(|n| {
+            let fields = meeting_fields.get(&n.id);
+            NoteListItem {
+                kind: fields.map(|_| "meeting"),
+                recording_id: fields.map(|f| f.recording_id.clone()),
+                summary_edited: fields.map(|f| f.summary_edited),
+                version_token: tokens.get(&n.id).cloned(),
+                note: project_notes::with_export_path(n, &project.slug),
+            }
+        })
         .collect();
     Ok(Json(notes))
 }
@@ -1368,6 +1411,10 @@ async fn create_project_note_handler(
         .await;
     }
     let note = project_notes::with_export_path(note, &project.slug);
+    let version_token = project_notes::note_version_token(&pool, &project.id, &note.id)
+        .await
+        .ok()
+        .flatten();
 
     tracing::info!(
         project = %project.id,
@@ -1377,7 +1424,172 @@ async fn create_project_note_handler(
     );
     events::emit(events::project_changed(&project.id, "notes"));
 
-    Ok(Json(CreateNoteResponse { note, triage }))
+    Ok(Json(CreateNoteResponse {
+        note,
+        triage,
+        version_token,
+    }))
+}
+
+/// Longest note body the edit route accepts (characters).
+const MAX_NOTE_EDIT_CHARS: usize = 200_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateNoteRequest {
+    body: Option<String>,
+    /// The `versionToken` the client read, sent back unchanged.
+    expected_updated_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SavedNote {
+    #[serde(flatten)]
+    note: ProjectNote,
+    #[serde(rename = "versionToken")]
+    version_token: String,
+}
+
+type JsonError = (StatusCode, Json<serde_json::Value>);
+
+fn json_error(status: StatusCode, message: &str, extra: serde_json::Value) -> JsonError {
+    let mut body = serde_json::json!({ "error": message });
+    if let (Some(target), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    (status, Json(body))
+}
+
+fn note_internal(error: impl std::fmt::Display) -> JsonError {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &error.to_string(),
+        serde_json::json!({}),
+    )
+}
+
+fn note_not_found(what: &str) -> JsonError {
+    json_error(StatusCode::NOT_FOUND, what, serde_json::json!({}))
+}
+
+/// PUT /api/projects/{id}/notes/{note_id} `{ body, expectedUpdatedAt }` — edit a
+/// NON-meeting note. `expectedUpdatedAt` is the note's `versionToken` (400 without
+/// it); 409 with the current token when the note changed since; 422 for a meeting
+/// note, whose text is edited through `PUT /api/meetings/{id}/summary`. Answers with
+/// the saved note and its new `versionToken`. Errors are `{ "error": ... }`.
+async fn update_project_note_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, note_id)): Path<(String, String)>,
+    Json(req): Json<UpdateNoteRequest>,
+) -> Result<Json<SavedNote>, JsonError> {
+    let Some(expected) = req
+        .expected_updated_at
+        .as_deref()
+        .filter(|token| !token.trim().is_empty())
+    else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "expectedUpdatedAt is required: send the versionToken you read",
+            serde_json::json!({}),
+        ));
+    };
+    let Some(body) = req.body.as_deref().filter(|b| !b.trim().is_empty()) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "note body is empty",
+            serde_json::json!({}),
+        ));
+    };
+    if body.chars().count() > MAX_NOTE_EDIT_CHARS {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "note body is too long",
+            serde_json::json!({}),
+        ));
+    }
+
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(note_internal)?;
+    let project = projects::get_project_by_id_or_slug(&pool, &id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(|| note_not_found("Project not found"))?;
+    let missing = || note_not_found("Note not found");
+    project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(missing)?;
+    let meeting_id = permagent::meetings::meeting_id_for_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?;
+    if let Some(meeting_id) = meeting_id {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "this is a meeting note: edit its summary with PUT /api/meetings/{id}/summary",
+            serde_json::json!({ "reason": "meeting_note", "meetingId": meeting_id }),
+        ));
+    }
+
+    let outcome =
+        project_notes::update_note_body_if_version(&pool, &project.id, &note_id, body, expected)
+            .await
+            .map_err(|e| {
+                let status = if e.contains("empty") {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                json_error(status, &e, serde_json::json!({}))
+            })?;
+    match outcome {
+        project_notes::NoteEdit::Saved => {}
+        project_notes::NoteEdit::Conflict { current } => {
+            return Err(json_error(
+                StatusCode::CONFLICT,
+                "the note changed since it was opened; reload and try again",
+                serde_json::json!({
+                    "reason": "conflict",
+                    "updatedAt": current,
+                    "versionToken": current,
+                }),
+            ));
+        }
+        project_notes::NoteEdit::NotFound => return Err(missing()),
+    }
+
+    let note = project_notes::get_note(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .ok_or_else(missing)?;
+    let version_token = project_notes::note_version_token(&pool, &project.id, &note_id)
+        .await
+        .map_err(note_internal)?
+        .unwrap_or_default();
+    // Re-index and re-export the new text, as the other note writes do. The row is
+    // the durable record, so a failure here is logged and the save still stands.
+    if let Err(e) = project_notes::index_note_in_brain(
+        &pool,
+        state.brain.as_ref(),
+        &project.id,
+        &note.id,
+        note.title.as_deref(),
+        &note.body,
+    )
+    .await
+    {
+        tracing::warn!(project = %project.id, note = %note.id, error = %e, "note re-index failed");
+    }
+    project_notes::write_note_export(&pool, &project.slug, &project.name, &note, None, None).await;
+    events::emit(events::project_changed(&project.id, "notes"));
+    Ok(Json(SavedNote {
+        note: project_notes::with_export_path(note, &project.slug),
+        version_token,
+    }))
 }
 
 async fn get_meeting_triage_handler(
@@ -1453,7 +1665,7 @@ async fn get_meeting_triage_session_handler(
 
 /// DELETE /api/projects/{id}/notes/{note_id} — delete a note (+ best-effort
 /// disassociate its Brain memory). 200 on delete, 404 if no such note.
-async fn delete_project_note_handler(
+pub(crate) async fn delete_project_note_handler(
     State(state): State<Arc<AppState>>,
     Path((id, note_id)): Path<(String, String)>,
 ) -> Result<StatusCode, (StatusCode, String)> {
@@ -2471,7 +2683,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/projects/{id}/notes/{note_id}",
-            delete(delete_project_note_handler),
+            delete(delete_project_note_handler).put(update_project_note_handler),
         )
         .route(
             "/api/projects/{id}/recordings/{recording_id}/triage",

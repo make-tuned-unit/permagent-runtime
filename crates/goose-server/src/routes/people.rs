@@ -635,10 +635,20 @@ struct CalendarImportResponse {
     imported: usize,
 }
 
+/// A person's meeting row, with the recorded meeting and note it came from (both
+/// `null` for a meeting logged by hand or imported from the calendar).
+#[derive(Debug, Serialize)]
+struct PersonMeetingRow {
+    #[serde(flatten)]
+    row: permagent::person_meetings::PersonMeeting,
+    meeting_id: Option<String>,
+    note_id: Option<String>,
+}
+
 async fn list_meetings_handler(
     State(state): State<Arc<AppState>>,
     Path(uuid): Path<String>,
-) -> Result<Json<Vec<permagent::person_meetings::PersonMeeting>>, (StatusCode, String)> {
+) -> Result<Json<Vec<PersonMeetingRow>>, (StatusCode, String)> {
     let pool = state
         .session_manager()
         .pool_clone()
@@ -651,6 +661,21 @@ async fn list_meetings_handler(
     let rows = permagent::person_meetings::list_for_person(&pool, &uuid)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // The links only add fields: a failed lookup leaves them null.
+    let mut links = permagent::person_meetings::recording_links_for_person(&pool, &uuid)
+        .await
+        .unwrap_or_default();
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let (meeting_id, note_id) = links.remove(&row.id).unwrap_or_default();
+            PersonMeetingRow {
+                row,
+                meeting_id,
+                note_id,
+            }
+        })
+        .collect();
     Ok(Json(rows))
 }
 
