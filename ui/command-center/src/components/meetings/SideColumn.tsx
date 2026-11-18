@@ -1,0 +1,71 @@
+/**
+ * The side column of the meeting page: To-dos and Follow-ups. Rows are the
+ * owner's: a tick box is the owner's, and nothing here sends anything to an
+ * agent. "Send to agent" is NOT rendered (§2.5: absent until node A1 exists).
+ */
+import type { ReactNode } from 'react';
+import { Button } from '../common/Button';
+import { font, space, textSize, type } from '../../styles/tokens';
+import { useTheme } from '../../styles/useTheme';
+import type { MeetingCard, MeetingPersonRow } from '../../lib/api';
+import { dueLabel } from './format';
+import { TickBox } from './TickBox';
+
+export function ColumnHeading({ children }: { children: ReactNode }) {
+  const { colors } = useTheme();
+  return <h3 style={{ ...type.heading, margin: 0, marginBottom: space.md, color: colors.text }}>{children}</h3>;
+}
+
+export function TodoRow({ card, done, pending, onToggle, onOpen }: {
+  card: MeetingCard;
+  done: boolean;
+  pending?: boolean;
+  onToggle: (next: boolean) => void;
+  onOpen: () => void;
+}) {
+  const { colors } = useTheme();
+  const owner = card.ownerIsYou ? 'You' : card.ownerName || 'No owner';
+  return (
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
+      <span style={{ paddingTop: 1 }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: ${card.title}`} /></span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={onOpen}
+          style={{
+            '--pa-btn-pad': '0', '--pa-btn-fg': done ? colors.textMuted : colors.text, justifyContent: 'flex-start', textAlign: 'left',
+            height: 'auto', fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.4, fontWeight: 400, textDecoration: done ? 'line-through' : 'none',
+            whiteSpace: 'normal', minHeight: 0,
+          } as React.CSSProperties}>
+          {card.title}
+        </Button>
+        <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs, display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
+          <span>{owner}</span><span>{dueLabel(card.due)}</span>
+          {card.superseded && <span style={{ color: colors.textDim }}>Not in the latest notes</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function FollowUpRow({ row, done, pending, onToggle, onOpenPerson }: {
+  row: MeetingPersonRow;
+  done: boolean;
+  pending?: boolean;
+  onToggle: (next: boolean) => void;
+  onOpenPerson: () => void;
+}) {
+  const { colors } = useTheme();
+  const f = row.followUp!;
+  return (
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
+      <span style={{ paddingTop: 1 }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: follow up with ${row.displayName}`} /></span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={onOpenPerson}
+          style={{ '--pa-btn-pad': '0', '--pa-btn-fg': colors.text, '--pa-btn-weight': 600, justifyContent: 'flex-start', height: 'auto', minHeight: 0, fontSize: textSize.body, lineHeight: 1.4 } as React.CSSProperties}>
+          {row.displayName}
+        </Button>
+        <div style={{ fontSize: textSize.body, lineHeight: 1.4, color: done ? colors.textMuted : colors.text, textDecoration: done ? 'line-through' : 'none' }}>{f.text}</div>
+        <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs }}>{dueLabel(f.due)}</div>
+      </div>
+    </div>
+  );
+}

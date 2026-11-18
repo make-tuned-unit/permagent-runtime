@@ -154,7 +154,7 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'er
 // overlay values ('sessions' | 'inbox' | 'trace' | 'governance') and the
 // never-used 'events' are gone (2026-08 ruling): those pages live inside
 // Settings and deep-link via pendingSettingsSection.
-export type ActivePanel = 'chat' | 'skills' | 'settings' | 'history' | 'terminal' | 'browser';
+export type ActivePanel = 'chat' | 'skills' | 'settings' | 'history' | 'meetings' | 'terminal' | 'browser';
 
 // ── Workspace types ──
 
@@ -584,6 +584,12 @@ interface CommandCenterStore {
   // project hop; this adds only what it doesn't cover — force the Details
   // lens and expand/scroll the note row in NotesPanel.
   pendingNoteNavigation: { projectId: string; noteId: string } | null;
+  /** The meeting whose page the Meetings view shows; null shows the library. */
+  activeMeeting: { meetingId: string; noteId: string | null } | null;
+  /** Open a meeting's page (the one way every surface reaches it). */
+  openMeeting: (meetingId: string, noteId?: string | null) => void;
+  /** Back to the library (keeps the Meetings view open). */
+  closeMeeting: () => void;
   focusProjectNote: (projectId: string, noteId: string) => void;
   clearPendingNoteNavigation: () => void;
 
@@ -2771,6 +2777,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   },
   clearPendingCardNavigation: () => set({ pendingCardNavigation: null }),
   pendingNoteNavigation: null,
+  activeMeeting: null,
+  openMeeting: (meetingId, noteId) => set({ activeMeeting: { meetingId, noteId: noteId ?? null }, activePanel: 'meetings' }),
+  closeMeeting: () => set({ activeMeeting: null }),
   focusProjectNote: (projectId, noteId) => {
     set({
       pendingProjectNavigation: projectId,

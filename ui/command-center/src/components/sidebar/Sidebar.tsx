@@ -3,7 +3,7 @@ import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
 import { RAIL_FILL_OVER_VIBRANCY, font, glassSeamShadow, radius, space, shell, textSize, shape, z, metrics, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
+import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiList, FiSettings } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
@@ -266,6 +266,7 @@ export function Sidebar() {
 
   const isSettingsOpen = activePanel === 'settings';
   const isHistoryOpen = activePanel === 'history';
+  const isMeetingsOpen = activePanel === 'meetings';
   // Any non-chat panel (settings, skills) is a full-screen overlay. It
   // must be dismissed when the user picks a workspace, or the overlay stays
   // stuck over the tab they just selected.
@@ -409,6 +410,20 @@ export function Sidebar() {
           Henry it existed — so for a week he pointed users at a button that
           was not there. */}
       <MeetingRecorder open={open} />
+
+      {/* Meetings — the library of every meeting, and each meeting's page. */}
+      <SidebarRow
+        icon={FiList}
+        label="Meetings"
+        active={isMeetingsOpen}
+        open={open}
+        onHover={showTooltip}
+        onLeave={hideTooltip}
+        onClick={() => {
+          if (!isMeetingsOpen) useCommandCenter.getState().closeMeeting();
+          setActivePanel(isMeetingsOpen ? 'chat' : 'meetings');
+        }}
+      />
 
       {/* History — Sessions, Downloads, Activity, Spend. This row is what the
           2026-08 ruling could not give them: the retired Console's four pages

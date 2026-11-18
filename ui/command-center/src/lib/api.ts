@@ -899,6 +899,114 @@ export interface MeetingParts {
   hasTranscript?: boolean;
 }
 
+/** One person on a meeting (`GET /api/meetings/{id}` → `attendees`). A person
+ *  is LINKED only when `confirmed` and `entityUuid` are both set. A name-only
+ *  match is `matchKind:"name_suggestion"` with `suggestedEntityUuid`; it is never
+ *  a link until the owner confirms it. `suggestedName`/`suggestedDetail` are
+ *  OPTIONAL display fields the server may resolve (the contract does not give
+ *  them yet; the client resolves them from the people list when absent). */
+export interface MeetingAttendee {
+  id: string;
+  displayName: string;
+  email?: string | null;
+  entityUuid?: string | null;
+  suggestedEntityUuid?: string | null;
+  suggestedName?: string | null;
+  suggestedDetail?: string | null;
+  matchKind: 'manual' | 'email_exact' | 'name_suggestion' | 'unmatched';
+  confirmed: boolean;
+  source?: string;
+}
+
+/** A to-do card made from a meeting (`cards` on the detail). `status` is
+ *  `done` once the card is finished. `superseded` is a card the latest write-up
+ *  no longer has but the owner had touched; `archived` is an untouched one the
+ *  write-up retired. */
+export interface MeetingCard {
+  id: string;
+  title: string;
+  status?: 'open' | 'done' | string;
+  archived?: boolean;
+  superseded?: boolean;
+  /** Set when the owner of the to-do is a confirmed person. */
+  ownerEntityUuid?: string | null;
+  ownerName?: string | null;
+  /** True when the to-do is the owner's own ("You"). */
+  ownerIsYou?: boolean;
+  /** ISO date or date-time; absent for "No date". */
+  due?: string | null;
+}
+
+/** One confirmed attendee's own row from the write-up (`people`). */
+export interface MeetingPersonRow {
+  attendeeId?: string;
+  entityUuid: string;
+  displayName: string;
+  notesMarkdown?: string | null;
+  /** The `person_meetings.id`, used for the follow-up-done write. */
+  personMeetingId?: string | null;
+  followUp?: { text: string; due?: string | null; done: boolean } | null;
+}
+
+/** `GET /api/meetings/{id}`: the structured parts plus who, what and when. */
+export interface MeetingDetail extends MeetingParts {
+  id: string;
+  projectId: string;
+  projectName?: string | null;
+  noteId?: string | null;
+  title: string;
+  titleSource?: 'auto' | 'calendar' | 'user';
+  startedAt?: string | null;
+  endedAt?: string | null;
+  sides?: 'mic' | 'system' | 'both' | null;
+  attendees?: MeetingAttendee[];
+  cards?: MeetingCard[];
+  people?: MeetingPersonRow[];
+  triage?: Partial<MeetingTriageReceipt> | null;
+}
+
+/** One row of `GET /api/meetings` (the library). Fields beyond the R1
+ *  `MeetingSummary` (`people`, `projectName`, `openCount`, `writeup`) are
+ *  ASSUMED here: the contract does not return them yet. */
+export interface MeetingListItem {
+  id: string;
+  projectId: string;
+  projectName?: string | null;
+  noteId?: string | null;
+  title: string;
+  startedAt?: string | null;
+  endedAt?: string | null;
+  createdAt?: string;
+  people?: { name: string; linked: boolean; entityUuid?: string | null }[];
+  openCount?: number;
+  /** `ready` once a write-up exists; `writing` while it runs; `not-written` after a failure or skip. */
+  writeup?: 'ready' | 'writing' | 'not-written';
+}
+
+export interface MeetingList {
+  meetings: MeetingListItem[];
+  truncated?: boolean;
+}
+
+export interface MeetingListQuery {
+  projectId?: string;
+  person?: string;
+  q?: string;
+  /** Keyset paging: the last row's start time and id. */
+  before?: string;
+  beforeId?: string;
+  limit?: number;
+}
+
+/** One entry of `PUT /api/meetings/{id}/attendees`. */
+export interface MeetingAttendeeWrite {
+  entityUuid?: string;
+  displayName: string;
+  email?: string;
+  source: 'manual';
+  unlink?: boolean;
+}
+
 export interface MeetingTriageReceipt {
   id: string;
   projectId: string;
@@ -920,6 +1028,8 @@ export interface MeetingTriageReceipt {
   summaryKept?: boolean;
   /** The user's edit arrived while the write-up ran; their version was kept. */
   summaryConflict?: boolean;
+  /** A write-up exists, whatever the latest run's status says. */
+  hasWriteup?: boolean;
 }
 
 export async function apiFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
@@ -2795,7 +2905,7 @@ export const api = {
   /** A meeting as structured parts (`GET /api/meetings/{id}`; the id is the
    *  recording id). The transcript is fetched separately, on demand. */
   getMeeting: (meetingId: string) =>
-    apiFetchOptional<MeetingParts>(`/api/meetings/${encodeURIComponent(meetingId)}`),
+    apiFetchOptional<MeetingDetail>(`/api/meetings/${encodeURIComponent(meetingId)}`),
 
   /** The transcript alone (`GET /api/meetings/{id}/transcript`). */
   getMeetingTranscript: (meetingId: string) =>
@@ -2817,6 +2927,66 @@ export const api = {
     apiFetch<Partial<MeetingTriageReceipt> | undefined>(
       `/api/meetings/${encodeURIComponent(meetingId)}/regenerate`,
       { method: 'POST', body: JSON.stringify({ ...(instruction ? { instruction } : {}), ...(force ? { force: true } : {}) }) },
+    ),
+
+  /** The library (`GET /api/meetings`), newest first. A service without the
+   *  route answers 404/405 (thrown with `.status`). */
+  listMeetings: (query: MeetingListQuery = {}) => {
+    const qs = new URLSearchParams();
+    if (query.projectId) qs.set('projectId', query.projectId);
+    if (query.person) qs.set('person', query.person);
+    if (query.q) qs.set('q', query.q);
+    if (query.before) qs.set('before', query.before);
+    if (query.beforeId) qs.set('before_id', query.beforeId);
+    if (query.limit) qs.set('limit', String(query.limit));
+    const tail = qs.toString();
+    return apiFetchOptional<MeetingList>(`/api/meetings${tail ? `?${tail}` : ''}`);
+  },
+
+  /** Rename in place (`PATCH /api/meetings/{id}` `{ title }`; the server sets `title_source='user'`). */
+  renameMeeting: (meetingId: string, title: string) =>
+    apiFetch<Partial<MeetingDetail> | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}`,
+      { method: 'PATCH', body: JSON.stringify({ title }) },
+    ),
+
+  /** Replace the attendee list (`PUT /api/meetings/{id}/attendees`). Linking an
+   *  existing person sends `entityUuid`; unlinking sends `unlink: true` with the
+   *  attendee's name. Returns `{ attendees }`. */
+  setMeetingAttendees: (meetingId: string, attendees: MeetingAttendeeWrite[]) =>
+    apiFetch<{ attendees?: MeetingAttendee[] } | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/attendees`,
+      { method: 'PUT', body: JSON.stringify({ attendees }) },
+    ),
+
+  /** Confirm a person for an attendee (`POST …/attendees/{aid}/confirm` `{ entityUuid }`).
+   *  The response may carry a DIFFERENT attendee id (the row can merge into an existing one). */
+  confirmMeetingAttendee: (meetingId: string, attendeeId: string, entityUuid: string) =>
+    apiFetch<{ attendee?: MeetingAttendee } | MeetingAttendee | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/attendees/${encodeURIComponent(attendeeId)}/confirm`,
+      { method: 'POST', body: JSON.stringify({ entityUuid }) },
+    ),
+
+  /** Remove an attendee (`DELETE …/attendees/{aid}`). */
+  removeMeetingAttendee: (meetingId: string, attendeeId: string) =>
+    sendAuthed(
+      `/api/meetings/${encodeURIComponent(meetingId)}/attendees/${encodeURIComponent(attendeeId)}`,
+      { method: 'DELETE' },
+    ),
+
+  /** Tick a to-do made from a meeting. NOT in the contract: assumed
+   *  `PUT /api/meetings/{id}/todos/{cardId}` `{ done }`. */
+  setMeetingTodoDone: (meetingId: string, cardId: string, done: boolean) =>
+    apiFetch<unknown>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/todos/${encodeURIComponent(cardId)}`,
+      { method: 'PUT', body: JSON.stringify({ done }) },
+    ),
+
+  /** Tick a follow-up (the existing person-meeting write: `PATCH /api/people/{id}/meetings/{pmid}`). */
+  setFollowUpDone: (entityUuid: string, personMeetingId: string, done: boolean) =>
+    apiFetch<unknown>(
+      `/api/people/${encodeURIComponent(entityUuid)}/meetings/${encodeURIComponent(personMeetingId)}`,
+      { method: 'PATCH', body: JSON.stringify({ follow_up_done: done }) },
     ),
 
   /** Delete a project note (and best-effort disassociate its Brain memory). */
