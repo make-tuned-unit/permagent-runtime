@@ -21,7 +21,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -32,7 +32,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -163,7 +163,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -174,7 +174,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -306,7 +306,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -317,7 +317,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -448,7 +448,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -459,7 +459,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -591,7 +591,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -602,7 +602,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -733,7 +733,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -744,7 +744,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -876,7 +876,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -887,7 +887,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>
@@ -1018,7 +1018,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
-        aria-label="Rename meeting: Meeting, Wed 18 Nov 1:51 p.m."
+        aria-label="Rename meeting: Acme renewal sync"
         class="pa-btn pa-btn--bare"
         data-size="regular"
         style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px; --pa-btn-weight: 700; margin-left: -6px; min-width: 0; flex-shrink: 1;"
@@ -1029,7 +1029,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
           <span
             style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
           >
-            Meeting, Wed 18 Nov 1:51 p.m.
+            Acme renewal sync
           </span>
         </span>
       </button>

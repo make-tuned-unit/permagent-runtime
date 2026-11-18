@@ -30,7 +30,7 @@ import { setTheme } from '../../styles/tokens';
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(mockDictation, { state: 'recording', error: null, stopRequested: false, systemAudioError: null, liveTranscript: '', recoveredDrafts: [], triage: null, hasUnsavedTranscript: false, unsavedRecovery: null, target: { projectId: 'fixture', projectName: 'Synthetic review' } });
+  Object.assign(mockDictation, { meetingTitle: 'Acme renewal sync', state: 'recording', error: null, stopRequested: false, systemAudioError: null, liveTranscript: '', recoveredDrafts: [], triage: null, hasUnsavedTranscript: false, unsavedRecovery: null, target: { projectId: 'fixture', projectName: 'Synthetic review' } });
   localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true');
   act(() => useCommandCenter.setState({ chatDockOpen: false }));
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -103,8 +103,8 @@ describe('Just after', () => {
   it('Open notes goes to the existing note and puts the card away', async () => {
     getMeeting.mockResolvedValue({ summaryMarkdown: 'Something was decided.' });
     mockDictation.triage = view({ status: 'completed' });
-    const focus = vi.spyOn(useCommandCenter.getState(), 'focusProjectNote').mockImplementation(() => {});
-    useCommandCenter.setState({ focusProjectNote: focus });
+    const focus = vi.fn<[string, string], void>();
+    useCommandCenter.setState({ focusProjectNote: focus as unknown as (p: string, n: string) => void });
     await render(); await act(async () => { await Promise.resolve(); });
     act(() => btn('Open notes').click());
     expect(focus).toHaveBeenCalledWith('p', 'n');

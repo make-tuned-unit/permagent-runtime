@@ -9,7 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react';
 import { FiAlertCircle, FiMoreHorizontal, FiX } from 'react-icons/fi';
-import { font, radius, space, tabularNums, textSize, type } from '../../styles/tokens';
+import { font, radius, space, tabularNums, textSize, type, z } from '../../styles/tokens';
 import { MEETING_TITLE_MAX, type MeetingAttendeeInput } from '../../hooks/useMeetingDictation';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -215,7 +215,7 @@ export function LivePanel(p: LivePanelProps) {
         </div>
       )}
 
-      <Menu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={moreRef} placement="top-end" minWidth={220} label="More">
+      <Menu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={moreRef} placement="top-end" minWidth={220} label="More" zIndex={z.recorder + 1}>
         {p.state === 'recording' && <MenuItem onSelect={() => { void p.onPause(); }}>Pause</MenuItem>}
         <MenuItem onSelect={() => toggle('people')}>
           <span style={{ display: 'flex', justifyContent: 'space-between', gap: space.xl }}>

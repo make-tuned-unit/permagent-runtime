@@ -21,7 +21,7 @@ import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/ap
  * portals so the collapsed sidebar never clips them.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { api, apiFetch, type MeetingTriageReceipt } from '../../lib/api';

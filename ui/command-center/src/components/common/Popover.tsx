@@ -61,6 +61,8 @@ export interface PopoverProps {
    *  first control would be the wrong first stop (EventPopover's Close pops
    *  its tooltip on every open). Default `auto`: see initialFocus(). */
   initialFocus?: 'auto' | 'panel';
+  /** Layer override, for a popover opened from a surface above `z.popover` (the meeting panel). */
+  zIndex?: number;
   'data-testid'?: string;
 }
 
@@ -128,7 +130,7 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
 
 export function Popover({
   open, onClose, anchorRef, placement = 'bottom-start', kind = 'popover', role = 'dialog',
-  label, minWidth = 200, children, panelRef: externalRef, onKeyDown, initialFocus: focusMode = 'auto', ...rest
+  label, minWidth = 200, children, panelRef: externalRef, onKeyDown, initialFocus: focusMode = 'auto', zIndex, ...rest
 }: PopoverProps) {
   const { colors, glass, reduceTransparency, reduceMotion } = useTheme();
   const ownRef = useRef<HTMLDivElement>(null);
@@ -242,7 +244,7 @@ export function Popover({
           position: 'fixed',
           top: pos?.top ?? -9999,
           left: pos?.left ?? -9999,
-          zIndex: z.popover,
+          zIndex: zIndex ?? z.popover,
           minWidth,
           maxWidth: `calc(100vw - ${2 * MARGIN}px)`,
           padding: pad,
