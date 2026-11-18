@@ -65,6 +65,8 @@ export function AfterCardBody(p: AfterCardProps) {
   const keepRef = useRef<HTMLButtonElement>(null);
   const dur = durationLabel(p.meeting.durationSeconds);
   const quiet = { '--pa-btn-fg': colors.textMutedOnGlass } as CSSProperties;
+  // On a floating card the skeleton needs a firmer base than the primitive's default.
+  const skel = { '--pa-skel-base': colors.fillActive, '--pa-skel-shine': colors.borderHi } as CSSProperties;
   const label: CSSProperties = { ...type.label, color: colors.textMutedOnGlass };
   const line: CSSProperties = { fontSize: textSize.body, lineHeight: 1.4, color: colors.text };
   const small: CSSProperties = { fontSize: textSize.micro, lineHeight: 1.45, color: colors.textMutedOnGlass };
@@ -90,10 +92,10 @@ export function AfterCardBody(p: AfterCardProps) {
           {p.status === 'finishing' ? 'Finishing the transcript…' : 'Writing your notes…'}
         </div>
         {/* The shape of the interim result: two lines, then a short one (the to-do count). */}
-        <div aria-hidden style={{ display: 'flex', flexDirection: 'column', gap: space.md, '--pa-skel-base': colors.fillActive, '--pa-skel-shine': colors.borderHi } as CSSProperties}>
-          <Skeleton width="92%" height={10} />
-          <Skeleton width="78%" height={10} />
-          <Skeleton width="42%" height={10} style={{ marginTop: space.sm }} />
+        <div aria-hidden style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+          <Skeleton width="92%" height={10} style={skel} />
+          <Skeleton width="78%" height={10} style={skel} />
+          <Skeleton width="42%" height={10} style={{ marginTop: space.sm, ...skel }} />
         </div>
         <div style={small}>
           {p.status === 'finishing'

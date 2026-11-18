@@ -7,7 +7,7 @@
  * in Options blocks Start. Props only; MeetingRecorder owns the hook.
  */
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
+import { FiAlertCircle, FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import { font, space, textSize, type } from '../../styles/tokens';
 import { MEETING_TITLE_MAX, type MeetingAttendeeInput } from '../../hooks/useMeetingDictation';
 import { useTheme } from '../../styles/useTheme';
@@ -15,6 +15,7 @@ import type { SystemAudioApp } from '../../lib/systemAudio';
 import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import { Select, TextField } from '../common/Field';
+import { Toggle } from '../common/Toggle';
 import { Popover } from '../common/Popover';
 import { MeetingAttendeesField } from './MeetingAttendeesField';
 import { Expand, MeetingMotionStyles } from './meetingMotion';
@@ -47,6 +48,12 @@ export interface MeetingStartPopoverProps {
   title: string;
   onTitle: (v: string) => void;
   autoTitle: string;
+  /** "Write notes on this Mac only": absent (null) when the service has no such route. */
+  localOnly?: { value: boolean; forced: boolean } | null;
+  localOnlyError?: string | null;
+  onLocalOnly?: (next: boolean) => boolean | Promise<boolean>;
+  /** `right-end` beside the rail's Record row; `bottom-end` under any other anchor. */
+  placement?: 'right-end' | 'bottom-end';
   attendees: MeetingAttendeeInput[];
   onAddAttendee: (a: { entityUuid?: string; displayName: string; email?: string | null }) => boolean;
   onRemoveAttendee: (key: string) => void;
@@ -70,20 +77,22 @@ export function startBlocker(p: Pick<MeetingStartPopoverProps, 'projectId' | 'pr
 /** The caption under Start. Always shown; it carries what the owner is told
  *  before recording: the sound stays here, the text may go to a cloud model
  *  (and how to keep it here), and tell people. Pure; tested. */
-export function startCaptionParagraphs(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean }): [string, string] {
+export function startCaptionParagraphs(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean; localOnly?: boolean | null }): [string, string] {
   const first = o.checking ? 'Getting ready…'
     : !o.canHearOtherSide ? 'Listens to your side on this Mac, and the sound stays here. Hearing the other side needs macOS 14.4 or later.'
     : o.you && o.them ? 'Listens to both sides on this Mac, and the sound stays here.'
     : o.them ? 'Listens to the other side on this Mac, and the sound stays here.'
     : 'Listens to your side on this Mac, and the sound stays here.';
-  return [
-    `${first} No bot joins the call.`,
-    'Afterwards the transcript text is sent to your model to write the notes, and that model may be in the cloud. To keep the text here too, choose a model on this Mac in Settings. Let people know you are recording.',
-  ];
+  // With the switch on, sentences three and four become one; with it off the fourth
+  // points at the switch. With no switch (older service) it points at Settings.
+  const rest = o.localOnly === true
+    ? 'The notes are written on this Mac too. Nothing leaves this device. Let people know you are recording.'
+    : `Afterwards the transcript text is sent to your model to write the notes, and that model may be in the cloud. ${o.localOnly === false ? 'To keep the text here too, turn on Write notes on this Mac only in Options.' : 'To keep the text here too, choose a model on this Mac in Settings.'} Let people know you are recording.`;
+  return [`${first} No bot joins the call.`, rest];
 }
 
 /** The whole caption as one string (tests, accessible name). */
-export function startCaption(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean }): string {
+export function startCaption(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean; localOnly?: boolean | null }): string {
   return startCaptionParagraphs(o).join(' ');
 }
 
@@ -152,7 +161,7 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
   );
 
   return (
-    <Popover open={p.open} onClose={p.onClose} anchorRef={p.anchorRef} placement="right-end" label="New meeting" minWidth={320} panelRef={panelRef} onKeyDown={onKeyDown}>
+    <Popover open={p.open} onClose={p.onClose} anchorRef={p.anchorRef} placement={p.placement ?? 'right-end'} label="New meeting" minWidth={320} panelRef={panelRef} onKeyDown={onKeyDown}>
       <MeetingMotionStyles />
       <div style={{ width: 304, boxSizing: 'border-box', padding: space.md, display: 'flex', flexDirection: 'column', gap: space.xl, fontFamily: font.body }}>
         <div style={{ ...type.heading, color: colors.text }}>New meeting</div>
@@ -179,7 +188,7 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
 
         {/* Two paragraphs: the consent sentence stands apart. */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
-          {startCaptionParagraphs({ you: p.listenYou, them: p.listenThem, canHearOtherSide: p.canHearOtherSide, checking: blocker === 'checking' })
+          {startCaptionParagraphs({ you: p.listenYou, them: p.listenThem, canHearOtherSide: p.canHearOtherSide, checking: blocker === 'checking', localOnly: p.localOnly ? p.localOnly.value : null })
             .map((t, i) => <div key={i} style={caption}>{t}</div>)}
         </div>
 
@@ -228,6 +237,18 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
                   {p.app && !(p.apps ?? []).some(a => a.bundleId === p.app!.bundleId) && <option value={p.app.bundleId}>{p.app.name} (not open)</option>}
                 </Select>
               </label>
+            )}
+            {p.localOnly && p.onLocalOnly && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: textSize.micro, color: colors.textMutedOnGlass }}>Write notes on this Mac only</span>
+                <Toggle on={p.localOnly.value} onChange={p.onLocalOnly} label="Write notes on this Mac only"
+                  disabled={p.localOnly.forced} disabledReason="This is set by how this Mac is configured." />
+              </div>
+            )}
+            {p.localOnly && p.localOnlyError && (
+              <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: space.xs, fontSize: textSize.caption, color: colors.textMutedOnGlass, marginTop: -space.md }}>
+                <FiAlertCircle aria-hidden="true" size={12} style={{ color: colors.warning, flexShrink: 0 }} />{p.localOnlyError}
+              </div>
             )}
           </div>
         </Expand>

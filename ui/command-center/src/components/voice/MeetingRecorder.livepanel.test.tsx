@@ -378,3 +378,41 @@ describe('leaving', () => {
   });
 });
 
+describe('paused hints (container)', () => {
+  it.each([
+    ['the other side refused', { systemAudioErrorCode: 'other-side-refused' }, 'Cannot hear the other side. Turn on Screen Recording for Permagent in System Settings.'],
+    ['the other side failed', { systemAudioErrorCode: 'other-side-failed' }, 'Cannot hear the other side right now.'],
+    ['a pause failed', { systemAudioErrorCode: 'pause-resume-failed' }, 'Could not pause or resume the recording.'],
+    ['a resume failed', { systemAudioErrorCode: 'other-side-failed', errorCode: 'pause-resume-failed' }, 'Could not pause or resume the recording.'],
+  ])('while paused after %s, nothing claims a side is being recorded', async (_n, over, line) => {
+    Object.assign(mockDictation, { state: 'paused', activeSources: { mic: true, system: true, app: null } }, over);
+    await render();
+    expect(panel().textContent).toContain(line);
+    expect(panel().textContent).not.toMatch(/still being recorded/);
+  });
+});
+
+describe('Start follows its anchor', () => {
+  const fire = (anchor: unknown) => act(() => { window.dispatchEvent(new CustomEvent('permagent:new-meeting', { detail: { anchor } })); });
+  const pop = () => document.querySelector<HTMLElement>('[data-popover="popover"]')!;
+
+  it('opens beside the rail row from Record, and under the library\'s button from the event', async () => {
+    mockDictation.state = 'idle';
+    await render();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());
+    await flush();
+    // Beside the row: left of the panel is the anchor's right edge + 16 (jsdom: row at 0).
+    expect(parseFloat(pop().style.left)).toBeGreaterThanOrEqual(16);
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await act(async () => { await new Promise(r => setTimeout(r, 250)); });
+    const button = document.createElement('button');
+    button.getBoundingClientRect = () => ({ top: 20, bottom: 52, left: 900, right: 1000, width: 100, height: 32, x: 900, y: 20, toJSON() {} }) as DOMRect;
+    document.body.append(button);
+    fire(button);
+    await flush();
+    // Under the button: just below its bottom edge, not beside it.
+    expect(parseFloat(pop().style.top)).toBe(52 + 6);
+    button.remove();
+  });
+});
+

@@ -21,7 +21,15 @@ beforeEach(() => {
   panelHeight = 300;
   roCallbacks.length = 0;
   (globalThis as Record<string, unknown>).ResizeObserver = class { constructor(cb: () => void) { roCallbacks.push(cb); } observe() {} disconnect() {} };
-  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return (this as HTMLElement).getAttribute('data-popover') ? panelHeight : 0; } });
+  // A box taller than its max-height is clipped to it (border-box), like a real layout:
+  // offsetHeight follows maxHeight while scrollHeight keeps the content's height.
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get() {
+    const el = this as HTMLElement;
+    if (!el.getAttribute('data-popover')) return 0;
+    const max = parseFloat(el.style.maxHeight);
+    return Number.isFinite(max) ? Math.min(panelHeight, max) : panelHeight;
+  } });
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return (this as HTMLElement).getAttribute('data-popover') ? panelHeight : 0; } });
   Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return (this as HTMLElement).getAttribute('data-popover') ? 320 : 0; } });
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
@@ -87,5 +95,35 @@ describe('right-end', () => {
     expect(top()).toBe(16);
     expect(panel().style.maxHeight).toBe('768px');
     expect(panel().style.overflowY).toBe('auto');
+  });
+
+  it('stays at its maximum height across repeated observer callbacks (it does not flip between two heights)', async () => {
+    await open();
+    panelHeight = 900;
+    for (let i = 0; i < 4; i++) {
+      resize();
+      expect(panel().style.maxHeight).toBe('768px');
+      expect(top()).toBe(16);
+    }
+    // Content shrinks to fit: only then does the cap go.
+    panelHeight = 400;
+    resize();
+    expect(panel().style.maxHeight).toBe('');
+  });
+});
+
+describe('a menu held below its heading', () => {
+  it('scrolls instead of reaching the anchor', async () => {
+    const heading = document.createElement('div');
+    heading.getBoundingClientRect = () => ({ top: 500, bottom: 530, left: 0, right: 10, width: 10, height: 30, x: 0, y: 500, toJSON() {} }) as DOMRect;
+    document.body.append(heading);
+    const ref = createRef<HTMLElement>(); (ref as { current: HTMLElement | null }).current = anchor;
+    const stop = createRef<HTMLElement>(); (stop as { current: HTMLElement | null }).current = heading;
+    anchor.getBoundingClientRect = () => ({ top: 600, bottom: 640, left: 12, right: 200, width: 188, height: 40, x: 12, y: 600, toJSON() {} }) as DOMRect;
+    panelHeight = 300; // would start at 600 - 6 - 300 = 294, above the heading's bottom + 4
+    await act(async () => root.render(<Popover open onClose={() => {}} anchorRef={ref} stopBelowRef={stop} placement="top-end"><div>m</div></Popover>));
+    expect(top()).toBe(534);
+    expect(panel().style.maxHeight).toBe(`${600 - 6 - 534}px`); // GAP is 6px
+    heading.remove();
   });
 });

@@ -46,7 +46,7 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 const render = () => act(async () => root.render(<MeetingRecorder open />));
 const dom = () => document.body.textContent ?? '';
 
-const START_CODES: MeetingFailureCode[] = ['mic-refused', 'no-mic', 'mic-busy', 'other-side-refused', 'other-side-failed', 'single-app-unavailable', 'no-side-chosen', 'pause-resume-failed', 'transcription-not-ready', 'draft-unwritable', 'unknown'];
+const START_CODES: MeetingFailureCode[] = ['mic-refused', 'no-mic', 'mic-busy', 'other-side-refused', 'other-side-failed', 'single-app-unavailable', 'no-side-chosen', 'pause-resume-failed', 'transcription-not-ready', 'draft-unwritable', 'previous-meeting-closing', 'unknown'];
 
 describe('could not start / recording stopped', () => {
   it.each(START_CODES)('%s: one plain sentence, no banned word, none of the recorder\'s prose', async code => {
@@ -89,6 +89,21 @@ describe('could not start / recording stopped', () => {
       expect(h.querySelector('.pa-mtg-shake') !== null).toBe(expected);
       act(() => r.unmount()); h.remove();
     }
+  });
+
+  it('a meeting that stopped by itself keeps its words: no Try again (it would discard them), and it says what is kept', async () => {
+    Object.assign(mock, { errorCode: 'other-side-failed', elapsedSeconds: 1900, recoveredDrafts: [{ projectId: 'p', projectName: 'P', startedAt: '2026-11-16T09:00:00.000Z', parts: ['x'], farParts: [] }] });
+    await render();
+    expect(dom()).toContain('Recording stopped');
+    expect(dom()).toContain('What was recorded is kept.');
+    const buttons = Array.from(document.querySelectorAll('[aria-label="Recording stopped"] button')).map(b => b.textContent);
+    expect(buttons).toEqual(['Dismiss']);
+  });
+
+  it('a pause or resume that failed offers only Dismiss', async () => {
+    Object.assign(mock, { errorCode: 'pause-resume-failed', elapsedSeconds: 900 });
+    await render();
+    expect(Array.from(document.querySelectorAll('[aria-label="Recording stopped"] button')).map(b => b.textContent)).toEqual(['Dismiss']);
   });
 
   it('there is no Open Settings button: it would be dead, so the path is written out', async () => {

@@ -107,7 +107,7 @@ function initialFocus(panel: HTMLElement, role: string): HTMLElement | null {
 const GAP = space.sm;
 const MARGIN = space.md;
 
-interface Pos { top: number; left: number; origin: string }
+interface Pos { top: number; left: number; origin: string; /** Set when a menu is held below `minTop`: its body scrolls instead of reaching the anchor. */ maxHeight?: number }
 
 /** Beside-the-anchor placements keep this much clear of the window's edges. */
 const SIDE_EDGE = space.xxl;
@@ -142,10 +142,15 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
   else if (side === 'top' && anchor.top - GAP - panel.height < MARGIN && anchor.bottom + GAP + panel.height < vh - MARGIN) side = 'bottom';
   let top = side === 'bottom' ? anchor.bottom + GAP : anchor.top - GAP - panel.height;
   // A menu that must not cover the surface's own heading: stop at `minTop`.
-  if (minTop !== undefined && side === 'top') top = Math.max(top, minTop);
+  let maxHeight: number | undefined;
+  if (minTop !== undefined && side === 'top' && top < minTop) {
+    // Held below the heading, and still clear of the anchor: the body scrolls.
+    maxHeight = Math.max(0, anchor.top - GAP - minTop);
+    top = minTop;
+  }
   let left = align === 'start' ? anchor.left : anchor.right - panel.width;
   left = Math.min(Math.max(MARGIN, left), Math.max(MARGIN, vw - MARGIN - panel.width));
-  return { top, left, origin: `${side === 'bottom' ? 'top' : 'bottom'} ${align === 'start' ? 'left' : 'right'}` };
+  return { top, left, origin: `${side === 'bottom' ? 'top' : 'bottom'} ${align === 'start' ? 'left' : 'right'}`, ...(maxHeight !== undefined ? { maxHeight } : null) };
 }
 
 export function Popover({
@@ -188,7 +193,9 @@ export function Popover({
       // First placement as computed; every later one keeps the current top.
       if (topRef.current !== null) next.top = keepTop(topRef.current, size.height, window.innerHeight);
       topRef.current = next.top;
-      setTall(size.height > window.innerHeight - 2 * SIDE_EDGE);
+      // From scrollHeight, not offsetHeight: once maxHeight applies the box is exactly
+      // the limit, so reading it would clear `tall` and the panel would flip between two heights.
+      setTall(panel.scrollHeight > window.innerHeight - 2 * SIDE_EDGE);
     }
     setPos(next);
   }, [anchorRef, panelRef, placement, beside, stopBelowRef]);
@@ -301,7 +308,7 @@ export function Popover({
           ...glassSurface(glass.panel, reduceTransparency),
           '--pa-pop-origin': pos?.origin ?? 'top left',
           pointerEvents: leaving ? 'none' : undefined,
-          ...(beside && tall ? { maxHeight: window.innerHeight - 2 * SIDE_EDGE, overflowY: 'auto' } : null),
+          ...(beside && tall ? { maxHeight: window.innerHeight - 2 * SIDE_EDGE, overflowY: 'auto' } : pos?.maxHeight !== undefined ? { maxHeight: pos.maxHeight, overflowY: 'auto' } : null),
         } as CSSProperties}
       >
         {children}

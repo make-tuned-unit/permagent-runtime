@@ -18,6 +18,8 @@ export interface LiveHintValue {
   code: HintCode;
   /** Free text where the line carries one (the new microphone's name, or the macOS setting that needs turning on). */
   detail?: string;
+  /** The meeting is paused: nothing is being recorded, so "Your side is still being recorded" is dropped. */
+  paused?: boolean;
   /** One quiet button; `opens` asks the panel to open its Sound section. */
   action?: { label: string; onClick?: () => void; opens?: 'sound' };
 }
@@ -25,7 +27,7 @@ export interface LiveHintValue {
 /** The exact line for a hint (spec wording). Pure; tested. */
 export function hintText(h: LiveHintValue): string {
   switch (h.code) {
-    case 'no-system-audio': return `Cannot hear the other side. Turn on ${h.detail ?? 'System Audio Recording'} for Permagent in System Settings. Your side is still being recorded.`;
+    case 'no-system-audio': return `Cannot hear the other side. Turn on ${h.detail ?? 'System Audio Recording'} for Permagent in System Settings.${h.paused ? '' : ' Your side is still being recorded.'}`;
     case 'no-mic': return 'Cannot hear you. Check the microphone.';
     case 'save-failing': return 'This Mac is nearly out of space, so there is no safety copy. End the meeting soon.';
     case 'mic-switched': return `Your microphone disconnected.${h.detail ? ` Now using ${h.detail}.` : ''}`;
@@ -34,7 +36,7 @@ export function hintText(h: LiveHintValue): string {
     case 'far-silent': return 'Not hearing the other side yet. This clears as soon as someone speaks.';
     case 'near-silent': return 'Not hearing you yet. This clears as soon as you speak.';
     case 'stop-unconfirmed': return 'Could not confirm the other side stopped recording.';
-    case 'other-side-lost': return 'Cannot hear the other side right now. Your side is still being recorded.';
+    case 'other-side-lost': return h.paused ? 'Cannot hear the other side right now.' : 'Cannot hear the other side right now. Your side is still being recorded.';
     case 'pause-resume-failed': return 'Could not pause or resume the recording. What was recorded so far and your notes are kept.';
   }
 }

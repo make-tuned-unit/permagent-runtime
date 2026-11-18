@@ -170,7 +170,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
           ))}
         </ul>
       )}
-      <div style={{ position: 'relative' }}>
+      <div style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
       <TextField
         ref={searchRef}
         value={query}

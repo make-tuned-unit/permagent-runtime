@@ -10,13 +10,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+const { apiFetchOptional } = vi.hoisted(() => ({ apiFetchOptional: vi.fn(async () => null as unknown) }));
 const { apiFetch } = vi.hoisted(() => ({
-  apiFetch: vi.fn(async () => [
+  apiFetch: vi.fn(async (..._a: unknown[]): Promise<unknown> => [
     { id: 'p1', name: 'Synthetic One', status: 'active' },
     { id: 'p2', name: 'Synthetic Two', status: 'active' },
-  ] as unknown[]),
+  ]),
 }));
-vi.mock('../../lib/api', () => ({ api: {}, apiFetch }));
+vi.mock('../../lib/api', () => ({ api: {}, apiFetch, apiFetchOptional }));
 const { readiness, sys } = vi.hoisted(() => ({
   readiness: { status: 'ready', message: 'Local model found', retry: vi.fn(async () => {}) },
   sys: { available: false },
@@ -37,6 +38,7 @@ import { useCommandCenter } from '../../lib/store';
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   localStorage.clear();
+  apiFetchOptional.mockReset(); apiFetchOptional.mockResolvedValue(null);
   readiness.status = 'ready'; readiness.retry.mockClear(); sys.available = false;
   useAppNavigationRequests.setState({ recordOpen: null });
   act(() => useCommandCenter.setState({ currentProjectId: null }));
@@ -191,5 +193,63 @@ describe('Start popover with the other side available', () => {
     expect(popover()).not.toBeNull();
     act(() => chip('You').click());
     expect(start().disabled).toBe(false);
+  });
+});
+
+describe('Write notes on this Mac only (the last row of Options)', () => {
+  beforeEach(() => { act(() => useCommandCenter.setState({ currentProjectId: 'p1' })); });
+  const toggle = () => popover()!.querySelector<HTMLButtonElement>('button[role="switch"]');
+  const optionsOpen = async () => { await mount(); await open(); act(() => btn('Options').click()); await flush(); };
+
+  it('is absent when the service has no such route (null on 404/405), and the caption points at Settings', async () => {
+    await optionsOpen();
+    expect(toggle()).toBeNull();
+    expect(popover()!.textContent).toContain('choose a model on this Mac in Settings.');
+  });
+
+  it('off: a switch in the last row, and the fourth sentence points at it', async () => {
+    apiFetchOptional.mockResolvedValue({ localOnly: false, overriddenByEnv: false });
+    await optionsOpen();
+    expect(toggle()!.getAttribute('aria-checked')).toBe('false');
+    expect(popover()!.textContent).toContain('Write notes on this Mac only');
+    expect(popover()!.textContent).toContain('To keep the text here too, turn on Write notes on this Mac only in Options.');
+    expect(popover()!.textContent).not.toContain('choose a model on this Mac in Settings');
+    // Options stay inside the budget: select, Start, Options, title, search, You, switch (no other side here).
+    expect(popover()!.querySelectorAll('button, input, select, textarea')).toHaveLength(7);
+  });
+
+  it('turning it on writes it, and the caption becomes one sentence that nothing leaves this device', async () => {
+    apiFetchOptional.mockResolvedValue({ localOnly: false, overriddenByEnv: false });
+    apiFetch.mockImplementation((async (url: string, init?: { method?: string }) => {
+      if (url === '/api/meetings/settings' && init?.method === 'PUT') return { localOnly: true, overriddenByEnv: false };
+      return [{ id: 'p1', name: 'Synthetic One', status: 'active' }];
+    }) as never);
+    await optionsOpen();
+    await act(async () => { toggle()!.click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(apiFetch).toHaveBeenCalledWith('/api/meetings/settings', { method: 'PUT', body: JSON.stringify({ localOnly: true }) });
+    expect(toggle()!.getAttribute('aria-checked')).toBe('true');
+    const text = popover()!.textContent!;
+    expect(text).toContain('The notes are written on this Mac too. Nothing leaves this device.');
+    expect(text).not.toContain('may be in the cloud');
+    expect(text).toContain('Let people know you are recording.');
+  });
+
+  it('a paired device is refused (403): the switch goes back and says who can change it', async () => {
+    apiFetchOptional.mockResolvedValue({ localOnly: false, overriddenByEnv: false });
+    apiFetch.mockImplementation((async (url: string, init?: { method?: string }) => {
+      if (url === '/api/meetings/settings' && init?.method === 'PUT') throw Object.assign(new Error('forbidden'), { status: 403 });
+      return [{ id: 'p1', name: 'Synthetic One', status: 'active' }];
+    }) as never);
+    await optionsOpen();
+    await act(async () => { toggle()!.click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(toggle()!.getAttribute('aria-checked')).toBe('false');
+    expect(popover()!.textContent).toContain('Only this Mac can change this.');
+  });
+
+  it('set by the environment: shown on and disabled', async () => {
+    apiFetchOptional.mockResolvedValue({ localOnly: true, overriddenByEnv: true });
+    await optionsOpen();
+    expect(toggle()!.getAttribute('aria-checked')).toBe('true');
+    expect(toggle()!.disabled).toBe(true);
   });
 });

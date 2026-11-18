@@ -20,6 +20,7 @@ import { transcriptLines } from './LivePanel';
 import { startBlocker, startCaption, startCaptionParagraphs } from './MeetingStartPopover';
 import { OUTCOME_COPY, durationLabel } from './AfterCard';
 import { recoveredSummary } from './RecoveredMeetingCard';
+import { SYSTEM_SETTING_NAME, startFailureCopy } from './meetingFailureCopy';
 import { MAX_DRAFTS } from '../../hooks/useMeetingDictation';
 import type { MeetingTriageReceipt } from '../../lib/api';
 
@@ -164,6 +165,21 @@ describe('interimHint (what the recorder can justify today)', () => {
     expect(interimHint({ ...live, seconds: 1, draftPersistenceError: 'disk', systemAudioCode: 'other-side-failed' })).toEqual({ code: 'save-failing' });
     expect(interimHint({ ...live, state: 'stop-unconfirmed' })).toEqual({ code: 'stop-unconfirmed' });
   });
+  it('while paused nothing is being recorded: the pause line comes first from either code, the other-side lines drop "your side is still being recorded"', () => {
+    const paused = { ...live, state: 'paused' as const, seconds: 1 };
+    // A failed pause: the hook sets only the system code.
+    expect(interimHint({ ...paused, systemAudioCode: 'pause-resume-failed' })).toEqual({ code: 'pause-resume-failed' });
+    // A failed resume: both codes, the pause one wins.
+    expect(interimHint({ ...paused, systemAudioCode: 'other-side-failed', errorCode: 'pause-resume-failed' })).toEqual({ code: 'pause-resume-failed' });
+    expect(hintText({ code: 'pause-resume-failed' })).not.toMatch(/still being recorded/);
+    const refused = interimHint({ ...paused, systemAudioCode: 'other-side-refused' })!;
+    expect(hintText(refused)).toBe('Cannot hear the other side. Turn on Screen Recording for Permagent in System Settings.');
+    const lost = interimHint({ ...paused, systemAudioCode: 'other-side-failed' })!;
+    expect(hintText(lost)).toBe('Cannot hear the other side right now.');
+    for (const h of [refused, lost, interimHint({ ...paused, errorCode: 'pause-resume-failed' })!]) expect(hintText(h)).not.toMatch(/still being recorded/);
+    // Recording: the sentence is true, and stays.
+    expect(hintText(interimHint({ ...live, seconds: 1, systemAudioCode: 'other-side-failed' })!)).toContain('Your side is still being recorded.');
+  });
   it('a single piece that could not be transcribed is never shown during the call', () => {
     expect(interimHint({ ...live, seconds: 1, errorCode: 'piece-failed' })).toBeNull();
     expect(interimHint({ ...live, seconds: 1, errorCode: 'unknown' })).toBeNull();
@@ -224,3 +240,21 @@ describe('live panel text', () => {
     expect(transcriptLines('')).toEqual([]);
   });
 });
+
+describe('the setting\'s name is one constant', () => {
+  it('feeds the hint and the failure card, so the switch to "System Audio Recording" is one edit', () => {
+    expect(SYSTEM_SETTING_NAME).toBe('Screen Recording');
+    expect(interimHint({ state: 'recording', sources: { mic: true, system: true, app: null }, seconds: 1, near: 1, far: 1, draftPersistenceError: null, systemAudioCode: 'other-side-refused', errorCode: null }))
+      .toMatchObject({ detail: SYSTEM_SETTING_NAME });
+    expect(startFailureCopy('other-side-refused', 0).body).toContain(SYSTEM_SETTING_NAME);
+  });
+  it('a meeting that stopped by itself keeps its words and says so; a failed start does not claim any', () => {
+    const stopped = startFailureCopy('other-side-failed', 600, true);
+    expect(stopped.stopped).toBe(true);
+    expect(stopped.body.endsWith('What was recorded is kept.')).toBe(true);
+    expect(startFailureCopy('other-side-failed', 600, false).body).not.toContain('is kept');
+    expect(startFailureCopy('other-side-failed', 0, true).body).not.toContain('is kept');
+    expect(startFailureCopy('previous-meeting-closing', 0).body).toBe('Permagent is still closing the last meeting. Try again in a moment.');
+  });
+});
+

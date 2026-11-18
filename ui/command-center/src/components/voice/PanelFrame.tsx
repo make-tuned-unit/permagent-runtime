@@ -37,6 +37,7 @@ export function PanelFrame({ docked, label, children, role = 'group', style, lea
   return (
     <div data-surface="" data-pa-launcher-footer={docked ? undefined : ''} data-docked={docked ? 'true' : 'false'}
       role={role} aria-label={label} aria-hidden={leaving ? true : undefined}
+      {...(leaving ? ({ inert: '' } as Record<string, string>) : null)}
       className={leaving ? 'pa-mtg-out' : 'pa-mtg-in'} style={{ ...frame, ...style, ...(leaving ? { pointerEvents: 'none' } : null) }}>
       <MeetingMotionStyles />
       {children}

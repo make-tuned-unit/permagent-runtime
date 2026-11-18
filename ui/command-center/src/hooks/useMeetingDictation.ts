@@ -49,7 +49,7 @@ export type MeetingFailureCode =
   | 'other-side-refused' | 'other-side-failed'
   | 'nothing-said' | 'recovery-slots-full' | 'recovered-save-failed'
   | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
-  | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed'
+  | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed' | 'previous-meeting-closing'
   | 'unknown';
 
 export type MeetingDictationState =
@@ -1312,7 +1312,7 @@ export function useMeetingDictation() {
       }
       if (nativeStopUnresolvedRef.current) {
         const reason = stopError || 'the native helper still has not confirmed shutdown';
-        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`, 'other-side-failed');
+        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`, 'previous-meeting-closing');
         stateRef.current = 'error';
         resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');

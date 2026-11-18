@@ -24,8 +24,8 @@ import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/ap
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
-import { api, apiFetch, type MeetingTriageReceipt } from '../../lib/api';
-import { font, radius, shape, space, textSize } from '../../styles/tokens';
+import { api, apiFetch, apiFetchOptional, type MeetingTriageReceipt } from '../../lib/api';
+import { duration, font, radius, shape, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, appAvailability, meetingNoteTitle, meetingSidesOf,
@@ -39,7 +39,7 @@ import type { Project } from '../projects/types';
 import { AfterCardBody, type AfterStatus } from './AfterCard';
 import { type LiveHintValue } from './LiveHint';
 import { CouldNotStartBody, LivePanel } from './LivePanel';
-import { recoveredNotice, startFailureCopy } from './meetingFailureCopy';
+import { SYSTEM_SETTING_NAME, recoveredNotice, startFailureCopy } from './meetingFailureCopy';
 import { useExitFrame } from './meetingMotion';
 import { MeetingStartPopover } from './MeetingStartPopover';
 import { PanelFrame } from './PanelFrame';
@@ -83,9 +83,11 @@ export function interimHint(o: {
   if (o.state === 'stop-unconfirmed') return { code: 'stop-unconfirmed' };
   if (o.draftPersistenceError) return { code: 'save-failing' };
   // Today's helper needs Screen Recording; the new helper will say System Audio Recording.
-  if (o.systemAudioCode === 'other-side-refused') return { code: 'no-system-audio', detail: 'Screen Recording' };
-  if (o.systemAudioCode) return { code: 'other-side-lost' };
-  if (o.errorCode === 'pause-resume-failed') return { code: 'pause-resume-failed' };
+  // A failed pause or resume comes first, from either code: the other-side lines
+  // describe a meeting that is recording, and this one is not.
+  if (o.errorCode === 'pause-resume-failed' || o.systemAudioCode === 'pause-resume-failed') return { code: 'pause-resume-failed' };
+  if (o.systemAudioCode === 'other-side-refused') return { code: 'no-system-audio', detail: SYSTEM_SETTING_NAME, ...(o.state === 'recording' ? null : { paused: true }) };
+  if (o.systemAudioCode) return { code: 'other-side-lost', ...(o.state === 'recording' ? null : { paused: true }) };
   if (o.state !== 'recording' || !o.sources || o.seconds < INTERIM_SILENCE_SECONDS) return null;
   if (o.sources.system && o.far === 0) return { code: 'far-silent' };
   if (o.sources.mic && o.near === 0) return { code: 'near-silent' };
@@ -188,6 +190,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const recordRef = useRef<HTMLButtonElement>(null);
   /** What the Start popover anchors to: the Record row, or the library's New meeting button. */
   const popoverAnchor = useRef<HTMLElement | null>(null);
+  const [popoverPlacement, setPopoverPlacement] = useState<'right-end' | 'bottom-end'>('right-end');
   const notepadRef = useRef<HTMLTextAreaElement | null>(null);
   const [startOpen, setStartOpen] = useState(false);
   // Closing the popover without starting abandons that session: the title and
@@ -208,6 +211,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   /** Open Start beside the Record row, or beside `anchor` when a caller names one. */
   const openStart = useCallback((anchor?: NewMeetingAnchor) => {
     popoverAnchor.current = anchor instanceof HTMLElement ? anchor : anchor ? anchorFromRect(anchor) : recordRef.current;
+    // Beside the rail row; under any other element (the library's button).
+    setPopoverPlacement(anchor ? 'bottom-end' : 'right-end');
     setStartOpen(true);
   }, []);
   // "New meeting" from the library: with no meeting in hand, open Start there;
@@ -261,6 +266,34 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [projectsState, setProjectsState] = useState<'loading' | 'error' | 'ready'>('loading');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // "Write notes on this Mac only": read when Start opens; the row is absent when the
+  // service has no such route (404/405) or the read fails.
+  const [localOnly, setLocalOnly] = useState<{ value: boolean; forced: boolean } | null>(null);
+  const [localOnlyError, setLocalOnlyError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!startOpen) return;
+    let alive = true;
+    setLocalOnlyError(null);
+    Promise.resolve()
+      .then(() => apiFetchOptional<{ localOnly?: boolean; overriddenByEnv?: boolean } | null>('/api/meetings/settings'))
+      .then(r => { if (alive) setLocalOnly(r && typeof r.localOnly === 'boolean' ? { value: r.localOnly, forced: Boolean(r.overriddenByEnv) } : null); })
+      .catch(() => { if (alive) setLocalOnly(null); });
+    return () => { alive = false; };
+  }, [startOpen]);
+  const changeLocalOnly = useCallback(async (next: boolean): Promise<boolean> => {
+    setLocalOnlyError(null);
+    try {
+      const r = await apiFetch<{ localOnly: boolean; overriddenByEnv?: boolean }>('/api/meetings/settings', { method: 'PUT', body: JSON.stringify({ localOnly: next }) });
+      setLocalOnly({ value: r.localOnly, forced: Boolean(r.overriddenByEnv) });
+      return true;
+    } catch (e) {
+      // 403: a paired device may not change it; the switch goes back where it was.
+      setLocalOnlyError((e as { status?: number }).status === 403 ? 'Only this Mac can change this.' : 'Could not change this. Try again.');
+      // Resolves normally so the switch settles back on the stored value; the reason is
+      // our own line under the row (the switch's built-in message would squeeze the row).
+      return true;
+    }
+  }, []);
   const [autoTitle, setAutoTitle] = useState(() => meetingNoteTitle(new Date()));
   const loadProjects = useCallback(() => {
     setProjectsState('loading');
@@ -301,7 +334,12 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
   const [dockSlot, setDockSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    if (!(chatDockOpen && showPanel)) { setDockSlot(null); return; }
+    // The slot outlives the panel by its exit fade, so a docked panel leaves in place.
+    if (!chatDockOpen) { setDockSlot(null); return; }
+    if (!showPanel) {
+      const t = setTimeout(() => setDockSlot(null), duration.exit + 50);
+      return () => clearTimeout(t);
+    }
     // The dock mounts in the same commit as chatDockOpen flips — look for the
     // slot now and once more on the next tick.
     const find = () => setDockSlot(document.getElementById('meeting-dock-slot'));
@@ -420,12 +458,13 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           </PanelFrame>
         );
       }
-      const failure = startFailureCopy(errorCode, elapsedSeconds);
+      const failure = startFailureCopy(errorCode, elapsedSeconds, recoveredDrafts.length > 0);
       return (
         <PanelFrame docked={docked} label={failure.title}>
           <CouldNotStartBody
             title={failure.title} body={failure.body} shakeKey={`failure-${failureSeq.current}`}
-            onTryAgain={() => { void discard(); openStart(); }}
+            // A meeting that stopped by itself keeps its words: Try again would discard them.
+            onTryAgain={failure.stopped ? undefined : () => { void discard(); openStart(); }}
             onDismiss={discard}
           />
         </PanelFrame>
@@ -525,7 +564,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
       </Tooltip>
 
       <MeetingStartPopover
-        anchorRef={popoverAnchor} open={startOpen} onClose={closeStart}
+        anchorRef={popoverAnchor} placement={popoverPlacement} open={startOpen}
+        localOnly={localOnly} localOnlyError={localOnlyError} onLocalOnly={changeLocalOnly} onClose={closeStart}
         projects={projects ? projects.map(p => ({ id: p.id, name: p.name })) : null}
         projectsState={projectsState} onRetryProjects={loadProjects}
         onNewProject={() => { closeStart(); navigateToTool('projects'); }}
