@@ -134,7 +134,7 @@ async function later(ms = 300) { await act(async () => { await new Promise(r => 
 async function settle(turns = 6) { await act(async () => { for (let i = 0; i < turns; i++) await new Promise(r => setTimeout(r, 0)); }); }
 /** Mount and wait for the subscribe-then-status handshake. */
 async function mountReady() { const r = mount(); await settle(); act(() => r.h.setSystemAudio(true)); return r; }
-const startArgs = () => invoke.mock.calls.filter(c => c[0] === 'meeting_start').at(-1)?.[1] as Record<string, unknown>;
+const startArgs = () => (invoke.mock.calls.filter(c => c[0] === 'meeting_start').pop()?.[1]) as Record<string, unknown>;
 const meetingId = () => startArgs().meetingId as string;
 const seg = (id: string, track: 'me' | 'them', startMs: number, text: string) =>
   act(() => emit('meeting_segment', { meetingId: id, track, startMs, endMs: startMs + 2000, text, engine: 'test' }));
@@ -342,7 +342,7 @@ describe('levels, hearing and warnings', () => {
 
     createProjectNote.mockClear();
     await run(() => r.h.start(PROJECT));
-    id = invoke.mock.calls.filter(c => c[0] === 'meeting_start').at(-1)![1].meetingId as string;
+    id = invoke.mock.calls.filter(c => c[0] === 'meeting_start').pop()![1].meetingId as string;
     warn(id, { code: 'audio-not-saved' });
     act(() => emit('meeting_state', { meetingId: id, state: 'failed', reason: 'helper-crashed', part: 1 }));
     await later();
