@@ -1781,6 +1781,37 @@ fn card_untouched(state: &CardState, items: &[&TriageItem], default_column: Opti
             })
 }
 
+/// One to-do/card pair the fuzzy step weighs: (to-do, card, shared, total, strict_only).
+/// `strict_only` marks a card whose owner or due differs from the to-do's: it can
+/// block a match only by overlapping strictly more, since owner and due are what
+/// tell two otherwise identical cards apart.
+type Rival = (usize, usize, usize, usize, bool);
+
+/// Of the candidate pairs (to-do, card, shared, total), those with no rival sharing
+/// their to-do or their card (other than the pair itself) that overlaps at least as
+/// much (strictly more for a strict-only rival). Ambiguity matches nothing.
+fn pick_unrivalled(
+    candidates: &[(usize, usize, usize, usize)],
+    rivals: &[Rival],
+) -> Vec<(usize, usize)> {
+    let mut picked = Vec::new();
+    for &(t, c, shared, total) in candidates {
+        let rivalled = rivals.iter().any(|&(rt, rc, rshared, rtotal, strict_only)| {
+            if (rt, rc) == (t, c) || (rt != t && rc != c) {
+                return false;
+            }
+            // rshared/rtotal against shared/total, cross-multiplied.
+            let theirs = rshared * total;
+            let ours = shared * rtotal;
+            if strict_only { theirs > ours } else { theirs >= ours }
+        });
+        if !rivalled {
+            picked.push((t, c));
+        }
+    }
+    picked
+}
+
 fn title_tokens(title: &str) -> HashSet<String> {
     normalized_title(title)
         .split(|c: char| !c.is_alphanumeric())
@@ -2049,8 +2080,10 @@ async fn materialize_cards_in_tx(
         }
         // A reworded to-do: same owner and due, similar words, and the best match
         // for both sides with nothing tied for it.
-        // (to-do, card, shared, total, claimable)
-        let mut pairs: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
+        // Candidates: owner and due agree and the card may be claimed. Rivals: every
+        // card that is close to a to-do, claimable or not, owner/due matching or not.
+        let mut candidates: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut rivals: Vec<Rival> = Vec::new();
         for (t, todo) in todos.iter().enumerate() {
             if assigned[t].is_some() {
                 continue;
@@ -2074,38 +2107,37 @@ async fn materialize_cards_in_tx(
                     .collect();
                 // A card the owner has dealt with is never claimed, but it still
                 // rivals: a to-do as close to it as to another card is ambiguous
-                // and matches nothing.
+                // and matches nothing. So does a card whose owner or due differs,
+                // when it is strictly closer.
                 let claimable = ours || card_untouched(state, &own_items, column_id.as_deref());
                 let owner_matches = state.metadata.get("owner_attendee").and_then(|v| v.as_u64())
                     == todo.owner.map(|number| number as u64);
                 let due_matches = state.metadata.get("due").and_then(|v| v.as_str())
                     == todo.due.as_deref();
-                if !owner_matches || !due_matches {
-                    continue;
+                let (mut shared, mut total) =
+                    title_overlap(&wanted, &title_tokens(&loose[c].title));
+                if !claimable {
+                    // The owner may have renamed it: it is as close as the closer
+                    // of its stored to-do title and its title now.
+                    let (now_shared, now_total) =
+                        title_overlap(&wanted, &title_tokens(&state.title));
+                    if now_total > 0
+                        && (total == 0 || now_shared * total > shared * now_total)
+                    {
+                        shared = now_shared;
+                        total = now_total;
+                    }
                 }
-                let (shared, total) = title_overlap(&wanted, &title_tokens(&loose[c].title));
                 if total > 0 && shared * 5 >= total * 3 {
-                    pairs.push((t, c, shared, total, claimable));
+                    let agrees = owner_matches && due_matches;
+                    rivals.push((t, c, shared, total, !agrees));
+                    if agrees && claimable {
+                        candidates.push((t, c, shared, total));
+                    }
                 }
             }
         }
-        // `a` beats `b` when it overlaps more: shared/total compared cross-multiplied.
-        let at_least = |a: &(usize, usize, usize, usize, bool),
-                        b: &(usize, usize, usize, usize, bool)| {
-            a.2 * b.3 >= b.2 * a.3
-        };
-        let mut matched: Vec<(usize, usize)> = Vec::new();
-        for pair in pairs.iter().filter(|pair| pair.4) {
-            let rivalled = pairs.iter().any(|other| {
-                !std::ptr::eq(pair, other)
-                    && (other.0 == pair.0 || other.1 == pair.1)
-                    && at_least(other, pair)
-            });
-            if !rivalled {
-                matched.push((pair.0, pair.1));
-            }
-        }
-        for (t, c) in matched {
+        for (t, c) in pick_unrivalled(&candidates, &rivals) {
             let item = loose[c];
             let (todo, key) = (todos[t], &keys[t]);
             claimed.insert(item.card_id.clone());
@@ -5516,6 +5548,170 @@ mod tests {
         assert!(live.contains(&one[0]) && live.contains(&two[0]));
         assert!(!live.contains(&one[1]));
         assert_eq!(card_metadata(&pool, &one[0]).await["superseded"], true);
+    }
+
+    #[test]
+    fn pick_unrivalled_blocks_on_equal_overlap_but_strict_rivals_need_more() {
+        // (to-do 0, card 0) at 2/3; every candidate is also its own rival.
+        let cand = [(0, 0, 2, 3)];
+        let own: Rival = (0, 0, 2, 3, false);
+        // Alone: picked.
+        assert_eq!(pick_unrivalled(&cand, &[own]), vec![(0, 0)]);
+        // A normal rival on the same card (another to-do) at equal overlap blocks.
+        assert!(pick_unrivalled(&cand, &[own, (1, 0, 4, 6, false)]).is_empty());
+        // The same on the same to-do (another card).
+        assert!(pick_unrivalled(&cand, &[own, (0, 1, 2, 3, false)]).is_empty());
+        // A strictly closer normal rival blocks; a weaker one does not.
+        assert!(pick_unrivalled(&cand, &[own, (0, 1, 3, 4, false)]).is_empty());
+        assert_eq!(pick_unrivalled(&cand, &[own, (0, 1, 3, 5, false)]), vec![(0, 0)]);
+        // A strict-only rival at equal overlap does not block; strictly more does.
+        assert_eq!(pick_unrivalled(&cand, &[own, (0, 1, 4, 6, true)]), vec![(0, 0)]);
+        assert!(pick_unrivalled(&cand, &[own, (0, 1, 3, 4, true)]).is_empty());
+        // A rival sharing neither the to-do nor the card is irrelevant.
+        assert_eq!(pick_unrivalled(&cand, &[own, (1, 1, 1, 1, false)]), vec![(0, 0)]);
+        // Two candidates that tie on one card: neither is picked.
+        let two = [(0, 0, 2, 3), (1, 0, 2, 3)];
+        assert!(pick_unrivalled(&two, &[(0, 0, 2, 3, false), (1, 0, 2, 3, false)]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_card_the_owner_renamed_rivals_by_its_current_title() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-renamed", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-renamed").await;
+        let first = writeup(
+            &ids,
+            "## A\n- v1",
+            serde_json::json!([
+                {"title": "Follow up with Acme", "context": "c1", "owner": null},
+                {"title": "Send the quote to Bolt", "context": "c2", "owner": null}
+            ]),
+            serde_json::json!([]),
+        );
+        let one = finish_writeup(&pool, &project, &saved.triage.id, &first)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cards SET title = 'Send the quote to Acme' WHERE id = ?")
+            .bind(&one[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        queue_regenerate(&pool, "rec-renamed", None, false).await.unwrap();
+        // Bolt's card overlaps 4/6, but the owner's card is now a perfect match: the
+        // to-do is ambiguous between them, so Bolt's card is not retitled to Acme.
+        let second = writeup(
+            &ids,
+            "## A\n- v2",
+            serde_json::json!([
+                {"title": "Send the quote to Acme", "context": "c3", "owner": null}
+            ]),
+            serde_json::json!([]),
+        );
+        let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
+            .await
+            .unwrap();
+        assert!(!one.contains(&two[0]), "an ambiguous reworded to-do is a new card");
+        let live = live_cards(&pool, &project).await;
+        assert!(live.contains(&one[0]) && live.contains(&two[0]));
+        assert!(!live.contains(&one[1]), "the untouched Bolt card is archived");
+        let bolt: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
+            .bind(&one[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(bolt, "Send the quote to Bolt", "never silently retitled");
+        let mine: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
+            .bind(&one[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mine, "Send the quote to Acme");
+        assert_eq!(card_metadata(&pool, &one[0]).await["superseded"], true);
+    }
+
+    #[tokio::test]
+    async fn a_card_of_another_owner_blocks_a_match_only_when_strictly_closer() {
+        let pool = test_pool().await;
+        let people = vec![attendee("Ana Lopez", None), attendee("Bob Stone", None)];
+        let (project, saved) = saved_meeting(&pool, "rec-owners", RAW_BODY, people).await;
+        let ids = attendee_ids(&pool, "rec-owners").await;
+        let first = writeup(
+            &ids,
+            "## A\n- v1",
+            serde_json::json!([
+                {"title": "Send the quote", "context": "ana", "owner": 1},
+                {"title": "Send the quote", "context": "bob", "owner": 2}
+            ]),
+            serde_json::json!([]),
+        );
+        let one = finish_writeup(&pool, &project, &saved.triage.id, &first)
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 2);
+
+        queue_regenerate(&pool, "rec-owners", None, false).await.unwrap();
+        // Both cards overlap "Send quote" equally (2/3): owner tells them apart.
+        let second = writeup(
+            &ids,
+            "## A\n- v2",
+            serde_json::json!([{"title": "Send quote", "context": "ana again", "owner": 1}]),
+            serde_json::json!([]),
+        );
+        let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
+            .await
+            .unwrap();
+        assert_eq!(two[0], one[0], "Ana's card is still matched");
+        let title: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
+            .bind(&one[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(title, "Send quote");
+        assert_eq!(live_cards(&pool, &project).await, vec![one[0].clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_strictly_closer_card_of_another_owner_makes_the_match_ambiguous() {
+        let pool = test_pool().await;
+        let people = vec![attendee("Ana Lopez", None), attendee("Bob Stone", None)];
+        let (project, saved) = saved_meeting(&pool, "rec-closer", RAW_BODY, people).await;
+        let ids = attendee_ids(&pool, "rec-closer").await;
+        let first = writeup(
+            &ids,
+            "## A\n- v1",
+            serde_json::json!([
+                // Same words as the next to-do (a trailing full stop only), Bob's.
+                {"title": "Send the signed quote to Acme today.", "context": "bob", "owner": 2},
+                // A little further away, Ana's.
+                {"title": "Send the signed quote to Acme", "context": "ana", "owner": 1}
+            ]),
+            serde_json::json!([]),
+        );
+        let one = finish_writeup(&pool, &project, &saved.triage.id, &first)
+            .await
+            .unwrap();
+
+        queue_regenerate(&pool, "rec-closer", None, false).await.unwrap();
+        let second = writeup(
+            &ids,
+            "## A\n- v2",
+            serde_json::json!([
+                {"title": "Send the signed quote to Acme today", "context": "ana", "owner": 1}
+            ]),
+            serde_json::json!([]),
+        );
+        let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
+            .await
+            .unwrap();
+        assert!(!one.contains(&two[0]), "Bob's closer card makes it ambiguous: a new card");
+        assert_eq!(live_cards(&pool, &project).await, vec![two[0].clone()]);
+        let ana: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
+            .bind(&one[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(ana, "Send the signed quote to Acme", "never silently retitled");
     }
 
     #[test]
