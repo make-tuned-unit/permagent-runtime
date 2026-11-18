@@ -118,10 +118,18 @@ export function animateSpring(
 }
 
 /** px/s from the last two pointer samples (0 when there is no usable pair). */
-export function releaseVelocity(prev: { pos: number; t: number } | null, last: { pos: number; t: number }): number {
+export const MAX_RELEASE_VELOCITY = 4000;
+/** A last sample older than this at release means the pointer had stopped. */
+export const STALE_SAMPLE_MS = 80;
+
+export function releaseVelocity(prev: { pos: number; t: number } | null, last: { pos: number; t: number }, now?: number): number {
   if (!prev) return 0;
+  // Held still before letting go: no momentum to carry.
+  if (now !== undefined && now - last.t > STALE_SAMPLE_MS) return 0;
   const dt = (last.t - prev.t) / 1000;
-  return dt > 0 ? (last.pos - prev.pos) / dt : 0;
+  if (!(dt > 0)) return 0;
+  const v = (last.pos - prev.pos) / dt;
+  return Math.max(-MAX_RELEASE_VELOCITY, Math.min(MAX_RELEASE_VELOCITY, v));
 }
 
 // ── Reduced motion (both mechanisms) ─────────────────────────────────────

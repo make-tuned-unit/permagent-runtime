@@ -32,6 +32,10 @@ import type { AppNotification } from '../../lib/notifications';
 const SWIPE_DISMISS_PX = 80;
 /** A flick faster than this (px/s) dismisses even a short swipe (rule 9). */
 const FLICK_DISMISS_PX_S = 600;
+/** ...but only after at least this much travel (px), so a drifting click is not a flick. */
+const FLICK_MIN_TRAVEL_PX = 16;
+/** Under this much pointer travel the gesture is a click, not a drag (px). */
+const DRAG_SLOP_PX = 4;
 /** The length rule 10's rubber band resists over when pulled the wrong way. */
 const RESIST_DIM_PX = 300;
 
@@ -73,6 +77,9 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
   const prevSample = useRef<{ pos: number; t: number } | null>(null);
   const spring = useRef<SpringHandle | null>(null);
   const [springing, setSpringing] = useState(false);
+  // The largest |dx| of the current gesture: click vs drag is decided from the
+  // gesture, never from dragX (which a spring-back keeps non-zero).
+  const maxTravel = useRef(0);
   useEffect(() => () => spring.current?.cancel(), []);
 
   // Timer bookkeeping lives in refs, not state — pausing/resuming on hover
@@ -156,21 +163,25 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
     spring.current?.cancel();
     setSpringing(false);
     dragStartX.current = e.clientX;
+    maxTravel.current = 0;
     lastSample.current = { pos: e.clientX, t: e.timeStamp };
     prevSample.current = null;
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dragStartX.current == null) return;
     const dx = e.clientX - dragStartX.current;
+    maxTravel.current = Math.max(maxTravel.current, Math.abs(dx));
     prevSample.current = lastSample.current;
     lastSample.current = { pos: e.clientX, t: e.timeStamp };
     setDragX(dx < 0 ? rubberBand(dx, RESIST_DIM_PX) : dx);
   };
-  const endDrag = () => {
+  const endDrag = (e?: ReactPointerEvent<HTMLDivElement>) => {
     if (dragStartX.current == null) return;
     dragStartX.current = null;
-    const v = lastSample.current ? releaseVelocity(prevSample.current, lastSample.current) : 0;
-    if (dragX > SWIPE_DISMISS_PX || (dragX > 0 && v > FLICK_DISMISS_PX_S)) {
+    // A click with a slip: reset at once so the click that follows activates.
+    if (maxTravel.current < DRAG_SLOP_PX) { setDragX(0); resume(); return; }
+    const v = lastSample.current ? releaseVelocity(prevSample.current, lastSample.current, e?.timeStamp) : 0;
+    if (dragX > SWIPE_DISMISS_PX || (dragX >= FLICK_MIN_TRAVEL_PX && v > FLICK_DISMISS_PX_S)) {
       beginLeave();
     } else if (reduceMotion || dragX === 0) {
       setDragX(0);
@@ -227,8 +238,8 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
+      onPointerUp={e => endDrag(e)}
+      onPointerCancel={e => endDrag(e)}
       style={{
         position: 'relative',
         pointerEvents: leaving ? 'none' : 'auto',
@@ -256,7 +267,7 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
       >
         <button
           onClick={() => {
-            if (dragX !== 0) return;
+            if (maxTravel.current >= DRAG_SLOP_PX) return;
             if (onActivate(notification) !== false) beginLeave();
           }}
           style={{
