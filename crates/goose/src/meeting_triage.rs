@@ -480,6 +480,15 @@ async fn receipt_with_flags(pool: &Pool<Sqlite>, row: &TriageRow) -> MeetingTria
         receipt.summary_conflict =
             flags.try_get::<i64, _>("summary_conflict").unwrap_or(0) != 0;
     }
+    with_writeup_flag(pool, receipt, row).await
+}
+
+/// Fill `has_writeup`: a summary is on file for the meeting, or the row holds a result.
+async fn with_writeup_flag(
+    pool: &Pool<Sqlite>,
+    mut receipt: MeetingTriageReceipt,
+    row: &TriageRow,
+) -> MeetingTriageReceipt {
     let summaries: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM meetings \
          WHERE id = ? AND project_id = ? AND COALESCE(summary_markdown, '') != ''",
@@ -597,7 +606,7 @@ async fn fetch_existing_save(
     let note = repair_note_catalogue(pool, brain, project_id, &existing.note_id).await?;
     Ok(MeetingSaveResult {
         note,
-        triage: row_to_receipt(&existing, false),
+        triage: with_writeup_flag(pool, row_to_receipt(&existing, false), &existing).await,
     })
 }
 
@@ -696,7 +705,7 @@ pub async fn save_meeting_note_with_meta(
         }
         return Ok(MeetingSaveResult {
             note,
-            triage: row_to_receipt(&existing, false),
+            triage: with_writeup_flag(pool, row_to_receipt(&existing, false), &existing).await,
         });
     }
 
@@ -823,7 +832,7 @@ pub async fn save_meeting_note_with_meta(
 
     Ok(MeetingSaveResult {
         note,
-        triage: row_to_receipt(&row, true),
+        triage: with_writeup_flag(pool, row_to_receipt(&row, true), &row).await,
     })
 }
 
@@ -836,7 +845,7 @@ pub async fn retry_triage(
         return Ok(None);
     };
     if !matches!(row.status, TriageStatus::Failed | TriageStatus::Skipped) {
-        return Ok(Some(row_to_receipt(&row, false)));
+        return Ok(Some(with_writeup_flag(pool, row_to_receipt(&row, false), &row).await));
     }
     sqlx::query(
         "UPDATE meeting_triage SET status = 'pending', last_error = NULL, attempt_count = 0,
@@ -848,7 +857,10 @@ pub async fn retry_triage(
     .await
     .map_err(|e| e.to_string())?;
     let updated = fetch_by_id(pool, &row.id).await?;
-    Ok(updated.map(|r| row_to_receipt(&r, false)))
+    match updated {
+        Some(r) => Ok(Some(with_writeup_flag(pool, row_to_receipt(&r, false), &r).await)),
+        None => Ok(None),
+    }
 }
 
 /// Why a regenerate was refused.
@@ -959,7 +971,7 @@ async fn queue_regenerate(
         .await
         .map_err(RegenerateError::Database)?
         .ok_or(RegenerateError::NotFound)?;
-    Ok(row_to_receipt(&row, false))
+    Ok(with_writeup_flag(pool, row_to_receipt(&row, false), &row).await)
 }
 
 /// What the next run of a triage row was asked to do. Kept outside
@@ -1563,9 +1575,37 @@ fn receipt_reason(error: &str) -> &'static str {
         "No route is available for the write-up."
     } else if error.contains("task identity") || error.contains("hidden recording session") {
         "The recording's session could not be verified."
+    } else if is_spend_refusal(error) {
+        "The write-up was not started because a spend limit was reached."
+    } else if is_credential_failure(error) {
+        "The model provider rejected the credentials; sign in again or check the API key."
     } else {
         "The write-up failed; the reason is in the daemon log."
     }
+}
+
+fn is_spend_refusal(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    ["spend limit", "spending limit", "budget", "cost cap"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+fn is_credential_failure(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    [
+        "unauthorized",
+        "unauthorised",
+        "401",
+        "api key",
+        "api-key",
+        "authentication",
+        "not signed in",
+        "sign in",
+        "credential",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn safe_error(error: &str, meeting_text: &[&str]) -> String {
@@ -1696,6 +1736,7 @@ struct CardState {
     title: String,
     description: String,
     column_id: String,
+    card_type: String,
     assigned_to: Option<String>,
     archived: bool,
     metadata: serde_json::Value,
@@ -1706,7 +1747,7 @@ async fn load_card_state(
     card_id: &str,
 ) -> Result<Option<CardState>, String> {
     let row = sqlx::query(
-        "SELECT title, description, column_id, assigned_to, metadata_json, \
+        "SELECT title, description, column_id, card_type, assigned_to, metadata_json, \
                 (archived_at IS NOT NULL) AS archived FROM cards WHERE id = ?",
     )
     .bind(card_id)
@@ -1717,6 +1758,7 @@ async fn load_card_state(
         title: r.get("title"),
         description: r.get("description"),
         column_id: r.get("column_id"),
+        card_type: r.get("card_type"),
         assigned_to: r.get("assigned_to"),
         archived: r.get::<i64, _>("archived") != 0,
         metadata: serde_json::from_str(&r.get::<String, _>("metadata_json"))
@@ -1729,6 +1771,7 @@ async fn load_card_state(
 /// to-do of this triage made them.
 fn card_untouched(state: &CardState, items: &[&TriageItem], default_column: Option<&str>) -> bool {
     !state.archived
+        && state.card_type == "standard"
         && state.assigned_to.is_none()
         && default_column == Some(state.column_id.as_str())
         && items
@@ -1774,6 +1817,10 @@ async fn supersede_card_tx(
         .unwrap_or_else(|| serde_json::json!({}));
     if let Some(object) = metadata.as_object_mut() {
         object.insert("superseded".to_string(), serde_json::json!(true));
+        if archive {
+            // Only a card this module archived is ever restored by it.
+            object.insert("superseded_archived".to_string(), serde_json::json!(true));
+        }
     }
     let text = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
     sqlx::query(
@@ -1792,9 +1839,10 @@ async fn supersede_card_tx(
     Ok(())
 }
 
-/// A to-do that comes back after its card was superseded takes the card back:
-/// the flag goes, and a card this module archived is restored.
-async fn revive_card_tx(tx: &mut Transaction<'_, Sqlite>, card_id: &str) -> Result<(), String> {
+/// A to-do that comes back after its card was superseded takes the card back: the
+/// flag goes, and the card is restored only when this module archived it (the
+/// owner's own archive is never undone). Returns whether anything changed.
+async fn revive_card_tx(tx: &mut Transaction<'_, Sqlite>, card_id: &str) -> Result<bool, String> {
     let current: Option<String> =
         sqlx::query_scalar("SELECT metadata_json FROM cards WHERE id = ?")
             .bind(card_id)
@@ -1802,25 +1850,33 @@ async fn revive_card_tx(tx: &mut Transaction<'_, Sqlite>, card_id: &str) -> Resu
             .await
             .map_err(|e| e.to_string())?;
     let Some(current) = current else {
-        return Ok(());
+        return Ok(false);
     };
     let Ok(mut metadata) = serde_json::from_str::<serde_json::Value>(&current) else {
-        return Ok(());
+        return Ok(false);
     };
-    let flagged = metadata
-        .as_object_mut()
-        .is_some_and(|object| object.remove("superseded").is_some());
-    if !flagged {
-        return Ok(());
+    let (flagged, ours) = match metadata.as_object_mut() {
+        Some(object) => (
+            object.remove("superseded").is_some(),
+            object.remove("superseded_archived").is_some(),
+        ),
+        None => (false, false),
+    };
+    if !flagged && !ours {
+        return Ok(false);
     }
     let text = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE cards SET metadata_json = ?, archived_at = NULL WHERE id = ?")
-        .bind(&text)
-        .bind(card_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    sqlx::query(
+        "UPDATE cards SET metadata_json = ?, \
+           archived_at = CASE WHEN ? THEN NULL ELSE archived_at END WHERE id = ?",
+    )
+    .bind(&text)
+    .bind(ours)
+    .bind(card_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 /// Refresh the owner/due metadata of a card this triage created. Title,
@@ -1912,9 +1968,9 @@ async fn materialize_cards_in_tx(
     note_id: &str,
     numbered: &[Option<&MeetingAttendee>],
     create_missing: bool,
-) -> Result<(Vec<String>, Vec<NewCardFeed>), String> {
+) -> Result<(Vec<String>, Vec<NewCardFeed>, bool), String> {
     if todos.is_empty() && !create_missing {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), false));
     }
     let column_id = if !create_missing {
         None
@@ -1947,6 +2003,8 @@ async fn materialize_cards_in_tx(
         .map(|(index, todo)| item_key(index, &todo.title))
         .collect();
 
+    // Whether any existing card was retitled, archived, flagged or restored.
+    let mut cards_changed = false;
     // A card belongs to at most one to-do of a run.
     let mut claimed: HashSet<String> = HashSet::new();
     let mut assigned: Vec<Option<String>> = vec![None; todos.len()];
@@ -2001,6 +2059,21 @@ async fn materialize_cards_in_tx(
                 let Some(state) = state else {
                     continue;
                 };
+                // Only a card the owner has not dealt with may take different wording:
+                // untouched, or archived by this module as superseded. A moved,
+                // assigned or owner-archived card is never claimed.
+                let ours = state
+                    .metadata
+                    .get("superseded_archived")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let own_items: Vec<&TriageItem> = existing
+                    .iter()
+                    .filter(|i| i.card_id == loose[c].card_id)
+                    .collect();
+                if !ours && !card_untouched(state, &own_items, column_id.as_deref()) {
+                    continue;
+                }
                 let owner_matches = state.metadata.get("owner_attendee").and_then(|v| v.as_u64())
                     == todo.owner.map(|number| number as u64);
                 let due_matches = state.metadata.get("due").and_then(|v| v.as_str())
@@ -2049,6 +2122,7 @@ async fn materialize_cards_in_tx(
                         .execute(&mut **tx)
                         .await
                         .map_err(|e| e.to_string())?;
+                    cards_changed = true;
                 }
             }
         }
@@ -2072,6 +2146,7 @@ async fn materialize_cards_in_tx(
                 existing.iter().filter(|i| i.card_id == item.card_id).collect();
             let untouched = card_untouched(state, &own_items, column_id.as_deref());
             supersede_card_tx(tx, &item.card_id, untouched).await?;
+            cards_changed = true;
         }
     }
 
@@ -2081,7 +2156,9 @@ async fn materialize_cards_in_tx(
         let owner = card_owner(todo, numbered);
         let due = todo.due.as_deref();
         if let Some(card_id) = assigned[index].clone() {
-            revive_card_tx(tx, &card_id).await?;
+            if revive_card_tx(tx, &card_id).await? {
+                cards_changed = true;
+            }
             refresh_card_owner_tx(tx, &triage.id, &card_id, &owner, due).await?;
             card_ids.push(card_id);
             continue;
@@ -2138,7 +2215,7 @@ async fn materialize_cards_in_tx(
             title: todo.title.clone(),
         });
     }
-    Ok((card_ids, new_cards))
+    Ok((card_ids, new_cards, cards_changed))
 }
 
 // ── Per-person rows ────────────────────────────────────────────────────────
@@ -2489,8 +2566,12 @@ struct ApplyInput<'a> {
     orchestrator_name: Option<&'a str>,
 }
 
-fn post_commit_apply_side_effects(input: &ApplyInput<'_>, new_cards: &[NewCardFeed]) {
-    if !new_cards.is_empty() {
+fn post_commit_apply_side_effects(
+    input: &ApplyInput<'_>,
+    new_cards: &[NewCardFeed],
+    cards_changed: bool,
+) {
+    if !new_cards.is_empty() || cards_changed {
         crate::events::emit(crate::events::project_changed(&input.project.id, "cards"));
     }
     if let Some(brain) = input.brain {
@@ -2596,7 +2677,7 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
             .await?;
     }
 
-    let (card_ids, new_cards) = materialize_cards_in_tx(
+    let (card_ids, new_cards, cards_changed) = materialize_cards_in_tx(
         &mut tx,
         &input.project.id,
         input.row,
@@ -2699,7 +2780,7 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
 
     tx.commit().await.map_err(|e| e.to_string())?;
 
-    post_commit_apply_side_effects(&input, &new_cards);
+    post_commit_apply_side_effects(&input, &new_cards, cards_changed);
 
     if summary_body.is_some() {
         if let Ok(Some(updated)) =
@@ -3045,7 +3126,7 @@ async fn refresh_people_in_tx(
         .collect();
     let mut todo_cards = 0;
     if let (Some(row), Some(writeup)) = (row, writeup) {
-        let (card_ids, _) = materialize_cards_in_tx(
+        let (card_ids, _, _) = materialize_cards_in_tx(
             tx,
             &meeting.project_id,
             row,
@@ -3358,20 +3439,29 @@ async fn process_triage_probed(
 
 impl TriageWork {
     fn safe_error(&self, error: &str) -> String {
-        tracing::warn!(
-            target: "permagent::meeting_triage",
-            recording = %self.row.recording_id,
-            %error,
-            "write-up failed"
-        );
+        let texts = [
+            self.transcript.as_str(),
+            self.user_notes.as_deref().unwrap_or_default(),
+        ];
+        // The raw provider text reaches the log only when it does not echo the
+        // meeting; otherwise only the class is logged.
+        if safe_error(error, &texts) == WITHHELD_ERROR {
+            tracing::warn!(
+                target: "permagent::meeting_triage",
+                recording = %self.row.recording_id,
+                class = receipt_reason(error),
+                "write-up failed (provider text withheld: it echoes the meeting)"
+            );
+        } else {
+            tracing::warn!(
+                target: "permagent::meeting_triage",
+                recording = %self.row.recording_id,
+                %error,
+                "write-up failed"
+            );
+        }
         // A fixed sentence per class; the overlap check stays as a second guard.
-        safe_error(
-            receipt_reason(error),
-            &[
-                self.transcript.as_str(),
-                self.user_notes.as_deref().unwrap_or_default(),
-            ],
-        )
+        safe_error(receipt_reason(error), &texts)
     }
 }
 
@@ -5423,6 +5513,188 @@ mod tests {
         assert!(live.contains(&one[0]) && live.contains(&two[0]));
         assert!(!live.contains(&one[1]));
         assert_eq!(card_metadata(&pool, &one[0]).await["superseded"], true);
+    }
+
+    #[test]
+    fn receipt_reasons_are_fixed_sentences_the_owner_can_act_on() {
+        assert!(receipt_reason("daily spend limit reached").contains("spend limit"));
+        assert!(receipt_reason("401 Unauthorized: invalid x-api-key").contains("sign in"));
+        assert_eq!(
+            receipt_reason("some provider text quoting the transcript"),
+            "The write-up failed; the reason is in the daemon log."
+        );
+    }
+
+    async fn far_column(pool: &Pool<Sqlite>, project: &str) -> String {
+        sqlx::query_scalar(
+            "SELECT id FROM board_columns WHERE project_id = ? ORDER BY position DESC LIMIT 1",
+        )
+        .bind(project)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    fn one_todo(ids: &[String], title: &str) -> serde_json::Value {
+        writeup(
+            ids,
+            "## A\n- text",
+            serde_json::json!([{"title": title, "context": "c", "owner": null}]),
+            serde_json::json!([]),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_card_the_owner_moved_is_not_retitled_by_a_one_word_different_todo() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-moved", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-moved").await;
+        let one = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the quote to Dana"),
+        )
+        .await
+        .unwrap();
+        let done = far_column(&pool, &project).await;
+        sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
+            .bind(&done)
+            .bind(&one[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        queue_regenerate(&pool, "rec-moved", None, false).await.unwrap();
+        let two = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the contract to Dana"),
+        )
+        .await
+        .unwrap();
+        assert_ne!(two[0], one[0], "the new commitment is a new card");
+        let title: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
+            .bind(&one[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(title, "Send the quote to Dana");
+        assert_eq!(card_metadata(&pool, &one[0]).await["superseded"], true);
+        assert!(live_cards(&pool, &project).await.contains(&one[0]));
+    }
+
+    #[tokio::test]
+    async fn a_card_the_owner_archived_stays_archived_and_unchanged() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-ownarch", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-ownarch").await;
+        let one = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the quote to Dana"),
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE cards SET archived_at = '2026-11-18T10:00:00.000Z' WHERE id = ?")
+            .bind(&one[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        queue_regenerate(&pool, "rec-ownarch", None, false).await.unwrap();
+        let two = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the contract to Dana"),
+        )
+        .await
+        .unwrap();
+        assert_ne!(two[0], one[0]);
+        let (title, archived): (String, Option<String>) =
+            sqlx::query_as("SELECT title, archived_at FROM cards WHERE id = ?")
+                .bind(&one[0])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(title, "Send the quote to Dana");
+        assert!(archived.is_some());
+        assert!(card_metadata(&pool, &one[0]).await.get("superseded").is_none());
+        assert_eq!(live_cards(&pool, &project).await, vec![two[0].clone()]);
+    }
+
+    #[tokio::test]
+    async fn an_untouched_card_may_take_new_wording() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-plain", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-plain").await;
+        let one = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the quote to Dana"),
+        )
+        .await
+        .unwrap();
+        queue_regenerate(&pool, "rec-plain", None, false).await.unwrap();
+        let two = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the contract to Dana"),
+        )
+        .await
+        .unwrap();
+        // Harmless: retitling an untouched card equals archiving it and making a new one.
+        assert_eq!(two[0], one[0]);
+        let title: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
+            .bind(&one[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(title, "Send the contract to Dana");
+    }
+
+    #[tokio::test]
+    async fn a_card_this_module_archived_comes_back_with_its_returning_todo() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-back", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-back").await;
+        let one = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send the quote to Dana"),
+        )
+        .await
+        .unwrap();
+        let receipt = queue_regenerate(&pool, "rec-back", None, false).await.unwrap();
+        assert!(receipt.has_writeup, "a regenerate receipt says a write-up is on file");
+        let empty = writeup(&ids, "## A\n- text", serde_json::json!([]), serde_json::json!([]));
+        finish_writeup(&pool, &project, &saved.triage.id, &empty)
+            .await
+            .unwrap();
+        assert!(live_cards(&pool, &project).await.is_empty());
+        let meta = card_metadata(&pool, &one[0]).await;
+        assert_eq!(meta["superseded"], true);
+        assert_eq!(meta["superseded_archived"], true);
+
+        queue_regenerate(&pool, "rec-back", None, false).await.unwrap();
+        let three = finish_writeup(
+            &pool,
+            &project,
+            &saved.triage.id,
+            &one_todo(&ids, "Send quote to Dana"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(three[0], one[0], "the returning to-do takes its card back");
+        assert_eq!(live_cards(&pool, &project).await, vec![one[0].clone()]);
+        let meta = card_metadata(&pool, &one[0]).await;
+        assert!(meta.get("superseded").is_none() && meta.get("superseded_archived").is_none());
     }
 
     #[tokio::test]

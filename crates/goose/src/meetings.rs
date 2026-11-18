@@ -32,7 +32,7 @@ const MEETING_COLS: &str = "id, project_id, note_id, title, title_source, starte
      (transcript IS NOT NULL) AS has_transcript, summary_edit_count, version";
 
 const ATTENDEE_COLS: &str = "id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, \
-     email, source, match_kind, confirmed, person_meeting_id, created_at";
+     email, source, match_kind, confirmed, person_meeting_id, created_at, link_declined";
 
 // ── Wire / storage types ───────────────────────────────────────────────────
 
@@ -99,6 +99,10 @@ pub struct MeetingAttendee {
     /// `person_meetings.id` written for this attendee (by the triage step).
     pub person_meeting_id: Option<String>,
     pub created_at: String,
+    /// The owner unlinked this attendee on purpose; only an explicit pick or a
+    /// confirm links the row again.
+    #[serde(default)]
+    pub link_declined: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,7 +122,12 @@ pub struct MeetingSummary {
     /// Attendees with a confirmed person link.
     pub confirmed_attendee_count: i64,
     pub created_at: String,
+    /// A timestamp, for display only.
     pub updated_at: String,
+    /// The version token (`<updated_at>#<version>`), the same one a full meeting
+    /// exposes as `updatedAt`. A summary PUT sends this token, never `updatedAt`.
+    #[serde(default)]
+    pub version_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -868,6 +877,7 @@ fn row_to_attendee(r: &sqlx::sqlite::SqliteRow) -> MeetingAttendee {
             None
         },
         created_at: r.get("created_at"),
+        link_declined: r.try_get::<i64, _>("link_declined").unwrap_or(0) != 0,
     }
 }
 
@@ -887,6 +897,10 @@ fn row_to_summary(r: &sqlx::sqlite::SqliteRow) -> MeetingSummary {
         confirmed_attendee_count: r.get("confirmed_attendee_count"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
+        version_token: version_token(
+            &r.get::<String, _>("updated_at"),
+            r.try_get::<i64, _>("version").unwrap_or(0),
+        ),
     }
 }
 
@@ -1010,7 +1024,7 @@ pub async fn list_meetings(
     };
     let sql = format!(
         "SELECT m.id, m.project_id, m.note_id, m.title, m.title_source, m.started_at, \
-         m.ended_at, m.source, m.summary_edited, m.created_at, m.updated_at, \
+         m.ended_at, m.source, m.summary_edited, m.created_at, m.updated_at, m.version, \
          (m.summary_markdown IS NOT NULL AND m.summary_markdown != '') AS has_summary, \
          (SELECT COUNT(*) FROM meeting_attendees a WHERE a.meeting_id = m.id) \
              AS attendee_count, \
@@ -1351,6 +1365,9 @@ pub async fn ensure_meeting_for_note(
 struct PreparedAttendee {
     new: NewAttendee,
     decision: LinkDecision,
+    /// Matches an existing row by identity key among UNLINKED rows only (an entry
+    /// that names a declined attendee must never land on a linked person's row).
+    require_unlinked: bool,
 }
 
 /// A picked `entity_uuid` that no longer names a person because that person
@@ -1385,6 +1402,8 @@ async fn resolve_picked_person(conn: &mut SqliteConnection, uuid: String) -> Str
 async fn prepare_attendees(
     conn: &mut SqliteConnection,
     incoming: &[NewAttendee],
+    owner: bool,
+    declined_keys: &[String],
 ) -> Result<Vec<PreparedAttendee>, String> {
     let mut out: Vec<PreparedAttendee> = Vec::new();
     for raw in incoming.iter().take(MAX_ATTENDEES) {
@@ -1403,6 +1422,22 @@ async fn prepare_attendees(
             source: norm_attendee_source(&raw.source).to_string(),
             unlink: raw.unlink,
         };
+        // An entry that says `unlink`, or that names a declined attendee, is decided
+        // `unmatched` BEFORE any lookup or same-person dedupe, so it can neither
+        // resolve to the person its email belongs to nor hide that person's own entry.
+        if new.entity_uuid.is_none() {
+            let cut = owner && raw.unlink;
+            let declined =
+                declined_keys.contains(&identity_key(new.email.as_deref(), &new.display_name));
+            if cut || declined {
+                out.push(PreparedAttendee {
+                    new,
+                    decision: LinkDecision::unmatched(),
+                    require_unlinked: declined && !cut,
+                });
+                continue;
+            }
+        }
         let lookups = lookup_for(&mut *conn, &new).await?;
         let decision = decide_link(&new, &lookups);
         if let Some(uuid) = decision.entity_uuid.as_deref() {
@@ -1414,7 +1449,11 @@ async fn prepare_attendees(
                 continue;
             }
         }
-        out.push(PreparedAttendee { new, decision });
+        out.push(PreparedAttendee {
+            new,
+            decision,
+            require_unlinked: false,
+        });
     }
     Ok(out)
 }
@@ -1449,7 +1488,11 @@ fn find_existing(
     existing
         .iter()
         .enumerate()
-        .position(|(i, e)| !claimed[i] && identity_key(e.email.as_deref(), &e.display_name) == key)
+        .position(|(i, e)| {
+            !claimed[i]
+                && (!prepared.require_unlinked || e.entity_uuid.is_none())
+                && identity_key(e.email.as_deref(), &e.display_name) == key
+        })
 }
 
 async fn meeting_exists(conn: &mut SqliteConnection, meeting_id: &str) -> Result<bool, String> {
@@ -1476,7 +1519,6 @@ async fn set_attendees_conn(
     if !meeting_exists(&mut *conn, meeting_id).await? {
         return Err("Meeting not found".to_string());
     }
-    let prepared = prepare_attendees(&mut *conn, incoming).await?;
     let existing = list_attendees_conn(&mut *conn, meeting_id).await?;
     let mut claimed = vec![false; existing.len()];
     let mut orphaned: Vec<String> = Vec::new();
@@ -1487,8 +1529,19 @@ async fn set_attendees_conn(
     .fetch_all(&mut *conn)
     .await
     .map_err(|e| e.to_string())?;
+    let declined_keys: Vec<String> = existing
+        .iter()
+        .filter(|e| declined_ids.contains(&e.id))
+        .map(|e| identity_key(e.email.as_deref(), &e.display_name))
+        .collect();
+    let prepared = prepare_attendees(&mut *conn, incoming, prune, &declined_keys).await?;
+    // Explicit picks claim their rows first, so an entry matched by identity key
+    // can never take the row a pick is about to claim.
+    let mut order: Vec<usize> = (0..prepared.len()).collect();
+    order.sort_by_key(|&i| prepared[i].decision.entity_uuid.is_none());
 
-    for p in &prepared {
+    for &index in &order {
+        let p = &prepared[index];
         // The row (if any) that already stands for the person this attendee would
         // be linked to.
         let holder = match p.decision.entity_uuid.as_deref() {
@@ -3184,6 +3237,49 @@ mod tests {
     }
 
     // ── One row per person per meeting ────────────────────────────────────
+
+    #[tokio::test]
+    async fn a_declined_entry_never_cuts_or_overwrites_the_person_it_names_by_email() {
+        let pool = fresh().await;
+        let pat = person(&pool, "person:pat", "Pat Person", Some("pat@example.com")).await;
+        let meta = meta_with(vec![
+            attendee("Wrong", Some("pat@example.com"), None),
+            attendee("Right", None, None),
+        ]);
+        save(&pool, "rec-d0", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-d0").await.unwrap();
+        let wrong_id = by_name(&rows, "Wrong").id.clone();
+        let right_id = by_name(&rows, "Right").id.clone();
+        // The owner unlinks the wrong email match, then picks Pat on the other row.
+        let mut cut = attendee("Wrong", Some("pat@example.com"), None);
+        cut.unlink = true;
+        set_attendees(&pool, "rec-d0", &[cut, attendee("Right", None, None)])
+            .await
+            .unwrap();
+        confirm_attendee(&pool, "rec-d0", &right_id, &pat.entity_uuid)
+            .await
+            .unwrap();
+
+        for flag in [false, true] {
+            for reversed in [false, true] {
+                let mut wrong = attendee("Wrong", Some("pat@example.com"), None);
+                wrong.unlink = flag;
+                let right = attendee("Right", None, Some(&pat.entity_uuid));
+                let list = if reversed {
+                    vec![right, wrong]
+                } else {
+                    vec![wrong, right]
+                };
+                let out = set_attendees(&pool, "rec-d0", &list).await.unwrap();
+                assert_eq!(out.attendees.len(), 2, "flag {flag} reversed {reversed}");
+                let w = out.attendees.iter().find(|a| a.id == wrong_id).unwrap();
+                assert!(w.entity_uuid.is_none() && !w.confirmed && w.link_declined);
+                let r = out.attendees.iter().find(|a| a.id == right_id).unwrap();
+                assert_eq!(r.entity_uuid.as_deref(), Some(pat.entity_uuid.as_str()));
+                assert!(r.confirmed && !r.link_declined);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn confirming_into_a_person_already_in_the_meeting_merges_the_rows() {

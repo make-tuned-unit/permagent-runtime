@@ -590,9 +590,6 @@ pub(crate) const PART_SUMMARY_OUTPUT_TOKENS: i32 = 4_000;
 pub const MAX_WRITEUP_PARTS: usize = 12;
 /// One more attempt per part before the whole write-up is reported failed.
 const PART_ATTEMPTS: usize = 2;
-/// What the final reply needs at most; a transcript that just misses the single-call budget
-/// is still sent in one call when it fits with the reply reserve shrunk to this.
-const SHRUNK_FINAL_RESERVE_TOKENS: usize = MAX_MEETING_WRITEUP_OUTPUT_TOKENS as usize;
 
 /// How the transcript will be sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,21 +635,16 @@ fn chars_for_tokens(tokens: usize, transcript: &str) -> usize {
     tokens.saturating_mul(chars) / estimate
 }
 
-/// Decide between one call and map-reduce. A transcript that just misses the single-call
-/// budget still goes in one call when it fits with the reply reserve shrunk to
-/// [`SHRUNK_FINAL_RESERVE_TOKENS`]: one part plus a reduce call would lose quality for no gain.
+/// Decide between one call and map-reduce. Both routes reserve the same expected reply,
+/// so a transcript either fits one call or goes in parts.
 pub fn plan_writeup_layout(transcript: &str, budget: &LayoutBudget) -> WriteupLayout {
     let tokens = estimate_tokens(transcript);
-    let fits = |reserved_output: usize| {
-        tokens
-            <= usable_transcript_tokens(
-                budget.context_limit,
-                budget.single_fixed_tokens,
-                reserved_output,
-            )
-    };
-    let shrunk = budget.final_output_tokens.min(SHRUNK_FINAL_RESERVE_TOKENS);
-    if fits(budget.final_output_tokens) || fits(shrunk) {
+    let single = usable_transcript_tokens(
+        budget.context_limit,
+        budget.single_fixed_tokens,
+        budget.final_output_tokens,
+    );
+    if tokens <= single {
         return WriteupLayout::Single;
     }
     let part_tokens = usable_transcript_tokens(
@@ -2355,23 +2347,6 @@ mod tests {
         );
         assert!(matches!(
             plan_writeup_layout(&text, &budget(32_768, 8_192)),
-            WriteupLayout::Parts { .. }
-        ));
-    }
-
-    #[test]
-    fn a_transcript_that_just_misses_the_budget_is_sent_whole_with_a_smaller_reply_reserve() {
-        let b = budget(32_768, 8_192);
-        let full = usable_transcript_tokens(32_768, 3_000, 8_192);
-        let shrunk = usable_transcript_tokens(32_768, 3_000, SHRUNK_FINAL_RESERVE_TOKENS);
-        assert!(shrunk > full);
-        // `abcd` is one token: misses the full reserve, fits the shrunk one.
-        let between = "abcd".repeat(full + 1_000);
-        assert_eq!(estimate_tokens(&between), full + 1_000);
-        assert_eq!(plan_writeup_layout(&between, &b), WriteupLayout::Single);
-        let over = "abcd".repeat(shrunk + 1_000);
-        assert!(matches!(
-            plan_writeup_layout(&over, &b),
             WriteupLayout::Parts { .. }
         ));
     }
