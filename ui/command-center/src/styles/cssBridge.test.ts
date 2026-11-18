@@ -27,7 +27,7 @@ const TAILWIND = resolve(process.cwd(), 'tailwind.config.js');
 
 /** Scale prefixes the bridge owns. `--pa-ease-smooth/snappy/bouncy`, the
  *  per-instance `--pa-btn-*` and the theme colours are other mechanisms. */
-const BRIDGED = /^--pa-(radius|shape|space|text|leading|weight|font|dur|z|control)-|^--pa-focus-(width|offset)$|^--pa-ease-(out|in-out|in|press)$/;
+const BRIDGED = /^--pa-(radius|shape|space|text|leading|weight|font|dur|z|control)-|^--pa-focus-(width|offset)$|^--pa-ease-(out|in-out|in|press)$|^--pa-(enter|exit|press)-scale$|^--pa-shake-(ms|px|cycles)$/;
 
 function cssFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

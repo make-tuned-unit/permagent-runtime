@@ -1,0 +1,60 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Expand - the disclosure body (motion rule 5): mounted while open and for the
+ * close, `inert` and hidden from assistive technology when not open, and
+ * carrying no pixel height of its own.
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react-dom/test-utils';
+
+import { Expand } from './Expand';
+import { duration, setReduceMotion } from '../../styles/tokens';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  vi.useFakeTimers();
+  setReduceMotion(false);
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); setReduceMotion(false); });
+
+const body = () => container.querySelector<HTMLElement>('.pa-expand');
+const flush = (ms = 40) => act(() => { vi.advanceTimersByTime(ms); });
+
+it('renders nothing while closed, opens with data-open after a frame, and carries any copy', () => {
+  act(() => root.render(<Expand open={false}><p>{'long copy '.repeat(200)}</p></Expand>));
+  expect(body()).toBeNull();
+  act(() => root.render(<Expand open><p>{'long copy '.repeat(200)}</p></Expand>));
+  expect(body()).not.toBeNull();
+  flush();
+  expect(body()!.dataset.open).toBe('true');
+  expect(body()!.hasAttribute('inert')).toBe(false);
+  expect(body()!.style.height).toBe('');
+  expect(body()!.querySelector('.pa-expand__inner')!.textContent).toContain('long copy');
+});
+
+it('stays mounted for the close, inert and aria-hidden, then unmounts', () => {
+  act(() => root.render(<Expand open><p>x</p></Expand>));
+  flush();
+  act(() => root.render(<Expand open={false}><p>x</p></Expand>));
+  expect(body()!.dataset.open).toBe('false');
+  expect(body()!.getAttribute('aria-hidden')).toBe('true');
+  expect(body()!.hasAttribute('inert')).toBe(true);
+  flush(duration.smooth);
+  expect(body()).toBeNull();
+});
+
+it('mounts and unmounts at once under Reduce Motion', () => {
+  setReduceMotion(true);
+  act(() => root.render(<Expand open><p>x</p></Expand>));
+  expect(body()!.dataset.open).toBe('true');
+  act(() => root.render(<Expand open={false}><p>x</p></Expand>));
+  expect(body()).toBeNull();
+});

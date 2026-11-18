@@ -81,7 +81,8 @@ describe('.pa-btn motion (D9)', () => {
     const activeStart = css.indexOf('.pa-btn:active:not(:disabled) {');
     expect(activeStart).toBeGreaterThan(-1);
     const activeBlock = css.slice(activeStart, css.indexOf('}', activeStart));
-    expect(activeBlock).toMatch(/transform:\s*scale\(0\.96\)/);
+    // Rule 2 (motion rules, 2026-11-18): 0.97, from the `pressScale` token.
+    expect(activeBlock).toMatch(/transform:\s*scale\(var\(--pa-press-scale,\s*0\.97\)\)/);
     // C6: the press-in is `--pa-dur-press` (~100ms, T9/NN/g) on the press curve.
     expect(activeBlock).toMatch(/transition-duration:\s*var\(--pa-dur-press/);
     expect(duration.press).toBe(100);
@@ -161,8 +162,8 @@ describe('skeleton shimmer, modal/popover entrance, agent pulse, toast springs',
   });
 
   it('.pa-modal-in and .pa-popover-in scale from a fraction toward 1 (scale-from-origin)', () => {
-    expect(css).toMatch(/@keyframes pa-modal-in\s*{\s*from\s*{\s*opacity:\s*0;\s*transform:\s*scale\(0\.96\)/);
-    expect(css).toMatch(/@keyframes pa-popover-in\s*{\s*from\s*{\s*opacity:\s*0;\s*transform:\s*scale\(0\.94\)/);
+    expect(css).toMatch(/@keyframes pa-modal-in\s*{\s*from\s*{\s*opacity:\s*0;\s*transform:\s*scale\(var\(--pa-enter-scale, 0\.97\)\)/);
+    expect(css).toMatch(/@keyframes pa-popover-in\s*{\s*from\s*{\s*opacity:\s*0;\s*transform:\s*scale\(var\(--pa-enter-scale, 0\.97\)\)/);
   });
 
   it('.pa-agent-pulse animates opacity only (never a data value)', () => {

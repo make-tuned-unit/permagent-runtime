@@ -325,11 +325,11 @@ select:focus-visible {
     transition-property: background-color, border-color, color, box-shadow, opacity !important;
     transition-duration: var(--pa-dur-fast, 120ms) !important;
   }
-  .pa-enter, .pa-modal-in, .pa-popover-in, .pa-toast-in, .pa-scrim-in {
+  .pa-enter, .pa-modal-in, .pa-popover-in, .pa-toast-in, .pa-scrim-in, .pa-slide-fwd, .pa-slide-back {
     animation-name: pa-fade-in !important;
     animation-duration: var(--pa-dur-fade, 150ms) !important;
   }
-  .pa-modal-out, .pa-popover-out, .pa-toast-out, .pa-scrim-out {
+  .pa-modal-out, .pa-popover-out, .pa-toast-out, .pa-scrim-out, .pa-exit {
     animation-name: pa-fade-out !important;
     animation-duration: var(--pa-dur-fade, 150ms) !important;
   }
@@ -354,14 +354,17 @@ select:focus-visible {
 :root[data-reduce-motion='true'] .pa-modal-in,
 :root[data-reduce-motion='true'] .pa-popover-in,
 :root[data-reduce-motion='true'] .pa-toast-in,
-:root[data-reduce-motion='true'] .pa-scrim-in {
+:root[data-reduce-motion='true'] .pa-scrim-in,
+:root[data-reduce-motion='true'] .pa-slide-fwd,
+:root[data-reduce-motion='true'] .pa-slide-back {
   animation-name: pa-fade-in !important;
   animation-duration: var(--pa-dur-fade, 150ms) !important;
 }
 :root[data-reduce-motion='true'] .pa-modal-out,
 :root[data-reduce-motion='true'] .pa-popover-out,
 :root[data-reduce-motion='true'] .pa-toast-out,
-:root[data-reduce-motion='true'] .pa-scrim-out {
+:root[data-reduce-motion='true'] .pa-scrim-out,
+:root[data-reduce-motion='true'] .pa-exit {
   animation-name: pa-fade-out !important;
   animation-duration: var(--pa-dur-fade, 150ms) !important;
 }
@@ -463,14 +466,15 @@ select:focus-visible {
   filter: brightness(1.08);
 }
 /* Pressed (R8, Sam 2026-09-25: "feedback on buttons when I click them"). A
-   springy dip, not the old imperceptible 3% nudge: 0.96 goes in over
+   springy dip, not the old imperceptible 3% nudge: `--pa-press-scale` (0.97,
+   rule 2 of the motion rules; was 0.96) goes in over
    --pa-dur-press (100ms, C6/T9, the `transition-duration` override below)
    and releases on the base rule's snappy spring — the press reads as
    immediate and the release as alive (the owner's request, kept by M3). `filter` stacks with
    `background`/`border-color` rather than replacing them, so a ghost button
    still gets a felt press even though it has no fill to darken. */
 .pa-btn:active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(var(--pa-press-scale, 0.97));
   filter: brightness(0.96);
   background: var(--pa-btn-bg-active, var(--pa-btn-bg-hover, var(--pa-btn-bg, transparent)));
   /* In over --pa-dur-press (100ms, C6). Removing `:active` reverts to the
@@ -687,7 +691,7 @@ button:active:not(:disabled),
 summary:active,
 a[href]:active,
 .pa-pressable:active {
-  transform: scale(0.97);
+  transform: scale(var(--pa-press-scale, 0.97));
   transition-duration: var(--pa-dur-press, 100ms);
   transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
@@ -866,10 +870,11 @@ a[href]:active,
    the delay is computed over, not the delay itself, since a delay clamp alone
    would still leave later items animating on top of a settled list. */
 @keyframes pa-enter {
-  from { opacity: 0; transform: translateY(7px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(7px) scale(var(--pa-enter-scale, 0.97)); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 .pa-enter {
+  transform-origin: var(--pa-origin, center);
   animation: pa-enter var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
   animation-delay: var(--pa-enter-delay, 0ms);
 }
@@ -900,35 +905,40 @@ a[href]:active,
    caller's default (center for a centered dialog; a popover sets its own via
    `--pa-pop-origin`). */
 @keyframes pa-modal-in {
-  from { opacity: 0; transform: scale(0.96); }
+  from { opacity: 0; transform: scale(var(--pa-enter-scale, 0.97)); }
   to   { opacity: 1; transform: scale(1); }
 }
 .pa-modal-in {
+  transform-origin: var(--pa-origin, center);
   animation: pa-modal-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 /* Exits (step A6/B8). Faster than the entrance and on an ease-in, the way
    Apple's sheets and menus leave (spec §4.2: sheet out 200ms, menu 150ms). */
 @keyframes pa-modal-out {
   from { opacity: 1; transform: scale(1); }
-  to   { opacity: 0; transform: scale(0.98); }
+  to   { opacity: 0; transform: scale(var(--pa-exit-scale, 0.98)); }
 }
 .pa-modal-out {
+  transform-origin: var(--pa-origin, center);
   animation: pa-modal-out var(--pa-dur-base, 200ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 @keyframes pa-popover-in {
-  from { opacity: 0; transform: scale(0.94); }
+  from { opacity: 0; transform: scale(var(--pa-enter-scale, 0.97)); }
   to   { opacity: 1; transform: scale(1); }
 }
 .pa-popover-in {
-  transform-origin: var(--pa-pop-origin, top center);
+  /* Rule 1: the origin is the trigger. Popover.tsx writes --pa-origin as a
+     point on the panel's edge nearest the anchor's centre; --pa-pop-origin
+     (a corner keyword pair) stays as the fallback for older callers. */
+  transform-origin: var(--pa-origin, var(--pa-pop-origin, top center));
   animation: pa-popover-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 @keyframes pa-popover-out {
   from { opacity: 1; transform: scale(1); }
-  to   { opacity: 0; transform: scale(0.98); }
+  to   { opacity: 0; transform: scale(var(--pa-exit-scale, 0.98)); }
 }
 .pa-popover-out {
-  transform-origin: var(--pa-pop-origin, top center);
+  transform-origin: var(--pa-origin, var(--pa-pop-origin, top center));
   animation: pa-popover-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 @keyframes pa-scrim-in {
@@ -960,12 +970,12 @@ a[href]:active,
 
 /* Toast (components/common/Toast.tsx) enter/exit: 250ms in, 150ms out (C6). */
 @keyframes pa-toast-in {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translateY(8px) scale(var(--pa-enter-scale, 0.97)); }
   to   { opacity: 1; transform: translateY(0); }
 }
 @keyframes pa-toast-out {
   from { opacity: 1; transform: translateY(0); }
-  to   { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 0; transform: translateY(4px) scale(var(--pa-exit-scale, 0.98)); }
 }
 .pa-toast-in {
   animation: pa-toast-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
@@ -1044,3 +1054,131 @@ a[href]:active,
 /* The rail's selection (cyanSoft wash, accent label, cyan marker) greys as
    one: a luminance-preserving desaturation, so its contrast is unchanged. */
 :root[data-inactive='true'] .pa-rail-row[aria-current='page'] { filter: grayscale(1); }
+
+/* ══ MOTION RULES (2026-11-18) ═══════════════════════════════════════════════
+   The owner's ten rules (docs/design/MOTION_RULES_2026-11-18.md), the CSS half.
+   Numbers are tokens (styles/tokens.ts, bridged by cssScaleVars): scales
+   `--pa-enter-scale` / `--pa-exit-scale` / `--pa-press-scale`, the shake
+   `--pa-shake-ms` / `--pa-shake-px`. Utilities: lib/motion.ts. Pinned by
+   styles/motionRules.test.ts. Everything here honours both reduced-motion
+   mechanisms (prefers-reduced-motion and :root[data-reduce-motion]): movement
+   becomes the 150ms fade, the shake is dropped.
+   Not used: @starting-style. The entrances are keyframes, which every webview
+   we ship to (macOS 11 floor) runs; @starting-style would be a second path
+   that only some of them take. */
+
+/* Rule 1 - leaving. `.pa-enter` (above) is the matching entrance; its origin
+   is `--pa-origin`, which the trigger sets (default centre). */
+@keyframes pa-exit {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(var(--pa-exit-scale, 0.98)); }
+}
+.pa-exit {
+  transform-origin: var(--pa-origin, center);
+  animation: pa-exit var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
+}
+
+/* Rule 3 - one horizontal shake. lib/motion.ts `useShake()` adds the class and
+   removes it on animationend; the pattern is 4 oscillations that decay. */
+@keyframes pa-shake {
+  0%, 100% { transform: translateX(0); }
+  12.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -1)); }
+  25%   { transform: translateX(var(--pa-shake-px, 6px)); }
+  37.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.85)); }
+  50%   { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.85)); }
+  62.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.6)); }
+  75%   { transform: translateX(calc(var(--pa-shake-px, 6px) * 0.6)); }
+  87.5% { transform: translateX(calc(var(--pa-shake-px, 6px) * -0.3)); }
+}
+.pa-shake {
+  animation: pa-shake var(--pa-shake-ms, 350ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pa-shake { animation: none !important; }
+}
+:root[data-reduce-motion='true'] .pa-shake { animation: none !important; }
+
+/* Rule 4 - a newly mounted view slides in from the direction of travel; back
+   is the mirror of forward. Mount with `key={index}` and
+   `className={slideClass(useDirection(index))}`. The smooth spring (no
+   overshoot) at its own settle time. */
+@keyframes pa-slide-fwd {
+  from { opacity: 0; transform: translateX(var(--pa-slide-distance, 16px)); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes pa-slide-back {
+  from { opacity: 0; transform: translateX(calc(var(--pa-slide-distance, 16px) * -1)); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+.pa-slide-fwd {
+  animation: pa-slide-fwd var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+}
+.pa-slide-back {
+  animation: pa-slide-back var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+}
+
+/* Rule 5 - expanding content animates its height and survives longer copy: no
+   pixel heights anywhere. `<Expand>` (components/common/Expand.tsx) sets
+   data-open. Fallback: grid-template-rows 0fr -> 1fr. Where the engine can
+   animate to `height: auto` (interpolate-size) that is used instead.
+   RULE 5 IS THE ONE PLACE LAYOUT IS ANIMATED (rule 6 allows no other): a
+   disclosure body is a single element and never sits in a long list.
+   motionRules.test.ts allow-lists exactly these selectors. */
+.pa-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth),
+    opacity var(--pa-dur-base, 200ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.pa-expand[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.pa-expand > .pa-expand__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+@supports (interpolate-size: allow-keywords) {
+  :root { interpolate-size: allow-keywords; }
+  .pa-expand {
+    display: block;
+    height: 0;
+    overflow: hidden;
+    transition:
+      height var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth),
+      opacity var(--pa-dur-base, 200ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+  .pa-expand[data-open='true'] { height: auto; }
+}
+/* A native <details> gets the same for free where ::details-content exists;
+   elsewhere it opens at once, as before. */
+@supports (interpolate-size: allow-keywords) and selector(::details-content) {
+  details::details-content {
+    height: 0;
+    overflow: clip;
+    transition:
+      height var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth),
+      content-visibility var(--pa-dur-smooth, 400ms) allow-discrete;
+  }
+  details[open]::details-content { height: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pa-expand, details::details-content {
+    transition-duration: var(--pa-dur-fade, 150ms) !important;
+  }
+}
+:root[data-reduce-motion='true'] .pa-expand,
+:root[data-reduce-motion='true'] details::details-content {
+  transition-duration: var(--pa-dur-fade, 150ms) !important;
+}
+
+/* Rule 7 - a theme flip lands on one frame. switchThemeInstantly() puts this
+   class on <html> for the length of the flip; the next frame removes it. */
+.pa-no-transitions,
+.pa-no-transitions *,
+.pa-no-transitions *::before,
+.pa-no-transitions *::after {
+  transition: none !important;
+}
