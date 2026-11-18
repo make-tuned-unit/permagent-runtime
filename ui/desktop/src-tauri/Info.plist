@@ -5,6 +5,17 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Permagent uses the microphone for voice input to the assistant, and to capture your side of a meeting when you start a recording.</string>
 
+	<!-- The meeting recorder's other side. The native helper (permagent-audiocap,
+	     started by this app) hears the computer's sound through a Core Audio
+	     process tap, and macOS shows this text when it asks for "System Audio
+	     Recording". macOS attributes the request to this app, the helper's
+	     responsible process: the helper has no Info.plist of its own. Without the
+	     key there is no prompt at all, and the tap delivers silence (or worse:
+	     what macOS does with a missing key here is unverified). Needs macOS 14.4+;
+	     no Screen Recording permission is involved any more. -->
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Permagent records the other side of your calls when you ask it to take meeting notes.</string>
+
 	<!-- Video calls in the in-app browser (Zoom / Google Meet / Teams).
 	     macOS does not merely DENY camera access when this key is absent — it
 	     terminates the process the moment capture is requested. Joining a call
