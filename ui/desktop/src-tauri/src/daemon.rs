@@ -575,6 +575,25 @@ pub async fn get_daemon_token() -> Result<String, String> {
     .map_err(|error| format!("Daemon token lookup failed: {error}"))?
 }
 
+/// The HTTP client for every request the shell sends to the daemon. NEVER THROUGH A
+/// PROXY. The daemon is on loopback, and each of these requests carries the daemon
+/// token; the meeting recorder's also carry audio. A default reqwest client reads
+/// `HTTP_PROXY` / `ALL_PROXY` (and the system proxy settings) and has no exception for
+/// 127.0.0.1 unless `NO_PROXY` names it, so with such a variable set the token and the
+/// audio would be sent, in clear, to that proxy. `no_proxy()` turns all of that off.
+///
+/// An error here is never answered with a default client: a caller without a client
+/// does without the request.
+pub fn daemon_client(timeout: Option<Duration>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder().no_proxy();
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout);
+    }
+    builder
+        .build()
+        .map_err(|error| format!("the daemon HTTP client could not be built: {error}"))
+}
+
 /// Immediate read for native callers such as the supervised-session tee.
 pub fn read_daemon_token() -> Result<String, String> {
     wait_for_daemon_token(
@@ -796,6 +815,49 @@ mod tests {
             signal: None,
         };
         assert_eq!(format_termination(&unknown), "exited (unknown status)");
+    }
+
+    #[test]
+    fn the_daemon_client_never_uses_a_proxy() {
+        // reqwest's Debug for a client lists its proxies only when it has some. A
+        // default client always has one: the matcher that reads HTTP_PROXY, ALL_PROXY
+        // and the system settings. That is the client this crate must not use here.
+        let default_client = format!("{:?}", reqwest::Client::new());
+        assert!(
+            default_client.contains("proxies"),
+            "this test no longer tells a proxying client apart: {default_client}"
+        );
+        for timeout in [None, Some(Duration::from_secs(120))] {
+            let client = daemon_client(timeout).expect("the daemon client");
+            let described = format!("{client:?}");
+            assert!(
+                !described.contains("proxies"),
+                "the daemon client would use a proxy: {described}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_request_that_carries_the_token_uses_the_daemon_client() {
+        // Source guards, as in browser.rs: the meeting pump (token and audio), the
+        // supervised-terminal tee and the activity emitter must not build their own
+        // client, and no file may fall back to a default one.
+        let default_client = concat!("reqwest::Client::", "new(");
+        let own_builder = concat!("reqwest::Client::", "builder(");
+        for (name, source) in [
+            ("meeting_pump.rs", include_str!("meeting_pump.rs")),
+            ("terminal.rs", include_str!("terminal.rs")),
+            ("activity.rs", include_str!("activity.rs")),
+        ] {
+            assert!(source.contains("daemon_client("), "{name}");
+            assert!(!source.contains(default_client), "{name} builds a default client");
+            assert!(!source.contains(own_builder), "{name} builds its own client");
+        }
+        // browser.rs keeps one builder of its own, for fetching web pages (which may
+        // well need the proxy); its daemon request goes through the daemon client.
+        let browser = include_str!("browser.rs");
+        assert!(browser.contains("daemon_client("));
+        assert!(!browser.contains(default_client));
     }
 
     #[test]

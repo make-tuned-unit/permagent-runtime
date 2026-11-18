@@ -54,7 +54,8 @@ pub async fn emit_activity(
         tier: "ephemeral".to_string(),
     };
 
-    let client = reqwest::Client::new();
+    // Loopback, with the daemon token: never through an environment proxy.
+    let client = crate::daemon::daemon_client(None)?;
     let resp = client
         .post(crate::runtime_target::target().url("/activity/emit"))
         .bearer_auth(&token)

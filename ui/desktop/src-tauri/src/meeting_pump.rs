@@ -5,6 +5,11 @@
 //! read from `secrets/daemon_token.json` by `daemon::read_daemon_token()`. The webview is
 //! not involved: audio never crosses the IPC bridge.
 //!
+//! AUDIO STAYS ON THIS MACHINE. The client is `daemon::daemon_client()`, which never
+//! uses a proxy: a default client would send every chunk's audio and the daemon token
+//! to whatever `HTTP_PROXY` or `ALL_PROXY` names. If that client cannot be built there
+//! is no fallback to a default one; chunks go to the backfill list instead.
+//!
 //! The request is `POST /api/dictation/transcribe`, multipart, built by hand because the
 //! `reqwest` in this crate is compiled without its `multipart` feature (and this node adds
 //! no dependency). Text parts first, then the audio:
@@ -22,7 +27,8 @@
 //!   503 not set up no engine or model: the chunk goes to the backfill list and nothing
 //!                  is sent for 30 s (no hot loop against a daemon that cannot answer).
 //!   no connection  two tries a second apart, then backfill and a 10 s rest.
-//!   anything else  backfill.
+//!   anything else  backfill: `failed` for a 5xx (the daemon's trouble, worth another
+//!                  try later), `rejected` otherwise (the clip itself was refused).
 //! Backfill means: the chunk's place (track, offsetMs, length, reason) is written to the
 //! meeting's manifest; its audio is in the retained file, to be transcribed later. A
 //! failed chunk never blocks the meeting.
@@ -231,8 +237,8 @@ pub fn next_step(outcome: PostOutcome, attempt: u32) -> PumpStep {
             reason: "unauthorized",
             rest_ms: UNREACHABLE_REST_MS,
         },
-        PostOutcome::Rejected(_) => PumpStep::Backfill {
-            reason: "rejected",
+        PostOutcome::Rejected(status) => PumpStep::Backfill {
+            reason: if status >= 500 { "failed" } else { "rejected" },
             rest_ms: 0,
         },
     }
@@ -281,24 +287,29 @@ pub fn deliver(
 /// The daemon over loopback HTTP. Used from the pump's own threads only: `post` blocks
 /// (`tauri::async_runtime::block_on`), which must never happen inside an async command.
 pub struct DaemonPoster {
-    client: reqwest::Client,
+    /// The no-proxy daemon client. `None` if it could not be built: nothing is sent
+    /// then (never through a default client), and every chunk goes to the backfill list.
+    client: Option<reqwest::Client>,
 }
 
 impl DaemonPoster {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let client = match crate::daemon::daemon_client(Some(REQUEST_TIMEOUT)) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                eprintln!("[permagent-app] meeting transcription is off: {error}");
+                None
+            }
+        };
         Self { client }
     }
 
     /// `POST /api/dictation/engine/warm`: start the speech engine before the first chunk.
     /// Best effort; returns the HTTP status when the daemon answered.
     pub fn warm(&self) -> Option<u16> {
+        let client = self.client.as_ref()?;
         let token = crate::daemon::read_daemon_token().ok()?;
-        let send = self
-            .client
+        let send = client
             .post(crate::runtime_target::target().url("/api/dictation/engine/warm"))
             .bearer_auth(&token)
             .timeout(Duration::from_secs(10))
@@ -310,6 +321,9 @@ impl DaemonPoster {
 
 impl ChunkPoster for DaemonPoster {
     fn post(&self, upload: &ChunkUpload, settings: &PumpSettings) -> PostOutcome {
+        let Some(client) = self.client.as_ref() else {
+            return PostOutcome::Unreachable;
+        };
         let Ok(token) = crate::daemon::read_daemon_token() else {
             return PostOutcome::Unreachable;
         };
@@ -320,8 +334,7 @@ impl ChunkPoster for DaemonPoster {
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
         let body = multipart_body(&boundary, &fields, &upload.wav);
-        let send = self
-            .client
+        let send = client
             .post(crate::runtime_target::target().url("/api/dictation/transcribe"))
             .bearer_auth(&token)
             .header(
@@ -552,8 +565,13 @@ mod tests {
     #[test]
     fn other_failures_go_straight_to_backfill() {
         for (outcome, reason, rest_ms) in [
-            (PostOutcome::Rejected(500), "rejected", 0),
+            // The daemon's own trouble is told apart from a clip it refused.
+            (PostOutcome::Rejected(500), "failed", 0),
+            (PostOutcome::Rejected(502), "failed", 0),
             (PostOutcome::Rejected(415), "rejected", 0),
+            (PostOutcome::Rejected(400), "rejected", 0),
+            // A 200 whose body could not be read.
+            (PostOutcome::Rejected(200), "rejected", 0),
             (PostOutcome::Unauthorized, "unauthorized", UNREACHABLE_REST_MS),
         ] {
             let poster = ScriptedPoster::new(vec![outcome]);
@@ -568,6 +586,19 @@ mod tests {
         let result = deliver(&poster, &upload(0), &settings(), &mut |_| false);
         assert_eq!(result, ChunkResult::Abandoned);
         assert_eq!(poster.seen.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_pumps_client_is_the_no_proxy_daemon_client() {
+        // With HTTP_PROXY or ALL_PROXY set, a default client would send each chunk's
+        // audio and the daemon token to that proxy. reqwest's Debug lists a client's
+        // proxies only when it has some (see daemon.rs for the other half of this test).
+        let poster = DaemonPoster::new();
+        let client = poster.client.as_ref().expect("the daemon client was built");
+        let described = format!("{client:?}");
+        assert!(!described.contains("proxies"), "{described}");
+        // And the long timeout a cold model load needs is on it.
+        assert!(described.contains("120s"), "{described}");
     }
 
     #[test]
