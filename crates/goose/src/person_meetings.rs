@@ -328,7 +328,7 @@ pub struct FollowUpRow {
 /// Follow-ups across all people. `from`/`to` bound `follow_up_at` (`[from, to)`);
 /// a bound drops follow-ups without a date. `open_only` leaves out finished ones.
 /// Dated ones first (soonest first), then undated, newest meeting first. Returns at
-/// most `limit` rows (1 to 500); ask for one more than you will show to learn
+/// most `limit` rows (1 to 1000); ask for one more than you will show to learn
 /// whether there are more.
 pub async fn list_follow_ups(
     pool: &Pool<Sqlite>,
@@ -366,7 +366,7 @@ pub async fn list_follow_ups(
         query = query.bind(to.to_rfc3339());
     }
     let rows = query
-        .bind(limit.clamp(1, 500) as i64)
+        .bind(limit.clamp(1, 1000) as i64)
         .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())?;
