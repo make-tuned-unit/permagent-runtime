@@ -1,6 +1,7 @@
 // Mic.swift — the microphone, and the Core Audio property helpers both sources share.
 //
-// AVAudioEngine's input node with a tap, first channel only. Voice processing stays OFF:
+// AVAudioEngine's input node with a tap, first channel only, float32 end to end (no integer
+// truncation before the archive). Voice processing stays OFF (MicPolicy, checked at every start):
 // with it on, the call app sharing the microphone gets near silence for as long as we run.
 // The call coming back out of the speakers is dealt with after the fact (echo node E1).
 //
@@ -406,6 +407,17 @@ final class Mic {
         }
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        // Voice processing must be off (AGC, echo cancellation and noise suppression would also
+        // silence the call app on this microphone). It is off by default; this reads the state
+        // and only changes it if it is not.
+        if MicPolicy.needsChange(current: input.isVoiceProcessingEnabled) {
+            do {
+                try input.setVoiceProcessingEnabled(MicPolicy.voiceProcessing)
+            } catch {
+                Log.warn("voice processing could not be turned off on the microphone: \(describe(error))")
+            }
+        }
+        Log.info("microphone voice processing: \(input.isVoiceProcessingEnabled ? "ON (unexpected)" : "off")")
         if let wanted, !point(input, at: wanted) {
             failed(detail: "device-refused")
             return

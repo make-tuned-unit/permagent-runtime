@@ -8,6 +8,7 @@
 // backlog policy, the JSON lines, the downmix, and which processes a tap may
 // include or must leave out.
 
+import AVFoundation
 import Foundation
 
 // MARK: wire constants
@@ -902,6 +903,116 @@ enum Downmix {
         }
         return (out, silent)
     }
+}
+
+extension Downmix {
+    /// The channels of interleaved or planar float32 buffers, one array each, in order: what the
+    /// archive keeps. At most two channels are kept as they are; a source with more (a tap of a
+    /// surround device) is averaged into one rather than guessed at. A non-number becomes 0.
+    /// nil on the same grounds as `mono`. `silent` is true when every raw sample was exactly zero.
+    static func channels(_ buffers: [(samples: UnsafeBufferPointer<Float>, channels: Int)],
+                         keeping limit: Int = 2) -> (channels: [[Float]], silent: Bool)? {
+        var frameCount: Int?
+        var channelCount = 0
+        for buffer in buffers {
+            guard buffer.channels > 0, buffer.samples.count % buffer.channels == 0 else { return nil }
+            let frames = buffer.samples.count / buffer.channels
+            if let expected = frameCount, expected != frames { return nil }
+            frameCount = frames
+            channelCount += buffer.channels
+        }
+        guard let frames = frameCount, frames > 0, channelCount > 0 else { return nil }
+        if channelCount > limit {
+            guard let mixed = mono(buffers) else { return nil }
+            return ([mixed.samples], mixed.silent)
+        }
+        var out: [[Float]] = []
+        var silent = true
+        for buffer in buffers {
+            for channel in 0..<buffer.channels {
+                var line = [Float](repeating: 0, count: frames)
+                for frame in 0..<frames {
+                    let value = buffer.samples[frame * buffer.channels + channel]
+                    if value != 0 { silent = false }
+                    line[frame] = value.isFinite ? value : 0
+                }
+                out.append(line)
+            }
+        }
+        return (out, silent)
+    }
+
+    /// Channels of equal length averaged into one: the live stream's mono (an average, never one channel).
+    static func average(_ channels: [[Float]]) -> [Float] {
+        guard let first = channels.first else { return [] }
+        guard channels.count > 1 else { return first }
+        var out = [Float](repeating: 0, count: first.count)
+        let scale = 1 / Float(channels.count)
+        for channel in channels where channel.count == first.count {
+            for index in 0..<first.count { out[index] += channel[index] * scale }
+        }
+        return out
+    }
+}
+
+// MARK: the archive's format and its disk
+
+/// What the retained files are. Apple Lossless in `.m4a`, at the source's own rate and channel
+/// count, 24 bit; nothing lossy is kept as a fallback.
+enum Archive {
+    /// Tried in order: 24 bit, then 16 bit if an encoder refuses 24.
+    static let bitDepths = [24, 16]
+    /// Seconds of media per movie fragment: a kill loses at most the last one.
+    static let fragmentSeconds = 5
+
+    /// The rate the file is written at for a source at `rate`: the source's own, rounded to a whole
+    /// number of hertz. 48 kHz only when the source's rate is not one an encoder can be asked for.
+    static func fileRate(forSource rate: Double) -> Double {
+        let whole = rate.rounded()
+        return whole >= 8_000 && whole <= 192_000 ? whole : 48_000
+    }
+
+    static func settings(rate: Double, channels: Int, bitDepth: Int) -> [String: Any] {
+        [AVFormatIDKey: kAudioFormatAppleLossless, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
+         AVEncoderBitDepthHintKey: bitDepth]
+    }
+
+    /// The live stream's converter: the best quality the system offers.
+    static func configure(streamConverter converter: AVAudioConverter) {
+        converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+    }
+}
+
+/// When the helper stops writing its files because the disk is nearly full. It stops before the
+/// disk is full so the files are finished cleanly and the shell is told (`file-failed`, detail
+/// `disk-low`); the shell, which asks for more room than this before it starts a part
+/// (`meeting_store::MIN_FREE_BYTES`, 512 MiB), then says `audio-not-saved` and leaves this helper
+/// streaming for the transcript. The floor MUST stay below the shell's figure, or a part the shell
+/// has just started would stop at once.
+enum DiskGuard {
+    static let floorBytes: UInt64 = 128 * 1024 * 1024
+    static let checkEveryTicks = 5
+
+    static func shouldStop(freeBytes: UInt64?) -> Bool {
+        guard let freeBytes else { return false }
+        return freeBytes < floorBytes
+    }
+
+    /// Bytes a normal user may still write on the volume holding `path`; nil when it cannot be read.
+    static func freeBytes(at path: String) -> UInt64? {
+        var stats = statvfs()
+        guard statvfs(path, &stats) == 0 else { return nil }
+        return UInt64(stats.f_bavail) * UInt64(stats.f_frsize)
+    }
+}
+
+/// The microphone's processing. Voice processing (echo cancellation, noise suppression, gain
+/// control) is OFF and stays off: with it on, the call app on the same microphone is silenced.
+enum MicPolicy {
+    static let voiceProcessing = false
+
+    /// What to do about an input node whose voice processing is `current`.
+    static func needsChange(current: Bool) -> Bool { current != voiceProcessing }
 }
 
 // MARK: which processes a tap may hear

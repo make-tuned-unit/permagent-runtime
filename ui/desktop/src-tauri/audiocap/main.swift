@@ -2,11 +2,11 @@
 // docs/orchestrator/MEETINGS_AGENT_DAG_2026-11-18.md).
 //
 // WHAT IT DOES. Records both sides of a call in one process, on one clock:
-//   me    the microphone (AVAudioEngine, first channel, voice processing off)   Mic.swift
+//   me    the microphone (AVAudioEngine, first channel, voice processing OFF)   Mic.swift
 //   them  the computer's sound, through a Core Audio process tap (macOS 14.4+)  SystemTap.swift
-// Permagent never joins the call. Each side becomes a retained AAC file and a live stream
-// of 16 kHz pcm frames for transcription (Track.swift). The ScreenCaptureKit path of v1,
-// its Screen Recording prompt and its WAV chunks are gone.
+// Permagent never joins the call. Each side becomes a retained LOSSLESS file (Apple Lossless)
+// and a live stream of 16 kHz pcm frames for transcription (Track.swift). The ScreenCaptureKit
+// path of v1, its Screen Recording prompt and its WAV chunks are gone.
 //
 // Built for macOS 13.0. The microphone side works from 13.0; the system side needs 14.4
 // and is behind availability checks, so on 13.0 to 14.3 only `--sides mic` records.
@@ -46,7 +46,8 @@
 //                               default; it takes no --start-ms other than 0). A restart after a
 //                               crash is part n >= 1, must give --start-ms, begins at that meeting
 //                               time, writes me.<n>.m4a / them.<n>.m4a and never touches earlier files.
-//   --self-test                 exercise the pure logic; exit 0 or 1; touches no audio device and no permission
+//   --self-test                 exercise the logic, and the lossless archive by writing and reading real files in a
+//                               temporary folder (removed afterwards); exit 0 or 1; touches no audio device and no permission
 //   --version                   print the protocol version as JSON; exit 0
 //   --list-source-scope         with --include-bundle-id: print which processes would be
 //                               recorded (SCOPE lines on stderr); no tap is created
@@ -125,7 +126,12 @@
 //                        or detail sleep: the Mac slept for `durationMs`; `ms` is the meeting
 //                        time at which it did (meeting time did not advance).
 //       file-failed      NEW CODE. A side's file stopped being written (disk, encoder), with
-//                        `track` and the `ms` up to which it held audio. The pcm stream carries
+//                        `track` and the `ms` up to which it held audio. With detail `disk-low`
+//                        (ADDITION) the helper stopped on purpose, before the disk was full
+//                        (under 128 MiB free on the --out volume, checked every 5 s): the file was
+//                        finished cleanly and plays to `ms`, and the shell's own, larger floor
+//                        (512 MiB to start a part) makes it say `audio-not-saved`. Both sides send
+//                        it. The file is still not in `stopped.files`, and the exit is 4. The pcm stream carries
 //                        on; restart the helper as a new part to keep retaining audio. What was
 //                        written stays on disk as fragments, with one exception: a file that
 //                        failed in its first ten seconds and for which no other encoder would
@@ -143,14 +149,34 @@
 // both files. End of input is not a stop (ADDITION to Node 0b, see Recorder.startCommandReader).
 // SIGTERM, SIGINT and SIGHUP stop cleanly, as does the parent going away or stdout being closed.
 //
-// FILES in --out: me.m4a and them.m4a (part n: me.<n>.m4a, them.<n>.m4a). AAC mono. The
-// encoder is the first entry of EncoderCandidate.ladder the Mac accepts, and the choice is
-// logged: HE-AAC 32 kb/s at 48 kHz, HE-AAC 32 kb/s at 32 kHz, AAC-LC 32 kb/s, and only if
-// all of those are refused AAC-LC at 48 and then 64 kb/s. 5 s movie fragments: a kill loses
-// at most the last ~5 s (about 7 s of silence on a side with nothing arriving). File time
-// is part time: file time + --start-ms = meeting time, on both files, and both are padded
-// to the same end on a clean stop. An existing file is never overwritten (exit 1,
-// `ERROR exists`).
+// FILES in --out: me.m4a and them.m4a (part n: me.<n>.m4a, them.<n>.m4a). APPLE LOSSLESS (ALAC)
+// in an m4a container, 24 bit, written as the source delivers it: the microphone's own rate and
+// its first channel (mono), the far side's tap at its own rate and channel count (stereo
+// at 44.1 or 48 kHz, as the tap reports). Nothing is resampled or mixed down for the archive
+// while the source's format holds; a source that changes rate or channels mid-part is converted
+// into the file's format (maximum-quality converter) and reported with `rate-changed`. The file's
+// format is fixed by the first audio to arrive; a side that hears nothing for 30 s gets a mono
+// 48 kHz file of silence. 5 s movie fragments: a kill loses at most the last ~5 s (about 7 s
+// of silence on a side with nothing arriving); a file that was never finished plays. There is no
+// lossy fallback: if the Apple Lossless encoder will not start at 24 bit it is tried at 16 bit,
+// and if it will not start at all the side reports `file-failed` while its stream carries on.
+// Float samples are written with no gain, limiting or dither; values beyond full scale clip when
+// they become 24-bit integers (a float tap or microphone should not exceed it).
+// SIZE (measured with synthetic voice-like signals, 48 kHz, 24 bit; real speech differs a little):
+//   mono (me)                 310 to 360 MB per hour   (ratio 0.60 to 0.70 of 518 MB raw)
+//   stereo (them)             520 to 650 MB per hour   (ratio 0.50 to 0.63 of 1,036 MB raw)
+//   both sides                about 0.85 to 1.0 GB per hour; the worst case, noise that does not
+//                             compress at all, is 1.55 GB per hour (26 MB per minute)
+// The shell asks for 512 MiB free before it starts a part (about 20 minutes of the worst case);
+// this helper finishes its files at under 128 MiB free (DiskGuard, Core.swift).
+// File time is part time: file time + --start-ms = meeting time, on both files, and both are
+// padded to the same end on a clean stop. An existing file is never overwritten (exit 1,
+// `ERROR exists`). Gaps (pauses, device switches, delivery losses, sleep) are written as silence.
+// THE LIVE STREAM is the same audio, not the file's: the channels averaged to mono, converted
+// to 16 kHz (Whisper's input) as float32 by AVAudioConverter at maximum quality; never int16.
+// MICROPHONE: voice processing (echo cancellation, noise suppression, automatic gain) is off and
+// is checked on every start (INFO "microphone voice processing: off"); the engine's input runs at
+// the hardware's own rate in float32.
 // Also in --out while a helper runs: `.permagent-audiocap.part<n>.lock` (PartLock.swift),
 // so two helpers can never write the same part. It holds the helper's pid, is removed on
 // exit, and may be left behind by a kill; a leftover is taken over only when the process

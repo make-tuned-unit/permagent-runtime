@@ -339,8 +339,12 @@ pub fn read_manifest(dir: &Path) -> Option<Manifest> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// A new part needs at least this much room. An hour of both sides is about 29 MB.
-pub const MIN_FREE_BYTES: u64 = 16 * 1024 * 1024;
+/// A new part needs at least this much room. The retained audio is lossless (Apple Lossless,
+/// 24 bit): an hour of both sides is about 0.85 to 1 GB, and 1.55 GB at worst (noise that does
+/// not compress). 512 MiB is about 20 minutes of the worst case. The helper's own floor, below
+/// which it finishes its files before the disk fills (`DiskGuard`, 128 MiB), MUST stay under this
+/// figure, or a part started with this much room would stop at once.
+pub const MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
 /// The file the write check creates and removes. Named like a helper lock, so a
 /// leftover one is ignored by everything here and removed by a discard.
 const WRITE_PROBE_FILE: &str = ".permagent-audiocap.write-probe.lock";

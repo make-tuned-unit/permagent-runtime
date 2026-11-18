@@ -31,6 +31,8 @@ final class Recorder {
     private var signalSources: [DispatchSourceSignal] = []
     private var activity: NSObjectProtocol?
     private var healthTicks = 0
+    /// The disk fell under `DiskGuard.floorBytes`: the files were finished and no more are written.
+    private var diskLow = false
     private var sleepWatch = SleepWatch()
 
     init(args: Args) {
@@ -170,7 +172,7 @@ final class Recorder {
                                               excludeBundleID: args.excludeBundleID,
                                               includeBundleID: args.includeBundleID)
                 let tap = SystemTap(config: config, clock: clock,
-                                    onBuffer: { samples, rate, heardMs in them.append(samples, rate: rate, heardMs: heardMs) },
+                                    onBuffer: { channels, rate, heardMs in them.append(channels: channels, rate: rate, heardMs: heardMs) },
                                     onEvent: { [weak self] event in self?.tapEvent(event) })
                 tapBox = tap
                 tap.start()
@@ -284,6 +286,14 @@ final class Recorder {
         me?.keepUp(nowMs: nowMs)
         them?.keepUp(nowMs: nowMs)
         healthTicks += 1
+        // lossless files are large: finish them cleanly while there is still room (DiskGuard)
+        if healthTicks % DiskGuard.checkEveryTicks == 0, !diskLow,
+           DiskGuard.shouldStop(freeBytes: DiskGuard.freeBytes(at: args.outDir ?? ".")) {
+            diskLow = true
+            Log.warn("the disk is nearly full (under \(DiskGuard.floorBytes / 1_048_576) MiB free): the audio files are finished here and no more audio is kept; the transcript carries on")
+            me?.stopForDisk()
+            them?.stopForDisk()
+        }
         if healthTicks % 30 == 0 {
             me?.logCounts()
             them?.logCounts()

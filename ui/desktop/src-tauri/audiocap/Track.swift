@@ -1,46 +1,28 @@
-// Track.swift — one side of the meeting ("me" or "them"): a retained AAC file and a live pcm stream.
+// Track.swift — one side of the meeting ("me" or "them"): a retained lossless file and a live pcm stream.
 //
-// A track takes mono float32 audio at whatever rate its source runs, with the part time
-// at which each buffer was heard, and produces
-//   - `<name>.m4a` (or `<name>.<part>.m4a`): AAC mono in 5 s movie fragments, so a kill
-//     loses at most the last fragment. File time is part time: startup, pauses, device
-//     switches and delivery gaps are written out as silence.
+// A track takes float32 audio (one or two channels) at whatever rate its source runs, with the
+// part time at which each buffer was heard, and produces
+//   - `<name>.m4a` (or `<name>.<part>.m4a`): Apple Lossless (ALAC), 24 bit, at the SOURCE's own
+//     rate and channel count (nothing is resampled or mixed down for the archive while the
+//     source's format holds), in 5 s movie fragments, so a kill loses at most the last
+//     fragment. File time is part time: startup, pauses, device switches and delivery gaps are
+//     written out as silence. The file's format is fixed by the first audio that arrives (an
+//     m4a cannot change rate or channels half way); if the source later changes, the audio is
+//     converted into the file's format at the converter's best quality and a `rate-changed`
+//     is reported, as before.
 //   - `pcm` lines: 16 kHz mono float32 in frames of exactly 1,600 samples, each tagged with
-//     the meeting time of its first sample. Silence that only pads the file is not sent.
+//     the meeting time of its first sample. Silence that only pads the file is not sent. The
+//     mono is the AVERAGE of the channels, resampled by AVAudioConverter at maximum quality.
 // Everything a track owns is touched on its own serial queue, so a slow encoder or a long
 // stretch of padding on one side never holds up the other side or the commands.
 //
-// The file-writing technique (AVAssetWriter fed LPCM sample buffers, HE-AAC first, movie
-// fragments, silence written out rather than left as a timestamp gap, waiting for the
+// The file-writing technique (AVAssetWriter fed LPCM sample buffers, movie fragments, silence written out rather than left as a timestamp gap, waiting for the
 // encoder rather than losing time) follows the yogurt recorder, MIT, © 2026 Frigade; see
 // THIRD_PARTY_NOTICES.md.
 
 import AVFoundation
 import CoreMedia
 import Foundation
-
-struct EncoderCandidate {
-    let label: String
-    let formatID: AudioFormatID
-    let sampleRate: Double
-    let bitRate: Int
-
-    /// Tried in order; the first one AVAssetWriter accepts and starts is used, and the choice
-    /// is logged. 32 kb/s, because these files are what a later, better transcription reads:
-    /// about 14 MB an hour a side. HE-AAC where the Mac's encoder takes it at that rate (some
-    /// only offer it at 32 kHz), else AAC-LC, which every Mac has.
-    static let ladder: [EncoderCandidate] = [
-        EncoderCandidate(label: "he-aac", formatID: kAudioFormatMPEG4AAC_HE, sampleRate: 48_000, bitRate: 32_000),
-        EncoderCandidate(label: "he-aac", formatID: kAudioFormatMPEG4AAC_HE, sampleRate: 32_000, bitRate: 32_000),
-        EncoderCandidate(label: "aac-lc", formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, bitRate: 32_000),
-        EncoderCandidate(label: "aac-lc", formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, bitRate: 48_000),
-        EncoderCandidate(label: "aac-lc", formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, bitRate: 64_000),
-    ]
-
-    var settings: [String: Any] {
-        [AVFormatIDKey: formatID, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: bitRate]
-    }
-}
 
 enum TrackError: Error {
     /// The file is already there. Retained audio is never overwritten: a restart must use `--part`.
@@ -60,8 +42,10 @@ final class Track {
     // the file
     private var writer: AVAssetWriter?
     private var input: AVAssetWriterInput?
+    /// Index into `Archive.bitDepths` of the encoder setting in use.
     private var candidateIndex = 0
     private var fileRate: Double = 48_000
+    private var fileChannels = 1
     private var fileFormat: AVAudioFormat?
     private var silence: AVAudioPCMBuffer?
     /// Samples written so far: the file's length, at `fileRate`.
@@ -73,9 +57,12 @@ final class Track {
     private var runFileFrames: Int64 = 0
 
     // the stream
-    private let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Wire.pcmRate, channels: 1, interleaved: false)
+    /// The stream's input: mono at the source's rate.
     private var sourceFormat: AVAudioFormat?
+    /// The file's input: the file's channel count at the source's rate.
+    private var fileSource: AVAudioFormat?
     private var toPCM: AVAudioConverter?
+    /// nil while the source's rate is the file's: the audio then goes in untouched.
     private var toFile: AVAudioConverter?
     private var slicer = FrameSlicer(frameSamples: Wire.frameSamples)
     private var timeline = RunTimeline()
@@ -122,13 +109,21 @@ final class Track {
     /// Opens the file. Called once, before `ready`. A file that is already there is never
     /// touched: AVAssetWriter refuses to write over one, and when it refuses for that reason
     /// nothing is deleted (see `openWriter`).
+    ///
+    /// The writer itself is made when the first audio arrives (its rate and channel count are
+    /// fixed by the source), so here the file is only checked: not there, and the Apple
+    /// Lossless encoder is available. A side that never hears anything still gets a file, a
+    /// mono 48 kHz one of silence, after `lateStartMs` or at the end.
     func open() throws {
-        switch openWriter(from: 0) {
-        case .opened: return
-        case .exists: throw TrackError.exists(fileName)
-        case .noEncoder: throw TrackError.noEncoder(fileName)
-        }
+        if FileManager.default.fileExists(atPath: url.path) { throw TrackError.exists(fileName) }
+        guard let probe = try? AVAssetWriter(outputURL: url, fileType: .m4a),
+              Archive.bitDepths.contains(where: {
+                  probe.canApply(outputSettings: Archive.settings(rate: 48_000, channels: 1, bitDepth: $0), forMediaType: .audio)
+              }) else { throw TrackError.noEncoder(fileName) }
     }
+
+    /// A side that has heard nothing this long still gets its (silent) file, so a kill leaves it on disk.
+    static let lateStartMs: Double = 30_000
 
     /// This side will not be kept (startup failed after the file was opened, or the only
     /// side asked for was refused): stop, and remove the file this run created.
@@ -146,7 +141,13 @@ final class Track {
 
     /// Mono float32 samples at `rate`, first heard at part time `heardMs`. Safe from any thread.
     func append(_ samples: [Float], rate: Double, heardMs: Double) {
-        queue.async { self.process(samples, labelled: rate, heardMs: heardMs) }
+        append(channels: [samples], rate: rate, heardMs: heardMs)
+    }
+
+    /// One or two channels of float32 samples (one array each, equal length) at `rate`, first
+    /// heard at part time `heardMs`. Safe from any thread.
+    func append(channels: [[Float]], rate: Double, heardMs: Double) {
+        queue.async { self.process(channels, labelled: rate, heardMs: heardMs) }
     }
 
     func setPaused(_ pause: Bool) {
@@ -184,6 +185,9 @@ final class Track {
     func keepUp(nowMs: Double) {
         queue.async {
             guard !self.finished, !self.fileDead, !self.timeline.hasRun else { return }
+            if self.writer == nil {
+                guard nowMs >= Track.lateStartMs, self.ensureWriter(rate: 48_000, channels: 1) else { return }
+            }
             // no run is waiting to restart on a replaced file: the new file only needs its silence
             self.fileReopened = false
             let target = Int64(((nowMs - 2_000) * self.fileRate / 1000).rounded())
@@ -223,6 +227,7 @@ final class Track {
     /// Pads the file with silence up to `padToMs` and finishes it. false when the file did not finish cleanly.
     func finish(padToMs: Double) -> Bool {
         queue.sync { () -> Bool in
+            if writer == nil, !fileDead { _ = ensureWriter(rate: 48_000, channels: 1) }
             guard !fileDead, let writer, let input, writer.status == .writing else { return false }
             pad(to: Int64((padToMs * fileRate / 1000).rounded()))
             guard !fileDead, writer.status == .writing else { return false }
@@ -256,68 +261,94 @@ final class Track {
     /// a writer that failed for another reason without creating the file, and a second
     /// helper creating that very path in the instant before the cleanup. That needs two
     /// helpers started on the same folder and part within the same millisecond.
-    private func openWriter(from first: Int) -> OpenResult {
+    private func openWriter(rate sourceRate: Double, channels: Int, from first: Int) -> OpenResult {
         var index = first
-        while index < EncoderCandidate.ladder.count {
-            let candidate = EncoderCandidate.ladder[index]
+        while index < Archive.bitDepths.count {
+            let depth = Archive.bitDepths[index]
             index += 1
             if FileManager.default.fileExists(atPath: url.path) { return .exists }
-            guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: candidate.sampleRate,
-                                             channels: 1, interleaved: false),
-                  let writer = try? AVAssetWriter(outputURL: url, fileType: .m4a) else { continue }
-            writer.movieFragmentInterval = CMTime(value: 5, timescale: 1)
+            guard let writer = try? AVAssetWriter(outputURL: url, fileType: .m4a) else { continue }
+            writer.movieFragmentInterval = CMTime(value: CMTimeValue(Archive.fragmentSeconds), timescale: 1)
             writer.shouldOptimizeForNetworkUse = false
-            let settings = candidate.settings
-            guard writer.canApply(outputSettings: settings, forMediaType: .audio) else { continue }
+            // the source's own rate; 48 kHz only if the encoder will not take that one
+            var rate = Archive.fileRate(forSource: sourceRate)
+            var settings = Archive.settings(rate: rate, channels: channels, bitDepth: depth)
+            if !writer.canApply(outputSettings: settings, forMediaType: .audio) {
+                rate = 48_000
+                settings = Archive.settings(rate: rate, channels: channels, bitDepth: depth)
+                guard writer.canApply(outputSettings: settings, forMediaType: .audio) else { continue }
+            }
+            guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                                             channels: AVAudioChannelCount(channels), interleaved: false) else { continue }
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
             input.expectsMediaDataInRealTime = true
             guard writer.canAdd(input) else { continue }
             writer.add(input)
             guard writer.startWriting() else {
                 if FileExists.isCause(writer.error) { return .exists }
-                Log.warn("\(name): \(candidate.label) at \(Int(candidate.sampleRate)) Hz would not start: \(describe(writer.error))")
+                Log.warn("\(name): Apple Lossless \(depth) bit at \(Int(rate)) Hz would not start: \(describe(writer.error))")
                 try? FileManager.default.removeItem(at: url)
                 continue
             }
             writer.startSession(atSourceTime: .zero)
-            let quiet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(candidate.sampleRate))
-            if let quiet, let channel = quiet.floatChannelData {
+            let quiet = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate))
+            if let quiet, let data = quiet.floatChannelData {
                 quiet.frameLength = quiet.frameCapacity
-                channel[0].update(repeating: 0, count: Int(quiet.frameCapacity))
+                for channel in 0..<channels { data[channel].update(repeating: 0, count: Int(quiet.frameCapacity)) }
             }
             self.writer = writer
             self.input = input
             self.candidateIndex = index - 1
-            self.fileRate = candidate.sampleRate
+            self.fileRate = rate
+            self.fileChannels = channels
             self.fileFormat = format
             self.silence = quiet
             self.filePts = 0
-            // converters are built for one file rate
+            // converters are built for one file format
             self.sourceFormat = nil
+            self.fileSource = nil
             self.toFile = nil
-            Log.info("\(name): writing \(fileName) as \(candidate.label), \(Int(candidate.sampleRate)) Hz mono, \(candidate.bitRate) b/s, 5 s fragments")
+            Log.info("\(name): writing \(fileName) as Apple Lossless, \(Int(rate)) Hz, \(channels) channel(s), \(depth) bit, \(Archive.fragmentSeconds) s fragments")
             return .opened
         }
         return .noEncoder
     }
 
+    /// The writer, made when the format is known. false (and the file marked failed) when it
+    /// could not be made: the stream carries on and the shell is told, as for any file failure.
+    private func ensureWriter(rate: Double, channels: Int) -> Bool {
+        if writer != nil { return true }
+        if fileDead { return false }
+        switch openWriter(rate: rate, channels: channels, from: 0) {
+        case .opened:
+            return true
+        case .exists, .noEncoder:
+            fileDead = true
+            output.send(Message.warn(code: "file-failed", track: name, ms: meetingMs(0)))
+            Log.warn("write \(name): \(fileName) could not be started; the pcm stream carries on")
+            return false
+        }
+    }
+
     /// The writer stopped. In the first ten seconds that is an encoder that accepted its
-    /// settings and then refused to run: start again with the next candidate (the lost
+    /// settings and then refused to run: start again with the next setting (the lost
     /// seconds become silence in the file; the pcm stream had them). Later it is a disk or
     /// encoder failure: keep the fragments already written and stop writing this file.
     private func writerFailed() {
         guard !fileDead else { return }
         let reason = describe(writer?.error)
         let early = filePts < Int64(fileRate * 10)
+        let rate = fileRate
+        let channels = fileChannels
         writer = nil
         input = nil
         let stoppedAtMs = Double(filePts) / fileRate * 1000
-        if early, candidateIndex + 1 < EncoderCandidate.ladder.count {
+        if early, candidateIndex + 1 < Archive.bitDepths.count {
             // this run created the file and has written under ten seconds to it
             try? FileManager.default.removeItem(at: url)
-            if case .opened = openWriter(from: candidateIndex + 1) {
+            if case .opened = openWriter(rate: rate, channels: channels, from: candidateIndex + 1) {
                 fileReopened = true
-                Log.warn("\(name): the first encoder failed (\(reason)); started again with the next one")
+                Log.warn("\(name): the first encoder setting failed (\(reason)); started again with the next one")
                 return
             }
         }
@@ -325,6 +356,25 @@ final class Track {
         // said at once, so the shell can restart the helper as a new part and keep retaining audio
         output.send(Message.warn(code: "file-failed", track: name, ms: meetingMs(stoppedAtMs)))
         Log.warn("write \(name): the file writer stopped (\(reason)); \(fileName) keeps what was written and the pcm stream carries on")
+    }
+
+    /// The disk is nearly full (see `DiskGuard`): finish this file cleanly now, before a write
+    /// fails, and say so as `file-failed` with detail `disk-low`. The stream carries on. The file
+    /// is complete up to `ms` but, like any failed file, is not listed in `stopped.files`.
+    func stopForDisk() {
+        queue.async {
+            guard !self.fileDead, let writer = self.writer, let input = self.input, writer.status == .writing else { return }
+            let stoppedAtMs = Double(self.filePts) / self.fileRate * 1000
+            self.fileDead = true
+            input.markAsFinished()
+            let done = DispatchSemaphore(value: 0)
+            writer.finishWriting { done.signal() }
+            _ = done.wait(timeout: .now() + 5)
+            self.writer = nil
+            self.input = nil
+            self.output.send(Message.warn(code: "file-failed", track: self.name, ms: self.meetingMs(stoppedAtMs), detail: "disk-low"))
+            Log.warn("write \(self.name): the disk is nearly full; \(self.fileName) was finished at \(Int(stoppedAtMs)) ms and the pcm stream carries on")
+        }
     }
 
     private func makeSampleBuffer(_ buffer: AVAudioPCMBuffer, pts: Int64) -> CMSampleBuffer? {
@@ -423,27 +473,56 @@ final class Track {
     }
 
     private func prepareConverters(rate: Double) {
-        if let source = sourceFormat, source.sampleRate == rate, toPCM != nil, toFile != nil || fileFormat == nil { return }
+        let fileReady = fileFormat == nil || (fileSource != nil && (toFile != nil || abs(rate - fileRate) < 0.5))
+        if let source = sourceFormat, source.sampleRate == rate, toPCM != nil, fileReady { return }
         sourceFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)
+        fileSource = nil
         toPCM = nil
         toFile = nil
         guard let source = sourceFormat else { return }
-        if let pcmFormat {
-            toPCM = AVAudioConverter(from: source, to: pcmFormat)
-            toPCM?.sampleRateConverterQuality = AVAudioQuality.high.rawValue
-        }
+        toPCM = Track.streamConverter(fromRate: rate)
         if let fileFormat {
-            toFile = AVAudioConverter(from: source, to: fileFormat)
-            toFile?.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            fileSource = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                                       channels: AVAudioChannelCount(fileChannels), interleaved: false)
+            // the archive is written as the source delivered it: a converter only if the source's
+            // rate is not the file's (the source changed rate after the file was made)
+            if abs(rate - fileRate) >= 0.5, let fileSource {
+                toFile = AVAudioConverter(from: fileSource, to: fileFormat)
+                toFile?.sampleRateConverterQuality = AVAudioQuality.max.rawValue
+            }
         }
     }
 
+    /// `channels` as a buffer of `format` (its channel count). One channel into two is copied to both,
+    /// two into one is averaged; the source's own count passes through exactly.
+    private func makeBuffer(_ format: AVAudioFormat, from channels: [[Float]]) -> AVAudioPCMBuffer? {
+        guard let first = channels.first, !first.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(first.count)),
+              let data = buffer.floatChannelData else { return nil }
+        buffer.frameLength = AVAudioFrameCount(first.count)
+        let wanted = Int(format.channelCount)
+        let lines: [[Float]]
+        if channels.count == wanted {
+            lines = channels
+        } else if wanted == 1 {
+            lines = [Downmix.average(channels)]
+        } else {
+            lines = (0..<wanted).map { channels[min($0, channels.count - 1)] }
+        }
+        for channel in 0..<wanted {
+            lines[channel].withUnsafeBufferPointer { pointer in
+                if let base = pointer.baseAddress { data[channel].update(from: base, count: first.count) }
+            }
+        }
+        return buffer
+    }
+
     /// One buffer through a resampler. The converter keeps its filter state between calls,
-    /// so consecutive buffers join without a seam.
-    private func convert(_ converter: AVAudioConverter, _ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+    /// so consecutive buffers join without a seam. nil, with the reason, when it failed.
+    static func resample(_ converter: AVAudioConverter, _ buffer: AVAudioPCMBuffer) -> (AVAudioPCMBuffer?, NSError?) {
         let ratio = converter.outputFormat.sampleRate / converter.inputFormat.sampleRate
         let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 512
-        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else { return nil }
+        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else { return (nil, nil) }
         var supplied = false
         var failure: NSError?
         let status = converter.convert(to: out, error: &failure) { _, inputStatus in
@@ -455,16 +534,35 @@ final class Track {
             inputStatus.pointee = .haveData
             return buffer
         }
-        if status == .error {
+        return status == .error ? (nil, failure) : (out, nil)
+    }
+
+    /// The live stream's converter, as production builds it: mono at `rate` to 16 kHz mono, best quality.
+    static func streamConverter(fromRate rate: Double) -> AVAudioConverter? {
+        guard let source = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+              let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Wire.pcmRate, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: source, to: target) else { return nil }
+        Archive.configure(streamConverter: converter)
+        return converter
+    }
+
+    private func convert(_ converter: AVAudioConverter, _ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let (out, failure) = Track.resample(converter, buffer)
+        if out == nil {
             conversionErrors += 1
             if conversionErrors <= 3 { Log.warn("\(name): resampling failed: \(describe(failure))") }
-            return nil
         }
         return out
     }
 
-    private func process(_ samples: [Float], labelled: Double, heardMs: Double) {
-        guard !finished, !samples.isEmpty else { return }
+    /// Waits until everything handed to `append` so far has been processed (for tests).
+    func barrier() { queue.sync {} }
+
+    private func process(_ channels: [[Float]], labelled: Double, heardMs: Double) {
+        guard !finished, let length = channels.first?.count, length > 0,
+              channels.count <= 2, channels.allSatisfy({ $0.count == length }) else { return }
+        // the stream's mono is the average of the channels; the file keeps them as they are
+        let samples = Downmix.average(channels)
         guard labelled >= 4_000, labelled <= 384_000, heardMs.isFinite else {
             rejected += 1
             return
@@ -487,7 +585,10 @@ final class Track {
             Log.warn("\(name): the source says \(Int(labelled)) Hz but delivers about \(Int(actual)) Hz; using \(Int(actual)) Hz")
         }
         if paused { return }
-        if !heardSound, samples.contains(where: { $0 != 0 }) { heardSound = true }
+        if !heardSound, channels.contains(where: { $0.contains(where: { $0 != 0 }) }) { heardSound = true }
+
+        // the file's format is the first audio's: its rate and channel count
+        if writer == nil, !fileDead { _ = ensureWriter(rate: rate, channels: channels.count) }
 
         if fileReopened {
             fileReopened = false
@@ -529,20 +630,17 @@ final class Track {
         }
         timeline.advance(heardMs: heardMs, frames: samples.count)
 
-        guard let source = sourceFormat,
-              let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(samples.count)),
-              let channel = buffer.floatChannelData else {
+        guard let source = sourceFormat, let buffer = makeBuffer(source, from: [samples]) else {
             rejected += 1
             return
         }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { pointer in
-            if let base = pointer.baseAddress { channel[0].update(from: base, count: samples.count) }
-        }
 
-        if !fileDead, !fileReopened, let converter = toFile,
-           let converted = convert(converter, buffer), converted.frameLength > 0 {
-            writeFile(converted)
+        if !fileDead, !fileReopened, let fileSource, let direct = makeBuffer(fileSource, from: channels) {
+            if let converter = toFile {
+                if let converted = convert(converter, direct), converted.frameLength > 0 { writeFile(converted) }
+            } else {
+                writeFile(direct)
+            }
         }
         if let converter = toPCM, let converted = convert(converter, buffer), converted.frameLength > 0,
            let data = converted.floatChannelData {

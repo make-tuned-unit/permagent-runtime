@@ -1,0 +1,297 @@
+// SelfTestArchive.swift — the lossless archive, checked by writing real files.
+//
+// Signals are synthesised in memory and written through the production `Track`; the files are
+// read back with AVAudioFile. No audio device, no permission. Everything is written under one
+// unique temporary folder that is removed afterwards.
+
+import AVFoundation
+import Foundation
+
+extension SelfTest {
+    /// 24-bit grid: every value is k / 2^23, exactly representable as float32 and as 24-bit PCM.
+    private static func grid(_ k: Int) -> Float { Float(k) / 8_388_608 }
+
+    private static func stereoSignal(frames: Int, from start: Int = 0) -> [[Float]] {
+        var left = [Float](repeating: 0, count: frames)
+        var right = [Float](repeating: 0, count: frames)
+        for index in 0..<frames {
+            let t = Double(start + index) / 48_000
+            left[index] = grid(Int((sin(2 * .pi * 440 * t) * 0.6 * 8_388_607).rounded()))
+            right[index] = grid(Int((sin(2 * .pi * 1_333 * t + 1) * 0.3 * 8_388_607).rounded()))
+        }
+        return [left, right]
+    }
+
+    private static func read(_ url: URL) -> (format: AVAudioFormat, channels: [[Float]])? {
+        guard let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false),
+              file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil, let data = buffer.floatChannelData else { return nil }
+        let count = Int(buffer.frameLength)
+        let channels = (0..<Int(file.processingFormat.channelCount)).map {
+            Array(UnsafeBufferPointer(start: data[$0], count: count))
+        }
+        return (file.fileFormat, channels)
+    }
+
+    private static func isAppleLossless(_ format: AVAudioFormat, rate: Double, channels: Int, bits24: Bool = true) -> Bool {
+        let description = format.streamDescription.pointee
+        // kAppleLosslessFormatFlag_24BitSourceData is 3
+        return description.mFormatID == kAudioFormatAppleLossless && description.mSampleRate == rate
+            && Int(description.mChannelsPerFrame) == channels && (!bits24 || description.mFormatFlags == 3)
+    }
+
+    /// Feeds `channels` in 100 ms chunks starting at part time `startMs`.
+    private static func feed(_ track: Track, _ channels: [[Float]], rate: Double, startMs: Double) {
+        let chunk = Int(rate / 10)
+        var offset = 0
+        while offset < channels[0].count {
+            let end = min(offset + chunk, channels[0].count)
+            track.append(channels: channels.map { Array($0[offset..<end]) }, rate: rate,
+                         heardMs: startMs + Double(offset) / rate * 1000)
+            offset = end
+        }
+    }
+
+    private static func rms(_ values: ArraySlice<Float>) -> Double {
+        guard !values.isEmpty else { return 0 }
+        return (values.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(values.count)).squareRoot()
+    }
+
+    static func checkArchive(_ c: Checker) {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("permagent-audiocap-selftest-\(UUID().uuidString)", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            c.check("archive: a temporary folder could be made", false)
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let output = Output()
+
+        func track(_ file: String) -> Track {
+            Track(name: "me", fileName: file, directory: folder, startOffsetMs: 0, output: output)
+        }
+        /// Settle and finish a track; true when it finished cleanly.
+        func close(_ track: Track) -> Bool {
+            let end = track.settle().endMs
+            return track.finish(padToMs: end)
+        }
+
+        // stereo 48 kHz: exact after 24-bit quantisation, in Apple Lossless, both channels distinct
+        let stereo = stereoSignal(frames: 48_000 * 3)
+        let a = track("stereo.m4a")
+        do { try a.open() } catch { c.check("archive: open", false) }
+        feed(a, stereo, rate: 48_000, startMs: 0)
+        c.check("archive: stereo file finished", close(a))
+        if let back = read(folder.appendingPathComponent("stereo.m4a")) {
+            c.check("archive: stereo is Apple Lossless, 48 kHz, 2 channels, 24 bit", isAppleLossless(back.format, rate: 48_000, channels: 2))
+            c.check("archive: stereo length is exact", back.channels.count == 2 && back.channels[0].count == stereo[0].count)
+            c.check("archive: stereo samples are exact", back.channels == stereo)
+            c.check("archive: the two channels were kept apart", back.channels.count == 2 && back.channels[0] != back.channels[1])
+        } else {
+            c.check("archive: stereo file reads back", false)
+        }
+
+        // mono 48 kHz, and a 44.1 kHz microphone followed at its own rate (no resampling for the archive)
+        let mono = [stereoSignal(frames: 48_000 * 2)[0]]
+        let b = track("mono.m4a")
+        try? b.open()
+        feed(b, mono, rate: 48_000, startMs: 0)
+        _ = close(b)
+        if let back = read(folder.appendingPathComponent("mono.m4a")) {
+            c.check("archive: mono is Apple Lossless, 48 kHz, 1 channel, 24 bit", isAppleLossless(back.format, rate: 48_000, channels: 1))
+            c.check("archive: mono samples are exact", back.channels == mono)
+        } else {
+            c.check("archive: mono file reads back", false)
+        }
+        let low = [Array(mono[0][0..<44_100])]
+        let d = track("rate441.m4a")
+        try? d.open()
+        feed(d, low, rate: 44_100, startMs: 0)
+        _ = close(d)
+        if let back = read(folder.appendingPathComponent("rate441.m4a")) {
+            c.check("archive: a 44.1 kHz source is written at 44.1 kHz, untouched", isAppleLossless(back.format, rate: 44_100, channels: 1) && back.channels == low)
+        } else {
+            c.check("archive: 44.1 kHz file reads back", false)
+        }
+
+        // a float signal that is NOT on the 24-bit grid is within one 24-bit step
+        var wild = [Float](repeating: 0, count: 48_000)
+        for index in 0..<wild.count {
+            let fast: Double = sin(Double(index) * 0.0371) * 0.8
+            let slow: Double = sin(Double(index) * 0.00173) * 0.1
+            wild[index] = Float(fast + slow)
+        }
+        let e = track("wild.m4a")
+        try? e.open()
+        feed(e, [wild], rate: 48_000, startMs: 0)
+        _ = close(e)
+        if let back = read(folder.appendingPathComponent("wild.m4a")), back.channels.count == 1, back.channels[0].count == wild.count {
+            var worst: Float = 0
+            for index in 0..<wild.count { worst = max(worst, abs(back.channels[0][index] - wild[index])) }
+            c.check("archive: arbitrary float is within one 24-bit step", worst <= 1.0 / 8_388_608 + 1e-9)
+        } else {
+            c.check("archive: arbitrary float reads back", false)
+        }
+
+        // a delivery gap is written as silence, so the side stays on meeting time
+        let burst = stereoSignal(frames: 48_000)
+        let g = track("gap.m4a")
+        try? g.open()
+        feed(g, burst, rate: 48_000, startMs: 0)
+        feed(g, burst, rate: 48_000, startMs: 2_000)
+        _ = close(g)
+        if let back = read(folder.appendingPathComponent("gap.m4a")), back.channels.count == 2 {
+            let left = back.channels[0]
+            c.check("archive: the gap keeps both bursts on meeting time", left.count == 48_000 * 3)
+            c.check("archive: the gap is silence", left.count == 48_000 * 3 && left[48_000..<96_000].allSatisfy { $0 == 0 })
+            c.check("archive: audio after the gap is exact", left.count == 48_000 * 3 && Array(left[96_000..<144_000]) == burst[0])
+        } else {
+            c.check("archive: gap file reads back", false)
+        }
+
+        // a side that heard nothing still ends padded to the same length, mono 48 kHz, silent
+        let quiet = track("quiet.m4a")
+        try? quiet.open()
+        c.check("archive: a silent side finishes", quiet.finish(padToMs: 2_000))
+        if let back = read(folder.appendingPathComponent("quiet.m4a")) {
+            c.check("archive: a silent side is 2 s of silence", back.channels.count == 1 && back.channels[0].count == 96_000
+                    && back.channels[0].allSatisfy { $0 == 0 })
+        } else {
+            c.check("archive: silent file reads back", false)
+        }
+
+        // an existing file is never overwritten
+        let again = track("stereo.m4a")
+        var refused = false
+        do { try again.open() } catch TrackError.exists { refused = true } catch {}
+        c.check("archive: an existing file is refused", refused)
+
+        // crash tolerance: while a file is still being written (never finished), a copy of what is
+        // on disk plays, up to the last fragment
+        let long = stereoSignal(frames: 48_000 * 16)
+        let k = track("crash.m4a")
+        try? k.open()
+        feed(k, long, rate: 48_000, startMs: 0)
+        k.barrier()
+        Thread.sleep(forTimeInterval: 1)
+        let copy = folder.appendingPathComponent("crash-copy.m4a")
+        try? FileManager.default.copyItem(at: folder.appendingPathComponent("crash.m4a"), to: copy)
+        if let back = read(copy), back.channels.count == 2 {
+            let have = back.channels[0].count
+            c.check("archive: after a kill at 16 s, the file plays to within 6 s", have >= 48_000 * 10)
+            c.check("archive: the recovered part is exact", have <= long[0].count && Array(back.channels[0][0..<have]) == Array(long[0][0..<have])
+                    && Array(back.channels[1][0..<have]) == Array(long[1][0..<have]))
+        } else {
+            c.check("archive: a file that was never finished plays", false)
+        }
+        _ = close(k)
+
+        // the disk guard finishes a file cleanly, with everything up to that point in it
+        let full = track("disk.m4a")
+        try? full.open()
+        feed(full, stereo, rate: 48_000, startMs: 0)
+        full.barrier()
+        full.stopForDisk()
+        full.barrier()
+        feed(full, stereo, rate: 48_000, startMs: 3_000)
+        full.barrier()
+        let diskEnd = full.settle().endMs
+        c.check("archive: stopping for the disk keeps the length written so far", abs(diskEnd - 3_000) < 1)
+        c.check("archive: a file stopped for the disk is not reported as finished", !full.finish(padToMs: diskEnd))
+        if let back = read(folder.appendingPathComponent("disk.m4a")) {
+            c.check("archive: a file stopped for the disk is complete and exact", back.channels == stereo)
+        } else {
+            c.check("archive: the file stopped for the disk reads back", false)
+        }
+        c.check("archive: disk floor is below the shell's 512 MiB", DiskGuard.floorBytes < 512 * 1_048_576)
+        c.check("archive: disk guard", DiskGuard.shouldStop(freeBytes: 100 * 1_048_576) && !DiskGuard.shouldStop(freeBytes: 200 * 1_048_576)
+                && !DiskGuard.shouldStop(freeBytes: nil))
+        c.check("archive: free space can be read", (DiskGuard.freeBytes(at: folder.path) ?? 0) > 0)
+        c.check("json: file-failed for the disk", Message.warn(code: "file-failed", track: "me", ms: 3_000, detail: "disk-low")
+            == #"{"t":"warn","code":"file-failed","track":"me","ms":3000,"detail":"disk-low"}"#)
+
+        // the live stream: the mono is the AVERAGE of the channels, not one of them
+        let opposite = track("opposite.m4a")
+        try? opposite.open()
+        feed(opposite, [[Float](repeating: 0.5, count: 48_000), [Float](repeating: -0.5, count: 48_000)], rate: 48_000, startMs: 0)
+        opposite.barrier()
+        c.check("stream: opposite channels average to silence", opposite.takeLevel() == 0)
+        let same = track("same.m4a")
+        try? same.open()
+        feed(same, [[Float](repeating: 0.5, count: 48_000), [Float](repeating: 0.5, count: 48_000)], rate: 48_000, startMs: 0)
+        same.barrier()
+        c.check("stream: equal channels pass at full level", same.takeLevel() > 0.8)
+        _ = close(opposite)
+        _ = close(same)
+
+        // the 16 kHz conversion: a tone in the band passes, a tone above Nyquist (which would alias) is gone
+        func tone(_ hz: Double, rate: Double, seconds: Double) -> [Float] {
+            (0..<Int(rate * seconds)).map { Float(0.5 * sin(2 * .pi * hz * Double($0) / rate)) }
+        }
+        func through(_ samples: [Float], rate: Double) -> [Float]? {
+            guard let converter = Track.streamConverter(fromRate: rate),
+                  let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false) else { return nil }
+            var out: [Float] = []
+            var offset = 0
+            let chunk = Int(rate / 10)
+            while offset < samples.count {
+                let end = min(offset + chunk, samples.count)
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(end - offset)),
+                      let data = buffer.floatChannelData else { return nil }
+                buffer.frameLength = AVAudioFrameCount(end - offset)
+                for index in offset..<end { data[0][index - offset] = samples[index] }
+                guard let converted = Track.resample(converter, buffer).0, let channel = converted.floatChannelData else { return nil }
+                out.append(contentsOf: UnsafeBufferPointer(start: channel[0], count: Int(converted.frameLength)))
+                offset = end
+            }
+            return out
+        }
+        let inBand = 0.5 / 2.0.squareRoot()
+        c.check("converter: quality is the maximum", Track.streamConverter(fromRate: 48_000)?.sampleRateConverterQuality == AVAudioQuality.max.rawValue)
+        for rate in [48_000.0, 44_100.0] {
+            if let tone1k = through(tone(1_000, rate: rate, seconds: 2), rate: rate), tone1k.count > 16_000 {
+                c.check("converter: 1 kHz from \(Int(rate)) Hz passes within 0.1 dB", abs(rms(tone1k[8_000...]) / inBand - 1) < 0.012)
+                c.check("converter: about 2 s of 16 kHz comes out", tone1k.count > 31_000 && tone1k.count <= 32_100)
+            } else {
+                c.check("converter: 1 kHz from \(Int(rate)) Hz converts", false)
+            }
+            // 10 kHz and 12 kHz are above the 8 kHz Nyquist of the output: unfiltered they would fold to 6 kHz and 4 kHz
+            for hz in [10_000.0, 12_000.0] {
+                if let high = through(tone(hz, rate: rate, seconds: 2), rate: rate), high.count > 16_000 {
+                    let leftover = rms(high[8_000...]) / inBand
+                    c.check("converter: \(Int(hz)) Hz from \(Int(rate)) Hz does not alias (below -90 dB)", leftover < 0.000_031_6)
+                } else {
+                    c.check("converter: \(Int(hz)) Hz from \(Int(rate)) Hz converts", false)
+                }
+            }
+        }
+
+        // voice processing is off, by policy, and the microphone code reads and enforces it
+        c.check("mic: voice processing is off", MicPolicy.voiceProcessing == false)
+        c.check("mic: an input node with voice processing on is changed", MicPolicy.needsChange(current: true))
+        c.check("mic: an input node with it off is left alone", !MicPolicy.needsChange(current: false))
+
+        // channels are kept, never one of them standing in for both
+        let planarLeft: [Float] = [0.1, 0.2, 0.3]
+        let planarRight: [Float] = [-0.1, -0.2, .nan]
+        planarLeft.withUnsafeBufferPointer { l in
+            planarRight.withUnsafeBufferPointer { r in
+                let kept = Downmix.channels([(samples: l, channels: 1), (samples: r, channels: 1)])
+                c.check("channels: planar stereo keeps both, a non-number is 0", kept?.channels == [[0.1, 0.2, 0.3], [-0.1, -0.2, 0]])
+            }
+        }
+        let inter: [Float] = [0.1, -0.1, 0.2, -0.2]
+        inter.withUnsafeBufferPointer { p in
+            c.check("channels: interleaved stereo is split", Downmix.channels([(samples: p, channels: 2)])?.channels == [[0.1, 0.2], [-0.1, -0.2]])
+        }
+        let surround: [Float] = [1, 1, 1, 0, 0, 0]
+        surround.withUnsafeBufferPointer { p in
+            c.check("channels: more than two are averaged, not cut", Downmix.channels([(samples: p, channels: 3)])?.channels == [[1, 0]])
+        }
+        c.check("channels: the average of two", Downmix.average([[1, 0.5], [0, -0.5]]) == [0.5, 0])
+        c.check("archive: the file rate follows the source", Archive.fileRate(forSource: 44_100) == 44_100
+                && Archive.fileRate(forSource: 47_999.7) == 48_000 && Archive.fileRate(forSource: 96_000) == 96_000
+                && Archive.fileRate(forSource: 1_000) == 48_000)
+    }
+}

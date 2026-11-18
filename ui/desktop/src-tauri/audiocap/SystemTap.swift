@@ -134,10 +134,15 @@ extension HAL {
 }
 
 enum TapBuffers {
-    /// The tap's audio out of an IOProc input list, as one channel. nil unless the list has
-    /// exactly the shape the capture device declared when it was built: a stale or partial
-    /// cycle is dropped, never read as something it is not.
-    static func mono(_ list: UnsafeMutableAudioBufferListPointer, layout: TapLayout) -> (samples: [Float], silent: Bool)? {
+    /// The tap's channels out of an IOProc input list, one array each (at most two; more are
+    /// averaged into one). Same rules as `mono`: nil unless the list has the declared shape.
+    static func channels(_ list: UnsafeMutableAudioBufferListPointer, layout: TapLayout) -> (channels: [[Float]], silent: Bool)? {
+        guard let parts = tapParts(list, layout: layout) else { return nil }
+        return Downmix.channels(parts)
+    }
+
+    private static func tapParts(_ list: UnsafeMutableAudioBufferListPointer, layout: TapLayout)
+        -> [(samples: UnsafeBufferPointer<Float>, channels: Int)]? {
         guard let range = layout.range(bufferCount: list.count, channelsAt: { Int(list[$0].mNumberChannels) }) else { return nil }
         var parts: [(samples: UnsafeBufferPointer<Float>, channels: Int)] = []
         parts.reserveCapacity(range.count)
@@ -147,10 +152,17 @@ enum TapBuffers {
             let bytes = Int(buffer.mDataByteSize)
             guard let data = buffer.mData, channels > 0, bytes > 0,
                   bytes % (MemoryLayout<Float>.size * channels) == 0 else { return nil }
-            let samples = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self),
-                                              count: bytes / MemoryLayout<Float>.size)
-            parts.append((samples: samples, channels: channels))
+            parts.append((samples: UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self),
+                                                       count: bytes / MemoryLayout<Float>.size), channels: channels))
         }
+        return parts
+    }
+
+    /// The tap's audio out of an IOProc input list, as one channel. nil unless the list has
+    /// exactly the shape the capture device declared when it was built: a stale or partial
+    /// cycle is dropped, never read as something it is not.
+    static func mono(_ list: UnsafeMutableAudioBufferListPointer, layout: TapLayout) -> (samples: [Float], silent: Bool)? {
+        guard let parts = tapParts(list, layout: layout) else { return nil }
         return Downmix.mono(parts)
     }
 }
@@ -270,7 +282,7 @@ final class SystemTap {
     private let queue = DispatchQueue(label: "ai.permagent.audiocap.tap")
     private let monitor = SourceMonitor()
     /// (mono samples, sample rate, part ms heard). Called on the IO thread.
-    private let onBuffer: ([Float], Double, Double) -> Void
+    private let onBuffer: ([[Float]], Double, Double) -> Void
     /// Called on the tap's own queue.
     private let onEvent: (Event) -> Void
 
@@ -304,7 +316,7 @@ final class SystemTap {
     private var silence = SilenceWatch()
 
     init(config: Config, clock: MeetingClock,
-         onBuffer: @escaping ([Float], Double, Double) -> Void,
+         onBuffer: @escaping ([[Float]], Double, Double) -> Void,
          onEvent: @escaping (Event) -> Void) {
         self.config = config
         self.clock = clock
@@ -603,17 +615,19 @@ final class SystemTap {
         status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, nil) { _, input, inputTime, _, _ in
             let arrivalMs = clock.partMs(host: mach_absolute_time())
             let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-            // the downmix copies: the system reuses this memory as soon as the block returns
-            guard let mono = TapBuffers.mono(list, layout: layout) else {
+            // the copy is made here: the system reuses this memory as soon as the block returns.
+            // The channels are kept as they are (the archive is stereo when the tap is); the
+            // live stream's mono is their average, made by the track.
+            guard let heard = TapBuffers.channels(list, layout: layout) else {
                 monitor.reject()
                 return
             }
             let stamp: Double? = inputTime.pointee.mFlags.contains(.hostTimeValid)
                 ? clock.partMs(host: inputTime.pointee.mHostTime) : nil
-            let durationMs = Double(mono.samples.count) / labelled * 1000
+            let durationMs = Double(heard.channels[0].count) / labelled * 1000
             let heardMs = HostStamp.sanitize(stampMs: stamp, arrivalMs: arrivalMs, durationMs: durationMs)
-            monitor.note(arrivalMs: arrivalMs, silent: mono.silent)
-            deliver(mono.samples, labelled, heardMs)
+            monitor.note(arrivalMs: arrivalMs, silent: heard.silent)
+            deliver(heard.channels, labelled, heardMs)
         }
         guard status == noErr, let proc else {
             teardown()
