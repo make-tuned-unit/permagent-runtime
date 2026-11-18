@@ -54,6 +54,24 @@ function base(over: Over): Record<string, unknown> {
   };
 }
 
+// The native recorder's levels and lines, as the hook hands them (recorder pipeline).
+const YOU = [0.2, 0.5, 0.8, 0.45, 0.3, 0.15, 0.1, 0.25, 0.6, 0.4, 0.2, 0.1];
+const THEM = [0.1, 0.15, 0.3, 0.7, 0.95, 0.6, 0.8, 0.5, 0.25, 0.4, 0.75, 0.55];
+const FLAT = Array.from({ length: 12 }, () => 0.05);
+const LINES = [
+  { who: 'Them', text: 'Seat usage is down about a fifth since the summer.', at: '11:52' },
+  { who: 'You', text: 'That is what the reporting add-on is for.', at: '11:58' },
+];
+const REC: Over = {
+  pipeline: 'recorder', state: 'recording', elapsedSeconds: 724, levels: { you: YOU, them: THEM }, liveLines: LINES,
+  nativeWarnings: [], nativeHeard: { you: true, them: true, since: 0 },
+};
+const nowMs = Date.now();
+const TRIAGE_WRITING = {
+  meeting: { projectId: 'acme', projectName: 'Acme renewal', recordingId: 'rec-1', noteId: 'n1', savedAt: new Date().toISOString(), title: 'Acme renewal sync', durationSeconds: 32 * 60, backfill: 3 },
+  receipt: { status: 'running', cardIds: [] }, unavailable: false, stalled: false, error: null,
+};
+
 const RAW = 'RAW recorder text: system audio capture segment failed (daemon)';
 
 export const SCENARIOS: Record<string, Over> = {
@@ -76,6 +94,15 @@ export const SCENARIOS: Record<string, Over> = {
   'recovered-slots-full': { state: 'idle', recoveredDrafts: [DRAFT], error: RAW, errorCode: 'recovery-slots-full' },
   'recovered-save-failed': { state: 'idle', recoveredDrafts: [DRAFT], error: RAW, errorCode: 'recovered-save-failed' },
   'hint-paused-other-refused': { state: 'paused', elapsedSeconds: 724, systemAudioErrorCode: 'other-side-refused', systemAudioError: RAW },
+  // The native recorder pipeline (C2b): the shipped container over the hook's recorder fields.
+  'rec-live': { ...REC },
+  'rec-far-quiet': { ...REC, elapsedSeconds: 84, levels: { you: YOU, them: FLAT }, nativeHeard: { you: true, them: false, since: nowMs - 84_000 }, nativeWarnings: [{ code: 'far-side-quiet', since: nowMs - 2000 }], liveLines: [] },
+  'rec-restarting': { ...REC, nativeWarnings: [{ code: 'recorder-restarting', since: nowMs }] },
+  'rec-no-transcription': { ...REC, nativeWarnings: [{ code: 'transcription-unavailable', detail: 'unreachable', since: nowMs }] },
+  'rec-no-system-audio': { ...REC, levels: { you: YOU, them: FLAT }, nativeHeard: { you: true, them: false, since: nowMs - 30_000 }, nativeWarnings: [{ code: 'no-system-audio', detail: 'tap-create', since: nowMs }], liveLines: [LINES[1]] },
+  'rec-paused': { ...REC, state: 'paused', levels: { you: FLAT, them: FLAT } },
+  'rec-stopped-by-itself': { pipeline: 'recorder', state: 'error', error: RAW, errorCode: 'recorder-failed', elapsedSeconds: 1900, draftKept: true, activeSources: SOURCES },
+  'rec-after-backfill': { pipeline: 'recorder', state: 'idle', triage: TRIAGE_WRITING },
   'start-tall': { state: 'idle', listSystemAudioApps: someApps, attendees: MANY },
   'start-local': { state: 'idle' },
   dock: { state: 'recording', elapsedSeconds: 724 },
