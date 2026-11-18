@@ -121,16 +121,20 @@ export function NotesPanel({ project }: { project: Project }) {
   const partsInflight = useRef(new Set<string>());
   // Once a service answers 401/404/405 for the meetings route it is remembered
   // as unavailable for this panel's life: no more probing on every open.
+  // A 404 is remembered per recording (that meeting falls back, the others keep
+  // the structured view); only a 401/405 says the whole route is missing.
   const partsUnavailable = useRef(false);
+  const partsMissing = useRef(new Set<string>());
   const fetchParts = useCallback(async (note: ProjectNote): Promise<PartsState> => {
-    if (partsUnavailable.current) return { kind: 'legacy', status: 404 };
+    if (partsUnavailable.current || partsMissing.current.has(note.recording_id as string)) return { kind: 'legacy', status: 404 };
     try {
       const m = await api.getMeeting(note.recording_id as string);
       if (validMeetingParts(m)) return { kind: 'server', m };
       return { kind: 'legacy', status: 404 }; // wrapped, partial or version-less: not usable
     } catch (e) {
       const status = (e as { status?: number }).status;
-      if (status === 401 || status === 404 || status === 405) partsUnavailable.current = true;
+      if (status === 401 || status === 405) partsUnavailable.current = true;
+      else if (status === 404) partsMissing.current.add(note.recording_id as string);
       return { kind: 'legacy', status };
     }
   }, []);
@@ -202,8 +206,15 @@ export function NotesPanel({ project }: { project: Project }) {
     dropParked(id);
     setFocusEditFor(id);
   };
+  const editStarting = useRef(new Set<string>());
   const startEdit = async (note: ProjectNote) => {
     if (editingRef.current?.phase === 'saving' || running.has(note.id)) return;
+    // A second click while the first one's fetch is in flight does nothing.
+    if (editStarting.current.has(note.id)) return;
+    editStarting.current.add(note.id);
+    try { await startEditInner(note); } finally { editStarting.current.delete(note.id); }
+  };
+  const startEditInner = async (note: ProjectNote) => {
     if (editingRef.current?.id === note.id) { editorRef.current?.focus(); return; }
     setRowNotice(null);
     const resume = parked[note.id];
@@ -1161,6 +1172,19 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
         setMessage({ text: "The write-up wasn't started. The summary may have changed elsewhere; the note is reloading, then try again.", error: true });
         cb.current.onDone(); // the note refreshes so the next try sees the edited summary
         return;
+      }
+      // The server may have accepted the run even though the answer was lost.
+      if (status !== 404 && status !== 405) {
+        try {
+          const r = await api.getMeetingTriage(projectId, meetingId);
+          if (ACTIVE_STATUS.includes(r.status)) {
+            seenActive.current = true;
+            setMessage({ text: 'The write-up started. Following it.', error: false });
+            setOpen(false);
+            poll(1);
+            return;
+          }
+        } catch { /* cannot tell: report the failure */ }
       }
       setPhase('idle');
       setMessage({

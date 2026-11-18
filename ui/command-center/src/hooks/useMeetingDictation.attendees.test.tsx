@@ -605,6 +605,26 @@ describe('abandoned picker session (review B1)', () => {
     expect(sentMeeting()!.titleSource).toBe('auto');
   });
 
+  it('a failed Start (microphone refused) leaves no title or people behind', async () => {
+    failGetUserMediaCount = 1;
+    const r = mount();
+    act(() => { r.h.addAttendee(ADA); r.h.setMeetingTitle('Stale'); });
+    await run(() => r.h.start(PROJECT_A));
+    expect(r.h.state).toBe('error');
+    expect(r.h.attendees).toEqual([]);
+    expect(r.h.meetingTitle).toBe('');
+  });
+
+  it('a pick already listed by id is never added twice, wherever it sits in the list', () => {
+    const bob = { displayName: 'Bob', email: 'team@acme.com' };
+    const alice = { entityUuid: 'id-alice', displayName: 'Alice', email: 'team@acme.com' };
+    const l = addAttendeeTo(addAttendeeTo([], bob).list, alice).list; // Bob (typed) first, then Alice
+    expect(l.map(a => a.displayName)).toEqual(['Bob', 'Alice']);
+    const again = addAttendeeTo(l, alice);
+    expect(again.added).toBe(false);
+    expect(again.list).toHaveLength(2);
+  });
+
   it('bounds the title to 200 characters', () => {
     const r = mount();
     act(() => r.h.setMeetingTitle('x'.repeat(500)));

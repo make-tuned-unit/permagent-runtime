@@ -717,13 +717,55 @@ describe('review follow-ups', () => {
     expect(getMeeting).toHaveBeenCalledTimes(1);
   });
 
-  it('remembers a 404 from the optional route and stops probing', async () => {
-    getMeeting.mockReset().mockRejectedValue(Object.assign(new Error('nf'), { status: 404 }));
+  it('a 404 is remembered per recording: that meeting falls back, the others keep the structured view', async () => {
+    getMeeting.mockReset().mockImplementation(async (id: string) => {
+      if (id === 'rec-1') throw Object.assign(new Error('nf'), { status: 404 });
+      return PARTS;
+    });
+    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, { ...meeting, id: 'm2', title: 'Second', recording_id: 'rec-2', kind: 'meeting' }]);
+    await render();
+    await open('Weekly sync');
+    await open('Second');
+    expect(getMeeting).toHaveBeenCalledWith('rec-2');
+    await click(Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit note"]'))[1]);
+    expect(textarea()?.value).toBe(PARTS.summaryMarkdown);
+    getMeeting.mockClear();
+    await open('Weekly sync'); await open('Weekly sync'); // collapse and reopen the 404 one
+    expect(getMeeting).not.toHaveBeenCalledWith('rec-1');
+  });
+
+  it('a 401/405 from the optional route stops probing for every meeting', async () => {
+    getMeeting.mockReset().mockRejectedValue(Object.assign(new Error('no'), { status: 405 }));
     listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, { ...meeting, id: 'm2', title: 'Second', recording_id: 'rec-2', kind: 'meeting' }]);
     await render();
     await open('Weekly sync');
     await open('Second');
     expect(getMeeting).toHaveBeenCalledTimes(1);
+  });
+
+  it('a regenerate POST that fails with a non-409 error attaches if the server started a run anyway', async () => {
+    getMeeting.mockResolvedValue(PARTS);
+    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }]);
+    await render();
+    await open('Weekly sync');
+    regenerateMeeting.mockRejectedValue(Object.assign(new Error('gateway timeout'), { status: 504 }));
+    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
+    await click(byText('Write again'));
+    await click(byText('Rewrite summary'));
+    expect(container.textContent).toContain('The write-up started');
+    expect(container.textContent).toContain('Writing…');
+  });
+
+  it('a second Edit click while the first one is fetching does nothing', async () => {
+    const releases: Array<(v: unknown) => void> = [];
+    getMeeting.mockImplementation(() => new Promise(r => { releases.push(r); }));
+    await render();
+    await click(editButtons()[0]);
+    await click(editButtons()[0]);
+    // one fetch from the expanded note, one from the first Edit click; never a third
+    expect(getMeeting).toHaveBeenCalledTimes(2);
+    await act(async () => { releases.forEach(r => r(PARTS)); });
+    expect(container.querySelectorAll('textarea[aria-label^="Edit"]')).toHaveLength(1);
   });
 
   it('refuses to edit a meeting whose parts have no version, and says so in the note row', async () => {

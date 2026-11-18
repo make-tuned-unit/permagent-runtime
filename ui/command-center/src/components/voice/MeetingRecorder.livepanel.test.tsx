@@ -64,8 +64,20 @@ it.each(['paused', 'pausing', 'resuming', 'stop-unconfirmed'])(
   },
 );
 
-it('closing the picker while idle clears what was chosen in it; closing it any other time never does', async () => {
+it('closing the picker while idle clears what was chosen in it', async () => {
   mockDictation.state = 'idle';
+  try {
+    await act(async () => root.render(<MeetingRecorder open />));
+    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(mockDictation.clearMeetingFields).toHaveBeenCalledTimes(1);
+  } finally { mockDictation.state = 'recording'; }
+});
+
+it('closing the picker after a failed Start (state "error") also clears what was chosen in it', async () => {
+  mockDictation.state = 'error';
   try {
     await act(async () => root.render(<MeetingRecorder open />));
     act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());

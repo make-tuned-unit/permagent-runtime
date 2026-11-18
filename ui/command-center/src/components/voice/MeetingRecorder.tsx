@@ -181,7 +181,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     setFilter('');
     // Only when no meeting is in hand: a paused or live meeting's title and
     // people belong to IT, not to this picker session.
-    if (state === 'idle') clearMeetingFields();
+    if (state === 'idle' || state === 'error') clearMeetingFields();
   }, [clearMeetingFields, state]);
   const recordOpenRequest = useAppNavigationRequests(s => s.recordOpen);
   useEffect(() => {

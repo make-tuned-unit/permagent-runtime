@@ -234,6 +234,9 @@ export function addAttendeeTo(
     ...(email ? { email } : {}),
     source: 'manual',
   };
+  // The same CRM id is the same person wherever it sits in the list.
+  const byId = entry.entityUuid ? list.findIndex(x => x.entityUuid === entry.entityUuid) : -1;
+  if (byId !== -1) return { list, added: false };
   const at = list.findIndex(x => sameAttendee(x, entry));
   if (at === -1) return { list: [...list, entry], added: true };
   if (entry.entityUuid && !list[at].entityUuid) {
@@ -1219,6 +1222,7 @@ export function useMeetingDictation() {
       || startingRef.current || savingRef.current || stoppingRef.current || resumingRef.current) return;
     if (unsavedRef.current) {
       setError('This meeting still has an unsaved transcript. Retry the save, download its transcript, or explicitly discard it before starting another recording.');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
@@ -1235,6 +1239,7 @@ export function useMeetingDictation() {
     const readiness = getDictationReadiness();
     if (readiness.status !== 'ready') {
       setError(readiness.message || 'Local transcription is not ready. Check recording setup and retry.');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
@@ -1244,6 +1249,7 @@ export function useMeetingDictation() {
       // Nothing to record. The picker disables Start for this; the hook
       // refuses too rather than "recording" silence into an empty note.
       setError('Choose at least one source to record.');
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
@@ -1261,6 +1267,7 @@ export function useMeetingDictation() {
         const reason = stopError || 'the native helper still has not confirmed shutdown';
         setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`);
         stateRef.current = 'error';
+        resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');
         startingRef.current = false;
         return;
@@ -1396,6 +1403,7 @@ export function useMeetingDictation() {
         recordingIdRef.current += 1;
         setTarget(null);
         setError(unavailableAppMessage(app, running));
+        resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');
         startingRef.current = false;
         return;
@@ -1408,6 +1416,7 @@ export function useMeetingDictation() {
       recordingIdRef.current += 1;
       setTarget(null);
       setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.");
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       startingRef.current = false;
       return;
@@ -1482,6 +1491,7 @@ export function useMeetingDictation() {
         return;
       }
       setError(message);
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       startingRef.current = false;
       return;
@@ -1524,6 +1534,7 @@ export function useMeetingDictation() {
       setTarget(null);
       setActiveSources(null);
       setError(farError);
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
     }
