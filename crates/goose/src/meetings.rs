@@ -27,7 +27,8 @@ const MAX_NAME_CHARS: usize = 200;
 
 const MEETING_COLS: &str = "id, project_id, note_id, title, title_source, started_at, ended_at, \
      source, sides, calendar_uid, summary_markdown, summary_edited, writeup_provider, \
-     writeup_model, created_at, updated_at";
+     writeup_model, created_at, updated_at, user_notes, \
+     (transcript IS NOT NULL) AS has_transcript, summary_edit_count";
 
 const ATTENDEE_COLS: &str = "id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, \
      email, source, match_kind, confirmed, person_meeting_id, created_at";
@@ -56,6 +57,16 @@ pub struct Meeting {
     pub writeup_model: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// What the owner typed during the recording, stored once at first save.
+    #[serde(default)]
+    pub user_notes: Option<String>,
+    /// Whether the transcript is stored (read it with [`get_parts`]).
+    #[serde(default)]
+    pub has_transcript: bool,
+    /// Counts owner edits of the summary. A write-up compares it with the
+    /// value it started from, so an edit that arrived while it ran is kept.
+    #[serde(default, skip_serializing)]
+    pub summary_edit_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +264,33 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
+    // Later additions to `meetings` (additive, behind a table_info check): the
+    // parts of the recording as first saved, and the owner-edit counter.
+    for (column, ddl) in [
+        (
+            "user_notes",
+            "ALTER TABLE meetings ADD COLUMN user_notes TEXT",
+        ),
+        (
+            "transcript",
+            "ALTER TABLE meetings ADD COLUMN transcript TEXT",
+        ),
+        (
+            "summary_edit_count",
+            "ALTER TABLE meetings ADD COLUMN summary_edit_count INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('meetings') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(pool)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
+
     // person_meetings gains meeting_id / note_id. Skip quietly when the table
     // is missing (the ALTER would fail); the startup order creates it first.
     let table_columns: i64 =
@@ -316,6 +354,21 @@ fn norm_instant(value: Option<&str>) -> Option<String> {
     parse_rfc3339(raw)
         .ok()
         .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// A meeting cannot end before it starts: when both instants are present and
+/// out of order neither is trusted, and both are dropped.
+fn ordered_instants(
+    started_at: Option<String>,
+    ended_at: Option<String>,
+) -> (Option<String>, Option<String>) {
+    if let (Some(start), Some(end)) = (started_at.as_deref(), ended_at.as_deref()) {
+        // Both are normalised to one fixed-width UTC form: text order is time order.
+        if end < start {
+            return (None, None);
+        }
+    }
+    (started_at, ended_at)
 }
 
 fn norm_sides(value: Option<&str>) -> Option<String> {
@@ -558,6 +611,12 @@ fn row_to_meeting(r: &sqlx::sqlite::SqliteRow) -> Meeting {
         writeup_model: r.get("writeup_model"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
+        user_notes: r
+            .try_get::<Option<String>, _>("user_notes")
+            .ok()
+            .flatten(),
+        has_transcript: r.try_get::<i64, _>("has_transcript").unwrap_or(0) != 0,
+        summary_edit_count: r.try_get::<i64, _>("summary_edit_count").unwrap_or(0),
     }
 }
 
@@ -777,8 +836,10 @@ async fn upsert_meeting_conn(
         .as_ref()
         .map(|(_, s)| *s)
         .unwrap_or("auto");
-    let started_at = norm_instant(meta.and_then(|m| m.started_at.as_deref()));
-    let ended_at = norm_instant(meta.and_then(|m| m.ended_at.as_deref()));
+    let (started_at, ended_at) = ordered_instants(
+        norm_instant(meta.and_then(|m| m.started_at.as_deref())),
+        norm_instant(meta.and_then(|m| m.ended_at.as_deref())),
+    );
     let sides = norm_sides(meta.and_then(|m| m.sides.as_deref()));
     let calendar_uid = clean(meta.and_then(|m| m.calendar_uid.as_deref()));
 
@@ -919,6 +980,35 @@ struct PreparedAttendee {
     decision: LinkDecision,
 }
 
+/// A picked `entity_uuid` that no longer names a person because that person
+/// was merged away is followed through the merge alias
+/// (`person_aliases.alias_kind = 'entity_uuid'`) to the surviving person. An id
+/// with no person and no alias is returned unchanged: `decide_link` then stores
+/// the attendee as `unmatched` with no link, so a stale or made-up id can
+/// neither fail the save (the link column stays NULL, no foreign key is
+/// involved) nor drop the other attendees. A failed lookup reads as "no alias".
+async fn resolve_picked_person(conn: &mut SqliteConnection, uuid: String) -> String {
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM people WHERE entity_uuid = ?")
+        .bind(&uuid)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap_or(0);
+    if exists > 0 {
+        return uuid;
+    }
+    let survivor: Option<String> = sqlx::query_scalar(
+        "SELECT a.entity_uuid FROM person_aliases a \
+         JOIN people p ON p.entity_uuid = a.entity_uuid \
+         WHERE a.alias_kind = 'entity_uuid' AND a.alias_value = ?",
+    )
+    .bind(&uuid)
+    .fetch_optional(&mut *conn)
+    .await
+    .ok()
+    .flatten();
+    survivor.unwrap_or(uuid)
+}
+
 async fn prepare_attendees(
     conn: &mut SqliteConnection,
     incoming: &[NewAttendee],
@@ -929,8 +1019,12 @@ async fn prepare_attendees(
         if display_name.is_empty() {
             continue;
         }
+        let picked = match clean(raw.entity_uuid.as_deref()) {
+            Some(uuid) => Some(resolve_picked_person(&mut *conn, uuid).await),
+            None => None,
+        };
         let new = NewAttendee {
-            entity_uuid: clean(raw.entity_uuid.as_deref()),
+            entity_uuid: picked,
             display_name,
             email: clean(raw.email.as_deref()),
             source: norm_attendee_source(&raw.source).to_string(),
@@ -1318,6 +1412,7 @@ pub async fn set_summary(
     let result = if edited {
         sqlx::query(
             "UPDATE meetings SET summary_markdown = ?, summary_edited = 1, \
+               summary_edit_count = summary_edit_count + 1, \
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
              WHERE id = ?",
         )
@@ -1344,6 +1439,214 @@ pub async fn set_summary(
         return Err("Meeting not found".to_string());
     }
     Ok(())
+}
+
+// ── Stored parts ───────────────────────────────────────────────────────────
+//
+// The typed notes and the transcript are kept as they were FIRST saved, before
+// any model text exists. Every later write-up and every rebuilt note body
+// reads them from here; a note body is never split again (it may have been
+// edited, and a model summary can contain the heading lines).
+
+/// Typed notes and transcript of a recording, as first saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeetingParts {
+    pub user_notes: Option<String>,
+    pub transcript: String,
+}
+
+async fn get_parts_conn(
+    conn: &mut SqliteConnection,
+    meeting_id: &str,
+) -> Result<Option<MeetingParts>, String> {
+    let row = sqlx::query(
+        "SELECT user_notes, transcript FROM meetings WHERE id = ? AND transcript IS NOT NULL",
+    )
+    .bind(meeting_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|r| MeetingParts {
+        user_notes: r.get("user_notes"),
+        transcript: r.get("transcript"),
+    }))
+}
+
+/// The stored parts; `None` when the meeting is unknown or was saved before
+/// parts were stored (the caller then recovers them once and stores them).
+pub async fn get_parts(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+) -> Result<Option<MeetingParts>, String> {
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    get_parts_conn(&mut conn, meeting_id).await
+}
+
+/// [`get_parts`] inside the caller's transaction.
+pub async fn get_parts_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting_id: &str,
+) -> Result<Option<MeetingParts>, String> {
+    get_parts_conn(&mut **tx, meeting_id).await
+}
+
+async fn store_parts_conn(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    meeting_id: &str,
+    user_notes: Option<&str>,
+    transcript: &str,
+) -> Result<bool, String> {
+    let notes = user_notes.map(str::trim).filter(|n| !n.is_empty());
+    // `updated_at` is left alone: storing the parts is not a change the owner
+    // made, and clients use `updated_at` as their edit version.
+    let result = sqlx::query(
+        "UPDATE meetings SET user_notes = ?, transcript = ? \
+         WHERE id = ? AND project_id = ? AND transcript IS NULL",
+    )
+    .bind(notes)
+    .bind(transcript)
+    .bind(meeting_id)
+    .bind(project_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Store the parts of a recording ONCE. Returns whether they were stored; a
+/// meeting that already has them (or belongs to another project) is untouched.
+pub async fn store_parts_if_absent(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    meeting_id: &str,
+    user_notes: Option<&str>,
+    transcript: &str,
+) -> Result<bool, String> {
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    store_parts_conn(&mut conn, project_id, meeting_id, user_notes, transcript).await
+}
+
+/// [`store_parts_if_absent`] inside the caller's transaction.
+pub async fn store_parts_if_absent_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    meeting_id: &str,
+    user_notes: Option<&str>,
+    transcript: &str,
+) -> Result<bool, String> {
+    store_parts_conn(&mut **tx, project_id, meeting_id, user_notes, transcript).await
+}
+
+// ── In-transaction variants for the triage step ────────────────────────────
+//
+// A finished write-up files the note body, the summary, the per-person rows and
+// the cards in ONE transaction; these let it read and write the meeting there.
+
+/// [`get_meeting`] inside the caller's transaction.
+pub async fn get_meeting_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: &str,
+) -> Result<Option<Meeting>, String> {
+    get_meeting_conn(&mut **tx, id).await
+}
+
+/// [`list_attendees`] inside the caller's transaction (same stable order).
+pub async fn list_attendees_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting_id: &str,
+) -> Result<Vec<MeetingAttendee>, String> {
+    list_attendees_conn(&mut **tx, meeting_id).await
+}
+
+/// [`set_attendee_person_meeting`] inside the caller's transaction.
+pub async fn set_attendee_person_meeting_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting_id: &str,
+    attendee_id: &str,
+    person_meeting_id: Option<&str>,
+) -> Result<(), String> {
+    let result = sqlx::query(
+        "UPDATE meeting_attendees SET person_meeting_id = ? WHERE id = ? AND meeting_id = ?",
+    )
+    .bind(person_meeting_id)
+    .bind(attendee_id)
+    .bind(meeting_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if result.rows_affected() == 0 {
+        return Err("Attendee not found".to_string());
+    }
+    Ok(())
+}
+
+/// [`set_summary`] inside the caller's transaction. Like it, this does not
+/// refuse to overwrite an edited summary: the caller reads `summary_edited`
+/// and `summary_edit_count` first.
+pub async fn set_summary_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting_id: &str,
+    markdown: &str,
+    provider: Option<&str>,
+    model: Option<&str>,
+    edited: bool,
+) -> Result<(), String> {
+    let query = if edited {
+        sqlx::query(
+            "UPDATE meetings SET summary_markdown = ?, summary_edited = 1, \
+               summary_edit_count = summary_edit_count + 1, \
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+             WHERE id = ?",
+        )
+        .bind(markdown)
+        .bind(meeting_id)
+    } else {
+        sqlx::query(
+            "UPDATE meetings SET summary_markdown = ?, summary_edited = 0, \
+               writeup_provider = ?, writeup_model = ?, \
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+             WHERE id = ?",
+        )
+        .bind(markdown)
+        .bind(provider)
+        .bind(model)
+        .bind(meeting_id)
+    };
+    let result = query
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if result.rows_affected() == 0 {
+        return Err("Meeting not found".to_string());
+    }
+    Ok(())
+}
+
+/// The owner's own summary, written only when the meeting is still at the
+/// version the owner read (`expected_updated_at`). Returns `false`, changing
+/// nothing, when the meeting moved or does not exist. Sets `summary_edited`
+/// and bumps `summary_edit_count`, which is how a write-up that was running
+/// meanwhile learns it must not replace this text.
+pub async fn set_owner_summary_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting_id: &str,
+    markdown: &str,
+    expected_updated_at: &str,
+) -> Result<bool, String> {
+    let result = sqlx::query(
+        "UPDATE meetings SET summary_markdown = ?, summary_edited = 1, \
+           summary_edit_count = summary_edit_count + 1, \
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+         WHERE id = ? AND updated_at = ?",
+    )
+    .bind(markdown)
+    .bind(meeting_id)
+    .bind(expected_updated_at)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() > 0)
 }
 
 // ── People merge ───────────────────────────────────────────────────────────

@@ -786,6 +786,113 @@ async fn upsert_for_meeting_conn(
     Ok(id)
 }
 
+/// The id of the per-person row for one person and one recorded meeting, if it
+/// exists. Inside the caller's transaction.
+pub async fn id_for_meeting_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    entity_uuid: &str,
+    meeting_id: &str,
+) -> Result<Option<String>, String> {
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM person_meetings WHERE entity_uuid = ? AND meeting_id = ?",
+    )
+    .bind(entity_uuid)
+    .bind(meeting_id.trim())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// `(row id, entity_uuid)` of every per-person row written for one recorded
+/// meeting. Inside the caller's transaction.
+pub async fn rows_for_meeting_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    meeting_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let rows = sqlx::query("SELECT id, entity_uuid FROM person_meetings WHERE meeting_id = ?")
+        .bind(meeting_id.trim())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get("id"), r.get("entity_uuid")))
+        .collect())
+}
+
+/// What [`release_from_meeting_tx`] did with a per-person row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleasedRow {
+    /// The row came from this meeting and carried nothing of the owner's: removed.
+    Deleted,
+    /// The row carried a follow-up the owner finished or wrote: kept for that
+    /// follow-up, but cut loose from the meeting and emptied of its notes.
+    Detached,
+    /// Not a row of this meeting (or already gone): untouched.
+    NotFromMeeting,
+}
+
+/// Take a per-person row away from a recorded meeting, because its person is no
+/// longer a confirmed attendee (the owner removed or re-pointed the link).
+///
+/// Only a row whose `meeting_id` is this meeting is ever touched, so a meeting
+/// logged by hand or imported from the calendar is safe. The row is deleted
+/// when its follow-up is empty, or is still exactly one a write-up generated
+/// (`generated_follow_ups`) and is not marked done. Otherwise the follow-up is
+/// the owner's work: the row stays, but `meeting_id` and `note_id` are cleared
+/// and the meeting's notes are removed from it, so nothing the meeting said is
+/// left filed under a person who was not in it.
+pub async fn release_from_meeting_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    meeting_id: &str,
+    person_meeting_id: &str,
+    generated_follow_ups: &[String],
+) -> Result<ReleasedRow, String> {
+    let meeting_id = meeting_id.trim();
+    if meeting_id.is_empty() {
+        return Ok(ReleasedRow::NotFromMeeting);
+    }
+    let row = sqlx::query(
+        "SELECT follow_up_at, follow_up_note, follow_up_done FROM person_meetings \
+         WHERE id = ? AND meeting_id = ?",
+    )
+    .bind(person_meeting_id)
+    .bind(meeting_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(row) = row else {
+        return Ok(ReleasedRow::NotFromMeeting);
+    };
+    let done = row.get::<i64, _>("follow_up_done") != 0;
+    let at: Option<String> = row.get("follow_up_at");
+    let note: String = row.get("follow_up_note");
+    let note = note.trim();
+    let has_date = at.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let empty = note.is_empty() && !has_date;
+    let generated = !note.is_empty() && generated_follow_ups.iter().any(|g| g.trim() == note);
+    if !done && (empty || generated) {
+        sqlx::query("DELETE FROM person_meetings WHERE id = ? AND meeting_id = ?")
+            .bind(person_meeting_id)
+            .bind(meeting_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(ReleasedRow::Deleted);
+    }
+    sqlx::query(
+        "UPDATE person_meetings SET meeting_id = NULL, note_id = NULL, notes = '' \
+         WHERE id = ? AND meeting_id = ?",
+    )
+    .bind(person_meeting_id)
+    .bind(meeting_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(ReleasedRow::Detached)
+}
+
 async fn bump_last_contact(
     pool: &Pool<Sqlite>,
     entity_uuid: &str,
