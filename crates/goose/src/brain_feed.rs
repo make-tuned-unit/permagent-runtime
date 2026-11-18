@@ -749,11 +749,15 @@ static DRAIN_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// holds the gate until its write and receipt are done, so the forget always lands
 /// AFTER it and a transcript cannot be written back after a delete. Runs in an
 /// owned task, so a cancelled caller does not leave it half way.
+///
+/// Waits at most [`PURGE_GATE_WAIT`] for the gate: `Ok(false)` when a delivery held it
+/// that long (nothing was forgotten; the caller reports it pending and tries again
+/// later), `Ok(true)` when every key was purged.
 pub async fn purge_keys(
     brain: crate::brain_handle::SafeBrain,
     pool: Pool<Sqlite>,
     keys: Vec<String>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     tokio::spawn(async move {
         purge_keys_with(&pool, &keys, move |key| {
             let brain = brain.clone();
@@ -765,16 +769,21 @@ pub async fn purge_keys(
     .map_err(|error| anyhow::anyhow!("brain purge worker failed: {error}"))?
 }
 
+/// Longest a purge waits for a delivery in flight.
+const PURGE_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn purge_keys_with<F, Fut>(
     pool: &Pool<Sqlite>,
     keys: &[String],
     mut forget: F,
-) -> anyhow::Result<()>
+) -> anyhow::Result<bool>
 where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
-    let _guard = DRAIN_GATE.lock().await;
+    let Ok(_guard) = tokio::time::timeout(PURGE_GATE_WAIT, DRAIN_GATE.lock()).await else {
+        return Ok(false);
+    };
     for key in keys {
         sqlx::query("DELETE FROM brain_feed_outbox WHERE memory_key = ?")
             .bind(key)
@@ -782,7 +791,7 @@ where
             .await?;
         forget(key.clone()).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn drain_serialized<F, Fut>(pool: Pool<Sqlite>, deliver: F) -> anyhow::Result<usize>
@@ -1038,7 +1047,7 @@ mod tests {
         assert!(!purge.is_finished(), "the purge must wait for the delivery");
         release_tx.send(()).unwrap();
         drain.await.unwrap().ok();
-        purge.await.unwrap().unwrap();
+        assert!(purge.await.unwrap().unwrap());
 
         assert!(brain.get_memory_by_key(&key).await.unwrap().is_none());
         assert!(outbox(&pool).await.is_empty());

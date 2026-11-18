@@ -538,6 +538,22 @@ pub async fn delete_project(pool: &Pool<Sqlite>, id: &str) -> Result<bool, Strin
     }
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    // A project's meetings are deleted first (their transcripts do not cascade). A
+    // meeting or triage row that is still here, or was saved meanwhile, stops the
+    // delete; a database without the meeting tables has none.
+    let meetings: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM meetings WHERE project_id = ?) \
+              + (SELECT COUNT(*) FROM meeting_triage WHERE project_id = ?)",
+    )
+    .bind(id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(0);
+    if meetings > 0 {
+        let _ = tx.rollback().await;
+        return Err("This project still has meetings; delete them first".to_string());
+    }
     sqlx::query("DELETE FROM project_intel WHERE project_id = ?")
         .bind(id)
         .execute(&mut *tx)

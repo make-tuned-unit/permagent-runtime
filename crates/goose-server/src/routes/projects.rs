@@ -1733,7 +1733,7 @@ pub(crate) async fn delete_project_note_handler(
                 .map_err(super::meetings::ApiError::into_plain)?;
         // Another project's meeting shares this recording id: it is untouched, and
         // this project's note goes by the ordinary path below.
-        if let super::meetings::ProjectDeleteKind::Full(_) = kind {
+        if let super::meetings::ProjectDeleteKind::Full = kind {
             return Ok(StatusCode::OK);
         }
     }

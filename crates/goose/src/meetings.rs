@@ -513,6 +513,7 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             project_id      TEXT NOT NULL,
             note_id         TEXT,
             session_id      TEXT,
+            project_slug    TEXT,
             stores_done     INTEGER NOT NULL DEFAULT 0,
             deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         )",
@@ -2330,11 +2331,15 @@ pub struct Tombstone {
     pub note_id: Option<String>,
     /// The hidden triage session that held the write-up prompt and reply.
     pub session_id: Option<String>,
+    /// The project's slug (an id, not text), so the export folder can still be found
+    /// after the project row is gone.
+    pub project_slug: Option<String>,
     /// Every store outside the database was verified empty.
     pub stores_done: bool,
 }
 
-const TOMBSTONE_COLS: &str = "recording_id, project_id, note_id, session_id, stores_done";
+const TOMBSTONE_COLS: &str =
+    "recording_id, project_id, note_id, session_id, project_slug, stores_done";
 
 fn row_to_tombstone(r: &sqlx::sqlite::SqliteRow) -> Tombstone {
     Tombstone {
@@ -2342,6 +2347,7 @@ fn row_to_tombstone(r: &sqlx::sqlite::SqliteRow) -> Tombstone {
         project_id: r.get("project_id"),
         note_id: r.get("note_id"),
         session_id: r.get("session_id"),
+        project_slug: r.get("project_slug"),
         stores_done: r.get::<i64, _>("stores_done") != 0,
     }
 }

@@ -3281,12 +3281,18 @@ pub async fn delete_meeting(
         .as_ref()
         .map(|row| row.note_id.clone())
         .or_else(|| meeting.note_id.clone());
+    let project_slug: Option<String> = sqlx::query_scalar("SELECT slug FROM projects WHERE id = ?")
+        .bind(&meeting.project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| DeleteMeetingError::Database(e.to_string()))?;
     // Ids only: the tombstone never holds meeting text (not even the title).
     let tombstone = meetings::Tombstone {
         recording_id: meeting.id.clone(),
         project_id: meeting.project_id.clone(),
         note_id,
         session_id: row.as_ref().and_then(|row| row.session_id.clone()),
+        project_slug,
         stores_done: false,
     };
 
@@ -3378,12 +3384,14 @@ async fn delete_meeting_in_tx(
 
     sqlx::query(
         "INSERT OR REPLACE INTO meeting_tombstones \
-         (recording_id, project_id, note_id, session_id) VALUES (?, ?, ?, ?)",
+         (recording_id, project_id, note_id, session_id, project_slug) \
+         VALUES (?, ?, ?, ?, ?)",
     )
     .bind(meeting_id)
     .bind(project_id)
     .bind(&tombstone.note_id)
     .bind(&tombstone.session_id)
+    .bind(&tombstone.project_slug)
     .execute(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -3437,9 +3445,10 @@ pub async fn delete_triage_rows(
     if tombstone {
         sqlx::query(
             "INSERT OR IGNORE INTO meeting_tombstones \
-               (recording_id, project_id, note_id, session_id) \
-             SELECT recording_id, project_id, note_id, session_id FROM meeting_triage \
-              WHERE project_id = ? AND recording_id = ?",
+               (recording_id, project_id, note_id, session_id, project_slug) \
+             SELECT recording_id, project_id, note_id, session_id, \
+                    (SELECT slug FROM projects WHERE id = meeting_triage.project_id) \
+               FROM meeting_triage WHERE project_id = ? AND recording_id = ?",
         )
         .bind(project_id)
         .bind(recording_id)

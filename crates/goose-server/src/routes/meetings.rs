@@ -945,18 +945,14 @@ struct DeleteQuery {
 }
 
 /// State of a store the delete empties from outside the database.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum StoreState {
     Done,
+    #[default]
     Failed,
-    /// Could not be checked now (no Brain is mounted); finished later.
+    /// Could not be checked now (no Brain is mounted, or the feed was busy for 30 s);
+    /// finished later.
     Unavailable,
-}
-
-impl Default for StoreState {
-    fn default() -> Self {
-        Self::Failed
-    }
 }
 
 impl Serialize for StoreState {
@@ -1000,7 +996,9 @@ async fn purge_in_brain(
         return StoreState::Unavailable;
     };
     match permagent::brain_feed::purge_keys(brain.clone(), pool.clone(), vec![key.clone()]).await {
-        Ok(()) => StoreState::Done,
+        Ok(true) => StoreState::Done,
+        // A delivery held the feed gate for 30 s: nothing was forgotten yet.
+        Ok(false) => StoreState::Unavailable,
         Err(error) => {
             tracing::warn!(%key, %error, "could not forget a deleted meeting's memory");
             StoreState::Failed
@@ -1034,7 +1032,13 @@ async fn delete_triage_session(
         }
     }
     for id in ids {
-        manager.delete_session(&id).await.map_err(|e| e.to_string())?;
+        if let Err(error) = manager.delete_session(&id).await {
+            // Gone already (a concurrent finish got there first) counts as done.
+            if manager.get_session(&id, false).await.is_err() {
+                continue;
+            }
+            return Err(error.to_string());
+        }
     }
     Ok(())
 }
@@ -1066,11 +1070,19 @@ async fn finish_stores(
             Err(_) => false,
         },
     };
-    // The export file is found by the `-<note id>.md` suffix, so the id is enough.
+    // The export file is found by the `-<note id>.md` suffix in the project's folder:
+    // the slug comes from the project, or from the tombstone once the project is gone.
+    let mut export_unknown = false;
     removed.export = match note_id {
         None => true,
         Some(note_id) => match projects::get_project(pool, &tomb.project_id).await {
-            Ok(Some(project)) => {
+            Ok(found) => {
+                let slug = found.map(|project| project.slug).or_else(|| tomb.project_slug.clone());
+                let Some(slug) = slug else {
+                    // No project and no stored slug: the folder cannot be found.
+                    export_unknown = true;
+                    return finish_rest(brain, manager, pool, tomb, removed, export_unknown).await;
+                };
                 let note = ProjectNote {
                     id: note_id.to_string(),
                     project_id: tomb.project_id.clone(),
@@ -1081,12 +1093,24 @@ async fn finish_stores(
                     updated_at: String::new(),
                     export_path: None,
                 };
-                project_notes::remove_note_export_checked(&project.slug, &note).await
+                project_notes::remove_note_export_checked(&slug, &note).await
             }
-            Ok(None) => true, // the project is gone, and its exports with it
             Err(_) => false,
         },
     };
+    finish_rest(brain, manager, pool, tomb, removed, export_unknown).await
+}
+
+/// The Brain stores and the session, then the verdict (see [`finish_stores`]).
+async fn finish_rest(
+    brain: Option<&permagent::brain_handle::SafeBrain>,
+    manager: &permagent::session::SessionManager,
+    pool: &Pool<Sqlite>,
+    tomb: &Tombstone,
+    mut removed: Removed,
+    export_unknown: bool,
+) -> (Removed, Vec<&'static str>, Vec<&'static str>) {
+    let note_id = tomb.note_id.as_deref();
     removed.memory = match note_id {
         None => StoreState::Done,
         Some(note_id) => {
@@ -1107,7 +1131,14 @@ async fn finish_stores(
     let mut pending: Vec<&'static str> = Vec::new();
     for (state, name) in [
         (if removed.note { StoreState::Done } else { StoreState::Failed }, "note"),
-        (if removed.export { StoreState::Done } else { StoreState::Failed }, "export"),
+        (
+            match (removed.export, export_unknown) {
+                (true, _) => StoreState::Done,
+                (false, true) => StoreState::Unavailable,
+                (false, false) => StoreState::Failed,
+            },
+            "export",
+        ),
         (removed.memory, "memory"),
         (removed.record, "record"),
         (if removed.session { StoreState::Done } else { StoreState::Failed }, "session"),
@@ -1120,6 +1151,9 @@ async fn finish_stores(
     }
     (removed, failed, pending)
 }
+
+/// Most passes [`finish_pending_deletes`] makes in one run.
+const MAX_FINISH_PASSES: usize = 10;
 
 /// Finish the outside stores of every deleted meeting that is not known to be done:
 /// rows removed by the start-up sweep (which had no Brain), a delete made while the
@@ -1138,13 +1172,22 @@ pub async fn finish_pending_deletes(
         }
     };
     let mut done = 0;
-    for tomb in tombstones {
-        let (_, failed, pending) = finish_stores(brain.as_ref(), &manager, &pool, &tomb).await;
-        if failed.is_empty() && pending.is_empty() {
-            if meetings::mark_tombstone_done(&pool, &tomb.recording_id).await.is_ok() {
-                done += 1;
+    let mut tombstones = tombstones;
+    // Another batch while a pass finishes some, so a long list is not left at 50.
+    for _ in 0..MAX_FINISH_PASSES {
+        let mut progress = 0;
+        for tomb in &tombstones {
+            let (_, failed, pending) = finish_stores(brain.as_ref(), &manager, &pool, tomb).await;
+            let finished = failed.is_empty() && pending.is_empty();
+            if finished && meetings::mark_tombstone_done(&pool, &tomb.recording_id).await.is_ok() {
+                progress += 1;
             }
         }
+        done += progress;
+        if progress == 0 {
+            break;
+        }
+        tombstones = meetings::pending_tombstones(&pool, 50).await.unwrap_or_default();
     }
     done
 }
@@ -1232,8 +1275,8 @@ fn delete_error(error: DeleteMeetingError) -> ApiError {
 
 /// What deleting a recording from one project did.
 pub(crate) enum ProjectDeleteKind {
-    /// The meeting (and its note) is gone; the answer of [`run_meeting_delete`].
-    Full(serde_json::Value),
+    /// The meeting (and its note) is gone.
+    Full,
     /// The meeting with this recording id lives in ANOTHER project: only this
     /// project's triage row and items were removed, the meeting is untouched, and
     /// the caller removes this project's note itself.
@@ -1260,7 +1303,7 @@ pub(crate) async fn delete_recording_of_project(
     }
     run_meeting_delete(state, pool, recording_id, Some(project_id))
         .await
-        .map(ProjectDeleteKind::Full)
+        .map(|_| ProjectDeleteKind::Full)
 }
 
 /// Delete every meeting of a project before the project goes (its notes and triage
@@ -1288,9 +1331,29 @@ pub(crate) async fn delete_project_meetings(
     {
         match delete_recording_of_project(state, pool, &id, project_id).await {
             Ok(_) => {}
-            // A triage row whose note is gone: nothing to delete, it cascades.
-            Err(error) if error.status == StatusCode::NOT_FOUND => {}
-            Err(error) => return Err(error),
+            // A triage row whose note is gone: no meeting to delete, but its hidden
+            // session holds the transcript prompt, so the row is tombstoned and
+            // finished like any delete.
+            Err(error) if error.status == StatusCode::NOT_FOUND => {
+                if meeting_triage::delete_triage_rows(pool, project_id, &id, true)
+                    .await
+                    .map_err(delete_error)?
+                {
+                    let tomb = meetings::get_tombstone(pool, &id)
+                        .await
+                        .map_err(ApiError::internal)?;
+                    if let Some(tomb) = tomb {
+                        let manager = state.session_manager();
+                        finish_stores(state.brain.as_ref(), manager, pool, &tomb).await;
+                    }
+                }
+            }
+            Err(mut error) => {
+                if error.body["reason"] == "in_progress" {
+                    error.body["meetingId"] = json!(id);
+                }
+                return Err(error);
+            }
         }
     }
     Ok(())
@@ -3441,5 +3504,96 @@ mod tests {
         assert!(body["error"].is_string());
         let (_, after) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
         assert_eq!(after["localOnly"], before["localOnly"], "nothing was changed");
+    }
+
+    // ── Second delta: tombstone slug, orphan triage rows, project row guard ─
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_export_is_found_from_the_tombstone_after_the_project_is_gone() {
+        let fx = fixture().await;
+        let project = create_project(&fx.pool, project_named(&format!("Slug {}", tag())))
+            .await
+            .unwrap();
+        let recording = format!("r4-slug-{}", tag());
+        let note_id = save_in_project(&fx.pool, &project.id, &recording).await;
+        let note = project_notes::get_note(&fx.pool, &project.id, &note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        project_notes::write_note_export(
+            &fx.pool,
+            &project.slug,
+            &project.name,
+            &note,
+            Some("meeting"),
+            None,
+        )
+        .await;
+        let export = project_notes::note_export_path(&project.slug, &note);
+        assert!(export.exists());
+
+        // The meeting goes (database half only), then the project row, then the
+        // outside stores are finished from the tombstone alone.
+        meeting_triage::delete_meeting(&fx.pool, &recording).await.unwrap();
+        assert!(permagent::projects::delete_project(&fx.pool, &project.id).await.unwrap());
+        let tomb = meetings::get_tombstone(&fx.pool, &recording).await.unwrap().unwrap();
+        assert_eq!(tomb.project_slug.as_deref(), Some(project.slug.as_str()));
+        let (removed, failed, _) =
+            finish_stores(None, fx.state.session_manager(), &fx.pool, &tomb).await;
+        assert!(removed.export, "found by the stored slug");
+        assert!(!failed.contains(&"export"));
+        assert!(!export.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_triage_row_whose_note_is_gone_is_tombstoned_when_its_project_is_deleted() {
+        let fx = fixture().await;
+        let project = create_project(&fx.pool, project_named(&format!("Orphan {}", tag())))
+            .await
+            .unwrap();
+        let recording = format!("r4-orphan-{}", tag());
+        let note_id = save_in_project(&fx.pool, &project.id, &recording).await;
+        sqlx::query("DELETE FROM project_notes WHERE id = ?")
+            .bind(&note_id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meetings WHERE id = ?")
+            .bind(&recording)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+
+        let (status, body) =
+            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let tomb = meetings::get_tombstone(&fx.pool, &recording).await.unwrap();
+        assert!(tomb.is_some(), "its hidden session is finished like any delete");
+        let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
+        assert_eq!(count(&fx.pool, triage, &recording).await, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_project_row_is_not_deleted_while_a_meeting_remains() {
+        let fx = fixture().await;
+        let project = create_project(&fx.pool, project_named(&format!("Guard {}", tag())))
+            .await
+            .unwrap();
+        let recording = format!("r4-guard-{}", tag());
+        save_in_project(&fx.pool, &project.id, &recording).await;
+
+        let refused = permagent::projects::delete_project(&fx.pool, &project.id).await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(permagent::projects::get_project(&fx.pool, &project.id)
+            .await
+            .unwrap()
+            .is_some());
+        // Through the route the meeting goes first and the project follows.
+        let (status, _) =
+            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        assert_eq!(status, StatusCode::OK);
     }
 }
