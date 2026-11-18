@@ -87,6 +87,8 @@ describe('warnings', () => {
     l = applyWarning(l, warnEvent('gap', { track: 'me', ms: 9 }), now + 500);
     expect(l).toHaveLength(1);
     expect(applyWarning(l, warnEvent('transcription-failed', { detail: 'busy' }), now)).toBe(l);
+    // Spec 4b: nothing is said during the call about words that were not written; the count comes after, from the receipt.
+    expect(applyWarning(l, warnEvent('falling-behind', { track: 'them' }), now)).toBe(l);
   });
 });
 
@@ -137,7 +139,8 @@ describe('failure codes and the words on screen', () => {
     expect(startFailureCopy('other-side-refused', 0, false, true).body).toContain('System Audio Recording');
     expect(startFailureCopy('other-side-refused', 0, false, false).body).toContain('Screen Recording');
     expect(startFailureCopy('other-side-refused', 0).body).toContain('Screen Recording');
-    expect(hintText({ code: 'no-system-audio', detail: systemSettingName(true) })).toContain('Turn on System Audio Recording for Permagent');
+    expect(hintText({ code: 'no-system-audio', detail: systemSettingName(true) })).toContain('Cannot hear them. Turn on System Audio Recording in System Settings.');
+    expect(hintText({ code: 'no-system-audio', detail: 'Screen Recording' })).toContain('Turn on Screen Recording for Permagent in System Settings.');
   });
   it('a recorder that stopped mid-meeting says so; a recorder that never started says that', () => {
     expect(startFailureCopy('recorder-failed', 0).title).toBe('Could not start the meeting');
@@ -152,7 +155,7 @@ describe('failure codes and the words on screen', () => {
   });
   it('no sentence the recorder can put on screen uses a banned word (the harness scan\'s list, plus the spec\'s)', () => {
     const BANNED = /\b(triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|queued|regenerate|sources?|far side|microphone track|system audio(?! recording))\b/i;
-    const hints = (['audio-not-saved', 'transcription-unavailable', 'falling-behind', 'end-failed', 'near-silent', 'far-silent', 'gap', 'mic-switched', 'other-side-lost'] as const)
+    const hints = (['audio-not-saved', 'transcription-unavailable', 'end-failed', 'near-silent', 'far-silent', 'gap', 'mic-switched', 'other-side-lost'] as const)
       .flatMap(code => [hintText({ code }), hintText({ code, detail: 'not-set-up' }), hintText({ code, paused: true })]);
     for (const sentence of [...allFailureSentences(), ...allWarningSentences(), ...hints, hintText({ code: 'no-system-audio', detail: 'System Audio Recording' })]) {
       expect(sentence, sentence).not.toMatch(BANNED);

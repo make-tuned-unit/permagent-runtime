@@ -14,7 +14,7 @@ import { warningSentence } from './meetingFailureCopy';
 export type HintCode =
   | 'no-system-audio' | 'no-mic' | 'save-failing' | 'mic-switched' | 'mic-gone' | 'gap'
   | 'far-silent' | 'near-silent' | 'other-side-lost' | 'pause-resume-failed' | 'stop-unconfirmed'
-  | 'audio-not-saved' | 'transcription-unavailable' | 'falling-behind' | 'end-failed';
+  | 'audio-not-saved' | 'transcription-unavailable' | 'end-failed';
 
 export interface LiveHintValue {
   code: HintCode;
@@ -29,7 +29,11 @@ export interface LiveHintValue {
 /** The exact line for a hint (spec wording). Pure; tested. */
 export function hintText(h: LiveHintValue): string {
   switch (h.code) {
-    case 'no-system-audio': return `Cannot hear the other side. Turn on ${h.detail ?? 'System Audio Recording'} for Permagent in System Settings.${h.paused ? '' : ' Your side is still being recorded.'}`;
+    case 'no-system-audio':
+      // The recorder's setting has the longer name: "for Permagent" goes so the line fits two lines at 360px.
+      return h.detail === 'System Audio Recording'
+        ? `Cannot hear them. Turn on System Audio Recording in System Settings.${h.paused ? '' : ' Your side is still recorded.'}`
+        : `Cannot hear the other side. Turn on ${h.detail ?? 'System Audio Recording'} for Permagent in System Settings.${h.paused ? '' : ' Your side is still being recorded.'}`;
     case 'no-mic': return 'Cannot hear you. Check the microphone.';
     case 'save-failing': return 'This Mac is nearly out of space, so there is no safety copy. End the meeting soon.';
     case 'mic-switched': return `Your microphone disconnected.${h.detail ? ` Now using ${h.detail}.` : ''}`;
@@ -41,7 +45,7 @@ export function hintText(h: LiveHintValue): string {
     case 'other-side-lost': return h.paused ? 'Cannot hear the other side right now.' : 'Cannot hear the other side right now. Your side is still being recorded.';
     case 'pause-resume-failed': return 'Could not pause or resume the recording. What was recorded so far and your notes are kept.';
     case 'end-failed': return 'Could not end the meeting. Try End meeting again.';
-    case 'audio-not-saved': case 'transcription-unavailable': case 'falling-behind': return warningSentence(h.code, h.detail);
+    case 'audio-not-saved': case 'transcription-unavailable': return warningSentence(h.code, h.detail);
   }
 }
 

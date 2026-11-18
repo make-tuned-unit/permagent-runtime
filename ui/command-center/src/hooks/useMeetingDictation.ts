@@ -61,7 +61,7 @@ export type MeetingFailureCode =
   | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
   | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed' | 'previous-meeting-closing'
   | 'meeting-deleted'
-  | 'recorder-failed' | 'recorder-unsupported' | 'end-failed'
+  | 'recorder-failed' | 'recorder-unsupported' | 'end-failed' | 'meeting-lost'
   | 'unknown';
 
 export type MeetingDictationState =
@@ -842,6 +842,11 @@ export function useMeetingDictation() {
   const nativeHandlersRef = useRef<MeetingEventHandlers | null>(null);
   const nativeApiRef = useRef<NativeApi | null>(null);
   const discardInFlightRef = useRef<Promise<void> | null>(null);
+  /** The pipeline the meeting in hand was started on (Discard follows it, not the probe). */
+  const pipelineUsedRef = useRef<'native' | 'legacy' | null>(null);
+  const [nativeStarting, setNativeStarting] = useState(false);
+  /** After a reload into `paused` the pause instant is unknown: the panel says "Paused" without a time. */
+  const [pausedTimeKnown, setPausedTimeKnown] = useState(true);
   const clockZeroRef = useRef(0);
   const levelTimerRef = useRef<ReturnType<typeof setInterval>>();
   const [nativeMode, setNativeMode] = useState(false);
@@ -1398,10 +1403,14 @@ export function useMeetingDictation() {
       return;
     }
     // The native recorder owns capture when it is here; everything below is the old pipeline, untouched.
+    // Which pipeline runs is decided only once the probe has settled (instant outside the desktop app).
+    await nativeReadyRef.current;
     if (nativeCapsRef.current?.recorder) {
+      pipelineUsedRef.current = 'native';
       await nativeApiRef.current?.start(nextTarget, { mic: micWanted, system: systemAudio, app });
       return;
     }
+    pipelineUsedRef.current = 'legacy';
     const startLifecycleGeneration = lifecycleGenerationRef.current;
     const startRecordingIdentity = recordingIdRef.current;
     startingRef.current = true;
@@ -2265,6 +2274,17 @@ export function useMeetingDictation() {
     }
   }, []);
 
+  /** Every line of a meeting arrives before its `stopped` (the contract), but the command's answer and the events travel
+   *  separately: after the receipt, wait for `stopped` (up to 2 s; after a reload the event is already gone) so the
+   *  last line is in the note. */
+  const awaitStopped = useCallback(async (s: NativeSession) => {
+    if (s.stopped) return;
+    await new Promise<void>(resolve => {
+      const t = setTimeout(resolve, 2000);
+      s.waiters.push(() => { clearTimeout(t); resolve(); });
+    });
+  }, []);
+
   /** `meeting_stop`: the receipt. `stop-timeout` and `stopping` are not failures: the recorder finishes by itself and
    *  keeps the receipt, so wait for `stopped` and ask again. */
   const collectReceipt = useCallback(async (s: NativeSession): Promise<{ receipt: MeetingStopReceipt | null; error: string | null }> => {
@@ -2303,7 +2323,7 @@ export function useMeetingDictation() {
         return null;
       }
       // Every line of the meeting is emitted before its `stopped`, but the answer and the events travel separately.
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await awaitStopped(s);
       if (nativeRef.current !== s || lifecycleGenerationRef.current !== lifecycle) return null;
       const receipt = got.receipt;
       setNativeWarnings([]); // rule 1: nothing is taken back at the end, so drop what was shown
@@ -2343,7 +2363,7 @@ export function useMeetingDictation() {
     } finally {
       stoppingRef.current = false;
     }
-  }, [collectReceipt, moveTo, stopNativeTimers, startNativeTimers, clearDraft, stashDraft, attemptSave, setError]);
+  }, [collectReceipt, awaitStopped, moveTo, stopNativeTimers, startNativeTimers, clearDraft, stashDraft, attemptSave, setError]);
 
   /** The recorder ended the meeting on its own (`meeting_state: failed`). It stays the active meeting until its receipt
    *  is collected, so collect it; keep what was heard as a recovery draft; show the cause by its code. */
@@ -2358,7 +2378,7 @@ export function useMeetingDictation() {
       setNativeWarnings([]);
       const got = await collectReceipt(s);
       if (nativeRef.current !== s) return;
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await awaitStopped(s);
       if (nativeRef.current !== s) return;
       if (got.receipt) s.backfill = got.receipt.backfill ?? 0;
       const durationMs = got.receipt?.durationMs ?? Math.max(0, Date.now() - clockZeroRef.current);
@@ -2379,10 +2399,11 @@ export function useMeetingDictation() {
     } finally {
       stoppingRef.current = false;
     }
-  }, [collectReceipt, moveTo, stopNativeTimers, stashDraft, clearDraft, setActiveSources, setError]);
+  }, [collectReceipt, awaitStopped, moveTo, stopNativeTimers, stashDraft, clearDraft, setActiveSources, setError]);
 
   const nativeStart = useCallback(async (nextTarget: MeetingTarget, o: { mic: boolean; system: boolean; app: SystemAudioApp | null }) => {
     startingRef.current = true;
+    setNativeStarting(true);
     const fail = (message: string, code: MeetingFailureCode) => {
       setError(message, code);
       resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
@@ -2476,6 +2497,7 @@ export function useMeetingDictation() {
       }
     } finally {
       startingRef.current = false;
+      setNativeStarting(false);
     }
   }, [clearNativeView, failNative, moveTo, resetHeard, resetMeetingFields, clearDraft, setActiveSources, setError, setSystemAudioError, startNativeTimers, stashDraft, stopNativeTimers]);
 
@@ -2485,6 +2507,7 @@ export function useMeetingDictation() {
     if (stateRef.current !== 'recording' || s.ending || startingRef.current || stoppingRef.current || resumingRef.current) return Promise.resolve(false);
     const at = Date.now();
     pausedAtRef.current = at;
+    setPausedTimeKnown(true);
     setElapsedSeconds(Math.max(0, Math.floor((at - clockZeroRef.current) / 1000)));
     moveTo('pausing');
     const op = (async () => {
@@ -2536,6 +2559,8 @@ export function useMeetingDictation() {
 
   const nativeDiscard = useCallback(() => {
     const s = nativeRef.current;
+    // A save that failed leaves a stopped meeting whose audio is still on disk: deleting its words deletes it too.
+    const toDelete = s?.meetingId ?? unsavedRef.current?.recordingId;
     lifecycleGenerationRef.current += 1;
     stopRequestedRef.current = false;
     stopNativeTimers();
@@ -2558,11 +2583,11 @@ export function useMeetingDictation() {
     setState('idle');
     // The recorder deletes the audio (it takes up to ~18 s; it must be asked again after not-active, stopping or
     // stop-timeout) and the next Start waits for it. A draft id from before the recorder has no folder.
-    if (s && !s.meetingId.startsWith('legacy-')) {
+    if (toDelete && !toDelete.startsWith('legacy-')) {
       const run = (async () => {
         for (let attempt = 0; attempt < 6; attempt++) {
           try {
-            const r = await meetingDiscard(s.meetingId);
+            const r = await meetingDiscard(toDelete);
             // The daemon has no route to delete a meeting's stored lines yet; say so rather than pretend.
             if (r.segmentsMayRemain) console.warn('[meeting] discarded; the daemon may still hold transcript lines for this meeting (no delete route exists yet)');
             return;
@@ -2593,7 +2618,7 @@ export function useMeetingDictation() {
       // Nothing says which project this meeting belongs to: end it so it is not left recording unseen. Its sound stays on this Mac.
       try { await meetingStop(id); } catch { /* it ends by itself */ }
       setNativeActiveMarker(null);
-      setError('The meeting could not be found again.', 'unknown');
+      setError('The meeting could not be found after a reload.', 'meeting-lost');
       moveTo('error');
       return;
     }
@@ -2619,7 +2644,7 @@ export function useMeetingDictation() {
     setNativeActiveMarker(id);
     if (st.state === 'failed') { void failNative(session, st.reason); return; }
     if (st.state === 'stopping' || st.state === 'stopped') { void finishNative(session); return; }
-    if (st.state === 'paused') pausedAtRef.current = Date.now();
+    if (st.state === 'paused') { pausedAtRef.current = Date.now(); setPausedTimeKnown(false); }
     startNativeTimers();
     moveTo(st.state === 'paused' ? 'paused' : 'recording');
   }, [failNative, finishNative, moveTo, resetHeard, setActiveSources, setError, setMeetingTitle, startNativeTimers]);
@@ -2638,6 +2663,8 @@ export function useMeetingDictation() {
         s.stopped = true;
         setNativeWarnings([]);
         s.waiters.splice(0).forEach(wake => wake());
+        // A stop nobody here asked for (another window, the app's own end): move to the finish path, never stay "recording".
+        if (!s.ending && s.startResolved) void finishNative(s);
       } else if (e.state === 'paused') {
         if (stateRef.current === 'recording' || stateRef.current === 'pausing') {
           if (pausedAtRef.current === null) pausedAtRef.current = Date.now();
@@ -2706,7 +2733,7 @@ export function useMeetingDictation() {
 
   /** Discard the recording (and any unsaved transcript) without saving. */
   const discard = useCallback(() => {
-    if (nativeCapsRef.current?.recorder && nativeApiRef.current) { nativeApiRef.current.discard(); return; }
+    if ((pipelineUsedRef.current === 'native' || nativeRef.current) && nativeApiRef.current) { nativeApiRef.current.discard(); return; }
     lifecycleGenerationRef.current += 1;
     stopRequestedRef.current = false;
     teardownAudio();
@@ -2841,6 +2868,10 @@ export function useMeetingDictation() {
     nativeWarnings,
     /** Native recorder only: sound seen from each side since Start or Resume, and when that began (ms). */
     nativeHeard,
+    /** Native recorder only: a start is under way (up to 5 s): show "Starting…". */
+    nativeStarting,
+    /** False after a reload into a paused meeting: the pause instant is unknown. */
+    pausedTimeKnown,
     pendingTranscriptions,
     /** The notepad the user types into while recording. */
     userNotes,

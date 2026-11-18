@@ -144,21 +144,35 @@ export async function listenMeetingEvents(h: MeetingEventHandlers): Promise<() =
 
 let blocked = false;
 let watching: Promise<void> | null = null;
+const blockedListeners = new Set<() => void>();
 
 function applyState(s: RecorderState): void {
+  const was = blocked;
   blocked = s === 'starting' || s === 'recording' || s === 'paused' || s === 'stopping';
+  if (blocked && !was) blockedListeners.forEach(f => { try { f(); } catch { /* a listener must not break the mirror */ } });
+}
+
+/** Be told when the recorder turns on (a meeting starts), to stop sound that is already playing. Returns the unsubscribe. */
+export function onMeetingSoundBlocked(f: () => void): () => void {
+  blockedListeners.add(f);
+  return () => { blockedListeners.delete(f); };
 }
 
 /** Start mirroring the recorder's state into `meetingSoundBlocked()` (once per window). */
 export function watchMeetingSound(): void {
   if (!inDesktopApp() || watching) return;
   watching = (async () => {
+    let off: (() => void) | null = null;
     try {
       eventPromise ??= import('@tauri-apps/api/event');
       const { listen } = await eventPromise;
-      await listen<MeetingStateEvent>(MEETING_EVENTS.state, e => applyState(e.payload.state));
-      blocked = (await invoke<unknown>('meeting_is_recording')) === true;
-    } catch { watching = null; }
+      off = await listen<MeetingStateEvent>(MEETING_EVENTS.state, e => applyState(e.payload.state));
+      applyState((await invoke<unknown>('meeting_is_recording')) === true ? 'recording' : 'idle');
+    } catch {
+      // One listener at most: undo the one that landed before trying again on the next call.
+      try { off?.(); } catch { /* already gone */ }
+      watching = null;
+    }
   })();
 }
 

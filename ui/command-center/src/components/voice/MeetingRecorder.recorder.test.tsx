@@ -42,7 +42,7 @@ let root: Root; let host: HTMLDivElement;
 const FRESH = { ...mockDictation };
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(mockDictation, FRESH, { nativeWarnings: [], triage: null });
+  Object.assign(mockDictation, FRESH, { nativeWarnings: [], triage: null, recoveredDrafts: [], nativeStarting: false, pausedTimeKnown: true });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); document.body.querySelectorAll('[role="menu"]').forEach(m => m.remove()); });
@@ -92,7 +92,7 @@ describe('in the call on the recorder', () => {
   it('a permission problem names System Audio Recording, and says your side is still being recorded', async () => {
     mockDictation.nativeWarnings = [{ code: 'no-system-audio', detail: 'tap-create', since: Date.now() }];
     await render();
-    expect(panel().textContent).toContain('Turn on System Audio Recording for Permagent in System Settings. Your side is still being recorded.');
+    expect(panel().textContent).toContain('Cannot hear them. Turn on System Audio Recording in System Settings. Your side is still recorded.');
     expect(panel().textContent).not.toContain('Screen Recording');
   });
 
@@ -117,8 +117,8 @@ describe('in the call on the recorder', () => {
     mockDictation.nativeWarnings = [{ code: 'no-system-audio', detail: 'tap-create', since: Date.now() }];
     await render();
     expect(panel().textContent).toContain('Paused at');
-    expect(panel().textContent).toContain('Turn on System Audio Recording for Permagent in System Settings.');
-    expect(panel().textContent).not.toContain('Your side is still being recorded');
+    expect(panel().textContent).toContain('Turn on System Audio Recording in System Settings.');
+    expect(panel().textContent).not.toContain('Your side is still');
   });
 
   it('a pause that could not be made says so, and what is kept', async () => {
@@ -135,13 +135,49 @@ describe('in the call on the recorder', () => {
 });
 
 describe('the cards on the recorder', () => {
-  it('a recorder that stopped by itself says Recording stopped, and what is kept', async () => {
-    Object.assign(mockDictation, { state: 'error', errorCode: 'recorder-failed', elapsedSeconds: 600, draftKept: true });
+  it('a recorder that stopped by itself says how far the meeting is saved, and offers Write notes and Start again (B12)', async () => {
+    const draft = { projectId: 'fixture', projectName: 'Synthetic review', startedAt: '2026-11-18T10:00:00.000Z', parts: [], farParts: [], recordingId: 'm1', native: { segments: [], sources: { mic: true, system: true, app: null }, clockZero: 0 } };
+    const recoverDraft = vi.fn(async () => ({ projectId: 'fixture', noteId: 'n' }));
+    Object.assign(mockDictation, { state: 'error', errorCode: 'recorder-failed', elapsedSeconds: 1900, draftKept: true, recoveredDrafts: [draft], recoverDraft });
     await render();
-    const card = document.querySelector('[role="alert"]')!;
+    const card = document.querySelector('[role="alert"]')!.parentElement!;
     expect(card.textContent).toContain('Recording stopped');
+    expect(card.textContent).toContain('Everything up to 31:40 is saved. Notes will be written from that.');
+    expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).toEqual(['Write notes', 'Start again']);
+    await act(async () => { Array.from(card.querySelectorAll('button')).find(b => b.textContent === 'Write notes')!.click(); });
+    expect(recoverDraft).toHaveBeenCalledWith(draft);
+    expect(mockDictation.discard).toHaveBeenCalled();
+  });
+
+  it('with nothing kept, a stopped recorder says so plainly and offers only Dismiss', async () => {
+    Object.assign(mockDictation, { state: 'error', errorCode: 'recorder-failed', elapsedSeconds: 600, draftKept: false, recoveredDrafts: [] });
+    await render();
+    const card = document.querySelector('[role="alert"]')!.parentElement!;
     expect(card.textContent).toContain('The recorder stopped working. Start a new meeting.');
-    expect(card.textContent).toContain('What was recorded is kept.');
+    expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).toEqual(['Dismiss']);
+  });
+
+  it('a meeting not found after a reload says its audio is kept, and offers no Try again', async () => {
+    Object.assign(mockDictation, { state: 'error', errorCode: 'meeting-lost', elapsedSeconds: 0 });
+    await render();
+    const card = document.querySelector('[role="alert"]')!.parentElement!;
+    expect(card.textContent).toContain('The meeting could not be found after a reload. Its audio is kept on this Mac.');
+    expect(card.textContent).not.toContain('Try again');
+  });
+
+  it('shows "Starting…" while the recorder starts, so the panel is never blank', async () => {
+    Object.assign(mockDictation, { state: 'idle', nativeStarting: true });
+    await render();
+    const card = document.querySelector('[role="group"][aria-label="Starting the meeting"]')!;
+    expect(card.textContent).toContain('Starting…');
+    expect(card.textContent).toContain('Planning');
+  });
+
+  it('after a reload into a paused meeting the panel says "Paused", not a time that is only the reload', async () => {
+    Object.assign(mockDictation, { state: 'paused', pausedTimeKnown: false });
+    await render();
+    expect(panel().textContent).toContain('Paused');
+    expect(panel().textContent).not.toContain('Paused at');
   });
 
   it('the other side refused names System Audio Recording on the recorder, Screen Recording on the old helper', async () => {

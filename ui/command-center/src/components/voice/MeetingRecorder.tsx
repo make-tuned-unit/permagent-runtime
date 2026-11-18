@@ -38,7 +38,7 @@ import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import { AfterCardBody, type AfterStatus } from './AfterCard';
 import { type LiveHintValue } from './LiveHint';
-import { CouldNotStartBody, LivePanel } from './LivePanel';
+import { CouldNotStartBody, LivePanel, StartingBody } from './LivePanel';
 import { SYSTEM_SETTING_NAME, backfillNotice, recoveredNotice, startFailureCopy, systemSettingName } from './meetingFailureCopy';
 import { nativeHint } from '../../hooks/nativeMeeting';
 import { useExitFrame } from './meetingMotion';
@@ -181,7 +181,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     userNotes, setUserNotes,
     meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee, clearMeetingFields,
     triage, retryTriage, refreshTriage, dismissTriage,
-    pipeline, liveLines, levels, nativeWarnings, nativeHeard,
+    pipeline, liveLines, levels, nativeWarnings, nativeHeard, nativeStarting, pausedTimeKnown,
   } = useDictation();
   /** The native recorder is in charge (levels, warnings and the other-side setting's name come from it). */
   const recorder = pipeline === 'recorder';
@@ -338,7 +338,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const newestDraft = recoveredDrafts[0];
   const showAfter = triage !== null && !newestDraft && state === 'idle';
   const showRecovered = Boolean(newestDraft) && state === 'idle';
-  const showPanel = busy || state === 'error' || showAfter || showRecovered;
+  const starting = Boolean(nativeStarting) && state !== 'recording';
+  const showPanel = busy || starting || state === 'error' || showAfter || showRecovered;
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
   const [dockSlot, setDockSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -432,7 +433,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           <LivePanel
             state={state as 'recording' | 'pausing' | 'paused' | 'stop-unconfirmed' | 'resuming'}
             title={meetingTitle} autoTitle={autoTitle} onTitle={setMeetingTitle}
-            elapsed={formatElapsed(elapsedSeconds)}
+            elapsed={pausedTimeKnown === false && state !== 'recording' && state !== 'resuming' ? '' : formatElapsed(elapsedSeconds)}
             notes={userNotes} onNotes={setUserNotes} notepadRef={notepadRef}
             sides={meetingSidesOf(activeSources) ?? 'mic'}
             youHeard={youHeard} themHeard={themHeard}
@@ -445,6 +446,13 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             canResume={!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed}
             onEnd={handleStop} onPause={pause} onResume={resume} onDiscard={discard}
           />
+        </PanelFrame>
+      );
+    }
+    if (starting) {
+      return (
+        <PanelFrame docked={docked} label="Starting the meeting">
+          <StartingBody title={meetingTitle || autoTitle} />
         </PanelFrame>
       );
     }
@@ -484,7 +492,9 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           </PanelFrame>
         );
       }
-      const failure = startFailureCopy(errorCode, elapsedSeconds, Boolean(draftKept), recorder);
+      const failure = startFailureCopy(errorCode, elapsedSeconds, Boolean(draftKept), recorder, formatElapsed(elapsedSeconds));
+      // B12: a recorder that stopped by itself with words kept offers to write the notes from them.
+      const writeFromKept = errorCode === 'recorder-failed' && failure.stopped && Boolean(draftKept) && Boolean(newestDraft);
       return (
         <PanelFrame docked={docked} label={failure.title}>
           <CouldNotStartBody
@@ -492,6 +502,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             // A meeting that stopped by itself keeps its words: Try again would discard them.
             onTryAgain={failure.stopped ? undefined : () => { void discard(); openStart(); }}
             onDismiss={discard}
+            primary={writeFromKept ? { label: 'Write notes', onClick: async () => { if (newestDraft && (await recoverDraft(newestDraft)) !== null) discard(); } } : undefined}
+            secondary={writeFromKept ? { label: 'Start again', onClick: () => { discard(); openStart(); } } : undefined}
           />
         </PanelFrame>
       );

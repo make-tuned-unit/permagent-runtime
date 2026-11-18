@@ -45,6 +45,9 @@ interface Rec {
   discardScript: Array<{ code: string } | Record<string, unknown>>;
   running: boolean;
   failDuringStart: string | null;
+  /** The last line and `stopped` arrive AFTER `meeting_stop` has answered (the two travel separately). */
+  lateTail: { track: 'me' | 'them'; startMs: number; text: string } | null;
+  startGate: Promise<void> | null;
 }
 let rec: Rec;
 const idleStatus = { state: 'idle', part: 0, farSideConfirmed: false, backfill: 0, recording: false };
@@ -62,7 +65,7 @@ beforeEach(() => {
   localStorage.clear();
   handlers = {}; order = [];
   resetMeetingCapabilities(); resetMeetingSoundGate();
-  rec = { caps: { recorder: true, systemAudio: true }, status: { ...idleStatus }, startReject: null, stopScript: [], receipt: {}, discardScript: [], running: false, failDuringStart: null };
+  rec = { caps: { recorder: true, systemAudio: true }, status: { ...idleStatus }, startReject: null, stopScript: [], receipt: {}, discardScript: [], running: false, failDuringStart: null, lateTail: null, startGate: null };
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   listen.mockImplementation(async (event: string, h: Handler) => {
     order.push(`listen:${event}`);
@@ -77,6 +80,7 @@ beforeEach(() => {
       case 'meeting_status': return rec.status;
       case 'meeting_is_recording': return rec.running;
       case 'meeting_start': {
+        if (rec.startGate) await rec.startGate;
         if (rec.startReject) throw rec.startReject;
         rec.running = true;
         rec.status = { state: 'recording', meetingId: id, sides: args!.sides, part: 0, farSideConfirmed: false, backfill: 0, recording: true };
@@ -93,6 +97,14 @@ beforeEach(() => {
         rec.running = false;
         rec.status = { ...idleStatus };
         emit('meeting_state', { meetingId: id, state: 'stopping', part: 0 });
+        if (rec.lateTail) {
+          const tail = rec.lateTail;
+          setTimeout(() => {
+            emit('meeting_segment', { meetingId: id, track: tail.track, startMs: tail.startMs, endMs: tail.startMs + 2000, text: tail.text, engine: 'test' });
+            emit('meeting_state', { meetingId: id, state: 'stopped', part: 0 });
+          }, 400);
+          return receiptFor(id, rec.receipt);
+        }
         emit('meeting_state', { meetingId: id, state: 'stopped', part: 0 });
         return receiptFor(id, rec.receipt);
       }
@@ -560,5 +572,93 @@ describe('the recorder\'s answer for the other side', () => {
     resetMeetingCapabilities();
     const r2 = await mountReady();
     expect(await r2.h.systemAudioAvailable()).toBe(false);
+  });
+});
+
+describe('review fixes (C2b review, 2026-11-18)', () => {
+  it('B1: a stop that answers BEFORE its last line and its `stopped` still saves that line', async () => {
+    const r = await mountReady();
+    await run(() => r.h.start(PROJECT));
+    const id = meetingId();
+    seg(id, 'them', 1000, 'First thing said.');
+    rec.lateTail = { track: 'me', startMs: 5000, text: 'The very last sentence.' };
+    await run(() => r.h.stop());
+    expect(body()).toContain('First thing said.');
+    expect(body()).toContain('The very last sentence.');
+    expect(body().indexOf('First thing')).toBeLessThan(body().indexOf('The very last'));
+  });
+
+  it('a stop nobody here asked for moves to the finish path and saves, never staying "recording"', async () => {
+    const r = await mountReady();
+    await run(() => r.h.start(PROJECT));
+    const id = meetingId();
+    seg(id, 'me', 1000, 'Said before it ended elsewhere.');
+    act(() => emit('meeting_state', { meetingId: id, state: 'stopped', part: 0 }));
+    await later(600);
+    expect(createProjectNote).toHaveBeenCalledTimes(1);
+    expect(body()).toContain('Said before it ended elsewhere.');
+    expect(r.h.state).toBe('idle');
+  });
+
+  it('a running meeting with no draft is an orphan with its own code, and its audio is not deleted', async () => {
+    rec.status = { state: 'recording', meetingId: 'orphan-2', part: 0, farSideConfirmed: false, backfill: 0, recording: true };
+    const r = await mountReady();
+    expect(r.h.errorCode).toBe('meeting-lost');
+    expect(invoke.mock.calls.some(c => c[0] === 'meeting_discard')).toBe(false);
+  });
+
+  it('start waits for the capability probe, so the recorder (not the old pipeline) is chosen even when Start is pressed at once', async () => {
+    const r = mount(); // no settle: the handshake may still be in flight
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT));
+    expect(invoke.mock.calls.some(c => c[0] === 'meeting_start')).toBe(true);
+    expect(invoke.mock.calls.some(c => c[0] === 'start_system_audio')).toBe(false);
+  });
+
+  it('"starting" is true while the recorder starts, then false', async () => {
+    const r = await mountReady();
+    let open!: () => void;
+    rec.startGate = new Promise<void>(res => { open = res; });
+    let started!: Promise<void>;
+    act(() => { started = r.h.start(PROJECT); });
+    await settle(2);
+    expect(r.h.nativeStarting).toBe(true);
+    expect(r.h.state).toBe('idle');
+    open();
+    await act(async () => { await started; });
+    expect(r.h.nativeStarting).toBe(false);
+    expect(r.h.state).toBe('recording');
+  });
+
+  it('discarding words after a failed save also deletes the stopped meeting\'s audio', async () => {
+    const r = await mountReady();
+    await run(() => r.h.start(PROJECT));
+    const id = meetingId();
+    seg(id, 'me', 1000, 'Words that could not be saved.');
+    createProjectNote.mockRejectedValueOnce(new Error('daemon down'));
+    await run(() => r.h.stop());
+    expect(r.h.errorCode).toBe('save-failed');
+    act(() => r.h.discard());
+    await settle();
+    const discards = invoke.mock.calls.filter(c => c[0] === 'meeting_discard');
+    expect(discards).toHaveLength(1);
+    expect((discards[0][1] as { meetingId: string }).meetingId).toBe(id);
+  });
+
+  it('a reload into a paused meeting does not claim a pause time it does not know', async () => {
+    const a = await mountReady();
+    await run(() => a.h.start(PROJECT));
+    const id = meetingId();
+    seg(id, 'me', 1000, 'Before.');
+    a.unmount();
+    rec.status = { state: 'paused', meetingId: id, part: 0, farSideConfirmed: false, backfill: 0, recording: true };
+    resetMeetingCapabilities();
+    const b = await mountReady();
+    expect(b.h.state).toBe('paused');
+    expect(b.h.pausedTimeKnown).toBe(false);
+    expect(await run(() => b.h.pause())).toBe(false); // already paused: nothing changes
+    await run(() => b.h.resume());
+    await run(() => b.h.pause());
+    expect(b.h.pausedTimeKnown).toBe(true);
   });
 });

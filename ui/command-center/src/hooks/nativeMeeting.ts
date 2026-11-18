@@ -136,8 +136,8 @@ export const CLEARABLE = ['far-side-quiet', 'no-system-audio', 'no-mic', 'record
 const TAKEN_BACK_BY_RESTART = ['far-side-quiet', 'no-system-audio', 'no-mic'];
 /** How long a one-off line stays (spec §4b hints 4 and 6). */
 export const ONE_OFF_MS = 6000;
-/** Not shown during the call: the audio is kept and the count comes after (spec §4b). */
-const SILENT_DURING_CALL = ['transcription-failed'];
+/** Not shown during the call: the audio is kept and the count comes after, in the receipt's backfill (spec §4b). */
+const SILENT_DURING_CALL = ['transcription-failed', 'falling-behind'];
 
 /** Fold one `meeting_warning` into the list. `info: true` is for the log, never shown; the test is the flag,
  *  not the code. Pure; tested. */
@@ -155,7 +155,7 @@ export function applyWarning(list: ActiveWarning[], e: MeetingWarningEvent, now:
   if (e.code === 'recorder-restarting') base = list.filter(w => !TAKEN_BACK_BY_RESTART.includes(w.code));
   const one: ActiveWarning = {
     code: e.code, ...(e.detail ? { detail: e.detail } : {}), ...(e.track ? { track: e.track } : {}), since: now,
-    ...(['gap', 'mic-gone'].includes(e.code) ? { until: now + ONE_OFF_MS } : e.code === 'falling-behind' ? { until: now + 2 * ONE_OFF_MS } : {}),
+    ...(['gap', 'mic-gone'].includes(e.code) ? { until: now + ONE_OFF_MS } : {}),
   };
   // One entry per code (and track): a repeat refreshes it.
   return [...base.filter(w => !(w.code === one.code && w.track === one.track)), one];
@@ -168,7 +168,7 @@ export function pruneWarnings(list: ActiveWarning[], now: number): ActiveWarning
 
 /** The hint's order: the first present wins (spec §4b; the ones the spec has no row for sit after the rows
  *  that need the owner to act). */
-const ORDER = ['no-system-audio', 'no-mic', 'audio-not-saved', 'file-failed', 'transcription-unavailable', 'mic-gone', 'recorder-restarting', 'gap', 'falling-behind', 'far-side-quiet'];
+const ORDER = ['no-system-audio', 'no-mic', 'audio-not-saved', 'file-failed', 'transcription-unavailable', 'mic-gone', 'recorder-restarting', 'gap', 'far-side-quiet'];
 
 /** Seconds of silence from a side before the hint is offered (spec hints 7 and 8) and before its button joins. */
 export const QUIET_HINT_SECONDS = 20;
@@ -199,7 +199,6 @@ export function nativeHint(o: {
       case 'transcription-unavailable': return { code: 'transcription-unavailable', ...(first.detail ? { detail: first.detail } : {}) };
       case 'mic-gone': return { code: 'mic-switched' };
       case 'recorder-restarting': case 'gap': return { code: 'gap' };
-      case 'falling-behind': return { code: 'falling-behind' };
       case 'far-side-quiet':
         if (sides !== 'mic') return { code: 'far-silent', ...openSound((now - first.since) / 1000 + QUIET_HINT_SECONDS) };
     }

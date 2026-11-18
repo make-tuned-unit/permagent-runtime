@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen }));
 vi.mock('./api', () => ({ synthesizeVoice }));
 
 import {
-  asMeetingError, listenMeetingEvents, meetingCapabilities, meetingIsRecording, meetingSoundBlocked, noteRecorderState,
+  asMeetingError, listenMeetingEvents, onMeetingSoundBlocked, meetingCapabilities, meetingIsRecording, meetingSoundBlocked, noteRecorderState,
   resetMeetingCapabilities, resetMeetingSoundGate,
 } from './meetingRecorder';
 import { maybeSpeakReply, setSpeakReplies } from './speakReplies';
@@ -111,5 +111,45 @@ describe('the own-sound rule', () => {
     await maybeSpeakReply('Another reply that is long enough to be spoken aloud.', null, 'k-2');
     expect(synthesizeVoice).toHaveBeenCalledTimes(1);
     expect(play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the sound mirror, review fixes', () => {
+  it('a failed start of the watch undoes its listener, so repeated calls never stack them', async () => {
+    inApp();
+    let registered = 0; let undone = 0;
+    listen.mockImplementation(async () => { registered += 1; return () => { undone += 1; }; });
+    invoke.mockRejectedValue(new Error('command not found'));
+    for (let i = 0; i < 3; i++) { meetingSoundBlocked(); await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0)); }
+    expect(registered).toBe(3);
+    expect(undone).toBe(3);
+  });
+  it('listeners are told when a meeting turns the recorder on, once, and can unsubscribe', () => {
+    const f = vi.fn();
+    const off = onMeetingSoundBlocked(f);
+    noteRecorderState('starting'); noteRecorderState('recording');
+    expect(f).toHaveBeenCalledTimes(1);
+    noteRecorderState('stopped'); noteRecorderState('starting');
+    expect(f).toHaveBeenCalledTimes(2);
+    off(); noteRecorderState('stopped'); noteRecorderState('starting');
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+  it('a reply is not played if the meeting started while it was being synthesised; one already playing is stopped', async () => {
+    inApp();
+    setSpeakReplies(true);
+    invoke.mockResolvedValue(false);
+    const play = vi.fn(async () => {});
+    const pause = vi.fn();
+    class FakeAudio { src = ''; onended: (() => void) | null = null; play = play; pause = pause; constructor(src: string) { this.src = src; } }
+    (globalThis as Record<string, unknown>).Audio = FakeAudio;
+    URL.createObjectURL = vi.fn(() => 'blob:x'); URL.revokeObjectURL = vi.fn();
+    synthesizeVoice.mockImplementationOnce(async () => { noteRecorderState('recording'); return new Blob(['x']); });
+    await maybeSpeakReply('A reply that is long enough to be spoken aloud, first.', null, 'r-1');
+    expect(play).not.toHaveBeenCalled();
+    noteRecorderState('stopped');
+    await maybeSpeakReply('A second reply that is long enough to be spoken aloud.', null, 'r-2');
+    expect(play).toHaveBeenCalledTimes(1);
+    noteRecorderState('starting');
+    expect(pause).toHaveBeenCalled();
   });
 });

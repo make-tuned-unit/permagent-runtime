@@ -59,7 +59,7 @@ const MORE = [
 const C2B = [
   ['real-rec-live', 'live-both-tracks'], ['c2b-live-transcript', 'live-transcript'], ['real-rec-far-quiet', 'far-side-quiet'],
   ['real-rec-restarting', 'recorder-restarting'], ['real-rec-no-transcription', 'transcription-unavailable'],
-  ['real-rec-no-system-audio', 'no-system-audio'], ['real-rec-paused', 'paused'], ['real-rec-stopped-by-itself', 'stopped-by-itself'],
+  ['real-rec-no-system-audio', 'no-system-audio'], ['real-rec-paused', 'paused'], ['real-rec-stopped-by-itself', 'stopped-by-itself'], ['real-rec-starting', 'starting'], ['real-rec-meeting-lost', 'meeting-lost'], ['real-rec-paused-after-reload', 'paused-after-reload'],
   ['real-rec-after-backfill', 'after-writing-backfill'], ['c2b-after-ready-backfill', 'after-ready-backfill'],
 ];
 const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
