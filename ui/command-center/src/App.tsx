@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
 import { useTheme } from './styles/useTheme';
-import { space, textSize, z } from './styles/tokens';
+import { space, textSize } from './styles/tokens';
 import { Sidebar } from './components/sidebar/Sidebar';
 import { SettingsView } from './components/settings/SettingsView';
 import { MeetingsView } from './components/meetings/MeetingsView';
@@ -117,18 +117,18 @@ export function MainContent() {
           <SkillsPanel onClose={() => setActivePanel('chat')} />
         </div>
       )}
-      {showHistory && (
+      {(showHistory || showMeetings) && (
         <div className="absolute inset-0 z-10">
-          <ErrorBoundary surface="History">
-            <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
-          </ErrorBoundary>
-        </div>
-      )}
-      {showMeetings && (
-        <div className="absolute inset-0" style={{ zIndex: z.overlay }}>
-          <ErrorBoundary surface="Meetings">
-            <MeetingsView />
-          </ErrorBoundary>
+          {showHistory && (
+            <ErrorBoundary surface="History">
+              <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
+            </ErrorBoundary>
+          )}
+          {showMeetings && (
+            <ErrorBoundary surface="Meetings">
+              <MeetingsView />
+            </ErrorBoundary>
+          )}
         </div>
       )}
       {workspaces.map(ws => (

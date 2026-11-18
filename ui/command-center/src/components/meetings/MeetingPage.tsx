@@ -543,7 +543,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
   return shell(
     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
       {line && (
-        <div role={line.error ? 'alert' : 'status'} style={{ position: 'sticky', top: 0, zIndex: 1, background: colors.bg, display: 'flex', alignItems: 'center', gap: space.md, maxWidth: 968, margin: '0 auto', padding: `${space.xl}px ${space.huge}px ${space.md}px`, fontSize: textSize.caption, color: line.error ? colors.danger : colors.textMuted }}>
+        <div role={line.error ? 'alert' : 'status'} style={{ position: 'sticky', top: 0, background: colors.bg, display: 'flex', alignItems: 'center', gap: space.md, maxWidth: 968, margin: '0 auto', padding: `${space.xl}px ${space.huge}px ${space.md}px`, fontSize: textSize.caption, color: line.error ? colors.danger : colors.textMuted }}>
           <span>{line.text}</span>
           {wa.phase === 'stalled' && <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={wa.checkAgain} style={{ '--pa-btn-fg': colors.accentText } as CSSProperties}>Check again</Button>}
         </div>
