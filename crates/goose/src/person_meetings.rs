@@ -1323,6 +1323,236 @@ pub fn is_quiet(last_contact_at: Option<&str>, now: DateTime<Utc>) -> bool {
     }
 }
 
+// ── Read side for the agent's meeting tools ────────────────────────────────
+
+/// A per-person row filed from a recorded meeting. Notes and the follow-up text
+/// are clipped in the query; the flags say so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedMeetingRow {
+    pub id: String,
+    pub entity_uuid: String,
+    pub display_name: String,
+    pub meeting_id: String,
+    pub notes: String,
+    pub notes_truncated: bool,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_note_truncated: bool,
+    pub follow_up_done: bool,
+}
+
+/// Every per-person row written for one recorded meeting (`meeting_id` is the
+/// recording id), oldest first. `notes` is clipped to `max_notes_chars`.
+pub async fn rows_for_recording(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+    max_notes_chars: usize,
+) -> Result<Vec<RecordedMeetingRow>, String> {
+    let max = max_notes_chars.clamp(1, 20_000) as i64;
+    let rows = sqlx::query(
+        "SELECT m.id, m.entity_uuid, p.display_name, m.meeting_id, \
+         substr(m.notes, 1, ?) AS notes, length(m.notes) > ? AS notes_truncated, \
+         m.follow_up_at, substr(m.follow_up_note, 1, 600) AS follow_up_note, \
+         length(m.follow_up_note) > 600 AS follow_up_note_truncated, m.follow_up_done \
+         FROM person_meetings m \
+         JOIN people p ON p.entity_uuid = m.entity_uuid \
+         WHERE m.meeting_id = ? \
+         ORDER BY m.rowid ASC",
+    )
+    .bind(max)
+    .bind(max)
+    .bind(meeting_id.trim())
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| RecordedMeetingRow {
+            id: r.get("id"),
+            entity_uuid: r.get("entity_uuid"),
+            display_name: r.get("display_name"),
+            meeting_id: r.get("meeting_id"),
+            notes: r.get("notes"),
+            notes_truncated: r.get::<i64, _>("notes_truncated") != 0,
+            follow_up_at: r.get("follow_up_at"),
+            follow_up_note: r.get("follow_up_note"),
+            follow_up_note_truncated: r.get::<i64, _>("follow_up_note_truncated") != 0,
+            follow_up_done: r.get::<i64, _>("follow_up_done") != 0,
+        })
+        .collect())
+}
+
+/// One row of [`list_open_follow_ups_for_agent`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentFollowUp {
+    /// `person_meetings.id`: what `set_follow_up_done` is keyed by.
+    pub id: String,
+    pub entity_uuid: String,
+    pub display_name: String,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_note_truncated: bool,
+    /// The recording the follow-up came from; `None` for a row the owner logged
+    /// by hand or one detached from its meeting.
+    pub meeting_id: Option<String>,
+    pub meeting_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentFollowUps {
+    pub rows: Vec<AgentFollowUp>,
+    /// Open follow-ups with a due date that match, before `limit`.
+    pub total: usize,
+    /// Open follow-ups that have text but no due date (never in `rows`).
+    pub undated_open: usize,
+}
+
+/// Open follow-ups with a due date before `until` (and, when given, at or after
+/// `since`). Overdue ones (due before `now`) come first, newest first, then the
+/// upcoming ones soonest first.
+/// `person` restricts to one directory person.
+pub async fn list_open_follow_ups_for_agent(
+    pool: &Pool<Sqlite>,
+    since: Option<DateTime<Utc>>,
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+    person: Option<&str>,
+    limit: usize,
+) -> Result<AgentFollowUps, String> {
+    let mut conds = String::from(
+        "m.follow_up_done = 0 AND m.follow_up_at IS NOT NULL AND m.follow_up_at != '' \
+         AND m.follow_up_at < ?",
+    );
+    if since.is_some() {
+        conds.push_str(" AND m.follow_up_at >= ?");
+    }
+    if person.is_some() {
+        conds.push_str(" AND m.entity_uuid = ?");
+    }
+    let sql = format!(
+        "SELECT m.id, m.entity_uuid, p.display_name, m.follow_up_at, \
+         substr(m.follow_up_note, 1, 600) AS follow_up_note, \
+         length(m.follow_up_note) > 600 AS follow_up_note_truncated, \
+         m.meeting_id, r.title AS meeting_title, COUNT(*) OVER() AS total_count \
+         FROM person_meetings m \
+         JOIN people p ON p.entity_uuid = m.entity_uuid \
+         LEFT JOIN meetings r ON r.id = m.meeting_id \
+         WHERE {conds} \
+         ORDER BY CASE WHEN m.follow_up_at < ? THEN 0 ELSE 1 END ASC, \
+                  CASE WHEN m.follow_up_at < ? THEN m.follow_up_at END DESC, \
+                  CASE WHEN m.follow_up_at >= ? THEN m.follow_up_at END ASC, m.id ASC LIMIT ?"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(until.to_rfc3339());
+    if let Some(since) = since {
+        query = query.bind(since.to_rfc3339());
+    }
+    if let Some(person) = person {
+        query = query.bind(person.to_string());
+    }
+    let now_text = now.to_rfc3339();
+    let rows = query
+        .bind(now_text.clone())
+        .bind(now_text.clone())
+        .bind(now_text)
+        .bind(limit.clamp(1, 200) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let total = rows
+        .first()
+        .map(|row| row.get::<i64, _>("total_count").max(0) as usize)
+        .unwrap_or(0);
+    let undated: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM person_meetings \
+         WHERE follow_up_done = 0 AND (follow_up_at IS NULL OR follow_up_at = '') \
+           AND follow_up_note != '' AND (? IS NULL OR entity_uuid = ?)",
+    )
+    .bind(person)
+    .bind(person)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(AgentFollowUps {
+        rows: rows
+            .iter()
+            .map(|r| AgentFollowUp {
+                id: r.get("id"),
+                entity_uuid: r.get("entity_uuid"),
+                display_name: r.get("display_name"),
+                follow_up_at: r.get("follow_up_at"),
+                follow_up_note: r.get("follow_up_note"),
+                follow_up_note_truncated: r.get::<i64, _>("follow_up_note_truncated") != 0,
+                meeting_id: r.get("meeting_id"),
+                meeting_title: r.get("meeting_title"),
+            })
+            .collect(),
+        total,
+        undated_open: undated.max(0) as usize,
+    })
+}
+
+/// One person's row by its own id, whatever its origin.
+pub async fn get_row_by_id(
+    pool: &Pool<Sqlite>,
+    row_id: &str,
+) -> Result<Option<PersonMeeting>, String> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {MEETING_COLS} FROM person_meetings WHERE id = ?"
+    )))
+    .bind(row_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.as_ref().map(row_to_meeting))
+}
+
+/// What ties one of a person's recent rows to a recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingLink {
+    /// `person_meetings.id`.
+    pub id: String,
+    /// The recording id; `None` for a row that did not come from a recording.
+    pub meeting_id: Option<String>,
+    /// The per-person notes (empty when `meeting_id` is `None`), clipped.
+    pub notes: String,
+    pub notes_truncated: bool,
+}
+
+/// The recording link and per-person notes of the newest `limit` rows of one
+/// person, in the same order and with the same cut as
+/// [`list_recent_summaries_for_person`], so the two lists line up by id.
+pub async fn recording_links_for_person(
+    pool: &Pool<Sqlite>,
+    entity_uuid: &str,
+    limit: usize,
+    max_notes_chars: usize,
+) -> Result<Vec<RecordingLink>, String> {
+    let max = max_notes_chars.clamp(1, 20_000) as i64;
+    let rows = sqlx::query(
+        "SELECT id, meeting_id, \
+         CASE WHEN meeting_id IS NULL THEN '' ELSE substr(notes, 1, ?) END AS notes, \
+         (meeting_id IS NOT NULL AND length(notes) > ?) AS notes_truncated \
+         FROM person_meetings WHERE entity_uuid = ? \
+         ORDER BY starts_at DESC, created_at DESC, id DESC LIMIT ?",
+    )
+    .bind(max)
+    .bind(max)
+    .bind(entity_uuid)
+    .bind(limit.clamp(1, 50) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| RecordingLink {
+            id: r.get("id"),
+            meeting_id: r.get("meeting_id"),
+            notes: r.get("notes"),
+            notes_truncated: r.get::<i64, _>("notes_truncated") != 0,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
