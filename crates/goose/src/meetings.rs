@@ -2365,7 +2365,8 @@ pub struct LibraryExtras {
     pub run_status: Option<String>,
     /// Open to-do cards of the meeting (not archived, superseded or finished).
     pub open_todo_count: i64,
-    /// The open to-dos that have no other person as owner (the owner's own).
+    /// The open to-dos that are the owner's own: owned by "You" (attendee 0) or by nobody.
+    /// A to-do owned by another attendee, linked or not, is not counted.
     pub open_own_todo_count: i64,
     /// Open per-person follow-ups filed from the meeting.
     pub open_follow_up_count: i64,
@@ -2399,7 +2400,8 @@ pub async fn library_extras(
              WHERE t.recording_id = m.id AND t.project_id = m.project_id) AS run_status, \
            ({open_cards}) AS open_todos, \
            ({open_cards} \
-              AND json_extract(c.metadata_json, '$.owner_entity_uuid') IS NULL) AS own_todos, \
+              AND COALESCE(json_extract(c.metadata_json, '$.owner_attendee'), 0) = 0) \
+             AS own_todos, \
            (SELECT COUNT(*) FROM person_meetings pm \
              WHERE pm.meeting_id = m.id AND pm.follow_up_done = 0 \
                AND (TRIM(pm.follow_up_note) != '' OR COALESCE(pm.follow_up_at, '') != '')) \

@@ -244,7 +244,8 @@ struct LibraryRow {
     updated_at: String,
     version_token: String,
     open_todo_count: i64,
-    /// Open to-dos nobody else owns (the owner's own).
+    /// Open to-dos that are the owner's own ("You", or nobody); another attendee's
+    /// to-dos, linked or not, are in `openTodoCount` only.
     open_own_todo_count: i64,
     open_follow_up_count: i64,
     /// Status of the latest write-up run: pending, running, completed, failed,
@@ -999,7 +1000,9 @@ mod tests {
         crate::test_support::test_root();
         let state = AppState::new(true).await.unwrap();
         let pool = state.session_manager().pool_clone().await.unwrap();
-        let app = routes(state.clone()).merge(crate::routes::projects::routes(state.clone()));
+        let app = routes(state.clone())
+            .merge(crate::routes::projects::routes(state.clone()))
+            .merge(crate::routes::people::routes(state.clone()));
         Fixture { state, app, pool }
     }
 
@@ -1097,6 +1100,9 @@ mod tests {
 
     /// A to-do card filed from the meeting (the link the triage step writes).
     async fn card_for(pool: &Pool<Sqlite>, recording: &str, metadata: Value) -> String {
+        permagent::cards::seed_default_columns(pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
         let card = create_card(
             pool,
             CreateCard {
@@ -1462,6 +1468,14 @@ mod tests {
         let filed = row_with(&confirmed["people"], "entityUuid", &bo);
         assert!(filed["personMeetingId"].is_string());
         assert_eq!(filed["displayName"], format!("Bo {t}"));
+        // The person's own page links that row back to the meeting and its note.
+        let person_uri = format!("/api/people/{bo}/meetings");
+        let (status, rows) = call(&fx.app, "GET", &person_uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let on_person = row_with(&rows, "id", filed["personMeetingId"].as_str().unwrap());
+        assert_eq!(on_person["meeting_id"], id.as_str());
+        assert_eq!(on_person["note_id"], m["noteId"]);
+        assert!(on_person["follow_up_done"].is_boolean(), "the old fields are still there");
 
         // Remove: the row filed under Bo goes with him.
         let one = format!("{base}/attendees/{aid}");
@@ -1754,9 +1768,18 @@ mod tests {
         let ana_attendee = attendee(&format!("Ana {t}"), Some(&email));
         let a = seed(&fx.pool, &label, vec![ana_attendee]).await;
         let b = seed(&fx.pool, &format!("lib-{t}"), vec![]).await;
-        let ana_owns = serde_json::json!({ "owner_entity_uuid": ana, "due": "2026-11-25" });
+        let ana_owns = serde_json::json!({
+            "owner_attendee": 1,
+            "owner_entity_uuid": ana,
+            "owner_label": "Ana",
+            "due": "2026-11-25",
+        });
         card_for(&fx.pool, &a, ana_owns).await;
-        card_for(&fx.pool, &a, serde_json::json!({ "owner_label": "You" })).await;
+        let mine = serde_json::json!({ "owner_attendee": 0, "owner_label": "You" });
+        card_for(&fx.pool, &a, mine).await;
+        // Someone who is not linked to a person still owns their to-do.
+        let bob = serde_json::json!({ "owner_attendee": 2, "owner_label": "Bob Stone" });
+        card_for(&fx.pool, &a, bob).await;
         // Superseded cards do not count as open.
         card_for(&fx.pool, &a, serde_json::json!({ "superseded": true })).await;
         permagent::person_meetings::upsert_for_meeting(
@@ -1789,7 +1812,7 @@ mod tests {
         assert_eq!(row["attendees"][0]["displayName"], format!("Ana {t}"));
         assert_eq!(row["hasSummary"], false);
         assert_eq!(row["status"], "completed");
-        assert_eq!(row["openTodoCount"], 2);
+        assert_eq!(row["openTodoCount"], 3);
         assert_eq!(row["openOwnTodoCount"], 1);
         assert_eq!(row["openFollowUpCount"], 1);
         // The list's `updatedAt` is a time; the token is `versionToken`, and it is
