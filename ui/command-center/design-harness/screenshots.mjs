@@ -27,6 +27,7 @@ let failed = false;
 try {
   const shots = [];
   for (const state of STATES) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${state}-${name}.png`, rt: false });
+  for (const st of (process.env.HARNESS_RT || '').split(',').filter(Boolean)) for (const [theme, name] of THEMES) shots.push({ state: st, theme, file: `${st}-${name}-reduce-transparency.png`, rt: true });
   if (!process.env.HARNESS_STATES) {
     shots.push({ state: 'live', theme: 'dark', file: 'live-dark-reduce-transparency.png', rt: true });
     shots.push({ state: 'live', theme: 'silver', file: 'live-light-reduce-transparency.png', rt: true });

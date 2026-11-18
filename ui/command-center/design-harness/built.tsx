@@ -39,19 +39,19 @@ const meeting = (over: Partial<MeetingDetail> = {}): MeetingDetail => ({
   attendees: [
     { id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e1', matchKind: 'manual', confirmed: true },
     { id: 'a2', displayName: 'Priya Raman', entityUuid: 'e2', matchKind: 'email_exact', confirmed: true },
-    { id: 'a3', displayName: 'Marcus', matchKind: 'name_suggestion', suggestedEntityUuid: 'e3', suggestedName: 'Marcus Lee', suggestedDetail: 'Procurement, Acme', confirmed: false },
+    { id: 'a3', displayName: 'Marcus', matchKind: 'name_suggestion', suggestedEntityUuid: 'e3', suggestedDisplayName: 'Marcus Lee', suggestedCompany: 'Procurement, Acme', linkDeclined: false, confirmed: false },
     { id: 'a4', displayName: 'Sam', matchKind: 'unmatched', confirmed: false },
   ],
   cards: [
-    { id: 'c1', title: 'Send the revised 12-month quote', status: 'open', ownerIsYou: true, due: at(-2, 12) },
-    { id: 'c2', title: 'Share seat usage for the last two quarters', status: 'open', ownerName: 'Dana Whitfield', due: at(-5, 12) },
-    { id: 'c3', title: 'Check the SSO clause against the current policy', status: 'open', ownerName: 'Marcus' },
+    { id: 'c1', title: 'Send the revised 12-month quote', columnName: 'To do', status: 'open', ownerLabel: 'You', ownerEntityUuid: null, due: at(-2, 12) },
+    { id: 'c2', title: 'Share seat usage for the last two quarters', columnName: 'To do', status: 'open', ownerLabel: 'Dana Whitfield', ownerEntityUuid: 'e1', due: at(-5, 12) },
+    { id: 'c3', title: 'Check the SSO clause against the current policy', columnName: 'To do', status: 'open', ownerLabel: 'Marcus', ownerEntityUuid: null, due: null },
   ],
   people: [
-    { entityUuid: 'e1', displayName: 'Dana Whitfield', personMeetingId: 'pm1', followUp: { text: 'Send the quote and confirm a start date.', due: at(-2, 12), done: false } },
-    { entityUuid: 'e2', displayName: 'Priya Raman', personMeetingId: 'pm2', followUp: { text: 'Introduce her to the data team for the pilot.', due: at(-6, 12), done: false } },
+    { entityUuid: 'e1', displayName: 'Dana Whitfield', personMeetingId: 'pm1', notes: 'Wants it signed.', followUpAt: at(-2, 12), followUpNote: 'Send the quote and confirm a start date.', followUpDone: false },
+    { entityUuid: 'e2', displayName: 'Priya Raman', personMeetingId: 'pm2', notes: '', followUpAt: at(-6, 12), followUpNote: 'Introduce her to the data team for the pilot.', followUpDone: false },
   ],
-  triage: { status: 'completed' },
+  receipt: { status: 'completed' },
   ...over,
 });
 
@@ -63,14 +63,19 @@ const TRANSCRIPT = [
   '**Others:** Good. Marcus, can you look at the SSO wording before then?',
 ].join('\n');
 
+const row = (id: string, projectId: string, projectName: string, title: string, days: number, h: number, min: number, atts: [string, string][], total: number, own: number, fu: number, status: MeetingListItem['status'], hasSummary = true): MeetingListItem => ({
+  id, projectId, projectName, title, startedAt: at(days, h, 0), endedAt: at(days, h, min), occurredAt: at(days, h, 0), durationMs: min * 60_000,
+  attendees: atts.map(([entityUuid, displayName]) => ({ entityUuid, displayName })), attendeeCount: total, confirmedAttendeeCount: atts.length,
+  hasSummary, openTodoCount: own + 1, openOwnTodoCount: own, openFollowUpCount: fu, status, noteId: `n-${id}`, createdAt: at(days, h, 0),
+} as MeetingListItem);
 const LIST: MeetingListItem[] = [
-  { id: 'm1', projectId: 'p1', projectName: 'Acme renewal', title: 'Acme renewal sync', startedAt: at(0, 14, 4), endedAt: at(0, 14, 36), people: [{ name: 'Dana Whitfield', linked: true, entityUuid: 'e1' }, { name: 'Priya Raman', linked: true, entityUuid: 'e2' }, { name: 'Marcus', linked: false }, { name: 'Sam', linked: false }], openCount: 3, writeup: 'ready' },
-  { id: 'm2', projectId: 'p2', projectName: 'Northwind launch', title: 'Standup', startedAt: at(0, 9, 30), endedAt: at(0, 9, 44), people: [{ name: 'Leo Marsh', linked: true, entityUuid: 'e4' }, { name: 'Ines Okafor', linked: true, entityUuid: 'e5' }], writeup: 'writing' },
-  { id: 'm3', projectId: 'p3', projectName: 'Hiring', title: 'Hiring debrief: data engineer', startedAt: at(1, 16, 15), endedAt: at(1, 16, 56), people: [{ name: 'Ines Okafor', linked: true, entityUuid: 'e5' }], openCount: 1, writeup: 'ready' },
-  { id: 'm4', projectId: 'p2', projectName: 'Northwind launch', title: 'Northwind launch checklist', startedAt: at(1, 11), endedAt: at(1, 11, 55), people: [{ name: 'Leo Marsh', linked: true, entityUuid: 'e4' }, { name: 'Tomas Brandt', linked: true, entityUuid: 'e6' }], writeup: 'ready' },
-  { id: 'm5', projectId: 'p1', projectName: 'Acme renewal', title: 'Pricing call with Dana', startedAt: at(6, 10), endedAt: at(6, 10, 27), people: [{ name: 'Dana Whitfield', linked: true, entityUuid: 'e1' }], writeup: 'ready' },
-  { id: 'm6', projectId: 'p4', projectName: 'Company', title: 'Quarterly review', startedAt: at(8, 15), endedAt: at(8, 16, 8), people: [{ name: 'Priya Raman', linked: true, entityUuid: 'e2' }, { name: 'Leo Marsh', linked: true, entityUuid: 'e4' }, { name: 'A', linked: false }, { name: 'B', linked: false }, { name: 'C', linked: false }, { name: 'D', linked: false }], openCount: 2, writeup: 'ready' },
-  { id: 'm7', projectId: 'p2', projectName: 'Northwind launch', title: 'Intro: Tomas Brandt', startedAt: at(9, 13), endedAt: at(9, 13, 22), people: [{ name: 'Tomas Brandt', linked: true, entityUuid: 'e6' }], writeup: 'ready' },
+  row('m1', 'p1', 'Acme renewal', 'Acme renewal sync', 0, 14, 32, [['e1', 'Dana Whitfield'], ['e2', 'Priya Raman']], 4, 2, 1, 'completed'),
+  row('m2', 'p2', 'Northwind launch', 'Standup', 0, 9, 14, [['e4', 'Leo Marsh'], ['e5', 'Ines Okafor']], 2, 0, 0, 'running', false),
+  row('m3', 'p3', 'Hiring', 'Hiring debrief: data engineer', 1, 16, 41, [['e5', 'Ines Okafor']], 1, 1, 0, 'completed'),
+  row('m4', 'p2', 'Northwind launch', 'Northwind launch checklist', 1, 11, 55, [['e4', 'Leo Marsh'], ['e6', 'Tomas Brandt']], 2, 0, 0, 'completed'),
+  row('m5', 'p1', 'Acme renewal', 'Pricing call with Dana', 6, 10, 27, [['e1', 'Dana Whitfield']], 1, 0, 0, 'completed'),
+  row('m6', 'p4', 'Company', 'Quarterly review', 8, 15, 68, [['e2', 'Priya Raman'], ['e4', 'Leo Marsh']], 6, 1, 1, 'completed'),
+  row('m7', 'p2', 'Northwind launch', 'Intro: Tomas Brandt', 9, 13, 22, [['e6', 'Tomas Brandt']], 1, 0, 0, 'completed'),
 ];
 
 /** Patch the client the components call. Reset per screen. */
@@ -78,7 +83,7 @@ function patch(m: MeetingDetail | null, list: MeetingListItem[] | 'empty', extra
   Object.assign(api, {
     getMeeting: async () => { if (!m) throw err(404); return m; },
     getMeetingTranscript: async () => ({ transcript: TRANSCRIPT }),
-    getMeetingTriage: async () => ({ status: m?.triage?.status ?? 'completed' }),
+    getMeetingTriage: async () => ({ status: m?.receipt?.status ?? 'completed' }),
     listMeetings: async (q: { q?: string }) => {
       if (list === 'empty') return { meetings: [] };
       const needle = (q?.q ?? '').toLowerCase();
@@ -117,12 +122,12 @@ function Drive({ steps, children }: { steps: Step[]; children: ReactNode }) {
   return <>{children}</>;
 }
 
-function Page({ m, steps = [], extra }: { m: MeetingDetail | null; steps?: Step[]; extra?: Record<string, unknown> }) {
+function Page({ m, steps = [], extra, width }: { m: MeetingDetail | null; steps?: Step[]; extra?: Record<string, unknown>; width?: number }) {
   patch(m, LIST, extra);
   return (
     <Shell at="meetings">
       <Drive steps={steps}>
-        <div data-surface style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}><MeetingPage meetingId="m1" onBack={noop} /></div>
+        <div data-surface style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', width: width ?? undefined, maxWidth: '100%' }}><MeetingPage meetingId="m1" onBack={noop} /></div>
       </Drive>
     </Shell>
   );
@@ -154,7 +159,7 @@ function PersonSection() {
       <div data-surface style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'flex-start', padding: space.huge, background: colors.bg }}>
         <div style={{ width: 520, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 12, padding: space.xxl }}>
           <div style={{ ...type.label, color: colors.textDim, marginBottom: space.md }}>Meetings</div>
-          <PersonMeetingsList rows={PERSON_ROWS} firstName="Dana" onFollowUpDone={noop} />
+          <PersonMeetingsList rows={PERSON_ROWS} firstName="Dana" onFollowUpDone={noop} owed={[{ id: 'c2', title: 'Share seat usage for the last two quarters', projectId: 'p1', columnName: 'To do', due: at(-5, 12), meetingId: 'm1', meetingTitle: 'Acme renewal sync' }]} />
         </div>
       </div>
     </Shell>
@@ -165,7 +170,7 @@ export interface BuiltScreen { name: string; render: () => JSX.Element }
 export const BUILT: Record<string, BuiltScreen> = {
   'u3-page': { name: 'U3 meeting page', render: () => <Page m={meeting()} /> },
   'u3-page-transcript': { name: 'U3 meeting page, transcript open', render: () => <Page m={meeting()} steps={[{ wait: 400, click: 'Transcript32 min, both sides' }]} /> },
-  'u3-page-writing': { name: 'U3 meeting page, writing', render: () => <Page m={meeting({ summaryMarkdown: null, triage: { status: 'running' } })} /> },
+  'u3-page-writing': { name: 'U3 meeting page, writing', render: () => <Page m={meeting({ summaryMarkdown: null, receipt: { status: 'running' } })} /> },
   'u3-page-conflict': {
     name: 'U3 meeting page, changed elsewhere',
     render: () => <Page m={meeting()} steps={[
@@ -176,8 +181,13 @@ export const BUILT: Record<string, BuiltScreen> = {
   },
   'u3-page-suggestion': {
     name: 'U3 meeting page, suggestion not yet named',
-    render: () => <Page m={meeting({ attendees: meeting().attendees!.map(a => (a.id === 'a3' ? { ...a, suggestedName: null, suggestedDetail: null } : a)) })} />,
+    render: () => <Page m={meeting({ attendees: meeting().attendees!.map(a => (a.id === 'a3' ? { ...a, suggestedDisplayName: null, suggestedCompany: null } : a)) })} />,
   },
+  'u3-page-more': { name: 'U3 meeting page, More menu', render: () => <Page m={meeting()} steps={[{ wait: 400, clickLabel: 'More' }]} /> },
+  'u3-page-delete': { name: 'U3 meeting page, delete', render: () => <Page m={meeting()} steps={[{ wait: 400, clickLabel: 'More' }, { click: 'Delete meeting…' }]} /> },
+  'u3-page-write-again': { name: 'U3 meeting page, Write again', render: () => <Page m={meeting()} steps={[{ wait: 400, click: 'Write again' }, { type: { selector: '[data-popover] input', value: 'focus on decisions' } }]} /> },
+  'u3-page-write-again-edited': { name: 'U3 meeting page, Write again over an edit', render: () => <Page m={meeting({ summaryEdited: true })} steps={[{ wait: 400, click: 'Write again' }]} /> },
+  'u3-page-narrow': { name: 'U3 meeting page, one column', render: () => <Page m={meeting()} width={760} /> },
   'u3-library': { name: 'U3 library', render: () => <Library list={LIST} /> },
   'u3-library-empty': { name: 'U3 library, first run', render: () => <Library list="empty" /> },
   'u3-library-search': {
