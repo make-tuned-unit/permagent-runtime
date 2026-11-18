@@ -1014,6 +1014,17 @@ impl ProjectManagerClient {
         let project = projects::get_project_by_id_or_slug(&pool, id_or_slug)
             .await?
             .ok_or_else(|| format!("Project '{}' not found", id_or_slug))?;
+        // Deleting the project row cascades only its notes: a meeting's transcript,
+        // typed notes, per-person notes, Brain memory and hidden session need the
+        // app's meeting delete, which this tool cannot run.
+        let meetings = crate::meetings::recording_ids_for_project(&pool, &project.id).await?;
+        if !meetings.is_empty() {
+            return Err(format!(
+                "Project \"{}\" has meetings. Delete it from the app so their transcripts \
+                 and notes are removed everywhere.",
+                project.name
+            ));
+        }
         projects::delete_project(&pool, &project.id).await?;
         Ok(vec![Content::text(format!(
             "Deleted project \"{}\" (slug: {}, id: {})",
@@ -3829,6 +3840,70 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(scalar, "Keep this scalar metadata");
+    }
+
+    /// The agent's `project_delete` must not leave a meeting's transcript behind: a
+    /// project with a meeting is refused and left intact; one without is deleted.
+    #[tokio::test]
+    async fn project_delete_refuses_a_project_that_has_meetings() {
+        let dir = tempfile::tempdir().unwrap();
+        let export_root = tempfile::tempdir().unwrap();
+        let _env = env_lock::lock_env([(
+            "PERMAGENT_PATH_ROOT",
+            Some(export_root.path().to_str().unwrap()),
+        )]);
+        let client = test_project_manager_client(dir.path().to_path_buf());
+        let pool = client.context.session_manager.pool_clone().await.unwrap();
+        let named = |name: &str| projects::CreateProject {
+            name: name.to_string(),
+            ..Default::default()
+        };
+        let with_meeting = projects::create_project(&pool, named("Has a meeting"))
+            .await
+            .unwrap();
+        crate::meeting_triage::save_meeting_note_with_meta(
+            &pool,
+            None,
+            &with_meeting.id,
+            "rec-agent-delete",
+            true,
+            Some("Standup"),
+            "## Transcript\n\nwe said hello",
+            None,
+        )
+        .await
+        .unwrap();
+        let plain = projects::create_project(&pool, named("No meetings"))
+            .await
+            .unwrap();
+
+        let delete = |slug: String| {
+            let client = &client;
+            async move {
+                client
+                    .call_tool(
+                        &ToolCallContext::new("delete-test".into(), None, None),
+                        "project_delete",
+                        Some(json_args(serde_json::json!({ "id_or_slug": slug }))),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let refused = delete(with_meeting.slug.clone()).await;
+        assert_eq!(refused.is_error, Some(true));
+        assert!(projects::get_project(&pool, &with_meeting.id).await.unwrap().is_some());
+        let meeting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meetings WHERE id = ?")
+            .bind("rec-agent-delete")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(meeting, 1, "the meeting is intact");
+
+        let deleted = delete(plain.slug.clone()).await;
+        assert_ne!(deleted.is_error, Some(true));
+        assert!(projects::get_project(&pool, &plain.id).await.unwrap().is_none());
     }
 
     #[test]

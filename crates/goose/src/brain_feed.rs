@@ -744,6 +744,56 @@ pub async fn drain(
 // not prevent two revisions from reaching Brain in reverse completion order.
 static DRAIN_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Remove memories for good: for each key, delete its undelivered outbox row and
+/// forget its memory, all under the drain gate. A delivery that was already claimed
+/// holds the gate until its write and receipt are done, so the forget always lands
+/// AFTER it and a transcript cannot be written back after a delete. Runs in an
+/// owned task, so a cancelled caller does not leave it half way.
+///
+/// Waits at most [`PURGE_GATE_WAIT`] for the gate: `Ok(false)` when a delivery held it
+/// that long (nothing was forgotten; the caller reports it pending and tries again
+/// later), `Ok(true)` when every key was purged.
+pub async fn purge_keys(
+    brain: crate::brain_handle::SafeBrain,
+    pool: Pool<Sqlite>,
+    keys: Vec<String>,
+) -> anyhow::Result<bool> {
+    tokio::spawn(async move {
+        purge_keys_with(&pool, &keys, move |key| {
+            let brain = brain.clone();
+            async move { brain.forget(&key).await.map(|_| ()) }
+        })
+        .await
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("brain purge worker failed: {error}"))?
+}
+
+/// Longest a purge waits for a delivery in flight.
+const PURGE_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn purge_keys_with<F, Fut>(
+    pool: &Pool<Sqlite>,
+    keys: &[String],
+    mut forget: F,
+) -> anyhow::Result<bool>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let Ok(_guard) = tokio::time::timeout(PURGE_GATE_WAIT, DRAIN_GATE.lock()).await else {
+        return Ok(false);
+    };
+    for key in keys {
+        sqlx::query("DELETE FROM brain_feed_outbox WHERE memory_key = ?")
+            .bind(key)
+            .execute(pool)
+            .await?;
+        forget(key.clone()).await?;
+    }
+    Ok(true)
+}
+
 async fn drain_serialized<F, Fut>(pool: Pool<Sqlite>, deliver: F) -> anyhow::Result<usize>
 where
     F: FnMut(FeedJob) -> Fut + Send + 'static,
@@ -953,6 +1003,54 @@ mod tests {
             .await
             .unwrap();
         pool
+    }
+
+    /// D1: a delete that arrives while a delivery is in flight waits for it, so the
+    /// memory the delivery writes is forgotten, not left behind.
+    #[tokio::test]
+    async fn purge_waits_for_a_delivery_in_flight_and_forgets_what_it_wrote() {
+        let pool = test_pool().await;
+        let root = tempfile::tempdir().unwrap();
+        let brain = crate::brain_handle::SafeBrain::new(
+            spectral::Brain::open(root.path().join("brain")).unwrap(),
+        );
+        let key = "note:p:n".to_string();
+        feed(
+            &pool,
+            FeedSource::Note,
+            key.clone(),
+            None,
+            "Synthetic transcript.".to_string(),
+        )
+        .await;
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut slot = Some((started_tx, release_rx));
+        let delivery_brain = brain.clone();
+        let drain = tokio::spawn(drain_serialized(pool.clone(), move |job| {
+            let (started, release) = slot.take().expect("one job");
+            let brain = delivery_brain.clone();
+            async move {
+                started.send(()).ok();
+                release.await.ok();
+                brain
+                    .remember_with(&job.memory_key, &job.content, spectral::RememberOpts::default())
+                    .await?;
+                Ok(())
+            }
+        }));
+        started_rx.await.unwrap();
+
+        let purge = tokio::spawn(purge_keys(brain.clone(), pool.clone(), vec![key.clone()]));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!purge.is_finished(), "the purge must wait for the delivery");
+        release_tx.send(()).unwrap();
+        drain.await.unwrap().ok();
+        assert!(purge.await.unwrap().unwrap());
+
+        assert!(brain.get_memory_by_key(&key).await.unwrap().is_none());
+        assert!(outbox(&pool).await.is_empty());
     }
 
     async fn outbox(pool: &Pool<Sqlite>) -> Vec<(String, String, Option<String>, String)> {

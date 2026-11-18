@@ -50,6 +50,7 @@ pub mod job_health;
 pub mod librarian;
 #[cfg(feature = "local-inference")]
 pub mod local_inference;
+pub mod meetings;
 pub mod model_discovery;
 pub mod model_review;
 pub mod ollama;
@@ -226,6 +227,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(runs::routes(state.clone()))
         .merge(world::routes(state.clone()))
         .merge(projects::routes(state.clone()))
+        .merge(meetings::routes(state.clone()))
         .merge(cards::routes(state.clone()))
         .merge(grow::routes(state.clone()))
         .merge(grow_analytics::routes(state.clone()))

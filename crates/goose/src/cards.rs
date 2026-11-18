@@ -1233,6 +1233,39 @@ pub fn title_similarity(a: &str, b: &str) -> f64 {
 
 const TERMINAL_COLUMN_NAMES: &[&str] = &["done", "complete", "completed", "cancelled", "canceled"];
 
+/// `state_binding` values of the board's own terminal columns (finished or dropped).
+const TERMINAL_STATE_BINDINGS: &[&str] = &["complete", "cancelled"];
+
+/// Whether a card in this column is finished: the column is bound to a terminal
+/// state, or (for a manual column) is named like one. The ONE rule behind a
+/// to-do's `done` status, whatever a column is called.
+pub fn is_terminal_column(name: Option<&str>, state_binding: Option<&str>) -> bool {
+    state_binding.is_some_and(|binding| TERMINAL_STATE_BINDINGS.contains(&binding))
+        || name.is_some_and(|name| {
+            TERMINAL_COLUMN_NAMES.contains(&name.trim().to_lowercase().as_str())
+        })
+}
+
+/// The same rule as an SQL condition over a joined `board_columns` row aliased
+/// `alias` (a LEFT JOIN is fine: a missing column is not terminal). Built from
+/// constants only.
+pub fn terminal_column_sql(alias: &str) -> String {
+    let names = TERMINAL_COLUMN_NAMES
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let bindings = TERMINAL_STATE_BINDINGS
+        .iter()
+        .map(|binding| format!("'{binding}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "(lower(trim(COALESCE({alias}.name, ''))) IN ({names}) \
+         OR COALESCE({alias}.state_binding, '') IN ({bindings}))"
+    )
+}
+
 /// A to-do with a due date, resolved across every project for the dashboard.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DueCard {
@@ -1262,7 +1295,6 @@ pub struct DueCard {
 /// Overdue items sort first naturally, since the ordering is by date ascending
 /// and the caller groups by comparing against today.
 pub async fn list_due_cards(pool: &Pool<Sqlite>) -> Result<Vec<DueCard>, String> {
-    let placeholders = vec!["?"; TERMINAL_COLUMN_NAMES.len()].join(", ");
     let sql = format!(
         "SELECT c.id, c.title, c.project_id, c.column_id, c.assigned_to, c.updated_at, \
                 bc.name AS column_name, \
@@ -1275,19 +1307,18 @@ pub async fn list_due_cards(pool: &Pool<Sqlite>) -> Result<Vec<DueCard>, String>
            AND c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.{due}') IS NOT NULL \
            AND json_extract(c.metadata_json, '$.{dismissed}') IS NULL \
-           AND lower(bc.name) NOT IN ({terminal}) \
+           AND NOT {terminal} \
          ORDER BY due_date ASC, c.updated_at DESC",
         due = DUE_DATE_KEY,
         dismissed = DUE_DISMISSED_KEY,
-        terminal = placeholders,
+        terminal = terminal_column_sql("bc"),
     );
-    // `sql` interpolates only the const keys above and "?" placeholders
-    // (count = TERMINAL_COLUMN_NAMES.len()) — no external data in the SQL text.
-    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for name in TERMINAL_COLUMN_NAMES {
-        q = q.bind(*name);
-    }
-    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    // `sql` interpolates only const keys and the shared terminal-column condition
+    // — no external data in the SQL text.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
         .map(|r| DueCard {
