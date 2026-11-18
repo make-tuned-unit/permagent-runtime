@@ -990,11 +990,11 @@ pub fn parse_writeup_response_dated(
 /// the text ends. The mesh pool does not surface Ollama's stop reason, so this is the
 /// check for both routes.
 fn reply_looks_cut_off(text: &str) -> bool {
-    let Some(start) = text.find('{') else {
+    if !text.contains('{') {
         return false;
-    };
+    }
     let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
-    for c in text[start..].chars() {
+    for c in text.chars().skip_while(|&c| c != '{') {
         if in_string {
             if escaped {
                 escaped = false;
@@ -1067,13 +1067,12 @@ fn mesh_num_predict(output_cap: i32) -> usize {
     ((output_cap.max(256) as usize) * 2).max(LOCAL_MIN_NUM_PREDICT)
 }
 
-/// Output tokens to reserve in the prompt budget for a call: the cap actually sent on
-/// that route.
-fn reserved_output_tokens(plan: &MeetingWriteupPlan, output_cap: i32) -> usize {
-    match plan {
-        MeetingWriteupPlan::ViaMesh { .. } => mesh_num_predict(output_cap),
-        _ => output_cap.max(0) as usize,
-    }
+/// Output tokens to reserve in the prompt budget for a call: the reply EXPECTED on that
+/// route (the session-route cap). A local call still sends the larger `num_predict`
+/// ([`mesh_num_predict`]) as a ceiling, but reserving that much would shrink the
+/// transcript that fits for no reason.
+fn reserved_output_tokens(_plan: &MeetingWriteupPlan, output_cap: i32) -> usize {
+    output_cap.max(0) as usize
 }
 
 fn mesh_options(num_ctx: usize, num_predict: usize) -> serde_json::Value {
@@ -1441,12 +1440,15 @@ fn provenance_for_plan(plan: &MeetingWriteupPlan) -> Option<WriteupProvenance> {
 enum RunError {
     Call(String),
     Reply(String),
+    /// Declined before any call, with nothing sent (a recording too long for the
+    /// window). Like a failed call it may go on to the session route when allowed.
+    Refused(String),
 }
 
 impl RunError {
     fn message(self) -> String {
         match self {
-            Self::Call(message) | Self::Reply(message) => message,
+            Self::Call(message) | Self::Reply(message) | Self::Refused(message) => message,
         }
     }
 }
@@ -1509,21 +1511,29 @@ where
     let (prompt, parts, num_ctx) = match plan_writeup_layout(input.transcript, &budget) {
         WriteupLayout::Single => {
             let prompt = build_writeup_prompt(input);
-            let num_ctx =
-                is_mesh.then(|| local_num_ctx(&prompt, EXTRACTION_SYSTEM, final_reserved));
+            // Never above the model's own window.
+            let num_ctx = is_mesh.then(|| {
+                local_num_ctx(
+                    &prompt,
+                    EXTRACTION_SYSTEM,
+                    mesh_num_predict(MAX_MEETING_WRITEUP_OUTPUT_TOKENS),
+                )
+                .min(context_limit)
+            });
             (prompt, 1, num_ctx)
         }
         WriteupLayout::Parts { part_budget_chars } => {
             let pieces = split_transcript_parts(input.transcript, part_budget_chars);
             if pieces.len() > MAX_WRITEUP_PARTS {
-                return Err(RunError::Reply(format!(
+                // Refused before any text was sent.
+                return Err(RunError::Refused(format!(
                     "this recording is too long for the model's window: it would need {} parts \
                      and the limit is {MAX_WRITEUP_PARTS}",
                     pieces.len()
                 )));
             }
             // Every call of one run asks for the same window, so the model loads once.
-            let ctx = is_mesh.then_some(LOCAL_NUM_CTX_CAP);
+            let ctx = is_mesh.then_some(LOCAL_NUM_CTX_CAP.min(context_limit));
             let mut summaries = Vec::with_capacity(pieces.len());
             for (i, piece) in pieces.iter().enumerate() {
                 let spec = CallSpec {
@@ -1640,7 +1650,7 @@ where
     match run_with_plan_via(plan, input, &mut log, &mut call).await {
         Ok(run) => Ok(run),
         // Only a failed CALL on the first route sends the text to the session provider.
-        Err(RunError::Call(error)) => {
+        Err(RunError::Call(error) | RunError::Refused(error)) => {
             match session_fallback_plan(plan, local_only, session_fallback) {
                 Some(fallback) => run_with_plan_via(&fallback, input, &mut log, &mut call)
                     .await
@@ -1655,7 +1665,8 @@ where
 /// Write up a meeting end to end: one call when it fits the model's window, otherwise a
 /// short summary per part and one final call over the labelled summaries plus typed notes
 /// and attendees. The session provider is tried (through [`session_fallback_plan`]) only
-/// when a CALL on the first route failed; an unparseable, cut-off or empty reply is an
+/// when a CALL on the first route failed (or the first route refused the recording as too
+/// long for its window before sending anything); an unparseable, cut-off or empty reply is an
 /// error, never a reason to send the text elsewhere. `local_only` (OR-ed with the live
 /// `meeting_writeup_local_only` setting) refuses a session-provider plan before any call and
 /// disables the fallback. Any part that cannot be summarised fails the whole run. The
@@ -2521,8 +2532,9 @@ mod tests {
             provider: "anthropic".to_string(),
             model: "claude-sonnet-5".to_string(),
         };
-        assert_eq!(reserved_output_tokens(&local, MAX_MEETING_WRITEUP_OUTPUT_TOKENS), 8_192);
-        assert_eq!(reserved_output_tokens(&local, PART_SUMMARY_OUTPUT_TOKENS), 8_192);
+        // The budget reserves the expected reply; the request still sends the floor.
+        assert_eq!(reserved_output_tokens(&local, MAX_MEETING_WRITEUP_OUTPUT_TOKENS), 4_096);
+        assert_eq!(reserved_output_tokens(&local, PART_SUMMARY_OUTPUT_TOKENS), 4_000);
         assert_eq!(reserved_output_tokens(&cloud, MAX_MEETING_WRITEUP_OUTPUT_TOKENS), 4_096);
         assert_eq!(reserved_output_tokens(&cloud, PART_SUMMARY_OUTPUT_TOKENS), 4_000);
     }
@@ -2920,5 +2932,29 @@ mod tests {
         assert!(error.contains("too long for the model's window"), "{error}");
         assert!(error.contains(&MAX_WRITEUP_PARTS.to_string()), "{error}");
         assert!(calls.lock().unwrap().is_empty(), "refused before any call");
+
+        // With local_only off the refusal may go on to the session route (nothing was sent).
+        let (call, calls) = responding(|_, spec| {
+            if spec.system == EXTRACTION_SYSTEM {
+                said(GOOD_REPLY, WriteupPrivacy::CloudSession)
+            } else {
+                said("- a point", WriteupPrivacy::CloudSession)
+            }
+        });
+        let run = run_meeting_writeup_via(
+            &local_plan(),
+            &input_for(&transcript),
+            false,
+            session(),
+            call,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(run.plan, MeetingWriteupPlan::ViaSession { .. }));
+        assert!(calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| matches!(c.plan, MeetingWriteupPlan::ViaSession { .. })));
     }
 }
