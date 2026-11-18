@@ -448,7 +448,7 @@ export function decide(prev: DeciderState, now: number): Decision {
   const glyphs: Record<string, 'call' | 'notes'> = {};
   for (const [id, t] of Object.entries(s.tabs)) {
     const host = classifyUrl(s.tabMeta[id]?.url ?? '').host;
-    if (host && neverListed(s.config, 'host', host)) continue;
+    if (!host || neverListed(s.config, 'host', host)) continue; // unknown host: stay quiet
     if (t.capturing || now - t.lastOn < t.letGo) glyphs[id] = 'call';
   }
   if (s.binding?.kind === 'tab' && !s.env.recorderIdle) glyphs[s.binding.webviewId] = 'notes';
