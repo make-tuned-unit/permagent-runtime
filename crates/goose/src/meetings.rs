@@ -372,6 +372,21 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
+    // `link_declined`: the owner unlinked this attendee; only an explicit pick or
+    // confirm clears it, so no later list PUT can link the row again.
+    let has_declined: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('meeting_attendees') WHERE name = 'link_declined'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_declined == 0 {
+        sqlx::query(
+            "ALTER TABLE meeting_attendees ADD COLUMN link_declined INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(pool)
+        .await?;
+    }
+
     // Later additions to `meetings` (additive, behind a table_info check): the
     // parts of the recording as first saved, and the owner-edit counter.
     for (column, ddl) in [
@@ -1441,6 +1456,13 @@ async fn set_attendees_conn(
     let existing = list_attendees_conn(&mut *conn, meeting_id).await?;
     let mut claimed = vec![false; existing.len()];
     let mut orphaned: Vec<String> = Vec::new();
+    let declined_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM meeting_attendees WHERE meeting_id = ? AND link_declined = 1",
+    )
+    .bind(meeting_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
 
     for p in &prepared {
         // The row (if any) that already stands for the person this attendee would
@@ -1454,11 +1476,24 @@ async fn set_attendees_conn(
                 claimed[i] = true;
                 let e = &existing[i];
                 let taken = holder.as_deref().is_some_and(|h| h != e.id);
-                let cut = prune
-                    && p.new.unlink
-                    && p.new.entity_uuid.is_none()
-                    && e.entity_uuid.is_some();
+                let explicit = p.new.entity_uuid.is_some();
+                let was_declined = declined_ids.contains(&e.id);
+                // `unlink` without a pick cuts the link, whatever the row's state now.
+                let cut = prune && p.new.unlink && !explicit;
+                // An unlinked row is linked again only by an explicit pick: on the
+                // owner path (and for a declined row on any path) email and name
+                // decisions apply to new rows only.
+                let stay_unlinked =
+                    !cut && !explicit && e.entity_uuid.is_none() && (prune || was_declined);
+                let declined_flag: i64 = if cut {
+                    1
+                } else if explicit {
+                    0
+                } else {
+                    was_declined as i64
+                };
                 let keep = !cut
+                    && !stay_unlinked
                     && (taken
                         || (e.confirmed
                             && e.entity_uuid.is_some()
@@ -1476,6 +1511,14 @@ async fn set_attendees_conn(
                         } else {
                             "unmatched".to_string()
                         },
+                        false,
+                        None,
+                    )
+                } else if stay_unlinked {
+                    (
+                        None,
+                        e.suggested_entity_uuid.clone(),
+                        e.match_kind.clone(),
                         false,
                         None,
                     )
@@ -1510,7 +1553,7 @@ async fn set_attendees_conn(
                     "UPDATE meeting_attendees SET \
                        entity_uuid = ?, suggested_entity_uuid = ?, display_name = ?, \
                        email = ?, source = ?, match_kind = ?, confirmed = ?, \
-                       person_meeting_id = ? \
+                       person_meeting_id = ?, link_declined = ? \
                      WHERE id = ?",
                 )
                 .bind(&entity_uuid)
@@ -1521,32 +1564,47 @@ async fn set_attendees_conn(
                 .bind(&match_kind)
                 .bind(confirmed as i64)
                 .bind(&person_meeting_id)
+                .bind(declined_flag)
                 .bind(&e.id)
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
             }
             None => {
-                if holder.is_some() {
+                // A new entry that says `unlink` is created unlinked and declined.
+                let cut_new = prune && p.new.unlink && p.new.entity_uuid.is_none();
+                if holder.is_some() && !cut_new {
                     // The person is already an attendee through another row.
                     continue;
                 }
+                let (entity, suggested, kind, confirmed) = if cut_new {
+                    (None, None, "unmatched", 0_i64)
+                } else {
+                    (
+                        p.decision.entity_uuid.clone(),
+                        p.decision.suggested_entity_uuid.clone(),
+                        p.decision.match_kind.as_str(),
+                        p.decision.confirmed as i64,
+                    )
+                };
                 sqlx::query(
                     "INSERT INTO meeting_attendees \
                      (id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, email, \
-                      source, match_kind, confirmed, person_meeting_id, created_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, \
+                      source, match_kind, confirmed, person_meeting_id, link_declined, \
+                      created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, \
                              strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
                 )
                 .bind(Uuid::now_v7().to_string())
                 .bind(meeting_id)
-                .bind(&p.decision.entity_uuid)
-                .bind(&p.decision.suggested_entity_uuid)
+                .bind(&entity)
+                .bind(&suggested)
                 .bind(&p.new.display_name)
                 .bind(&p.new.email)
                 .bind(&p.new.source)
-                .bind(p.decision.match_kind.as_str())
-                .bind(p.decision.confirmed as i64)
+                .bind(kind)
+                .bind(confirmed)
+                .bind(cut_new as i64)
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1686,7 +1744,8 @@ async fn confirm_attendee_conn(
                 .ok_or_else(|| "Attendee not found".to_string())?;
             sqlx::query(
                 "UPDATE meeting_attendees SET suggested_entity_uuid = NULL, \
-                   match_kind = 'manual', confirmed = 1 WHERE id = ? AND meeting_id = ?",
+                   match_kind = 'manual', confirmed = 1, link_declined = 0 \
+                 WHERE id = ? AND meeting_id = ?",
             )
             .bind(&holder_id)
             .bind(meeting_id)
@@ -1718,7 +1777,7 @@ async fn confirm_attendee_conn(
     };
     sqlx::query(
         "UPDATE meeting_attendees SET entity_uuid = ?, suggested_entity_uuid = NULL, \
-           match_kind = 'manual', confirmed = 1, person_meeting_id = ? \
+           match_kind = 'manual', confirmed = 1, person_meeting_id = ?, link_declined = 0 \
          WHERE id = ? AND meeting_id = ?",
     )
     .bind(entity_uuid)
@@ -3052,6 +3111,47 @@ mod tests {
         assert_eq!(row.match_kind, "unmatched");
         assert!(row.person_meeting_id.is_none());
         assert_eq!(out.orphaned_person_meeting_ids, vec![pm]);
+
+        // A later PUT that adds someone and omits the flag does not link it again.
+        let again = |extra: &[&str], flag: bool| {
+            let mut ada_entry = attendee("Ada", Some("ada@example.com"), None);
+            ada_entry.unlink = flag;
+            let mut list = vec![ada_entry];
+            list.extend(extra.iter().map(|n| attendee(n, None, None)));
+            list
+        };
+        let out = set_attendees(&pool, "rec-u", &again(&["Zed"], false))
+            .await
+            .unwrap();
+        let ada_row = by_name(&out.attendees, "Ada");
+        assert_eq!(ada_row.id, before.id);
+        assert!(ada_row.entity_uuid.is_none() && !ada_row.confirmed);
+        let out = set_attendees(&pool, "rec-u", &again(&["Zed", "Yan"], false))
+            .await
+            .unwrap();
+        assert!(by_name(&out.attendees, "Ada").entity_uuid.is_none());
+        let out = set_attendees(&pool, "rec-u", &again(&["Zed"], true))
+            .await
+            .unwrap();
+        assert!(by_name(&out.attendees, "Ada").entity_uuid.is_none());
+        assert!(confirmed_attendees(&pool, "rec-u").await.unwrap().is_empty());
+
+        // Re-filing the meeting files nothing under that person.
+        crate::meeting_triage::refresh_meeting_people(&pool, "rec-u")
+            .await
+            .unwrap();
+        let filed: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM person_meetings WHERE meeting_id = 'rec-u'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(filed, 0);
+
+        // An explicit pick links the row again and clears the decision.
+        let pick = attendee("Ada", Some("ada@example.com"), Some(&ada.entity_uuid));
+        let out = set_attendees(&pool, "rec-u", &[pick]).await.unwrap();
+        assert!(out.attendees[0].confirmed);
+        assert_eq!(out.attendees[0].match_kind, "manual");
     }
 
     // ── One row per person per meeting ────────────────────────────────────
