@@ -237,6 +237,9 @@ final class Recorder {
         let nowMs = clock.partMs(host: mach_absolute_time())
         mic?.tick(nowMs: nowMs)
         if #available(macOS 14.4, *), let tap = tapBox as? SystemTap { tap.tick(nowMs: nowMs) }
+        // a side with no audio arriving still has its silence written as time passes
+        me?.keepUp(nowMs: nowMs)
+        them?.keepUp(nowMs: nowMs)
         healthTicks += 1
         if healthTicks % 30 == 0 {
             me?.logCounts()

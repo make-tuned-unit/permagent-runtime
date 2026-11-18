@@ -156,6 +156,19 @@ final class Track {
         }
     }
 
+    /// Once a second, from the recorder's health timer. A side with nothing arriving (a
+    /// microphone that is refused or will not start, a paused recording, an application that
+    /// has not appeared yet) still gets its silence written as time passes, to two seconds
+    /// behind the clock. So a kill leaves that side's fragments on disk too, and stopping
+    /// never has to encode a whole meeting of silence in one go.
+    func keepUp(nowMs: Double) {
+        queue.async {
+            guard !self.finished, !self.fileDead, !self.fileReopened, !self.timeline.hasRun else { return }
+            let target = Int64(((nowMs - 2_000) * self.fileRate / 1000).rounded())
+            if target > self.filePts { self.pad(to: target) }
+        }
+    }
+
     /// 0..1 over what arrived since the last call.
     func takeLevel() -> Double {
         levelLock.lock()
