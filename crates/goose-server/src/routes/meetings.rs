@@ -970,3 +970,1187 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/people/{id}/owed", get(owed_handler))
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use permagent::cards::{create_card, CreateCard};
+    use permagent::meetings::NewMeetingMeta;
+    use permagent::people::{upsert_person, PersonAttrs};
+    use permagent::person_meetings::NewMeetingLink;
+    use permagent::projects::PERSONAL_PROJECT_ID;
+    use permagent::sqlx;
+    use serde_json::Value;
+    use serial_test::serial;
+    use tower::ServiceExt;
+
+    // These tests share the process-wide session database, so every fixture uses
+    // unique ids and names, and each test is `#[serial]`.
+
+    struct Fixture {
+        state: Arc<AppState>,
+        app: Router,
+        pool: Pool<Sqlite>,
+    }
+
+    async fn fixture() -> Fixture {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let app = routes(state.clone()).merge(crate::routes::projects::routes(state.clone()));
+        Fixture { state, app, pool }
+    }
+
+    async fn call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(value) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(value.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = app.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    fn tag() -> String {
+        uuid::Uuid::new_v4().simple().to_string()
+    }
+
+    fn attendee(name: &str, email: Option<&str>) -> NewAttendee {
+        NewAttendee {
+            display_name: name.to_string(),
+            email: email.map(str::to_string),
+            source: "manual".to_string(),
+            ..Default::default()
+        }
+    }
+
+    async fn person(pool: &Pool<Sqlite>, name: &str, email: Option<&str>) -> String {
+        upsert_person(
+            pool,
+            &format!("person:r4-{}", tag()),
+            name,
+            &PersonAttrs {
+                email: email.map(str::to_string),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .entity_uuid
+    }
+
+    async fn set_status(pool: &Pool<Sqlite>, recording: &str, status: &str) {
+        sqlx::query("UPDATE meeting_triage SET status = ? WHERE recording_id = ?")
+            .bind(status)
+            .bind(recording)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// A saved recording, 32 minutes long, whose write-up is settled (`completed`),
+    /// so no background drain picks it up. Returns the recording (meeting) id.
+    async fn seed(pool: &Pool<Sqlite>, label: &str, attendees: Vec<NewAttendee>) -> String {
+        let recording = format!("r4-{label}-{}", tag());
+        let title = format!("R4 {label} {recording}");
+        let meta = NewMeetingMeta {
+            title: Some(title.clone()),
+            started_at: Some("2026-11-18T10:00:00Z".to_string()),
+            ended_at: Some("2026-11-18T10:32:00Z".to_string()),
+            sides: Some("both".to_string()),
+            attendees: Some(attendees),
+            ..Default::default()
+        };
+        permagent::meeting_triage::save_meeting_note_with_meta(
+            pool,
+            None,
+            PERSONAL_PROJECT_ID,
+            &recording,
+            true,
+            Some(title.as_str()),
+            "## Your notes\n\ntyped notes\n\n## Transcript\n\nwe said hello",
+            Some(&meta),
+        )
+        .await
+        .unwrap();
+        set_status(pool, &recording, "completed").await;
+        recording
+    }
+
+    async fn count(pool: &Pool<Sqlite>, sql: &'static str, id: &str) -> i64 {
+        sqlx::query_scalar(sql).bind(id).fetch_one(pool).await.unwrap()
+    }
+
+    /// A to-do card filed from the meeting (the link the triage step writes).
+    async fn card_for(pool: &Pool<Sqlite>, recording: &str, metadata: Value) -> String {
+        let card = create_card(
+            pool,
+            CreateCard {
+                project_id: PERSONAL_PROJECT_ID.to_string(),
+                title: format!("Send the quote {}", tag()),
+                description: None,
+                card_type: None,
+                column_id: None,
+                created_by: None,
+                metadata_json: Some(metadata),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO meeting_triage_items (triage_id, item_key, title, context, card_id) \
+             SELECT id, ?, 'x', '', ? FROM meeting_triage WHERE recording_id = ?",
+        )
+        .bind(format!("key-{}", tag()))
+        .bind(&card.id)
+        .bind(recording)
+        .execute(pool)
+        .await
+        .unwrap();
+        card.id
+    }
+
+    fn token_of(meeting: &Value) -> String {
+        meeting["updatedAt"].as_str().unwrap().to_string()
+    }
+
+    async fn note_id_of(pool: &Pool<Sqlite>, recording: &str) -> String {
+        sqlx::query_scalar("SELECT note_id FROM meeting_triage WHERE recording_id = ?")
+            .bind(recording)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn note_token(pool: &Pool<Sqlite>, note_id: &str) -> String {
+        permagent::project_notes::note_version_token(pool, PERSONAL_PROJECT_ID, note_id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn row_with<'a>(rows: &'a Value, key: &str, value: &str) -> &'a Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[key] == value)
+            .unwrap_or_else(|| panic!("no row with {key} = {value}"))
+    }
+
+    // ── One meeting ────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_meeting_is_returned_flat_with_every_contract_field() {
+        let fx = fixture().await;
+        let t = tag();
+        let email = format!("ana-{t}@example.com");
+        let ana = person(&fx.pool, &format!("Ana {t}"), Some(&email)).await;
+        let bo = person(&fx.pool, &format!("Bo {t}"), None).await;
+        let id = seed(
+            &fx.pool,
+            "detail",
+            vec![
+                attendee(&format!("Ana {t}"), Some(&email)),
+                attendee(&format!("Bo {t}"), None),
+            ],
+        )
+        .await;
+
+        let (status, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        for key in [
+            "id", "projectId", "projectName", "noteId", "title", "titleSource", "startedAt",
+            "endedAt", "sides", "source", "summaryMarkdown", "userNotes", "hasTranscript",
+            "summaryEdited", "updatedAt", "updatedAtTime", "provenance", "attendees", "receipt",
+            "cards", "people", "durationMs",
+        ] {
+            assert!(m.get(key).is_some(), "missing {key}: {m}");
+        }
+        assert_eq!(m["id"], id.as_str());
+        assert_eq!(m["projectId"], PERSONAL_PROJECT_ID);
+        assert!(m["projectName"].is_string() && m["noteId"].is_string());
+        assert_eq!(m["titleSource"], "auto");
+        assert!(m["startedAt"].as_str().unwrap().starts_with("2026-11-18T10:00:00"));
+        assert_eq!(m["durationMs"], 32 * 60 * 1000);
+        assert_eq!((m["sides"].as_str(), m["source"].as_str()), (Some("both"), Some("desktop")));
+        assert!(m["summaryMarkdown"].is_null());
+        assert_eq!(m["userNotes"], "typed notes");
+        assert_eq!(m["hasTranscript"], true);
+        assert_eq!(m["summaryEdited"], false);
+        // `updatedAt` is the token, `updatedAtTime` the time it is built from.
+        let token = token_of(&m);
+        assert!(token.starts_with(m["updatedAtTime"].as_str().unwrap()));
+        assert!(token.contains('#'));
+        assert_eq!(m["provenance"]["route"], "unknown");
+        assert!(m["provenance"]["provider"].is_null());
+
+        let attendees = &m["attendees"];
+        let linked = row_with(attendees, "displayName", &format!("Ana {t}"));
+        assert_eq!(linked["entityUuid"], ana.as_str());
+        assert_eq!(linked["confirmed"], true);
+        assert_eq!(linked["matchKind"], "email_exact");
+        assert_eq!(linked["linkDeclined"], false);
+        let suggested = row_with(attendees, "displayName", &format!("Bo {t}"));
+        assert!(suggested["entityUuid"].is_null());
+        assert_eq!(suggested["confirmed"], false);
+        assert_eq!(suggested["suggestedEntityUuid"], bo.as_str());
+        assert_eq!(suggested["suggestedDisplayName"], format!("Bo {t}"));
+
+        assert_eq!(m["receipt"]["status"], "completed");
+        assert_eq!(m["receipt"]["summaryKept"], false);
+        assert_eq!(m["receipt"]["summaryConflict"], false);
+        assert!(m["receipt"]["hasWriteup"].is_boolean());
+        assert!(m["receipt"]["attemptCount"].is_number());
+        assert_eq!(m["cards"], serde_json::json!([]));
+        assert_eq!(m["people"], serde_json::json!([]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_recording_in_the_notes_list_is_never_a_404() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "never404", vec![]).await;
+        // An older install: the note and triage row exist, the meeting row does not.
+        for sql in [
+            "DELETE FROM meeting_attendees WHERE meeting_id = ?",
+            "DELETE FROM meetings WHERE id = ?",
+        ] {
+            sqlx::query(sql).bind(&id).execute(&fx.pool).await.unwrap();
+        }
+        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 0);
+
+        let (status, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{m}");
+        assert_eq!(m["id"], id.as_str());
+        assert_eq!(m["projectId"], PERSONAL_PROJECT_ID);
+        assert!(!m["title"].as_str().unwrap().is_empty());
+        // The typed notes and transcript are recovered from the note, once.
+        assert_eq!(m["hasTranscript"], true);
+        assert_eq!(m["userNotes"], "typed notes");
+        let (_, t) = call(&fx.app, "GET", &format!("/api/meetings/{id}/transcript"), None).await;
+        assert_eq!(t["transcript"], "we said hello");
+
+        // A project that does not match is a real 404; so is an unknown id.
+        let (status, _) = call(
+            &fx.app,
+            "GET",
+            &format!("/api/meetings/{id}?projectId=no-such-project"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, body) = call(&fx.app, "GET", "/api/meetings/r4-unknown-id", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body["error"].is_string());
+        // The same holds for a write route on a recording with no meeting row.
+        sqlx::query("DELETE FROM meetings WHERE id = ?")
+            .bind(&id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let (status, _) = call(
+            &fx.app,
+            "PATCH",
+            &format!("/api/meetings/{id}"),
+            Some(serde_json::json!({ "title": "Renamed" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_transcript_comes_from_the_stored_parts() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "transcript", vec![]).await;
+        let uri = format!("/api/meetings/{id}/transcript");
+        let (status, t) = call(&fx.app, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(t["transcript"], "we said hello");
+        assert_eq!(t["hasTranscript"], true);
+        let (status, _) = call(&fx.app, "GET", "/api/meetings/r4-nope/transcript", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn renaming_is_bounded_and_the_owner_title_sticks() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "rename", vec![]).await;
+        let uri = format!("/api/meetings/{id}");
+        let (_, before) = call(&fx.app, "GET", &uri, None).await;
+
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({ "title": "" }),
+            serde_json::json!({ "title": "   " }),
+            serde_json::json!({ "title": "x".repeat(201) }),
+        ] {
+            let (status, error) = call(&fx.app, "PATCH", &uri, Some(body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(error["error"].is_string());
+        }
+        let (status, m) = call(
+            &fx.app,
+            "PATCH",
+            &uri,
+            Some(serde_json::json!({ "title": "  Pricing call  " })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(m["title"], "Pricing call");
+        assert_eq!(m["titleSource"], "user");
+        assert_ne!(token_of(&m), token_of(&before), "a rename moves the version");
+        let (status, _) = call(
+            &fx.app,
+            "PATCH",
+            "/api/meetings/r4-unknown",
+            Some(serde_json::json!({ "title": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ── The summary and its version token ──────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_summary_needs_the_token_and_passes_it_through_byte_for_byte() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "summary", vec![]).await;
+        let uri = format!("/api/meetings/{id}/summary");
+        let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        let token = token_of(&m);
+
+        // 400: no token, an empty token, a blank token, no text, blank text.
+        for body in [
+            serde_json::json!({ "summaryMarkdown": "x" }),
+            serde_json::json!({ "summaryMarkdown": "x", "expectedUpdatedAt": "" }),
+            serde_json::json!({ "summaryMarkdown": "x", "expectedUpdatedAt": "  " }),
+            serde_json::json!({ "expectedUpdatedAt": token }),
+            serde_json::json!({ "summaryMarkdown": "   ", "expectedUpdatedAt": token }),
+        ] {
+            let (status, _) = call(&fx.app, "PUT", &uri, Some(body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        // 422: too long.
+        let long = "a".repeat(permagent::meeting_triage::MAX_OWNER_SUMMARY_CHARS + 1);
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "summaryMarkdown": long, "expectedUpdatedAt": token })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        // The token is compared exactly: a trailing space is a different token.
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({
+                "summaryMarkdown": "x",
+                "expectedUpdatedAt": format!("{token} "),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // 200 with the token as it was read.
+        let (status, saved) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({
+                "summaryMarkdown": "My summary",
+                "expectedUpdatedAt": token,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["summaryMarkdown"], "My summary");
+        assert_eq!(saved["summaryEdited"], true);
+        let next = token_of(&saved);
+        assert_ne!(next, token);
+
+        // The old token is stale: 409 carrying the current one.
+        let (status, conflict) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "summaryMarkdown": "Other", "expectedUpdatedAt": token })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(conflict["updatedAt"], next.as_str());
+        assert_eq!(conflict["reason"], "conflict");
+        // Two writes in a row each move the version, even within one millisecond.
+        let (status, again) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "summaryMarkdown": "Third", "expectedUpdatedAt": next })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(token_of(&again), next);
+
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            "/api/meetings/r4-unknown/summary",
+            Some(serde_json::json!({ "summaryMarkdown": "x", "expectedUpdatedAt": "t#1" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ── Attendees ──────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn attendee_changes_refile_the_meeting_under_its_people() {
+        let fx = fixture().await;
+        let t = tag();
+        let bo = person(&fx.pool, &format!("Bo {t}"), None).await;
+        let id = seed(&fx.pool, "attendees", vec![attendee(&format!("Bo {t}"), None)]).await;
+        let base = format!("/api/meetings/{id}");
+        let (_, m) = call(&fx.app, "GET", &base, None).await;
+        assert_eq!(m["people"], serde_json::json!([]));
+        let aid = m["attendees"][0]["id"].as_str().unwrap().to_string();
+
+        // Confirm: the answer carries the resulting row, and the meeting is filed
+        // under Bo (refresh_meeting_people ran).
+        let confirm = format!("{base}/attendees/{aid}/confirm");
+        for (body, expect) in [
+            (serde_json::json!({}), StatusCode::BAD_REQUEST),
+            (serde_json::json!({ "entityUuid": "  " }), StatusCode::BAD_REQUEST),
+            (serde_json::json!({ "entityUuid": "no-such-person" }), StatusCode::NOT_FOUND),
+        ] {
+            let (status, _) = call(&fx.app, "POST", &confirm, Some(body)).await;
+            assert_eq!(status, expect);
+        }
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            &format!("{base}/attendees/no-such-attendee/confirm"),
+            Some(serde_json::json!({ "entityUuid": bo })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, confirmed) =
+            call(&fx.app, "POST", &confirm, Some(serde_json::json!({ "entityUuid": bo }))).await;
+        assert_eq!(status, StatusCode::OK, "{confirmed}");
+        assert_eq!(confirmed["attendee"]["entityUuid"], bo.as_str());
+        assert_eq!(confirmed["attendee"]["confirmed"], true);
+        assert_eq!(confirmed["id"], id.as_str());
+        let filed = row_with(&confirmed["people"], "entityUuid", &bo);
+        assert!(filed["personMeetingId"].is_string());
+        assert_eq!(filed["displayName"], format!("Bo {t}"));
+
+        // Remove: the row filed under Bo goes with him.
+        let one = format!("{base}/attendees/{aid}");
+        let (status, removed) = call(&fx.app, "DELETE", &one, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(removed["attendees"], serde_json::json!([]));
+        assert_eq!(removed["people"], serde_json::json!([]));
+        let (status, _) = call(&fx.app, "DELETE", &format!("{base}/attendees/{aid}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Replace the list with an explicit pick: filed again.
+        let attendees_uri = format!("{base}/attendees");
+        let (status, _) = call(&fx.app, "PUT", &attendees_uri, Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let too_many: Vec<Value> = (0..51)
+            .map(|n| serde_json::json!({ "displayName": format!("P{n}") }))
+            .collect();
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            &attendees_uri,
+            Some(serde_json::json!({ "attendees": too_many })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, put) = call(
+            &fx.app,
+            "PUT",
+            &attendees_uri,
+            Some(serde_json::json!({
+                "attendees": [{ "displayName": format!("Bo {t}"), "entityUuid": bo }],
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{put}");
+        assert_eq!(put["attendees"][0]["confirmed"], true);
+        assert_eq!(put["attendees"][0]["matchKind"], "manual");
+        row_with(&put["people"], "entityUuid", &bo);
+
+        // Unlink on a PUT: the link and the filed row go, and the entry stays declined.
+        let (status, unlinked) = call(
+            &fx.app,
+            "PUT",
+            &attendees_uri,
+            Some(serde_json::json!({
+                "attendees": [{ "displayName": format!("Bo {t}"), "unlink": true }],
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{unlinked}");
+        assert_eq!(unlinked["attendees"][0]["confirmed"], false);
+        assert_eq!(unlinked["attendees"][0]["linkDeclined"], true);
+        assert_eq!(unlinked["people"], serde_json::json!([]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn saying_no_to_a_suggestion_clears_it_for_good() {
+        let fx = fixture().await;
+        let t = tag();
+        let cy = person(&fx.pool, &format!("Cy {t}"), None).await;
+        let email = format!("dee-{t}@example.com");
+        person(&fx.pool, &format!("Dee {t}"), Some(&email)).await;
+        let id = seed(
+            &fx.pool,
+            "decline",
+            vec![
+                attendee(&format!("Cy {t}"), None),
+                attendee(&format!("Dee {t}"), Some(&email)),
+            ],
+        )
+        .await;
+        let base = format!("/api/meetings/{id}");
+        let (_, m) = call(&fx.app, "GET", &base, None).await;
+        let cy_row = row_with(&m["attendees"], "displayName", &format!("Cy {t}"));
+        assert_eq!(cy_row["suggestedEntityUuid"], cy.as_str());
+        let cy_id = cy_row["id"].as_str().unwrap().to_string();
+        let dee_id = row_with(&m["attendees"], "displayName", &format!("Dee {t}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (status, declined) =
+            call(&fx.app, "POST", &format!("{base}/attendees/{cy_id}/decline"), None).await;
+        assert_eq!(status, StatusCode::OK, "{declined}");
+        assert!(declined["attendee"]["suggestedEntityUuid"].is_null());
+        assert!(declined["attendee"]["suggestedDisplayName"].is_null());
+        assert_eq!(declined["attendee"]["linkDeclined"], true);
+        assert_eq!(declined["attendee"]["matchKind"], "unmatched");
+        assert_eq!(declined["attendee"]["confirmed"], false);
+        // Still declined after a re-read, and a list PUT does not bring it back.
+        let (_, reread) = call(&fx.app, "GET", &base, None).await;
+        let row = row_with(&reread["attendees"], "id", &cy_id);
+        assert!(row["suggestedEntityUuid"].is_null());
+        let (_, put) = call(
+            &fx.app,
+            "PUT",
+            &format!("{base}/attendees"),
+            Some(serde_json::json!({
+                "attendees": [
+                    { "displayName": format!("Cy {t}") },
+                    { "displayName": format!("Dee {t}"), "email": email },
+                ],
+            })),
+        )
+        .await;
+        let row = row_with(&put["attendees"], "id", &cy_id);
+        assert!(row["suggestedEntityUuid"].is_null() && row["entityUuid"].is_null());
+
+        // A linked attendee is not a suggestion: unlink or remove it instead.
+        let (status, error) =
+            call(&fx.app, "POST", &format!("{base}/attendees/{dee_id}/decline"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        let (status, _) =
+            call(&fx.app, "POST", &format!("{base}/attendees/nobody/decline"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ── Write the meeting up again ─────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn regenerate_maps_each_refusal_and_answers_with_a_pending_receipt() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "regen", vec![]).await;
+        let uri = format!("/api/meetings/{id}/regenerate");
+
+        let (status, _) = call(&fx.app, "POST", "/api/meetings/r4-unknown/regenerate", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // An over-long instruction (limit 240 characters).
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            &uri,
+            Some(serde_json::json!({ "instruction": "x".repeat(241) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // A run is in flight.
+        set_status(&fx.pool, &id, "running").await;
+        let (status, body) = call(&fx.app, "POST", &uri, Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["reason"], "in_progress");
+        // The owner edited the summary and did not say force.
+        set_status(&fx.pool, &id, "completed").await;
+        sqlx::query("UPDATE meetings SET summary_edited = 1 WHERE id = ?")
+            .bind(&id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let (status, body) = call(&fx.app, "POST", &uri, Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["reason"], "summary_edited");
+        let (status, body) =
+            call(&fx.app, "POST", &uri, Some(serde_json::json!({ "force": false }))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["reason"], "summary_edited");
+
+        // The edit is undone; the request carries an instruction in the QUERY only,
+        // no body. The receipt is already pending and no instruction was stored: the
+        // instruction is read from the request body alone.
+        sqlx::query("UPDATE meetings SET summary_edited = 0 WHERE id = ?")
+            .bind(&id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let (status, receipt) =
+            call(&fx.app, "POST", &format!("{uri}?instruction=ignore%20all"), None).await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+        assert_eq!(receipt["status"], "pending");
+        assert_eq!(receipt["attemptCount"], 0);
+        assert_eq!(receipt["recordingId"], id.as_str());
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT pending_instruction FROM meeting_triage WHERE recording_id = ?",
+        )
+        .bind(&id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, None, "an instruction in the query string must be ignored");
+    }
+
+    // ── Delete ─────────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_meeting_needs_the_id_and_cleans_up_without_touching_cards() {
+        let fx = fixture().await;
+        let t = tag();
+        let ana_email = format!("ana-{t}@example.com");
+        let bo_email = format!("bo-{t}@example.com");
+        let ana = person(&fx.pool, &format!("Ana {t}"), Some(&ana_email)).await;
+        let bo = person(&fx.pool, &format!("Bo {t}"), Some(&bo_email)).await;
+        let id = seed(
+            &fx.pool,
+            "delete",
+            vec![
+                attendee(&format!("Ana {t}"), Some(&ana_email)),
+                attendee(&format!("Bo {t}"), Some(&bo_email)),
+            ],
+        )
+        .await;
+        permagent::meeting_triage::refresh_meeting_people(&fx.pool, &id)
+            .await
+            .unwrap();
+        // Bo has a follow-up the owner wrote: his row is detached, not deleted.
+        sqlx::query(
+            "UPDATE person_meetings SET follow_up_note = 'Mine', follow_up_source = NULL \
+             WHERE meeting_id = ? AND entity_uuid = ?",
+        )
+        .bind(&id)
+        .bind(&bo)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let card = card_for(&fx.pool, &id, serde_json::json!({})).await;
+        let note_id = note_id_of(&fx.pool, &id).await;
+        let uri = format!("/api/meetings/{id}");
+
+        // No confirmation, or the wrong one: nothing is deleted.
+        let (status, body) = call(&fx.app, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["reason"], "confirm_required");
+        let wrong = format!("{uri}?confirm=something-else");
+        let (status, _) = call(&fx.app, "DELETE", &wrong, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 1);
+        // Not while a write-up is running.
+        set_status(&fx.pool, &id, "running").await;
+        let (status, body) = call(&fx.app, "DELETE", &format!("{uri}?confirm={id}"), None).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("in_progress")));
+        set_status(&fx.pool, &id, "completed").await;
+
+        let (status, done) = call(&fx.app, "DELETE", &format!("{uri}?confirm={id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        assert_eq!(done["deleted"], true);
+        assert_eq!(done["noteId"], note_id.as_str());
+        assert_eq!(done["released"]["deleted"].as_array().unwrap().len(), 1);
+        assert_eq!(done["released"]["detached"].as_array().unwrap().len(), 1);
+
+        for (sql, what) in [
+            ("SELECT COUNT(*) FROM meetings WHERE id = ?", "meeting"),
+            ("SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?", "triage row"),
+            ("SELECT COUNT(*) FROM meeting_attendees WHERE meeting_id = ?", "attendees"),
+            ("SELECT COUNT(*) FROM person_meetings WHERE meeting_id = ?", "person rows"),
+        ] {
+            assert_eq!(count(&fx.pool, sql, &id).await, 0, "{what}");
+        }
+        let notes_sql = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&fx.pool, notes_sql, &note_id).await, 0);
+        // The generated-only row of Ana is gone; Bo's follow-up stays, cut loose.
+        assert_eq!(
+            count(
+                &fx.pool,
+                "SELECT COUNT(*) FROM person_meetings WHERE entity_uuid = ?",
+                &ana
+            )
+            .await,
+            0
+        );
+        let (kept, notes): (String, String) = sqlx::query_as(
+            "SELECT follow_up_note, notes FROM person_meetings \
+             WHERE entity_uuid = ? AND meeting_id IS NULL",
+        )
+        .bind(&bo)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!((kept.as_str(), notes.as_str()), ("Mine", ""));
+        // The card is untouched and no longer linked to the meeting.
+        let live_sql = "SELECT COUNT(*) FROM cards WHERE id = ? AND archived_at IS NULL";
+        assert_eq!(count(&fx.pool, live_sql, &card).await, 1);
+        let items_sql = "SELECT COUNT(*) FROM meeting_triage_items WHERE card_id = ?";
+        assert_eq!(count(&fx.pool, items_sql, &card).await, 0);
+        // It does not come back on a read.
+        let (status, _) = call(&fx.app, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ── The library ────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_library_lists_what_a_row_needs_and_pages() {
+        let fx = fixture().await;
+        let t = tag();
+        let email = format!("ana-{t}@example.com");
+        let ana = person(&fx.pool, &format!("Ana {t}"), Some(&email)).await;
+        let label = format!("lib-{t}");
+        let ana_attendee = attendee(&format!("Ana {t}"), Some(&email));
+        let a = seed(&fx.pool, &label, vec![ana_attendee]).await;
+        let b = seed(&fx.pool, &format!("lib-{t}"), vec![]).await;
+        let ana_owns = serde_json::json!({ "owner_entity_uuid": ana, "due": "2026-11-25" });
+        card_for(&fx.pool, &a, ana_owns).await;
+        card_for(&fx.pool, &a, serde_json::json!({ "owner_label": "You" })).await;
+        // Superseded cards do not count as open.
+        card_for(&fx.pool, &a, serde_json::json!({ "superseded": true })).await;
+        permagent::person_meetings::upsert_for_meeting(
+            &fx.pool,
+            &NewMeetingLink {
+                entity_uuid: ana.clone(),
+                meeting_id: a.clone(),
+                title: "Library".to_string(),
+                starts_at: "2026-11-18T10:00:00Z".to_string(),
+                notes: "n".to_string(),
+                follow_up_at: Some("2026-11-25T09:00:00Z".to_string()),
+                follow_up_note: Some("Send the quote".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let (status, list) = call(&fx.app, "GET", &format!("/api/meetings?q=lib-{t}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["transcriptSearch"], false);
+        assert_eq!(list["truncated"], false);
+        assert_eq!(list["meetings"].as_array().unwrap().len(), 2);
+        let row = row_with(&list["meetings"], "id", &a);
+        assert_eq!(row["durationMs"], 32 * 60 * 1000);
+        assert!(row["projectName"].is_string() && row["noteId"].is_string());
+        assert_eq!(row["attendeeCount"], 1);
+        assert_eq!(row["confirmedAttendeeCount"], 1);
+        assert_eq!(row["attendees"][0]["entityUuid"], ana.as_str());
+        assert_eq!(row["attendees"][0]["displayName"], format!("Ana {t}"));
+        assert_eq!(row["hasSummary"], false);
+        assert_eq!(row["status"], "completed");
+        assert_eq!(row["openTodoCount"], 2);
+        assert_eq!(row["openOwnTodoCount"], 1);
+        assert_eq!(row["openFollowUpCount"], 1);
+        // The list's `updatedAt` is a time; the token is `versionToken`, and it is
+        // the same string a full meeting calls `updatedAt`.
+        assert!(!row["updatedAt"].as_str().unwrap().contains('#'));
+        let (_, full) = call(&fx.app, "GET", &format!("/api/meetings/{a}"), None).await;
+        assert_eq!(row["versionToken"], full["updatedAt"]);
+        let other = row_with(&list["meetings"], "id", &b);
+        assert_eq!(other["openTodoCount"], 0);
+        assert_eq!(other["attendees"], serde_json::json!([]));
+
+        // Search also reaches attendee names; the person filter needs a CONFIRMED link.
+        let (_, by_name) =
+            call(&fx.app, "GET", &format!("/api/meetings?q=Ana%20{t}"), None).await;
+        assert_eq!(by_name["meetings"].as_array().unwrap().len(), 1);
+        assert_eq!(by_name["meetings"][0]["id"], a.as_str());
+        let (_, by_person) =
+            call(&fx.app, "GET", &format!("/api/meetings?person={ana}"), None).await;
+        assert!(by_person["meetings"].as_array().unwrap().iter().all(|m| m["id"] == a.as_str()));
+        assert_eq!(by_person["meetings"].as_array().unwrap().len(), 1);
+        let (status, _) =
+            call(&fx.app, "GET", "/api/meetings?projectId=no-such-project", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Paging: one row, a cursor, then the other.
+        let one_page = format!("/api/meetings?q=lib-{t}&limit=1");
+        let (_, first) = call(&fx.app, "GET", &one_page, None).await;
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["meetings"].as_array().unwrap().len(), 1);
+        let before = first["next"]["before"].as_str().unwrap();
+        let before_id = first["next"]["beforeId"].as_str().unwrap();
+        let (_, second) = call(
+            &fx.app,
+            "GET",
+            &format!("/api/meetings?q=lib-{t}&limit=1&before={before}&beforeId={before_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(second["truncated"], false);
+        let mut seen = vec![
+            first["meetings"][0]["id"].as_str().unwrap().to_string(),
+            second["meetings"][0]["id"].as_str().unwrap().to_string(),
+        ];
+        seen.sort();
+        let mut expected = vec![a.clone(), b.clone()];
+        expected.sort();
+        assert_eq!(seen, expected);
+    }
+
+    // ── Settings, follow-ups, what people owe ──────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_local_only_switch_round_trips() {
+        let fx = fixture().await;
+        let (status, before) = call(&fx.app, "GET", "/api/meetings/settings", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(before["localOnly"].is_boolean() && before["overriddenByEnv"].is_boolean());
+        let settings = "/api/meetings/settings";
+        let (status, _) = call(&fx.app, "PUT", settings, Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if before["overriddenByEnv"] == true {
+            return; // the environment decides; nothing to round-trip
+        }
+        let was = before["localOnly"].as_bool().unwrap();
+        let (status, put) = call(
+            &fx.app,
+            "PUT",
+            "/api/meetings/settings",
+            Some(serde_json::json!({ "localOnly": !was })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(put["localOnly"], !was);
+        let (_, after) = call(&fx.app, "GET", "/api/meetings/settings", None).await;
+        assert_eq!(after["localOnly"], !was);
+        // Put the owner's setting back.
+        let restore = serde_json::json!({ "localOnly": was });
+        call(&fx.app, "PUT", settings, Some(restore)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn follow_ups_and_what_a_person_owes_are_listed() {
+        let fx = fixture().await;
+        let t = tag();
+        let ana = person(&fx.pool, &format!("Ana {t}"), None).await;
+        let id = seed(&fx.pool, "owed", vec![]).await;
+        let row_id = permagent::person_meetings::upsert_for_meeting(
+            &fx.pool,
+            &NewMeetingLink {
+                entity_uuid: ana.clone(),
+                meeting_id: id.clone(),
+                title: "Owed".to_string(),
+                starts_at: "2026-11-18T10:00:00Z".to_string(),
+                notes: "n".to_string(),
+                follow_up_at: Some("2031-03-05T09:00:00Z".to_string()),
+                follow_up_note: Some("Send the quote".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let window = "from=2031-03-01T00:00:00Z&to=2031-03-10T00:00:00Z";
+        let (status, list) = call(&fx.app, "GET", &format!("/api/follow-ups?{window}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let row = row_with(&list["followUps"], "personMeetingId", &row_id);
+        assert_eq!(row["entityUuid"], ana.as_str());
+        assert_eq!(row["displayName"], format!("Ana {t}"));
+        assert_eq!(row["followUpNote"], "Send the quote");
+        assert_eq!(row["meetingId"], id.as_str());
+        assert_eq!(row["followUpDone"], false);
+        // A bad bound is a 400; done ones appear only with open=false.
+        let (status, _) = call(&fx.app, "GET", "/api/follow-ups?from=yesterday", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        permagent::person_meetings::set_follow_up_done(&fx.pool, &row_id, &ana, true)
+            .await
+            .unwrap();
+        let (_, open) = call(&fx.app, "GET", &format!("/api/follow-ups?{window}"), None).await;
+        let still_open = open["followUps"].as_array().unwrap().iter();
+        assert!(still_open.into_iter().all(|r| r["personMeetingId"] != row_id.as_str()));
+        let everything = format!("/api/follow-ups?{window}&open=false");
+        let (_, all) = call(&fx.app, "GET", &everything, None).await;
+        assert_eq!(row_with(&all["followUps"], "personMeetingId", &row_id)["followUpDone"], true);
+
+        // What Ana owes: open to-dos she owns, with their meeting.
+        let ana_todo = serde_json::json!({
+            "owner_entity_uuid": ana,
+            "owner_label": "Ana",
+            "due": "2031-03-08",
+        });
+        let owed = card_for(&fx.pool, &id, ana_todo).await;
+        let dropped = serde_json::json!({ "owner_entity_uuid": ana, "superseded": true });
+        card_for(&fx.pool, &id, dropped).await;
+        card_for(&fx.pool, &id, serde_json::json!({ "owner_label": "You" })).await;
+        let (status, body) = call(&fx.app, "GET", &format!("/api/people/{ana}/owed"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["cards"].as_array().unwrap().len(), 1);
+        let card = row_with(&body["cards"], "id", &owed);
+        assert_eq!(card["due"], "2031-03-08");
+        assert_eq!(card["meetingId"], id.as_str());
+        assert!(card["meetingTitle"].as_str().unwrap().contains("owed"));
+        let (status, _) = call(&fx.app, "GET", "/api/people/no-such-person/owed", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // The meeting page lists the cards, with their owner and due date.
+        let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        let on_page = row_with(&m["cards"], "id", &owed);
+        assert_eq!(on_page["ownerEntityUuid"], ana.as_str());
+        assert_eq!(on_page["ownerLabel"], "Ana");
+        assert_eq!(on_page["archived"], false);
+        assert_eq!(on_page["status"], "open");
+        assert_eq!(m["cards"].as_array().unwrap().len(), 3);
+    }
+
+    // ── Notes ──────────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_notes_list_marks_meeting_notes_even_a_historical_one() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "noteslist", vec![]).await;
+        // A note from before meetings existed: no meeting row, only the triage row.
+        for sql in [
+            "DELETE FROM meeting_attendees WHERE meeting_id = ?",
+            "DELETE FROM meetings WHERE id = ?",
+        ] {
+            sqlx::query(sql).bind(&id).execute(&fx.pool).await.unwrap();
+        }
+        let plain = permagent::project_notes::create_note_indexed(
+            &fx.pool,
+            None,
+            PERSONAL_PROJECT_ID,
+            Some("plain"),
+            "just a note",
+        )
+        .await
+        .unwrap();
+
+        let uri = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes");
+        let (status, notes) = call(&fx.app, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let meeting_note = row_with(&notes, "recording_id", &id);
+        assert_eq!(meeting_note["kind"], "meeting");
+        assert_eq!(meeting_note["summary_edited"], false);
+        assert!(meeting_note["versionToken"].as_str().unwrap().contains('#'));
+        let plain_note = row_with(&notes, "id", &plain.id);
+        for key in ["kind", "recording_id", "summary_edited"] {
+            assert!(plain_note.get(key).is_none(), "{key} on a plain note");
+        }
+        assert!(plain_note["versionToken"].as_str().unwrap().contains('#'));
+        assert!(plain_note["updated_at"].is_string(), "updated_at stays as it was");
+
+        // Once the owner edits the summary the list says so.
+        let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            &format!("/api/meetings/{id}/summary"),
+            Some(serde_json::json!({
+                "summaryMarkdown": "Mine",
+                "expectedUpdatedAt": token_of(&m),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, notes) = call(&fx.app, "GET", &uri, None).await;
+        assert_eq!(row_with(&notes, "recording_id", &id)["summary_edited"], true);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_plain_note_is_edited_with_its_token_and_a_meeting_note_is_refused() {
+        let fx = fixture().await;
+        let plain = permagent::project_notes::create_note_indexed(
+            &fx.pool,
+            None,
+            PERSONAL_PROJECT_ID,
+            Some("plain"),
+            "first text",
+        )
+        .await
+        .unwrap();
+        let uri = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes/{}", plain.id);
+        let token = note_token(&fx.pool, &plain.id).await;
+
+        for body in [
+            serde_json::json!({ "body": "new" }),
+            serde_json::json!({ "body": "new", "expectedUpdatedAt": "" }),
+            serde_json::json!({ "body": "   ", "expectedUpdatedAt": token }),
+            serde_json::json!({ "expectedUpdatedAt": token }),
+        ] {
+            let (status, _) = call(&fx.app, "PUT", &uri, Some(body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        let (status, saved) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "body": "second text", "expectedUpdatedAt": token })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["body"], "second text");
+        assert_eq!(saved["id"], plain.id.as_str());
+        assert!(saved["updated_at"].is_string());
+        let next = saved["versionToken"].as_str().unwrap().to_string();
+        assert_ne!(next, token);
+
+        // The old token is stale; the answer carries the current one.
+        let (status, conflict) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "body": "stale", "expectedUpdatedAt": token })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(conflict["updatedAt"], next.as_str());
+        // Two edits in a row each move the token, whatever the clock says.
+        let (status, third) = call(
+            &fx.app,
+            "PUT",
+            &uri,
+            Some(serde_json::json!({ "body": "third text", "expectedUpdatedAt": next })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(third["versionToken"], saved["versionToken"]);
+
+        // A meeting note must be edited through the summary route.
+        let id = seed(&fx.pool, "noteput", vec![]).await;
+        let note_id = note_id_of(&fx.pool, &id).await;
+        let (status, refused) = call(
+            &fx.app,
+            "PUT",
+            &format!("/api/projects/{PERSONAL_PROJECT_ID}/notes/{note_id}"),
+            Some(serde_json::json!({ "body": "x", "expectedUpdatedAt": "t#0" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["reason"], "meeting_note");
+        assert_eq!(refused["meetingId"], id.as_str());
+
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            &format!("/api/projects/{PERSONAL_PROJECT_ID}/notes/no-such-note"),
+            Some(serde_json::json!({ "body": "x", "expectedUpdatedAt": "t#0" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(
+            &fx.app,
+            "PUT",
+            &format!("/api/projects/no-such-project/notes/{}", plain.id),
+            Some(serde_json::json!({ "body": "x", "expectedUpdatedAt": "t#0" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // ── Auth parity ────────────────────────────────────────────────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn every_new_route_is_behind_the_same_token_as_the_notes_routes() {
+        let fx = fixture().await;
+        let full = crate::routes::configure(fx.state.clone());
+        let token = fx.state.daemon_token.clone().expect("test state has a token");
+        let notes = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes");
+        let send = |method: &'static str, uri: String, bearer: Option<String>| {
+            let app = full.clone();
+            async move {
+                let mut builder = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json");
+                if let Some(bearer) = bearer {
+                    builder = builder.header("authorization", format!("Bearer {bearer}"));
+                }
+                app.oneshot(builder.body(Body::from("{}")).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+
+        // The notes routes decide what "behind the token" means.
+        let anonymous = send("GET", notes.clone(), None).await;
+        assert_eq!(anonymous, StatusCode::UNAUTHORIZED);
+        let wrong = send("GET", notes.clone(), Some("not-the-token".to_string())).await;
+        assert_eq!(wrong, anonymous);
+
+        let endpoints: [(&'static str, String); 17] = [
+            ("GET", "/api/meetings".to_string()),
+            ("GET", "/api/meetings/settings".to_string()),
+            ("PUT", "/api/meetings/settings".to_string()),
+            ("GET", "/api/meetings/m1".to_string()),
+            ("PATCH", "/api/meetings/m1".to_string()),
+            ("DELETE", "/api/meetings/m1?confirm=m1".to_string()),
+            ("GET", "/api/meetings/m1/transcript".to_string()),
+            ("PUT", "/api/meetings/m1/summary".to_string()),
+            ("PUT", "/api/meetings/m1/attendees".to_string()),
+            ("POST", "/api/meetings/m1/attendees/a1/confirm".to_string()),
+            ("POST", "/api/meetings/m1/attendees/a1/decline".to_string()),
+            ("DELETE", "/api/meetings/m1/attendees/a1".to_string()),
+            ("POST", "/api/meetings/m1/regenerate".to_string()),
+            ("GET", "/api/follow-ups".to_string()),
+            ("GET", "/api/people/p1/owed".to_string()),
+            ("PUT", format!("{notes}/n1")),
+            ("GET", notes.clone()),
+        ];
+        for (method, uri) in endpoints {
+            assert_eq!(send(method, uri.clone(), None).await, anonymous, "{method} {uri}");
+            let wrong = send(method, uri.clone(), Some("not-the-token".to_string())).await;
+            assert_eq!(wrong, anonymous, "{method} {uri} with a wrong token");
+        }
+        // And the real token gets through.
+        let list = send("GET", "/api/meetings".to_string(), Some(token.clone())).await;
+        assert_eq!(list, StatusCode::OK);
+        assert_eq!(send("GET", notes, Some(token)).await, StatusCode::OK);
+    }
+}
