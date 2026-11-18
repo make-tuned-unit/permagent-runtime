@@ -810,7 +810,10 @@ pub async fn create_browser_webview(
 ) -> Result<String, String> {
     let id = WEBVIEW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let label = format!("browser-{id}");
-    let parsed_url = guard_browser_url(&url)?;
+    let parsed_url = guard_browser_url(
+        &url,
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()),
+    )?;
     let webview_url = WebviewUrl::External(parsed_url);
 
     let owner = window_label.unwrap_or_else(|| "main".to_string());
@@ -1111,7 +1114,10 @@ pub async fn navigate_browser(
     webview_id: String,
     url: String,
 ) -> Result<(), String> {
-    let parsed = guard_browser_url(&url)?;
+    let parsed = guard_browser_url(
+        &url,
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()),
+    )?;
     let webview = app
         .get_webview(&webview_id)
         .ok_or_else(|| "Webview not found".to_string())?;
@@ -1125,13 +1131,19 @@ pub async fn navigate_browser(
 /// so the native command is the final URL trust boundary. Build browser tabs
 /// are web-only: never hand WebKit `javascript:`, `file:`, `data:`, or custom
 /// schemes even if a caller bypasses the normal address-bar normalization.
-fn guard_browser_url(raw: &str) -> Result<url::Url, String> {
+fn guard_browser_url(raw: &str, dev_url: Option<&url::Url>) -> Result<url::Url, String> {
     let parsed: url::Url = raw.parse().map_err(|e| format!("Invalid URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!(
             "Only http(s) browser URLs are allowed, got {}",
             parsed.scheme()
         ));
+    }
+    // Same rule as the navigation filter: a tab must never be pointed at the
+    // app's own origin (tauri.localhost on Windows, the dev server in debug),
+    // not even briefly: WebKit's live URL names a pending load's destination.
+    if !crate::ipc_origin::browser_may_navigate(&parsed, dev_url) {
+        return Err("That address belongs to the app itself and cannot be opened in a browser tab".to_string());
     }
     Ok(parsed)
 }
@@ -2061,14 +2073,18 @@ mod tests {
 
     #[test]
     fn browser_navigation_accepts_only_http_schemes() {
-        assert!(guard_browser_url("https://example.com/thread").is_ok());
+        assert!(guard_browser_url("https://example.com/thread", None).is_ok());
+        assert!(guard_browser_url("https://tauri.localhost/", None).is_err());
+        let dev: url::Url = "http://localhost:5273".parse().unwrap();
+        assert!(guard_browser_url("http://localhost:5273/x", Some(&dev)).is_err());
+        assert!(guard_browser_url("http://localhost:5273/x", None).is_ok());
         for unsafe_url in [
             "javascript:alert(1)",
             "file:///etc/passwd",
             "data:text/html,hi",
         ] {
             assert!(
-                guard_browser_url(unsafe_url).is_err(),
+                guard_browser_url(unsafe_url, None).is_err(),
                 "accepted {unsafe_url}"
             );
         }

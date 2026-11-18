@@ -283,6 +283,10 @@ fn main() {
                 .js_init_script(format!(
                     "Object.defineProperty(window, '__PERMAGENT_LAUNCH_EPOCH_MS__', {{ value: {launch_epoch_ms} }});"
                 ))
+                // Global navigation hook, chained with the per-webview ones
+                // (tauri manager/webview.rs:577-605): an app window sitting on
+                // the app origin may not be navigated anywhere else.
+                .on_navigation(|webview, url| ipc_origin::app_window_hook(webview, url))
                 .build(),
         )
         .plugin(tauri_plugin_shell::init())

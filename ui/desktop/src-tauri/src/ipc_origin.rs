@@ -19,6 +19,24 @@
 //! native hooks (`on_new_window`, `on_page_load`, `eval` return values), never
 //! through `invoke`. See docs/qa/IPC_ORIGIN_INVENTORY_2026-11-18.md.
 //!
+//! Two more layers keep the URL check honest:
+//!   * browser webviews and sign-in popups get a per-webview navigation filter
+//!     ([`browser_may_navigate`]) so a remote page can never head for the app;
+//!   * every OTHER webview (main, chat, pane windows) gets the global
+//!     navigation hook [`app_window_hook`] / [`app_window_may_navigate`]: while
+//!     such a window sits on the app origin it may only navigate to the app
+//!     origin. `Webview::url()` is WebKit's live URL, which names the
+//!     DESTINATION as soon as a navigation passes policy while the old
+//!     document's script still runs; without this hook a remote page that
+//!     reached an app window could set `location='tauri://localhost/'` and keep
+//!     calling commands in that gap.
+//!
+//! KNOWN EXEMPTION (not covered here, by Tauri design): the plugin command
+//! `plugin:__TAURI_CHANNEL__|fetch` skips the ACL (tauri 2.11.0
+//! `webview/mod.rs:1822`) and reads from an app-global queue, so any future use
+//! of `tauri::ipc::Channel` would be stealable by a remote tab. The app uses no
+//! Channel today; do not add one without closing this.
+//!
 //! LIMITS (also in the inventory): the handler only sees the webview's
 //! TOP-LEVEL url, not the url of the frame that sent the message. A remote
 //! iframe inside an app-origin page would pass. The ACL-manifest route, which
@@ -126,6 +144,48 @@ pub fn browser_may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
 /// is simply allowed).
 pub fn popup_may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
     browser_may_navigate(url, dev_url)
+}
+
+/// Navigation rule for NON-browser webviews (main, chat, pane windows), by URL
+/// only, never by label. `current` is the webview's live URL, `target` the
+/// navigation being decided (the hook fires for subframes too).
+///   * `current` not app-origin (browser tabs, popups, `about:blank`): allow;
+///     the per-webview filters decide.
+///   * `current` app-origin: allow only an app-origin target, `about:blank` /
+///     `about:srcdoc`, or a `blob:` URL whose own origin is the app origin
+///     (the sandboxed PDF frame). Everything else, remote pages included, is
+///     refused, so an app window cannot be sent to a remote document.
+pub fn app_window_may_navigate(current: &Url, target: &Url, dev_url: Option<&Url>) -> bool {
+    if !is_app_origin(current, dev_url) {
+        return true;
+    }
+    if is_app_origin(target, dev_url) {
+        return true;
+    }
+    match target.scheme() {
+        "about" => matches!(target.as_str(), "about:blank" | "about:srcdoc"),
+        "blob" => Url::parse(target.path()).map(|inner| is_app_origin(&inner, dev_url)).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Global `on_navigation` hook (plugin builder). Fails open when the current
+/// URL cannot be read: that only happens before the first load (WebKit's URL
+/// is nil), and the first load of an app window must work. A nil URL makes
+/// wry panic inside `url()` (wry-0.55.0 `wkwebview/mod.rs:1349`), hence the
+/// `catch_unwind`; the hook runs on the main thread, so `url()` runs inline
+/// (tauri-runtime-wry-2.11.0 `lib.rs:239`).
+pub fn app_window_hook<R: Runtime>(webview: &tauri::Webview<R>, target: &Url) -> bool {
+    let current = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| webview.url())) {
+        Ok(Ok(url)) => url,
+        _ => return true,
+    };
+    let dev = dev_url_for(webview.config().build.dev_url.as_ref());
+    let ok = app_window_may_navigate(&current, target, dev);
+    if !ok {
+        log_refused_navigation(target);
+    }
+    ok
 }
 
 fn log_refused_navigation(url: &Url) {
@@ -437,8 +497,107 @@ mod tests {
         assert!(browser_may_navigate(&u("http://localhost:5274/"), Some(&d)));
     }
 
+    #[test]
+    fn browser_navigation_refuses_normalised_and_odd_app_forms() {
+        let d = dev();
+        for s in [
+            "http://\u{ff54}\u{ff41}\u{ff55}\u{ff52}\u{ff49}.localhost/", // fullwidth tauri
+            "http://tauri%2Elocalhost/",
+            "http://tauri.localhost./",
+            "tauri:localhost",
+            "tauri:/localhost",
+            "tauri://localhost:0/",
+            "tauri://localhost./",
+            "tauri://local%68ost/",
+            "TAURI:localhost",
+        ] {
+            assert!(!browser_may_navigate(&u(s), None), "{s} must be refused");
+            assert!(!browser_may_navigate(&u(s), Some(&d)), "{s} must be refused (dev)");
+            // None of these may count as a caller either (on Windows the
+            // normalised tauri.localhost forms ARE the app).
+            assert!(!is_app_origin(&u(s), None) || cfg!(windows), "{s} must not be a caller");
+        }
+        // The IPv6 loopback is a different host from the dev `localhost`: not a
+        // caller, and an ordinary navigation target.
+        let v6 = u("http://[::1]:5273/");
+        assert!(!is_app_origin(&v6, Some(&d)));
+        assert!(browser_may_navigate(&v6, Some(&d)));
+    }
+
+    #[test]
+    fn app_window_on_the_app_origin_may_only_stay_on_it() {
+        let cur = u("tauri://localhost/index.html?view=chat");
+        for t in [
+            "tauri://localhost/index.html?view=pane&kind=terminal",
+            "tauri://localhost/#/settings",
+            "about:blank",
+            "about:srcdoc",
+            "blob:tauri://localhost/3f1c2d6a-0000-0000-0000-000000000000",
+        ] {
+            assert!(app_window_may_navigate(&cur, &u(t), None), "{t} must be allowed");
+        }
+        for t in [
+            "https://example.com/",
+            "http://localhost:5273/",
+            "tauri://evil.com/",
+            "asset://localhost/x",
+            "ipc://localhost/x",
+            "file:///etc/hosts",
+            "data:text/html,<p>hi</p>",
+            "blob:https://evil.com/3f1c2d6a-0000-0000-0000-000000000000",
+            "blob:null/3f1c2d6a",
+            "javascript:alert(1)",
+            "mailto:a@example.com",
+            "about:blank#x",
+            "view-source:tauri://localhost/",
+        ] {
+            assert!(!app_window_may_navigate(&cur, &u(t), None), "{t} must be refused");
+        }
+    }
+
+    #[test]
+    fn app_window_rule_follows_the_dev_origin_when_given() {
+        let d = dev();
+        let cur = u("http://localhost:5273/");
+        assert!(app_window_may_navigate(&cur, &u("http://localhost:5273/index.html?view=chat"), Some(&d)));
+        assert!(app_window_may_navigate(&cur, &u("blob:http://localhost:5273/abc"), Some(&d)));
+        assert!(!app_window_may_navigate(&cur, &u("https://example.com/"), Some(&d)));
+        // Without a dev url that page is simply a remote one: hook stays out.
+        assert!(app_window_may_navigate(&cur, &u("https://example.com/"), None));
+    }
+
+    #[test]
+    fn app_window_hook_leaves_non_app_pages_to_their_own_filters() {
+        for c in ["https://evil.com/", "about:blank", "data:text/html,x", "tauri://localhost.evil.com/", "file:///x"] {
+            for t in ["https://example.com/", "tauri://localhost/", "about:blank"] {
+                assert!(app_window_may_navigate(&u(c), &u(t), None), "{c} -> {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn first_load_of_an_app_window_is_allowed() {
+        // The first load targets the app origin whatever the (nil/pending)
+        // current URL reads as.
+        let t = u("tauri://localhost/index.html");
+        for c in ["about:blank", "tauri://localhost/index.html", "tauri://localhost/"] {
+            assert!(app_window_may_navigate(&u(c), &t, None), "{c}");
+        }
+        let d = dev();
+        assert!(app_window_may_navigate(&u("about:blank"), &u("http://localhost:5273/"), Some(&d)));
+    }
+
     /// Source guard: the handler must stay wrapped, otherwise the whole file
     /// is dead code. Needles are assembled so they do not match this test.
+    #[test]
+    fn main_installs_the_app_window_navigation_hook() {
+        let main = include_str!("main.rs");
+        assert!(
+            main.contains(concat!("ipc_origin::", "app_window_hook(")),
+            "main.rs must install the global app-window navigation hook"
+        );
+    }
+
     #[test]
     fn main_wraps_the_handler_in_the_guard() {
         let main = include_str!("main.rs");

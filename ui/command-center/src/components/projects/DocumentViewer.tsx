@@ -22,6 +22,7 @@ import { FiDownload } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { Button } from '../common/Button';
 import { IconButton as PaIconButton } from '../common/IconButton';
 import { DetailModal } from '../common/DetailModal';
@@ -56,6 +57,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
   onClose: () => void;
 }) {
   const { colors } = useTheme();
+  const openInBrowser = useBrowserNavigate();
   const kind = useMemo(() => pickRenderer(doc.mime_type, doc.filename), [doc]);
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
@@ -129,7 +131,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
     >
       {error
         ? <Notice colors={colors}>Couldn’t load this document: {error}</Notice>
-        : renderContent(kind, { objectUrl, text, doc, colors, onDownload: download })}
+        : renderContent(kind, { objectUrl, text, doc, colors, openInBrowser, onDownload: download })}
     </DetailModal>
   );
 }
@@ -143,6 +145,11 @@ function renderContent(
     text: string | null;
     doc: ProjectDocument;
     colors: ReturnType<typeof useTheme>['colors'];
+    /** Where web links in a document go. A link MUST NOT navigate this window:
+     *  a markdown file can come from the in-app browser (untrusted), and an app
+     *  window sitting on a remote page is the case the native navigation hook
+     *  (ipc_origin::app_window_may_navigate) exists to prevent. */
+    openInBrowser: (url: string) => boolean;
     /** Resolves true/false — the fallback's Download button reads it to decide
      *  whether it may confirm. */
     onDownload: () => Promise<boolean>;
@@ -166,7 +173,27 @@ function renderContent(
     case 'markdown':
       return text !== null
         ? <div className="markdown-body" style={{ padding: '18px 22px', fontSize: textSize.small, lineHeight: 1.6, color: colors.text }}>
-            <ReactMarkdown>{text}</ReactMarkdown>
+            <ReactMarkdown
+              components={{
+                a({ href, children }) {
+                  const isWeb = !!href && /^https?:\/\//i.test(href);
+                  return (
+                    <a
+                      href={href}
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        // Never let the default action navigate the app window.
+                        e.preventDefault();
+                        if (isWeb) ctx.openInBrowser(href!);
+                      }}
+                      style={{ color: colors.accentText, cursor: 'pointer' }}
+                    >
+                      {children}
+                    </a>
+                  );
+                },
+              }}
+            >{text}</ReactMarkdown>
           </div>
         : <Loading colors={colors} />;
 
