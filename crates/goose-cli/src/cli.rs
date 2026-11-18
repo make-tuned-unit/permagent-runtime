@@ -526,10 +526,8 @@ async fn get_or_create_session_id(
 
     let resolved_id = if resume {
         let Some(id) = identifier else {
-            let sessions = session_manager.list_sessions().await?;
-            let session_id = sessions
-                .first()
-                .map(|s| s.id.clone())
+            let session_id = crate::session::newest_resumable_session_id(&session_manager)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("No session found to resume"))?;
             return Ok(Some(session_id));
         };

@@ -5034,9 +5034,6 @@ async fn finish_interrupted_reply(
     Ok(())
 }
 
-/// Stream the LLM reply, synthesize each sentence as it completes, and send
-/// audio chunks to the client immediately. This way the client starts playing
-/// sentence 1 while sentence 2 is still generating.
 /// Why a voice turn has no session to run in.
 #[derive(Debug)]
 enum VoiceTurnSessionError {
@@ -5053,8 +5050,8 @@ enum VoiceTurnSessionError {
 ///
 /// An owner hand-off's session only carries its goal's contract, and it is
 /// the newest session right after a Send. So it is never the fallback pick,
-/// and naming it is refused, the same as on the chat routes. Both checks
-/// fail closed: a session whose hand-off mark cannot be read gets no turn.
+/// and naming it is refused, the same as on the chat routes. If the hand-off
+/// sessions cannot be looked up at all, no session is picked.
 async fn resolve_voice_turn_session(
     manager: &permagent::session::SessionManager,
     requested: Option<&str>,
@@ -5083,6 +5080,9 @@ async fn resolve_voice_turn_session(
         .ok_or(VoiceTurnSessionError::Missing)
 }
 
+/// Stream the LLM reply, synthesize each sentence as it completes, and send
+/// audio chunks to the client immediately. This way the client starts playing
+/// sentence 1 while sentence 2 is still generating.
 async fn stream_reply_with_tts(
     ctx: &mut VoiceReplyCtx<'_>,
     socket: &mut WebSocket,

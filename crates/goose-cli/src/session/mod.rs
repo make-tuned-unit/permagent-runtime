@@ -27,6 +27,7 @@ use tokio::signal::ctrl_c;
 use tokio_util::task::AbortOnDropHandle;
 
 pub use self::export::message_to_markdown;
+pub(crate) use builder::newest_resumable_session_id;
 pub use builder::{build_session, SessionBuilderConfig};
 use console::Color;
 use permagent::agents::AgentEvent;

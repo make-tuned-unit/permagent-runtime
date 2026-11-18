@@ -900,8 +900,8 @@ async fn resolve_session_id(
                 }
             }
         } else {
-            match session_manager.list_sessions().await {
-                Ok(sessions) if !sessions.is_empty() => sessions[0].id.clone(),
+            match newest_resumable_session_id(session_manager).await {
+                Ok(Some(session_id)) => session_id,
                 _ => {
                     output::render_error("Cannot resume - no previous sessions found");
                     process::exit(1);
@@ -911,6 +911,23 @@ async fn resolve_session_id(
     } else {
         session_config.session_id.clone().unwrap()
     }
+}
+
+/// The session a resume with no session named picks up: the most recently
+/// updated one that is not an owner hand-off's session.
+///
+/// A hand-off session only carries its goal's contract and takes no user
+/// turns, yet it is the newest session right after a Send. If the hand-off
+/// sessions cannot be looked up, nothing is picked.
+pub(crate) async fn newest_resumable_session_id(
+    session_manager: &permagent::session::SessionManager,
+) -> anyhow::Result<Option<String>> {
+    let handoff_sessions = session_manager.owner_handoff_session_ids().await?;
+    let sessions = session_manager.list_sessions().await?;
+    Ok(sessions
+        .into_iter()
+        .map(|session| session.id)
+        .find(|id| !handoff_sessions.contains(id)))
 }
 
 async fn handle_resumed_session_workdir(agent: &Agent, session_id: &str, interactive: bool) {
@@ -1998,6 +2015,48 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hand-off session is the newest one right after a Send; a resume
+    /// that names no session must not pick it.
+    #[tokio::test]
+    async fn a_resume_without_a_session_never_picks_a_handoff_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = permagent::session::SessionManager::new(dir.path().to_path_buf());
+        assert_eq!(newest_resumable_session_id(&manager).await.unwrap(), None);
+        let chat = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "chat".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let handoff = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "hand-off".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        // Before the mark the newer session is the pick: the fixture really
+        // does order it first.
+        assert_eq!(
+            newest_resumable_session_id(&manager).await.unwrap(),
+            Some(handoff.id.clone())
+        );
+        manager
+            .mark_owner_handoff_session(&handoff.id, "action-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            newest_resumable_session_id(&manager).await.unwrap(),
+            Some(chat.id)
+        );
+    }
 
     fn s(v: &str) -> Option<String> {
         Some(v.to_string())
