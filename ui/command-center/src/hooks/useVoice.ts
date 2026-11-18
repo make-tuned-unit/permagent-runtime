@@ -15,6 +15,7 @@ import { getApiBaseUrl } from '../lib/api';
 import { copyText } from '../lib/clipboard';
 import { getStreamToken } from '../lib/streamToken';
 import { markReplySpoken } from '../lib/speakReplies';
+import { meetingSoundBlocked, watchMeetingSound } from '../lib/meetingRecorder';
 import { spectrumLooksLikeVoice } from './vadSpectrum';
 import { getAppVersion } from '../lib/version';
 import { useCommandCenter } from '../lib/store';
@@ -966,10 +967,16 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }));
   };
 
+  // Warm the own-sound mirror so the first reply chunk already knows whether a meeting records.
+  useEffect(() => { watchMeetingSound(); }, []);
+
   // --- Audio playback queue ---
   const playNextChunk = useCallback(() => {
     if (playingRef.current) return;
     const next = audioQueueRef.current.shift();
+    // Own-sound rule: while a meeting records, this webview plays nothing. The chunk is
+    // dropped and the queue runs on, so the reply still drains and finishes normally.
+    if (next && next.length > 0 && meetingSoundBlocked()) { playNextChunk(); return; }
     if (!next || next.length === 0) {
       if (!pendingAudioRef.current) {
         playbackCtxRef.current?.close().catch(() => {});

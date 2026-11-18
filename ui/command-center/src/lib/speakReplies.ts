@@ -9,6 +9,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { synthesizeVoice } from './api';
+import { meetingIsRecording } from './meetingRecorder';
 
 const LS_KEY = 'permagent-speak-replies';
 
@@ -151,6 +152,8 @@ export async function maybeSpeakReply(
   if (!text) return;
   const seq = ++playSeq;
   try {
+    // Own-sound rule: nothing plays through this webview while a meeting records.
+    if (await meetingIsRecording()) return;
     const blob = await synthesizeVoice(text, voiceId);
     if (seq !== playSeq || !enabled) return; // muted or superseded meanwhile
     stopSpeaking();
