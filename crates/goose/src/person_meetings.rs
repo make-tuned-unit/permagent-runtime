@@ -1298,12 +1298,14 @@ pub struct AgentFollowUps {
 }
 
 /// Open follow-ups with a due date before `until` (and, when given, at or after
-/// `since`; with no `since` everything overdue is included), soonest first.
+/// `since`). Overdue ones (due before `now`) come first, newest first, then the
+/// upcoming ones soonest first.
 /// `person` restricts to one directory person.
 pub async fn list_open_follow_ups_for_agent(
     pool: &Pool<Sqlite>,
     since: Option<DateTime<Utc>>,
     until: DateTime<Utc>,
+    now: DateTime<Utc>,
     person: Option<&str>,
     limit: usize,
 ) -> Result<AgentFollowUps, String> {
@@ -1326,7 +1328,9 @@ pub async fn list_open_follow_ups_for_agent(
          JOIN people p ON p.entity_uuid = m.entity_uuid \
          LEFT JOIN meetings r ON r.id = m.meeting_id \
          WHERE {conds} \
-         ORDER BY m.follow_up_at ASC, m.id ASC LIMIT ?"
+         ORDER BY CASE WHEN m.follow_up_at < ? THEN 0 ELSE 1 END ASC, \
+                  CASE WHEN m.follow_up_at < ? THEN m.follow_up_at END DESC, \
+                  CASE WHEN m.follow_up_at >= ? THEN m.follow_up_at END ASC, m.id ASC LIMIT ?"
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(until.to_rfc3339());
     if let Some(since) = since {
@@ -1335,7 +1339,11 @@ pub async fn list_open_follow_ups_for_agent(
     if let Some(person) = person {
         query = query.bind(person.to_string());
     }
+    let now_text = now.to_rfc3339();
     let rows = query
+        .bind(now_text.clone())
+        .bind(now_text.clone())
+        .bind(now_text)
         .bind(limit.clamp(1, 200) as i64)
         .fetch_all(pool)
         .await

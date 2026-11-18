@@ -386,7 +386,9 @@ impl PeopleClient {
             RECORDING_NOTES_CHARS,
         )
         .await
-        .unwrap_or_default();
+        // Fail closed: without the links no row can be told from a hand-logged
+        // one, and a recorded row's title and follow-up text are meeting text.
+        .map_err(|e| format!("Could not read the person's recorded meetings: {e}"))?;
         let fence = attach_recording_details(&mut response, &links);
         let mut content = vec![Content::text(response.to_string())];
         if let Some(block) = fence {

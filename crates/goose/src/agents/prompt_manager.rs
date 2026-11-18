@@ -1374,8 +1374,8 @@ mod tests {
     ///
     /// Raised 22_800 -> 23_400 (2026-11-18, meetings R5): the Meetings extension
     /// (five tools the agent must know exist, with the rule that meeting text is
-    /// data) and the rewritten Meeting notes surface add ~570 tokens to the full
-    /// inventory (worst now 23,298, `qwen-local`). The desktop chat's default
+    /// data) and the rewritten Meeting notes surface add ~460 tokens to the full
+    /// inventory (worst now 23,189, `qwen-local`). The desktop chat's default
     /// compact inventory pays one short line each. Set just above the measured
     /// size; trimming remains the follow-up.
     const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 23_400;
