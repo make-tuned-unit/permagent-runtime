@@ -298,6 +298,22 @@ describe('microphone preflight error wording', () => {
 });
 
 describe('typed failure codes (the UI maps these, never the prose)', () => {
+  it('a new meeting refused because the last one\'s helper has not confirmed it stopped says so', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    failStopSystemAudioCount = 1;
+    expect(await run(() => r.h.pause())).toBe(false);
+    failStopSystemAudioCount = 1;
+    act(() => r.h.discard());
+    await settle();
+    failStopSystemAudioCount = 1;
+    await run(() => r.h.start(PROJECT_B));
+    expect(r.h.state).toBe('error');
+    expect(r.h.errorCode).toBe('previous-meeting-closing');
+    expect(r.h.error).toContain('cannot start until system audio shutdown is confirmed');
+  });
+
   it('a refusal, a missing device and a busy device are three different codes', async () => {
     const named = (name: string, msg = name) => Object.assign(new Error(msg), { name });
     expect((await micStartFailure(named('NotAllowedError'))).code).toBe('mic-refused');

@@ -2168,6 +2168,8 @@ export function useMeetingDictation() {
     error,
     /** What failed, for `error`; map this, not the prose. */
     errorCode,
+    /** This meeting's own words were kept as a recoverable draft when it failed. */
+    draftKept: draftKeptRef.current,
     systemAudioErrorCode,
     elapsedSeconds,
     failedChunks,

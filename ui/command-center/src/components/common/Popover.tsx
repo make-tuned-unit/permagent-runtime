@@ -144,9 +144,10 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
   // A menu that must not cover the surface's own heading: stop at `minTop`.
   let maxHeight: number | undefined;
   if (minTop !== undefined && side === 'top' && top < minTop) {
-    // Held below the heading, and still clear of the anchor: the body scrolls.
-    maxHeight = Math.max(0, anchor.top - GAP - minTop);
+    // Held below the heading: it may cover the anchor (the menu's own button) but
+    // never crosses the window's bottom margin, where its body scrolls instead.
     top = minTop;
+    if (top + panel.height > vh - MARGIN) maxHeight = Math.max(0, vh - MARGIN - minTop);
   }
   let left = align === 'start' ? anchor.left : anchor.right - panel.width;
   left = Math.min(Math.max(MARGIN, left), Math.max(MARGIN, vw - MARGIN - panel.width));
@@ -186,7 +187,9 @@ export function Popover({
     const anchor = anchorRef.current;
     const panel = panelRef.current;
     if (!anchor || !panel) return;
-    const size = { width: panel.offsetWidth, height: panel.offsetHeight };
+    // The uncapped height: once a max-height clips the box, offsetHeight is the cap,
+    // and measuring it would remove the cap on the next pass (it flips between two heights).
+    const size = { width: panel.offsetWidth, height: Math.max(panel.offsetHeight, panel.scrollHeight) };
     const minTop = stopBelowRef?.current ? stopBelowRef.current.getBoundingClientRect().bottom + space.xs : undefined;
     const next = place(anchor.getBoundingClientRect(), size, placement, minTop);
     if (beside) {

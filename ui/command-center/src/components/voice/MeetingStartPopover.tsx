@@ -51,6 +51,8 @@ export interface MeetingStartPopoverProps {
   /** "Write notes on this Mac only": absent (null) when the service has no such route. */
   localOnly?: { value: boolean; forced: boolean } | null;
   localOnlyError?: string | null;
+  /** The switch's write is in flight: Start waits, so a failure is never lost behind a closed popover. */
+  localOnlySaving?: boolean;
   onLocalOnly?: (next: boolean) => boolean | Promise<boolean>;
   /** `right-end` beside the rail's Record row; `bottom-end` under any other anchor. */
   placement?: 'right-end' | 'bottom-end';
@@ -173,7 +175,7 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
            <Button
             ref={startRef} colors={colors} variant="primary" size="extraLarge" flashSuccess={false} data-testid="meeting-start" data-autofocus=""
-            disabled={!canStart} pending={blocker === 'checking'} aria-disabled={!canStart}
+            disabled={!canStart || Boolean(p.localOnlySaving)} pending={blocker === 'checking'} aria-disabled={!canStart || Boolean(p.localOnlySaving)}
             onClick={() => p.onStart()} style={{ width: '100%', justifyContent: 'center' }}
           >Start</Button>
           {p.readiness === 'unavailable' && (
@@ -188,7 +190,7 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
 
         {/* Two paragraphs: the consent sentence stands apart. */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
-          {startCaptionParagraphs({ you: p.listenYou, them: p.listenThem, canHearOtherSide: p.canHearOtherSide, checking: blocker === 'checking', localOnly: p.localOnly ? p.localOnly.value : null })
+          {startCaptionParagraphs({ you: p.listenYou, them: p.listenThem, canHearOtherSide: p.canHearOtherSide, checking: blocker === 'checking', localOnly: p.localOnly && !(p.localOnly.forced && !p.localOnly.value) ? p.localOnly.value : null })
             .map((t, i) => <div key={i} style={caption}>{t}</div>)}
         </div>
 

@@ -38,7 +38,8 @@ import { useCommandCenter } from '../../lib/store';
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   localStorage.clear();
-  apiFetchOptional.mockReset(); apiFetchOptional.mockResolvedValue(null);
+  // The real apiFetchOptional rejects (with .status) when the route is absent.
+  apiFetchOptional.mockReset(); apiFetchOptional.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
   readiness.status = 'ready'; readiness.retry.mockClear(); sys.available = false;
   useAppNavigationRequests.setState({ recordOpen: null });
   act(() => useCommandCenter.setState({ currentProjectId: null }));
@@ -243,7 +244,7 @@ describe('Write notes on this Mac only (the last row of Options)', () => {
     await optionsOpen();
     await act(async () => { toggle()!.click(); await new Promise(r => setTimeout(r, 0)); });
     expect(toggle()!.getAttribute('aria-checked')).toBe('false');
-    expect(popover()!.textContent).toContain('Only this Mac can change this.');
+    expect(popover()!.textContent).toContain('Only the Mac that runs Permagent can change this.');
   });
 
   it('set by the environment: shown on and disabled', async () => {
@@ -251,5 +252,27 @@ describe('Write notes on this Mac only (the last row of Options)', () => {
     await optionsOpen();
     expect(toggle()!.getAttribute('aria-checked')).toBe('true');
     expect(toggle()!.disabled).toBe(true);
+  });
+
+  it('environment forces it OFF: the switch is disabled and the caption does not tell the owner to turn it on', async () => {
+    apiFetchOptional.mockResolvedValue({ localOnly: false, overriddenByEnv: true });
+    await optionsOpen();
+    expect(toggle()!.disabled).toBe(true);
+    expect(popover()!.textContent).not.toContain('turn on Write notes on this Mac only');
+    expect(popover()!.textContent).toContain('choose a model on this Mac in Settings.');
+  });
+
+  it('Start waits while the switch is being written, so a refusal is never lost behind a closed popover', async () => {
+    apiFetchOptional.mockResolvedValue({ localOnly: false, overriddenByEnv: false });
+    let release!: () => void;
+    apiFetch.mockImplementation((async (url: string, init?: { method?: string }) => {
+      if (url === '/api/meetings/settings' && init?.method === 'PUT') { await new Promise<void>(r => { release = r; }); return { localOnly: true, overriddenByEnv: false }; }
+      return [{ id: 'p1', name: 'Synthetic One', status: 'active' }];
+    }) as never);
+    await optionsOpen();
+    await act(async () => { toggle()!.click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(start().disabled).toBe(true);
+    await act(async () => { release(); await new Promise(r => setTimeout(r, 0)); });
+    expect(start().disabled).toBe(false);
   });
 });

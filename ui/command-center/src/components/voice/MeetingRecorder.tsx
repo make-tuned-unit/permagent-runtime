@@ -173,7 +173,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const useDictation = dictation;
   const {
     state, elapsedSeconds, target, hasUnsavedTranscript, unsavedRecovery, stopRequested, dictationReadiness,
-    start, pause, resume, stop, retrySave, discard, errorCode, systemAudioErrorCode,
+    start, pause, resume, stop, retrySave, discard, errorCode, systemAudioErrorCode, draftKept,
     systemAudio, setSystemAudio, recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, systemAudioAvailable, listSystemAudioApps, activeSources,
     farChunksHeard, nearChunksHeard, liveTranscript,
     recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError, captureRecoveryWriteFailed,
@@ -280,18 +280,22 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
       .catch(() => { if (alive) setLocalOnly(null); });
     return () => { alive = false; };
   }, [startOpen]);
+  const [localOnlySaving, setLocalOnlySaving] = useState(false);
   const changeLocalOnly = useCallback(async (next: boolean): Promise<boolean> => {
     setLocalOnlyError(null);
+    setLocalOnlySaving(true);
     try {
       const r = await apiFetch<{ localOnly: boolean; overriddenByEnv?: boolean }>('/api/meetings/settings', { method: 'PUT', body: JSON.stringify({ localOnly: next }) });
       setLocalOnly({ value: r.localOnly, forced: Boolean(r.overriddenByEnv) });
       return true;
     } catch (e) {
       // 403: a paired device may not change it; the switch goes back where it was.
-      setLocalOnlyError((e as { status?: number }).status === 403 ? 'Only this Mac can change this.' : 'Could not change this. Try again.');
+      setLocalOnlyError((e as { status?: number }).status === 403 ? 'Only the Mac that runs Permagent can change this.' : 'Could not change this. Try again.');
       // Resolves normally so the switch settles back on the stored value; the reason is
       // our own line under the row (the switch's built-in message would squeeze the row).
       return true;
+    } finally {
+      setLocalOnlySaving(false);
     }
   }, []);
   const [autoTitle, setAutoTitle] = useState(() => meetingNoteTitle(new Date()));
@@ -458,7 +462,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           </PanelFrame>
         );
       }
-      const failure = startFailureCopy(errorCode, elapsedSeconds, recoveredDrafts.length > 0);
+      const failure = startFailureCopy(errorCode, elapsedSeconds, Boolean(draftKept));
       return (
         <PanelFrame docked={docked} label={failure.title}>
           <CouldNotStartBody
@@ -565,7 +569,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
 
       <MeetingStartPopover
         anchorRef={popoverAnchor} placement={popoverPlacement} open={startOpen}
-        localOnly={localOnly} localOnlyError={localOnlyError} onLocalOnly={changeLocalOnly} onClose={closeStart}
+        localOnly={localOnly} localOnlyError={localOnlyError} localOnlySaving={localOnlySaving} onLocalOnly={changeLocalOnly} onClose={closeStart}
         projects={projects ? projects.map(p => ({ id: p.id, name: p.name })) : null}
         projectsState={projectsState} onRetryProjects={loadProjects}
         onNewProject={() => { closeStart(); navigateToTool('projects'); }}

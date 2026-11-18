@@ -42,6 +42,9 @@ export function startFailureCopy(code: MeetingFailureCode | null, elapsedSeconds
   const stopped = elapsedSeconds > 0 && (c === 'other-side-refused' || c === 'other-side-failed' || c === 'pause-resume-failed');
   let body = BODY[c] ?? BODY.unknown!;
   // A meeting that stopped by itself says so when its words were kept (pause/resume already says it).
+  // A meeting that already ran has no Try again button, so the sentence must not offer one.
+  if (stopped && c === 'other-side-refused') body = `Permagent cannot hear the other side. Turn on ${SYSTEM_SETTING_NAME} for Permagent in ${PATH}, then start a new meeting.`;
+  if (stopped && c === 'other-side-failed') body = 'Permagent could not listen to the other side. Start a new meeting, or listen to your side only.';
   if (stopped && draftKept && c !== 'pause-resume-failed') body = `${body} What was recorded is kept.`;
   return { title: stopped ? STOPPED : START, body, stopped };
 }

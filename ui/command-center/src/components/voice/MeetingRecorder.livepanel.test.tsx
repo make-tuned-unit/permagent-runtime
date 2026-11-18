@@ -399,10 +399,13 @@ describe('Start follows its anchor', () => {
   it('opens beside the rail row from Record, and under the library\'s button from the event', async () => {
     mockDictation.state = 'idle';
     await render();
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!.click());
+    const record = host.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!;
+    record.getBoundingClientRect = () => ({ top: 570, bottom: 610, left: 12, right: 200, width: 188, height: 40, x: 12, y: 570, toJSON() {} }) as DOMRect;
+    act(() => record.click());
     await flush();
-    // Beside the row: left of the panel is the anchor's right edge + 16 (jsdom: row at 0).
-    expect(parseFloat(pop().style.left)).toBeGreaterThanOrEqual(16);
+    // Beside the row: 16px right of its edge, bottom-aligned to it (never under it).
+    expect(parseFloat(pop().style.left)).toBe(200 + 16);
+    expect(parseFloat(pop().style.top)).not.toBe(52 + 6);
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await act(async () => { await new Promise(r => setTimeout(r, 250)); });
     const button = document.createElement('button');

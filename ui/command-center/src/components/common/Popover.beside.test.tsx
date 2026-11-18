@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Popover, keepTop } from './Popover';
+import { space } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -113,17 +114,37 @@ describe('right-end', () => {
 });
 
 describe('a menu held below its heading', () => {
-  it('scrolls instead of reaching the anchor', async () => {
+  async function openMenu(height: number) {
+    panelHeight = height;
     const heading = document.createElement('div');
     heading.getBoundingClientRect = () => ({ top: 500, bottom: 530, left: 0, right: 10, width: 10, height: 30, x: 0, y: 500, toJSON() {} }) as DOMRect;
     document.body.append(heading);
     const ref = createRef<HTMLElement>(); (ref as { current: HTMLElement | null }).current = anchor;
     const stop = createRef<HTMLElement>(); (stop as { current: HTMLElement | null }).current = heading;
     anchor.getBoundingClientRect = () => ({ top: 600, bottom: 640, left: 12, right: 200, width: 188, height: 40, x: 12, y: 600, toJSON() {} }) as DOMRect;
-    panelHeight = 300; // would start at 600 - 6 - 300 = 294, above the heading's bottom + 4
     await act(async () => root.render(<Popover open onClose={() => {}} anchorRef={ref} stopBelowRef={stop} placement="top-end"><div>m</div></Popover>));
+    return heading;
+  }
+  const bottomLimit = () => 800 - space.md;
+
+  it('may cover its own button: stopping below the heading is not a reason to cut it short', async () => {
+    const heading = await openMenu(165); // 534 + 165 = 699, inside the window
     expect(top()).toBe(534);
-    expect(panel().style.maxHeight).toBe(`${600 - 6 - 534}px`); // GAP is 6px
+    expect(panel().style.maxHeight).toBe('');
+    heading.remove();
+  });
+
+  it('is capped only at the window\'s bottom margin, and the cap holds on a second reposition (a scroll inside it)', async () => {
+    const heading = await openMenu(300); // 534 + 300 crosses the bottom margin
+    const cap = `${bottomLimit() - 534}px`;
+    expect(top()).toBe(534);
+    expect(panel().style.maxHeight).toBe(cap);
+    // The next pass measures the uncapped content, not the clipped box: the cap does not come and go.
+    for (let i = 0; i < 3; i++) {
+      act(() => { window.dispatchEvent(new Event('scroll')); });
+      expect(panel().style.maxHeight).toBe(cap);
+      expect(top()).toBe(534);
+    }
     heading.remove();
   });
 });

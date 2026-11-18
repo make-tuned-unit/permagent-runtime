@@ -12,7 +12,7 @@ vi.mock('../../lib/api', () => ({ api: { getMeeting: async () => null }, apiFetc
 const RAW = 'RAW-SENTINEL system audio capture segment daemon triage chunk';
 const { mock } = vi.hoisted(() => ({
   mock: {
-    state: 'error' as string, error: null as string | null, errorCode: null as string | null, systemAudioErrorCode: null as string | null,
+    state: 'error' as string, error: null as string | null, errorCode: null as string | null, systemAudioErrorCode: null as string | null, draftKept: false,
     elapsedSeconds: 0, failedChunks: 0, target: null as unknown, hasUnsavedTranscript: false, stopRequested: false, unsavedRecovery: null,
     dictationReadiness: { status: 'ready', retry: vi.fn() }, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), retrySave: vi.fn(), discard: vi.fn(),
     systemAudio: false, setSystemAudio: vi.fn(), setRecordMic: vi.fn(), setSystemAudioApp: vi.fn(), systemAudioApp: null, listSystemAudioApps: async () => [],
@@ -39,7 +39,7 @@ let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.setItem('permagent-reduce-motion', 'true');
-  Object.assign(mock, { state: 'error', error: RAW, errorCode: null, systemAudioErrorCode: null, elapsedSeconds: 0, hasUnsavedTranscript: false, recoveredDrafts: [], draftPersistenceError: null, triage: null });
+  Object.assign(mock, { state: 'error', error: RAW, errorCode: null, systemAudioErrorCode: null, draftKept: false, elapsedSeconds: 0, hasUnsavedTranscript: false, recoveredDrafts: [], draftPersistenceError: null, triage: null });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
@@ -92,12 +92,26 @@ describe('could not start / recording stopped', () => {
   });
 
   it('a meeting that stopped by itself keeps its words: no Try again (it would discard them), and it says what is kept', async () => {
-    Object.assign(mock, { errorCode: 'other-side-failed', elapsedSeconds: 1900, recoveredDrafts: [{ projectId: 'p', projectName: 'P', startedAt: '2026-11-16T09:00:00.000Z', parts: ['x'], farParts: [] }] });
+    Object.assign(mock, { errorCode: 'other-side-failed', elapsedSeconds: 1900, draftKept: true });
     await render();
     expect(dom()).toContain('Recording stopped');
     expect(dom()).toContain('What was recorded is kept.');
     const buttons = Array.from(document.querySelectorAll('[aria-label="Recording stopped"] button')).map(b => b.textContent);
     expect(buttons).toEqual(['Dismiss']);
+  });
+
+  it('"What was recorded is kept." is about THIS meeting: an older waiting draft does not make it true', async () => {
+    Object.assign(mock, { errorCode: 'other-side-failed', elapsedSeconds: 1900, draftKept: false, recoveredDrafts: [{ projectId: 'p', projectName: 'P', startedAt: '2026-11-16T09:00:00.000Z', parts: ['x'], farParts: [] }] });
+    await render();
+    expect(dom()).toContain('Recording stopped');
+    expect(dom()).not.toContain('What was recorded is kept.');
+  });
+
+  it('a stopped meeting has no Try again, so no sentence offers one', async () => {
+    Object.assign(mock, { errorCode: 'other-side-refused', elapsedSeconds: 900, draftKept: true });
+    await render();
+    expect(dom()).toContain('then start a new meeting.');
+    expect(dom()).not.toMatch(/try again/i);
   });
 
   it('a pause or resume that failed offers only Dismiss', async () => {
