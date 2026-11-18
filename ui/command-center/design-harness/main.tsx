@@ -13,8 +13,9 @@ import { font, space, textSize } from '../src/styles/tokens';
 import { useTheme } from '../src/styles/useTheme';
 import { SCREENS as STATIC } from './screens';
 import { BUILT } from './built';
+import { REAL } from './real';
 
-const SCREENS = { ...STATIC, ...BUILT };
+const SCREENS = { ...STATIC, ...BUILT, ...REAL };
 
 function Index() {
   const { colors } = useTheme();

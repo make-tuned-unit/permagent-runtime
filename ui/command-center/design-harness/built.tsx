@@ -112,7 +112,7 @@ function After({ over, failedStart }: { over?: Partial<AfterCardProps>; failedSt
     <Shell at="projects" overlay={
       <PanelFrame docked={false} label={over?.status === 'ready' ? 'Notes are ready' : 'Your notes'}>
         {failedStart
-          ? <CouldNotStartBody body="Permagent cannot use the microphone. Allow it in System Settings, Privacy & Security, Microphone." onTryAgain={noop} onOpenSettings={noop} onDismiss={noop} />
+          ? <CouldNotStartBody body="Permagent cannot use the microphone. Allow it in System Settings, Privacy & Security, Microphone." onTryAgain={noop} onDismiss={noop} />
           : <AfterCardBody meeting={{ title: 'Acme renewal sync', durationSeconds: 32 * 60 }} status="writing" onOpen={noop} onDismiss={noop} {...over} />}
       </PanelFrame>
     }><ProjectBackdrop /></Shell>

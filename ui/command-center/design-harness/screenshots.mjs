@@ -16,7 +16,25 @@ const outDir = resolve(process.argv[2] || 'design-harness/shots');
 mkdirSync(outDir, { recursive: true });
 
 const UPA = ['built-start', 'built-start-options', 'built-live', 'built-live-hint', 'built-live-docked', 'built-live-more', 'built-live-paused', 'built-live-bars', 'built-after-writing', 'built-after', 'built-after-failed', 'built-after-start-failed'];
-const STATES = process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+// REAL-container scenarios (real.tsx): the shipped MeetingRecorder over a mocked recorder.
+const REAL = ['rail-recording', 'rail-paused', 'err-mic-refused', 'err-no-mic', 'err-mic-busy', 'err-other-side-refused', 'err-other-side-failed', 'err-single-app', 'err-no-side', 'err-pause-resume', 'err-not-ready', 'err-draft-unwritable', 'err-unknown', 'err-nothing-said', 'hint-other-refused', 'hint-other-failed', 'recovered-slots-full', 'recovered-save-failed', 'resumed-silent'];
+const PEOPLE = [
+  { entity_uuid: 'e1', canonical_id: 'c1', display_name: 'Samantha Lee', role: 'Finance', company: 'Acme', email: 'sam.lee@example.com' },
+  { entity_uuid: 'e2', canonical_id: 'c2', display_name: 'Sam Okoro', role: 'Procurement', company: 'Acme', email: 'sam.o@example.com' },
+  { entity_uuid: 'e3', canonical_id: 'c3', display_name: 'Samir Patel', role: 'Data', company: 'Acme', email: 'samir@example.com' },
+  { entity_uuid: 'e4', canonical_id: 'c4', display_name: 'Sami Haddad', role: 'Legal', company: 'Acme', email: 'sami@example.com' },
+  { entity_uuid: 'e5', canonical_id: 'c5', display_name: 'Samson Clark', role: 'Ops', company: 'Acme', email: 'samson@example.com' },
+  { entity_uuid: 'e6', canonical_id: 'c6', display_name: 'Sam Whitby', role: 'Sales', company: 'Acme', email: 'sam.w@example.com' },
+];
+const PROJECTS = [{ id: 'acme', name: 'Acme renewal', status: 'active' }, { id: 'onb', name: 'Onboarding', status: 'active' }];
+const START_STEPS = [['click', 'button[aria-label="Record meeting"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 700], ['fill', 'input[aria-label="Search people to add to this meeting"]', 'Sam'], ['wait', 900]];
+const REAL_EXTRA = [
+  { id: 'real-start-options', file: 'real-start-options-after-1280x800', w: 1280, h: 800, steps: START_STEPS },
+  { id: 'real-start-options', file: 'real-start-options-after-1024x640', w: 1024, h: 640, steps: START_STEPS },
+  { id: 'real-start', file: 'real-start-1280x800', w: 1280, h: 800, steps: [['click', 'button[aria-label="Record meeting"]'], ['wait', 500]] },
+  { id: 'real-dock', file: 'real-dock-people-1024x640', w: 1024, h: 640, steps: [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 300], ['click', '[role="menuitem"]:has-text("People")'], ['wait', 900]] },
+];
+const STATES = process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
 const BANNED = /\b(triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|system audio(?! recording))\b/i;
@@ -28,7 +46,10 @@ let failed = false;
 try {
   const shots = [];
   for (const state of STATES) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${state.replace(/^built-/, '')}-${name}.png`, rt: false });
-  if (process.env.SET === 'upa') {
+  if (process.env.SET === 'real') {
+    for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
+    for (const x of REAL_EXTRA) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
+  } else if (process.env.SET === 'upa') {
     shots.push({ state: 'built-live', theme: 'dark', file: 'live-dark-reduce-transparency.png', rt: true });
     shots.push({ state: 'built-live', theme: 'silver', file: 'live-light-reduce-transparency.png', rt: true });
   } else {
@@ -37,19 +58,32 @@ try {
   }
 
   for (const shot of shots) {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+    const page = await browser.newPage({ viewport: { width: shot.w ?? 1280, height: shot.h ?? 800 }, deviceScaleFactor: 2 });
     const errors = [];
     const refused = [];
     page.on('pageerror', e => errors.push(e.message));
+    // A paired-looking browser, so the real api client sends (to the routes below, never out).
+    await page.addInitScript(() => { try { localStorage.setItem('permagent-daemon-token', 'a'.repeat(64)); } catch { /* ignore */ } });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.route('**/*', route => {
       const url = route.request().url();
+      if (url.startsWith(origin + '/api/projects')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PROJECTS) });
+      if (url.startsWith(origin + '/api/people')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PEOPLE) });
       if (url.startsWith(origin) || url.startsWith('data:')) return route.continue();
       refused.push(url.split('?')[0]);
       return route.abort();
     });
-    await page.goto(`${origin}/design-harness/index.html?state=${shot.state}&theme=${shot.theme}${shot.rt ? '&rt=1' : ''}`);
+    await page.goto(`${origin}/design-harness/index.html?state=${shot.state}&theme=${shot.theme}${shot.rt ? '&rt=1' : ''}${shot.w ? `&w=${shot.w}&h=${shot.h}` : ''}`);
     const SURFACE = '[data-surface], [data-popover="popover"]';
+    if (shot.steps) {
+      await page.locator('[data-frame]').waitFor({ state: 'visible', timeout: 20000 });
+      await page.waitForTimeout(400);
+      for (const [kind, a, b] of shot.steps) {
+        if (kind === 'click') await page.locator(a).first().click();
+        else if (kind === 'fill') await page.locator(a).first().fill(b);
+        else if (kind === 'wait') await page.waitForTimeout(a);
+      }
+    }
     await page.locator(SURFACE).first().waitFor({ state: 'visible', timeout: 20000 });
     await page.waitForTimeout(400);
     const surface = page.locator(SURFACE).first();

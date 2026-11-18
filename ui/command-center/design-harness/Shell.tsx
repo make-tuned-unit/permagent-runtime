@@ -12,7 +12,9 @@ import {
 } from '../src/styles/tokens';
 import { useTheme } from '../src/styles/useTheme';
 
-export const FRAME = { width: 1280, height: 800 } as const;
+/** The window size: 1280 x 800 unless the URL asks for another (`?w=1024&h=640`). */
+const query = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
+export const FRAME = { width: Number(query.get('w')) || 1280, height: Number(query.get('h')) || 800 } as const;
 
 function RailRow({ icon, label, active, live, trailing }: {
   icon: ReactNode; label: string; active?: boolean; live?: boolean; trailing?: ReactNode;
@@ -41,7 +43,9 @@ function RailRow({ icon, label, active, live, trailing }: {
 
 export type RailSpot = 'home' | 'projects' | 'meetings' | 'record';
 
-export function Shell({ at, recording, children, overlay }: {
+export function Shell({ at, recording, children, overlay, recordSlot }: {
+  /** The REAL Record row (MeetingRecorder), in place of the stand-in row. */
+  recordSlot?: ReactNode;
   /** Which rail row is current. `record` marks the Record row as the popover's anchor. */
   at: RailSpot;
   /** A meeting is live: the Record row shows the elapsed time and a red dot. */
@@ -75,13 +79,15 @@ export function Shell({ at, recording, children, overlay }: {
         <RailRow icon={<FiZap size={g} />} label="Automate" />
         <RailRow icon={<FiShare2 size={g} />} label="Brain" />
         <div style={{ flex: 1 }} />
-        <RailRow
-          icon={<FiMic size={g} />}
-          label={recording ? 'Recording' : 'Record'}
-          active={at === 'record'}
-          live={Boolean(recording)}
-          trailing={recording ? <span style={{ ...tabularNums, fontSize: textSize.micro, color: colors.textMuted }}>{recording}</span> : undefined}
-        />
+        {recordSlot ?? (
+          <RailRow
+            icon={<FiMic size={g} />}
+            label={recording ? 'Recording' : 'Record'}
+            active={at === 'record'}
+            live={Boolean(recording)}
+            trailing={recording ? <span style={{ ...tabularNums, fontSize: textSize.micro, color: colors.textMuted }}>{recording}</span> : undefined}
+          />
+        )}
         <RailRow icon={<FiList size={g} />} label="Meetings" active={at === 'meetings'} />
         <RailRow icon={<FiClock size={g} />} label="History" />
         <RailRow icon={<FiBell size={g} />} label="Notifications" />
