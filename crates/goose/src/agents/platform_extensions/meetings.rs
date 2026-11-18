@@ -653,7 +653,8 @@ impl MeetingsClient {
             return Err("meeting_id is required: pass the exact id from list_meetings".into());
         }
         let pool = self.pool().await?;
-        let Some(mut meeting) = meetings::ensure_meeting_for_recording(&pool, &meeting_id, None).await?
+        let Some(mut meeting) =
+            meetings::ensure_meeting_for_recording(&pool, &meeting_id, None).await?
         else {
             if meetings::get_tombstone(&pool, &meeting_id).await?.is_some() {
                 return Ok(vec![Content::text("This meeting was deleted.".to_string())]);
