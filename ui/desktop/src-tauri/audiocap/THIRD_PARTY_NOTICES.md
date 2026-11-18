@@ -2,16 +2,18 @@
 
 ## yogurt (yogurt-audio recorder)
 
-Parts of this helper follow the approach of the `yogurt-audio` recorder in the yogurt
-project (`app/native/yogurt-audio/main.swift`): the private aggregate device around a
-Core Audio process tap clocked by the default output, trusting the device's sample rate
-over the tap's, reading the tap's buffers from the end of the IOProc input list, the
-microphone engine's rate matching and restart-in-place, the microphone retry ladder, the
-250 ms delivery-gap rule, and writing AAC with movie fragments and silence for missing
-time. The code in this directory was written for Permagent; where it follows yogurt the
-source file says so at the top. yogurt's private TCC permission calls are not used.
+This helper follows the approach of the `yogurt-audio` recorder in the yogurt project
+(`app/native/yogurt-audio/main.swift`), and several passages are close ports of it: the
+private aggregate device around a Core Audio process tap clocked by the default output and
+its teardown, trusting the device's sample rate over the tap's, the microphone engine's
+device selection, rate matching and restart-in-place, the microphone retry ladder, the
+250 ms delivery-gap rule, and writing AAC through `AVAssetWriter` with movie fragments,
+silence for missing time and a wait for the encoder. The notice below therefore applies to
+this helper as a whole (every Swift source file in this directory). yogurt's private TCC
+permission calls are not used.
 
-Files: `SystemTap.swift`, `Mic.swift`, `Track.swift`.
+The notice must travel with the binary too: it has to be included in the app bundle's
+licences (or its licences screen), not only in this source tree.
 
 ```
 MIT License

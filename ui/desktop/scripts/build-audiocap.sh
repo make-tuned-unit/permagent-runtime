@@ -7,33 +7,48 @@
 # exist there, `system_audio_available` returns false, and the meeting recorder
 # offers what the platform has rather than a toggle that cannot work.
 #
-# DEPLOYMENT TARGET. The helper is built for macOS 14.4 explicitly (process taps
-# and their permission need 14.4). With no -target, swiftc builds for the SDK it
-# runs on, and the installed helper came out `minos 26.0`: it would not launch
-# on the macOS 14 and 15 machines the feature is meant for. The built binary's
-# minimum OS is checked below, so a wrong one fails the build instead of shipping.
+# NO STALE HELPER. Wherever this script does not build (not macOS, no swiftc),
+# it removes any helper already staged. An old binary left in place would be
+# bundled under a shell that speaks a newer protocol: the v1 helper ignores
+# --sides, raises the Screen Recording prompt and prints file paths where the
+# shell expects JSON. The binary is not tracked in git for the same reason.
+#
+# DEPLOYMENT TARGET. Built for macOS 13.0 explicitly. The microphone side works
+# from 13.0; the system-audio side (process taps and their permission) needs
+# 14.4 and is behind availability checks in the sources, so on 13.0 to 14.3 the
+# helper records `--sides mic` and answers `--sides system|both` with exit 3.
+# With no -target, swiftc builds for the SDK it runs on, and the installed
+# helper came out `minos 26.0`: it would not launch on any older macOS. The
+# built binary's minimum OS is checked below, so a wrong one fails the build.
 #
 # ARCHITECTURES. Every API used exists on both: arm64 and x86_64 slices are
-# built and joined with lipo. The slice for the machine doing the build must
-# compile; if the other one cannot be built here it is left out with a warning.
-# AUDIOCAP_ARCHS="arm64" (or "x86_64") builds one slice only.
+# built and joined with lipo, and BOTH must build, so a universal app can never
+# ship with a one-architecture helper by accident. To build one slice on
+# purpose, say so: AUDIOCAP_ARCHS="arm64" (or "x86_64").
+#
+# SELF-TEST. The slice this machine can run is run with --self-test before the
+# helper is staged (pure logic only: no audio device, no permission). A failing
+# check fails the build.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_DIR="$ROOT/src-tauri/audiocap"
 OUT="$SRC_DIR/permagent-audiocap"
-MIN_MACOS="14.4"
+MIN_MACOS="13.0"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "[build-audiocap] not macOS — skipping the meeting recorder helper"
+  rm -f "$OUT"
+  echo "[build-audiocap] not macOS — skipping the meeting recorder helper (any staged helper removed)"
   exit 0
 fi
 
 if ! command -v swiftc >/dev/null 2>&1; then
   # Not fatal: the app still builds and runs, just without native meeting
   # capture. Failing the whole desktop build over the capture helper on a
-  # machine with no Swift toolchain would be a worse trade.
-  echo "[build-audiocap] swiftc not found — skipping (no native meeting capture in this build)"
+  # machine with no Swift toolchain would be a worse trade. But nothing old
+  # may be left behind to be bundled in its place.
+  rm -f "$OUT"
+  echo "[build-audiocap] swiftc not found — skipping (no native meeting capture in this build; any staged helper removed)"
   exit 0
 fi
 
@@ -63,6 +78,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 SLICES=()
+HOST_SLICE=""
 for arch in $ARCHS; do
   case "$arch" in
     arm64|x86_64) ;;
@@ -70,13 +86,13 @@ for arch in $ARCHS; do
   esac
   target="${arch}-apple-macos${MIN_MACOS}"
   echo "[build-audiocap] compiling ${#SOURCES[@]} files for $target"
-  if swiftc "${SWIFT_FLAGS[@]}" -target "$target" -o "$WORK/permagent-audiocap.$arch" "${SOURCES[@]}"; then
-    SLICES+=("$WORK/permagent-audiocap.$arch")
-  elif [[ "$arch" == "$HOST_ARCH" ]]; then
-    echo "[build-audiocap] the $arch slice failed to compile" >&2
+  if ! swiftc "${SWIFT_FLAGS[@]}" -target "$target" -o "$WORK/permagent-audiocap.$arch" "${SOURCES[@]}"; then
+    echo "[build-audiocap] the $arch slice failed to compile (to build without it on purpose, set AUDIOCAP_ARCHS)" >&2
     exit 1
-  else
-    echo "[build-audiocap] warning: the $arch slice could not be built here; shipping without it" >&2
+  fi
+  SLICES+=("$WORK/permagent-audiocap.$arch")
+  if [[ "$arch" == "$HOST_ARCH" ]]; then
+    HOST_SLICE="$WORK/permagent-audiocap.$arch"
   fi
 done
 
@@ -97,11 +113,28 @@ if [[ "$MINOS" != "$MIN_MACOS " ]]; then
   exit 1
 fi
 
+# The pure logic must pass before anything is staged.
+if [[ -n "$HOST_SLICE" ]]; then
+  echo "[build-audiocap] running --self-test ($HOST_ARCH)"
+  if ! "$HOST_SLICE" --self-test; then
+    echo "[build-audiocap] --self-test failed; nothing was staged" >&2
+    exit 1
+  fi
+else
+  echo "[build-audiocap] no $HOST_ARCH slice was built, so --self-test was not run here"
+fi
+
 mv -f "$WORK/permagent-audiocap" "$OUT"
 
-# Ad-hoc sign so the binary is launchable from inside the bundle. The app's own
-# signing pass must re-sign it with the hardened runtime and the audio-input
-# entitlement (see the C1 hand-off notes): ad-hoc signing carries neither.
-codesign --force --sign - "$OUT" >/dev/null 2>&1 || true
+# Ad-hoc sign so the binary is launchable from inside the bundle. A failure here
+# is a failure of the build. The app's own signing pass must still re-sign the
+# helper itself with the hardened runtime and the audio-input entitlement: a
+# child process does not inherit the app's entitlements, and ad-hoc signing
+# carries neither.
+if ! codesign --force --sign - "$OUT"; then
+  echo "[build-audiocap] ad-hoc signing failed" >&2
+  rm -f "$OUT"
+  exit 1
+fi
 
 echo "[build-audiocap] built $(du -h "$OUT" | cut -f1) (minos $MIN_MACOS; $(lipo -archs "$OUT")) → $OUT"
