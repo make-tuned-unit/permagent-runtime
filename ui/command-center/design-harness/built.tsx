@@ -12,6 +12,7 @@ import { MeetingsLibrary } from '../src/components/meetings/MeetingsLibrary';
 import { PersonMeetingsList } from '../src/components/meetings/PersonMeetings';
 import type { PersonMeeting } from '../src/components/projects/types';
 import type { MeetingDetail, MeetingListItem } from '../src/lib/api';
+import { PersonDetailModal } from '../src/components/projects/PersonDetailModal';
 import { Shell } from './Shell';
 
 const noop = () => {};
@@ -78,24 +79,35 @@ const LIST: MeetingListItem[] = [
   row('m7', 'p2', 'Northwind launch', 'Intro: Tomas Brandt', 9, 13, 22, [['e6', 'Tomas Brandt']], 1, 0, 0, 'completed'),
 ];
 
+const PEOPLE = [
+  { entity_uuid: 'e7', display_name: 'Sam Jones', role: 'CFO', company: 'Acme' },
+  { entity_uuid: 'e8', display_name: 'Sam Patel', role: 'Engineer', company: 'Northwind' },
+  { entity_uuid: 'e9', display_name: 'Samira Haddad', role: 'Designer', company: 'Hiring' },
+];
+
 /** Patch the client the components call. Reset per screen. */
 function patch(m: MeetingDetail | null, list: MeetingListItem[] | 'empty', extra: Record<string, unknown> = {}) {
   Object.assign(api, {
     getMeeting: async () => { if (!m) throw err(404); return m; },
     getMeetingTranscript: async () => ({ transcript: TRANSCRIPT }),
     getMeetingTriage: async () => ({ status: m?.receipt?.status ?? 'completed' }),
-    listMeetings: async (q: { q?: string }) => {
+    listMeetings: async (q: { q?: string; person?: string }) => {
       if (list === 'empty') return { meetings: [] };
       const needle = (q?.q ?? '').toLowerCase();
-      return { meetings: needle ? list.filter(x => x.title.toLowerCase().includes(needle) || x.people?.some(p => p.name.toLowerCase().includes(needle)) || x.projectName?.toLowerCase().includes(needle)) : list };
+      let rows = needle
+        ? list.filter(x => x.title.toLowerCase().includes(needle) || x.attendees?.some(p => p.displayName.toLowerCase().includes(needle)) || x.projectName?.toLowerCase().includes(needle))
+        : list;
+      if (q?.person) rows = rows.filter(x => x.attendees?.some(p => p.entityUuid === q.person));
+      return { meetings: rows };
     },
+    searchPeople: async (text: string) => PEOPLE.filter(p => p.display_name.toLowerCase().includes(text.toLowerCase())),
     updateMeetingSummary: async () => { throw err(409); },
     ...extra,
   });
 }
 
 // ── drive: scripted clicks and typing, once the real component has mounted ──
-type Step = { wait?: number; click?: string; clickLabel?: string; key?: { key: string; meta?: boolean }; type?: { selector: string; value: string } };
+type Step = { wait?: number; click?: string; clickStarts?: string; clickLabel?: string; key?: { key: string; meta?: boolean }; type?: { selector: string; value: string } };
 function Drive({ steps, children }: { steps: Step[]; children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
@@ -104,6 +116,7 @@ function Drive({ steps, children }: { steps: Step[]; children: ReactNode }) {
         if (cancelled) return;
         await new Promise(r => setTimeout(r, s.wait ?? 120));
         if (s.click) [...document.querySelectorAll<HTMLElement>('button, [role="menuitem"]')].find(b => b.textContent?.trim() === s.click)?.click();
+        if (s.clickStarts) [...document.querySelectorAll<HTMLElement>('button')].find(b => b.textContent?.trim().startsWith(s.clickStarts!))?.click();
         if (s.clickLabel) document.querySelector<HTMLElement>(`[aria-label="${s.clickLabel}"]`)?.click();
         if (s.key) document.dispatchEvent(new KeyboardEvent('keydown', { key: s.key.key, metaKey: s.key.meta, bubbles: true }));
         if (s.type) {
@@ -122,19 +135,19 @@ function Drive({ steps, children }: { steps: Step[]; children: ReactNode }) {
   return <>{children}</>;
 }
 
-function Page({ m, steps = [], extra, width }: { m: MeetingDetail | null; steps?: Step[]; extra?: Record<string, unknown>; width?: number }) {
+function Page({ m, steps = [], extra, width, titleHint }: { m: MeetingDetail | null; steps?: Step[]; extra?: Record<string, unknown>; width?: number; titleHint?: boolean }) {
   patch(m, LIST, extra);
   return (
     <Shell at="meetings">
       <Drive steps={steps}>
-        <div data-surface style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', width: width ?? undefined, maxWidth: '100%' }}><MeetingPage meetingId="m1" onBack={noop} /></div>
+        <div data-surface style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', width: width ?? undefined, maxWidth: '100%' }}><MeetingPage meetingId="m1" onBack={noop} initialTitle={titleHint ? 'Acme renewal sync' : undefined} /></div>
       </Drive>
     </Shell>
   );
 }
 
-function Library({ list, steps = [] }: { list: MeetingListItem[] | 'empty'; steps?: Step[] }) {
-  patch(null, list);
+function Library({ list, steps = [], extra }: { list: MeetingListItem[] | 'empty'; steps?: Step[]; extra?: Record<string, unknown> }) {
+  patch(null, list, extra);
   return (
     <Shell at="meetings">
       <Drive steps={steps}>
@@ -166,6 +179,30 @@ function PersonSection() {
   );
 }
 
+/** The real PersonDetailModal: its requests are answered in the page (nothing leaves it). */
+function PersonModalScreen() {
+  const { colors } = useTheme();
+  // A placeholder token so the client sends its requests, which are answered below and go nowhere.
+  try { localStorage.setItem('permagent-daemon-token', 'harness-placeholder'); } catch { /* storage blocked: the modal shows its error states */ }
+  const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  const realFetch = window.fetch.bind(window);
+  window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (/\/api\/people\/e1\/meetings(\?|$)/.test(url)) return json(PERSON_ROWS);
+    if (/\/api\/people\/e1\/owed/.test(url)) return json({ cards: [{ id: 'c2', title: 'Share seat usage for the last two quarters', projectId: 'p1', columnName: 'To do', due: at(-5, 12), meetingId: 'm1', meetingTitle: 'Acme renewal sync' }] });
+    if (/\/api\/(people|projects)/.test(url)) return json([]);
+    return realFetch(input, init);
+  }) as typeof window.fetch;
+  const person = { entity_uuid: 'e1', canonical_id: 'person:dana', display_name: 'Dana Whitfield', role: 'Head of Operations', company: 'Acme', email: 'dana@example.com', phone: null, notes: null, last_contact_at: null, birthday: null, relationship_strength: null, how_met: null, linkedin: null, x_handle: null, facebook: null, instagram: null, personal_site: null, photo_url: null, find_online_hints: null, created_at: 't', updated_at: 't' };
+  return (
+    <Shell at="projects">
+      <div data-surface style={{ flex: 1, minHeight: 0, overflow: 'auto', background: colors.bg }}>
+        <PersonDetailModal variant="inline" projectId={null} person={person as never} onClose={noop} />
+      </div>
+    </Shell>
+  );
+}
+
 export interface BuiltScreen { name: string; render: () => JSX.Element }
 export const BUILT: Record<string, BuiltScreen> = {
   'u3-page': { name: 'U3 meeting page', render: () => <Page m={meeting()} /> },
@@ -188,6 +225,37 @@ export const BUILT: Record<string, BuiltScreen> = {
   'u3-page-write-again': { name: 'U3 meeting page, Write again', render: () => <Page m={meeting()} steps={[{ wait: 400, click: 'Write again' }, { type: { selector: '[data-popover] input', value: 'focus on decisions' } }]} /> },
   'u3-page-write-again-edited': { name: 'U3 meeting page, Write again over an edit', render: () => <Page m={meeting({ summaryEdited: true })} steps={[{ wait: 400, click: 'Write again' }]} /> },
   'u3-page-narrow': { name: 'U3 meeting page, one column', render: () => <Page m={meeting()} width={760} /> },
+  'u3-page-loading': { name: 'U3 meeting page, loading with the real title', render: () => <Page m={meeting()} extra={{ getMeeting: () => new Promise(() => {}) }} titleHint /> },
+  'u3-page-not-written': { name: 'U3 meeting page, notes not written', render: () => <Page m={meeting({ summaryMarkdown: null, receipt: { status: 'failed' } })} /> },
+  'u3-page-editing': { name: 'U3 meeting page, editing', render: () => <Page m={meeting()} steps={[{ wait: 400, key: { key: 'e', meta: true } }]} /> },
+  'u3-page-conflict-other': {
+    name: 'U3 meeting page, conflict with the other version',
+    render: () => {
+      let calls = 0;
+      return <Page m={meeting()} extra={{ getMeeting: async () => (++calls > 1 ? meeting({ summaryMarkdown: SUMMARY.replace('at the current price', 'with a price hold to 2028'), updatedAt: '2026-11-18T14:50:00.000Z#2' }) : meeting()) }} steps={[
+        { wait: 400, key: { key: 'e', meta: true } },
+        { type: { selector: 'textarea[aria-label="Edit the notes"]', value: SUMMARY.replace('12 months', '12 months (24 only with a price hold)') } },
+        { click: 'Save' }, { wait: 300, click: 'Show the other version' },
+      ]} />;
+    },
+  },
+  'u3-page-rename': { name: 'U3 meeting page, rename', render: () => <Page m={meeting()} steps={[{ wait: 400, clickLabel: 'More' }, { click: 'Rename…' }, { type: { selector: 'input[aria-label="Meeting title"]', value: 'Acme renewal call' } }]} /> },
+  'u3-page-linked-popover': { name: 'U3 meeting page, linked person', render: () => <Page m={meeting()} steps={[{ wait: 400, clickLabel: 'Dana Whitfield, in your contacts' }]} /> },
+  'u3-page-typed-popover': { name: 'U3 meeting page, typed-in person', render: () => <Page m={meeting()} steps={[{ wait: 400, clickLabel: 'Sam, typed in, not in your contacts' }]} /> },
+  'u3-page-picker': { name: 'U3 meeting page, person picker', render: () => <Page m={meeting()} steps={[{ wait: 400, clickLabel: 'Add a person' }, { type: { selector: '[data-popover] input[type="search"]', value: 'sam' } }, { wait: 700 }]} /> },
+  'u3-library-filter': { name: 'U3 library, filters', render: () => <Library list={LIST} steps={[{ wait: 400, clickLabel: 'Filter by person, project or date' }]} /> },
+  'u3-library-chips': {
+    name: 'U3 library, filter chips',
+    render: () => <Library list={LIST} steps={[{ wait: 400, type: { selector: 'input[type="search"]', value: 'dana' } }, { wait: 600, clickStarts: 'Dana Whitfield' }, { wait: 500 }]} />,
+  },
+  'u3-library-nothing': { name: 'U3 library, nothing found', render: () => <Library list={LIST} steps={[{ wait: 400, type: { selector: 'input[type="search"]', value: 'zzzz' } }, { wait: 700 }]} /> },
+  'u3-library-older': {
+    name: 'U3 library, show older',
+    render: () => <Library list={LIST} extra={{ listMeetings: async () => ({ meetings: LIST, truncated: true, next: { before: 'x', beforeId: 'y' } }) }} />,
+  },
+  'u3-library-error': { name: 'U3 library, could not load', render: () => <Library list={LIST} extra={{ listMeetings: async () => { throw err(500); } }} /> },
+  'u3-library-unavailable': { name: 'U3 library, older service', render: () => <Library list={LIST} extra={{ listMeetings: async () => { throw err(404); } }} /> },
+  'u3-person-modal': { name: 'U3 person page, in the real modal', render: () => <PersonModalScreen /> },
   'u3-library': { name: 'U3 library', render: () => <Library list={LIST} /> },
   'u3-library-empty': { name: 'U3 library, first run', render: () => <Library list="empty" /> },
   'u3-library-search': {
