@@ -12,6 +12,7 @@
  */
 import type { CSSProperties } from 'react';
 import { radius, space } from '../../styles/tokens';
+import { useTheme } from '../../styles/useTheme';
 
 export function Skeleton({ width = '100%', height = 14, radius: r = radius.sm, style }: {
   width?: number | string;
@@ -19,6 +20,9 @@ export function Skeleton({ width = '100%', height = 14, radius: r = radius.sm, s
   radius?: number;
   style?: CSSProperties;
 }) {
+  // The class's own fills are white-alpha, invisible on the light theme: the
+  // primitive hands it the theme's fills so no caller has to.
+  const { colors } = useTheme();
   return (
     <div
       className="pa-skeleton"
@@ -26,6 +30,8 @@ export function Skeleton({ width = '100%', height = 14, radius: r = radius.sm, s
       style={{
         width, height,
         '--pa-skel-radius': `${r}px`,
+        '--pa-skel-base': colors.fillHover,
+        '--pa-skel-shine': colors.fillActive,
         ...style,
       } as CSSProperties}
     />

@@ -112,13 +112,14 @@ export function ChatView() {
         setProviderCheckKnown(false);
         void loadProviders().then(() => setProviderCheckKnown(true));
       }} /> : <MessageList />}
+      {/* Meeting-recorder dock slot: MeetingRecorder portals its live panel
+          here while the dock is open (state stays in the Sidebar mount). Its
+          own row, never shrunk and never capped: the panel needs about 400px
+          and the message list above gives up the room. */}
+      <div id="meeting-dock-slot" data-testid="meeting-dock-slot" style={{ flex: '0 0 auto' }} />
       <div data-testid="chat-notice-rail" style={{ flexShrink: 1, minHeight: 0, maxHeight: '35vh', overflowY: 'auto' }}>
         <SkillPromptBanner />
         <RoleRoutingPrompt />
-        {/* Meeting-recorder dock slot: MeetingRecorder portals its live panel
-            here while the dock is open (state stays in the Sidebar mount).
-            The shared rail caps simultaneous prompts and dock content. */}
-        <div id="meeting-dock-slot" style={{ flexShrink: 0, maxHeight: '45%', overflowY: 'auto' }} />
         <DiscussNotice />
       </div>
       {/* Pending decisions are NOT shown here. They were a strip of cards

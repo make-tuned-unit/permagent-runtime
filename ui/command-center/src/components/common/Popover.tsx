@@ -40,7 +40,7 @@ import { useTheme } from '../../styles/useTheme';
 import { ShapeInsetContext, glassSurface } from './Glass';
 import { listenOutsideClick } from '../../lib/outsideClick';
 
-export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
+export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end' | 'right-start' | 'right-end';
 
 export interface PopoverProps {
   open: boolean;
@@ -108,6 +108,15 @@ interface Pos { top: number; left: number; origin: string }
 function place(anchor: DOMRect, panel: { width: number; height: number }, placement: PopoverPlacement): Pos {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  if (placement === 'right-start' || placement === 'right-end') {
+    // Beside the anchor: its right edge plus a gap, top- or bottom-aligned to
+    // it, clamped 16px inside the window.
+    const edge = space.xxl;
+    const wantTop = placement === 'right-start' ? anchor.top : anchor.bottom - panel.height;
+    const top = Math.min(Math.max(edge, wantTop), Math.max(edge, vh - edge - panel.height));
+    const left = Math.min(Math.max(MARGIN, anchor.right + space.md), Math.max(MARGIN, vw - MARGIN - panel.width));
+    return { top, left, origin: `${placement === 'right-start' ? 'top' : 'bottom'} left` };
+  }
   let [side, align] = placement.split('-') as ['top' | 'bottom', 'start' | 'end'];
   if (side === 'bottom' && anchor.bottom + GAP + panel.height > vh - MARGIN && anchor.top - GAP - panel.height > MARGIN) side = 'top';
   else if (side === 'top' && anchor.top - GAP - panel.height < MARGIN && anchor.bottom + GAP + panel.height < vh - MARGIN) side = 'bottom';

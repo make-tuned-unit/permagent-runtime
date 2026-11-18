@@ -1264,14 +1264,14 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               </section>
             </div>
             <div
+              data-testid="meeting-dock-slot"
+              id="meeting-dock-slot"
+              style="flex: 0 0 auto;"
+            />
+            <div
               data-testid="chat-notice-rail"
               style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
-            >
-              <div
-                id="meeting-dock-slot"
-                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-              />
-            </div>
+            />
             <div
               data-testid="chat-composer-slot"
               style="flex-shrink: 0;"
@@ -2717,14 +2717,14 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               </section>
             </div>
             <div
+              data-testid="meeting-dock-slot"
+              id="meeting-dock-slot"
+              style="flex: 0 0 auto;"
+            />
+            <div
               data-testid="chat-notice-rail"
               style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
-            >
-              <div
-                id="meeting-dock-slot"
-                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-              />
-            </div>
+            />
             <div
               data-testid="chat-composer-slot"
               style="flex-shrink: 0;"
@@ -4191,14 +4191,14 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               </section>
             </div>
             <div
+              data-testid="meeting-dock-slot"
+              id="meeting-dock-slot"
+              style="flex: 0 0 auto;"
+            />
+            <div
               data-testid="chat-notice-rail"
               style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
-            >
-              <div
-                id="meeting-dock-slot"
-                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-              />
-            </div>
+            />
             <div
               data-testid="chat-composer-slot"
               style="flex-shrink: 0;"
@@ -5665,14 +5665,14 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               </section>
             </div>
             <div
+              data-testid="meeting-dock-slot"
+              id="meeting-dock-slot"
+              style="flex: 0 0 auto;"
+            />
+            <div
               data-testid="chat-notice-rail"
               style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
-            >
-              <div
-                id="meeting-dock-slot"
-                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-              />
-            </div>
+            />
             <div
               data-testid="chat-composer-slot"
               style="flex-shrink: 0;"
