@@ -48,7 +48,14 @@ const FIX = [
   { id: 'real-hint-paused-other-refused', file: 'real-hint-paused-other-refused', w: 1280, h: 800, steps: [['wait', 500]] },
   { id: 'built-after-writing', file: 'after-writing', w: 1280, h: 800, steps: [['wait', 300]] },
 ];
-const STATES = process.env.SET === 'fix' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+const MORE_STEPS = [['wait', 500], ['click', 'button[aria-label^="More"]'], ['wait', 500]];
+const MORE = [
+  { id: 'real-rail-recording', file: 'real-live-more-floating-1280x800', w: 1280, h: 800, steps: MORE_STEPS },
+  { id: 'real-rail-recording', file: 'real-live-more-floating-1024x640', w: 1024, h: 640, steps: MORE_STEPS },
+  { id: 'real-dock', file: 'real-live-more-docked-1280x800', w: 1280, h: 800, steps: MORE_STEPS },
+  { id: 'real-dock', file: 'real-live-more-docked-1024x640', w: 1024, h: 640, steps: MORE_STEPS },
+];
+const STATES = process.env.SET === 'more' || process.env.SET === 'fix' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
 const BANNED = /\b(triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|system audio(?! recording))\b/i;
@@ -60,7 +67,9 @@ let failed = false;
 try {
   const shots = [];
   for (const state of STATES) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${state.replace(/^built-/, '')}-${name}.png`, rt: false });
-  if (process.env.SET === 'fix') {
+  if (process.env.SET === 'more') {
+    for (const x of MORE) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
+  } else if (process.env.SET === 'fix') {
     for (const x of FIX) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps, settings: x.settings, putStatus: x.putStatus });
   } else if (process.env.SET === 'real') {
     for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
