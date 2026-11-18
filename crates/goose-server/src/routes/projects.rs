@@ -1228,6 +1228,12 @@ struct CreateNoteRequest {
     /// Client-stable recording identity — required for `kind: "meeting"`.
     #[serde(default, rename = "recordingId")]
     recording_id: Option<String>,
+    /// Optional meeting details for `kind: "meeting"` (title, times, attendees).
+    /// Absent: the meeting is created from the note title alone. Kept as raw JSON
+    /// and read leniently (`permagent::meetings::parse_meeting_meta`): metadata
+    /// of the wrong shape must never fail the note save.
+    #[serde(default)]
+    meeting: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -1293,7 +1299,11 @@ async fn create_project_note_handler(
     let (note, triage) = if is_meeting {
         let (recording_id, idempotent_recording) =
             permagent::meeting_triage::resolve_recording_id(req.recording_id.as_deref());
-        let saved = permagent::meeting_triage::save_meeting_note(
+        let meeting_meta = req
+            .meeting
+            .as_ref()
+            .and_then(permagent::meetings::parse_meeting_meta);
+        let saved = permagent::meeting_triage::save_meeting_note_with_meta(
             &pool,
             state.brain.as_ref(),
             &project.id,
@@ -1301,6 +1311,7 @@ async fn create_project_note_handler(
             idempotent_recording,
             req.title.as_deref(),
             &req.body,
+            meeting_meta.as_ref(),
         )
         .await
         .map_err(|e| match e {

@@ -495,6 +495,60 @@ pub struct MergeSnapshot {
     pub moved_edges: Vec<MovedTriple>,
     pub survivor_graph_entity_id: Option<String>,
     pub duplicate_graph_entity_id: Option<String>,
+    /// `meeting_attendees` rows whose confirmed link moved from the duplicate to
+    /// the survivor, with each row's `person_meeting_id` before the merge. Rows
+    /// from older log entries parse as empty.
+    #[serde(default)]
+    pub attendee_links: Vec<crate::meetings::AttendeeLinkMove>,
+    /// `meeting_attendees` rows whose name-only suggestion moved.
+    #[serde(default)]
+    pub attendee_suggestions: Vec<String>,
+    /// Duplicate-linked attendee rows removed because the survivor already had a
+    /// row in that meeting, verbatim, so undo can put them back.
+    #[serde(default)]
+    pub attendee_rows_dropped: Vec<crate::meetings::MeetingAttendee>,
+    /// Survivor attendee rows that took over a removed row's `person_meeting_id`.
+    #[serde(default)]
+    pub attendee_rows_adopted: Vec<String>,
+    /// The duplicate's `person_meetings` rows for a meeting the survivor also
+    /// attended (dropped by the merge), verbatim.
+    #[serde(default)]
+    pub person_rows_dropped: Vec<PersonMeetingRowSnapshot>,
+    /// Follow-ups copied from a dropped row onto the survivor's row.
+    #[serde(default)]
+    pub follow_up_copies: Vec<FollowUpCopy>,
+}
+
+/// A `person_meetings` row captured verbatim so undo can re-insert it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PersonMeetingRowSnapshot {
+    pub id: String,
+    pub title: String,
+    pub starts_at: String,
+    pub ends_at: Option<String>,
+    pub notes: String,
+    pub calendar_synced: i64,
+    pub project_id: Option<String>,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_done: i64,
+    pub calendar_uid: Option<String>,
+    pub meeting_id: Option<String>,
+    pub note_id: Option<String>,
+    pub follow_up_source: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A follow-up the merge copied onto the survivor's row for a meeting both
+/// people attended (the survivor's row had none). Undo takes it off again only
+/// while the row still holds exactly these values.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FollowUpCopy {
+    pub survivor_row_id: String,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_done: i64,
 }
 
 /// A `people` row captured verbatim so undo can restore it byte-for-byte.
@@ -562,6 +616,85 @@ pub struct MergeReport {
     pub summary: String,
 }
 
+/// Meetings both people attended: the duplicate's per-person row cannot move
+/// (the `(entity_uuid, meeting_id)` index would collide) and is dropped with the
+/// duplicate. Capture each such row verbatim for undo, and copy its follow-up
+/// onto the survivor's row for that meeting when the survivor's has none.
+async fn same_meeting_rows(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    survivor_uuid: &str,
+    duplicate_uuid: &str,
+) -> Result<(Vec<PersonMeetingRowSnapshot>, Vec<FollowUpCopy>), String> {
+    let rows = sqlx::query(
+        "SELECT d.id, d.title, d.starts_at, d.ends_at, d.notes, d.calendar_synced, \
+                d.project_id, d.follow_up_at, d.follow_up_note, d.follow_up_done, \
+                d.calendar_uid, d.meeting_id, d.note_id, d.follow_up_source, \
+                d.created_at, d.updated_at, \
+                s.id AS survivor_row_id, s.follow_up_at AS s_at, \
+                s.follow_up_note AS s_note, s.follow_up_done AS s_done \
+         FROM person_meetings d \
+         JOIN person_meetings s ON s.meeting_id = d.meeting_id AND s.entity_uuid = ? \
+         WHERE d.entity_uuid = ? AND d.meeting_id IS NOT NULL",
+    )
+    .bind(survivor_uuid)
+    .bind(duplicate_uuid)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut dropped: Vec<PersonMeetingRowSnapshot> = Vec::new();
+    let mut copies: Vec<FollowUpCopy> = Vec::new();
+    for r in &rows {
+        let row = PersonMeetingRowSnapshot {
+            id: r.get("id"),
+            title: r.get("title"),
+            starts_at: r.get("starts_at"),
+            ends_at: r.get("ends_at"),
+            notes: r.get("notes"),
+            calendar_synced: r.get("calendar_synced"),
+            project_id: r.get("project_id"),
+            follow_up_at: r.get("follow_up_at"),
+            follow_up_note: r.get("follow_up_note"),
+            follow_up_done: r.get("follow_up_done"),
+            calendar_uid: r.get("calendar_uid"),
+            meeting_id: r.get("meeting_id"),
+            note_id: r.get("note_id"),
+            follow_up_source: r.get("follow_up_source"),
+            created_at: r.get("created_at"),
+            updated_at: r.get("updated_at"),
+        };
+        let survivor_row_id: String = r.get("survivor_row_id");
+        let s_at: Option<String> = r.get("s_at");
+        let s_note: String = r.get("s_note");
+        let s_done: i64 = r.get("s_done");
+        let survivor_has_none =
+            s_done == 0 && s_note.trim().is_empty() && s_at.is_none_or(|a| a.trim().is_empty());
+        let dup_has_one = !row.follow_up_note.trim().is_empty()
+            || row.follow_up_at.as_deref().is_some_and(|a| !a.trim().is_empty());
+        if survivor_has_none && dup_has_one {
+            sqlx::query(
+                "UPDATE person_meetings SET follow_up_at = ?, follow_up_note = ?, \
+                   follow_up_done = ?, follow_up_source = ? WHERE id = ?",
+            )
+            .bind(&row.follow_up_at)
+            .bind(&row.follow_up_note)
+            .bind(row.follow_up_done)
+            .bind(&row.follow_up_source)
+            .bind(&survivor_row_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            copies.push(FollowUpCopy {
+                survivor_row_id,
+                follow_up_at: row.follow_up_at.clone(),
+                follow_up_note: row.follow_up_note.clone(),
+                follow_up_done: row.follow_up_done,
+            });
+        }
+        dropped.push(row);
+    }
+    Ok((dropped, copies))
+}
+
 /// Merge `duplicate_uuid` into `survivor_uuid`.
 ///
 /// The survivor's `entity_uuid`, `canonical_id` and `graph_entity_id` are never
@@ -584,7 +717,7 @@ pub async fn merge_people(
 
     // 1. Meetings. Capture the ids BEFORE the update, so undo knows exactly
     //    which of the survivor's meetings came from the duplicate.
-    let moved_meeting_ids: Vec<String> =
+    let mut moved_meeting_ids: Vec<String> =
         sqlx::query_scalar("SELECT id FROM person_meetings WHERE entity_uuid = ?")
             .bind(duplicate_uuid)
             .fetch_all(pool)
@@ -592,12 +725,24 @@ pub async fn merge_people(
             .map_err(|e| e.to_string())?;
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE person_meetings SET entity_uuid = ? WHERE entity_uuid = ?")
+    // A meeting both people attended: the duplicate's row is snapshotted (and its
+    // follow-up copied to the survivor's row when that has none) BEFORE it is
+    // left behind below, and is not counted as moved.
+    let (person_rows_dropped, follow_up_copies) =
+        same_meeting_rows(&mut tx, survivor_uuid, duplicate_uuid).await?;
+    moved_meeting_ids.retain(|id| !person_rows_dropped.iter().any(|row| &row.id == id));
+    // OR IGNORE: when both people attended the same recorded meeting the
+    // (entity_uuid, meeting_id) unique index would collide; the duplicate's
+    // row is then left behind and falls away with the duplicate below.
+    sqlx::query("UPDATE OR IGNORE person_meetings SET entity_uuid = ? WHERE entity_uuid = ?")
         .bind(survivor_uuid)
         .bind(duplicate_uuid)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+    // Recorded-meeting attendee links follow the same re-pointing, same txn.
+    let attendee_moves =
+        crate::meetings::repoint_person(&mut tx, survivor_uuid, duplicate_uuid).await?;
 
     // 2. Project links. INSERT OR IGNORE keeps the survivor's own role when
     //    both are on a project; the duplicate's row then falls away with it.
@@ -728,6 +873,12 @@ pub async fn merge_people(
         moved_edges: moved_edges.clone(),
         survivor_graph_entity_id: survivor.graph_entity_id.clone(),
         duplicate_graph_entity_id: duplicate.graph_entity_id.clone(),
+        attendee_links: attendee_moves.links,
+        attendee_suggestions: attendee_moves.suggestion_ids,
+        attendee_rows_dropped: attendee_moves.dropped,
+        attendee_rows_adopted: attendee_moves.adopted,
+        person_rows_dropped,
+        follow_up_copies,
     };
     let summary = format!(
         "Merged \"{}\" into \"{}\": {} meeting(s), {} project link(s), {} field(s), {} graph edge(s)",
@@ -926,6 +1077,141 @@ pub async fn undo_merge(
         .rows_affected() as usize;
     }
 
+    // 3b. The duplicate's same-meeting rows go back, and a follow-up the merge
+    //     copied onto the survivor's row comes off again unless the owner has
+    //     changed it since.
+    for row in &snapshot.person_rows_dropped {
+        meetings_restored += sqlx::query(
+            "INSERT OR IGNORE INTO person_meetings \
+               (id, entity_uuid, title, starts_at, ends_at, notes, calendar_synced, \
+                project_id, follow_up_at, follow_up_note, follow_up_done, calendar_uid, \
+                meeting_id, note_id, follow_up_source, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&row.id)
+        .bind(&dup.entity_uuid)
+        .bind(&row.title)
+        .bind(&row.starts_at)
+        .bind(&row.ends_at)
+        .bind(&row.notes)
+        .bind(row.calendar_synced)
+        .bind(&row.project_id)
+        .bind(&row.follow_up_at)
+        .bind(&row.follow_up_note)
+        .bind(row.follow_up_done)
+        .bind(&row.calendar_uid)
+        .bind(&row.meeting_id)
+        .bind(&row.note_id)
+        .bind(&row.follow_up_source)
+        .bind(&row.created_at)
+        .bind(&row.updated_at)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected() as usize;
+    }
+    for copy in &snapshot.follow_up_copies {
+        sqlx::query(
+            "UPDATE person_meetings SET follow_up_at = NULL, follow_up_note = '', \
+               follow_up_done = 0, follow_up_source = NULL \
+             WHERE id = ? AND entity_uuid = ? AND follow_up_note = ? \
+               AND follow_up_at IS ? AND follow_up_done = ?",
+        )
+        .bind(&copy.survivor_row_id)
+        .bind(&survivor_uuid)
+        .bind(&copy.follow_up_note)
+        .bind(&copy.follow_up_at)
+        .bind(copy.follow_up_done)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    // 3c. Attendee rows: the ones the merge removed come back; the ones it
+    //     re-pointed go back to the duplicate, with their per-person row. Each
+    //     statement is guarded by the survivor still holding the link, so a row
+    //     the owner has changed since is left alone.
+    for row in &snapshot.attendee_rows_dropped {
+        sqlx::query(
+            "INSERT OR IGNORE INTO meeting_attendees \
+               (id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, email, \
+                source, match_kind, confirmed, person_meeting_id, created_at) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
+             WHERE EXISTS (SELECT 1 FROM meetings WHERE id = ?)",
+        )
+        .bind(&row.id)
+        .bind(&row.meeting_id)
+        .bind(&dup.entity_uuid)
+        .bind(&row.suggested_entity_uuid)
+        .bind(&row.display_name)
+        .bind(&row.email)
+        .bind(&row.source)
+        .bind(&row.match_kind)
+        .bind(row.confirmed as i64)
+        .bind(&row.person_meeting_id)
+        .bind(&row.created_at)
+        .bind(&row.meeting_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    for link in &snapshot.attendee_links {
+        sqlx::query(
+            "UPDATE OR IGNORE meeting_attendees SET entity_uuid = ? \
+             WHERE id = ? AND entity_uuid = ?",
+        )
+        .bind(&dup.entity_uuid)
+        .bind(&link.id)
+        .bind(&survivor_uuid)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    for id in &snapshot.attendee_suggestions {
+        sqlx::query(
+            "UPDATE meeting_attendees SET suggested_entity_uuid = ? \
+             WHERE id = ? AND suggested_entity_uuid = ?",
+        )
+        .bind(&dup.entity_uuid)
+        .bind(id)
+        .bind(&survivor_uuid)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    // Per-person rows are back with the duplicate now: point each restored link
+    // at the row it had (none when that row no longer exists for the duplicate).
+    for link in &snapshot.attendee_links {
+        sqlx::query(
+            "UPDATE meeting_attendees SET person_meeting_id = ( \
+                 SELECT id FROM person_meetings WHERE id = ? AND entity_uuid = ?) \
+             WHERE id = ? AND entity_uuid = ?",
+        )
+        .bind(&link.person_meeting_id)
+        .bind(&dup.entity_uuid)
+        .bind(&link.id)
+        .bind(&dup.entity_uuid)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    // A survivor row that borrowed a removed row's per-person id lets it go
+    // unless that id is still the survivor's own.
+    for id in &snapshot.attendee_rows_adopted {
+        sqlx::query(
+            "UPDATE meeting_attendees SET person_meeting_id = NULL \
+             WHERE id = ? AND person_meeting_id IS NOT NULL \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM person_meetings x \
+                 WHERE x.id = meeting_attendees.person_meeting_id \
+                   AND x.entity_uuid = meeting_attendees.entity_uuid)",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
     let mut links_restored = 0usize;
     for link in &snapshot.project_links {
         sqlx::query(
@@ -1120,6 +1406,12 @@ pub async fn delete_person(
         moved_edges: deleted_edges,
         survivor_graph_entity_id: None,
         duplicate_graph_entity_id: person.graph_entity_id.clone(),
+        attendee_links: Vec::new(),
+        attendee_suggestions: Vec::new(),
+        attendee_rows_dropped: Vec::new(),
+        attendee_rows_adopted: Vec::new(),
+        person_rows_dropped: Vec::new(),
+        follow_up_copies: Vec::new(),
     };
     sqlx::query(
         "INSERT INTO person_merge_log (id, kind, survivor_uuid, duplicate_uuid, summary, snapshot) \

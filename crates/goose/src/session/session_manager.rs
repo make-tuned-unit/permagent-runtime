@@ -3809,6 +3809,14 @@ impl SessionStorage {
                     // Existing installations also need the durable meeting queue;
                     // init_spectral_db only runs for a brand-new database.
                     crate::meeting_triage::apply_schema(&self.pool).await?;
+                    crate::meetings::apply_schema(&self.pool).await?;
+                    // Recordings saved before meetings existed get a row (bounded
+                    // per boot, idempotent). Derived data: never blocks startup.
+                    match crate::meetings::backfill_meetings_from_triage(&self.pool).await {
+                        Ok(0) => {}
+                        Ok(created) => tracing::info!(created, "backfilled meetings from triage"),
+                        Err(e) => tracing::warn!(error = %e, "meeting backfill failed"),
+                    }
 
                     // Version-independent: people.archived_at (non-person
                     // bridge row archival). Additive + idempotent.
