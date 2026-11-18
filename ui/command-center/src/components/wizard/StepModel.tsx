@@ -539,7 +539,7 @@ function LocalPanel({ onAction, onDone }: {
             </div>
             <div role="progressbar" aria-label={`Downloading ${pull.model}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pull.percent}
               style={{ height: 6, borderRadius: radius.pill, background: colors.fillActive, overflow: 'hidden' }}>
-              <div style={{ width: `${pull.percent}%`, height: '100%', background: colors.cyan, transition: `width ${duration.slow}ms ${ease.out}` }} />
+              <div style={{ width: '100%', height: '100%', background: colors.cyan, transform: `scaleX(${pull.percent / 100})`, transformOrigin: 'left', transition: `transform ${duration.slow}ms ${ease.out}` }} />
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: space.sm, gap: space.md }}>
               <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pull.status}</span>

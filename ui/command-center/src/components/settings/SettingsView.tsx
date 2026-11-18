@@ -8,6 +8,7 @@ import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
 import { concentric, font, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { switchThemeInstantly } from '../../lib/motion';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -1610,8 +1611,8 @@ function AppearancePanel() {
                 aria-checked={on}
                 aria-label={th.l}
                 tabIndex={0}
-                onClick={() => setThemeFn(th.id)}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setThemeFn(th.id); } }}
+                onClick={() => switchThemeInstantly(() => setThemeFn(th.id))}
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchThemeInstantly(() => setThemeFn(th.id)); } }}
                 // C5: the shared pressable states (hover lift, press dip) and
                 // the global focus ring — it suppressed the ring and recoloured
                 // its border from JS focus handlers. The chosen theme keeps its

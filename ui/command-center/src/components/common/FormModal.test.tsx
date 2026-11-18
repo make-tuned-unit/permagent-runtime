@@ -19,7 +19,7 @@ import { act } from 'react-dom/test-utils';
 
 import { FormModal, type FormModalProps } from './FormModal';
 import { MIN_PENDING_MS } from './Button';
-import { getThemedColors } from '../../styles/tokens';
+import { getThemedColors, setReduceMotion } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -207,4 +207,47 @@ it('makes Cancel a peer of the submit, and blocks it mid-flight', async () => {
   await settle();
   act(() => { buttonLabelled('Cancel').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
   expect(onCancel).toHaveBeenCalled();
+});
+
+// Motion rule 3: a failed submit shakes the form once and announces the reason.
+async function submitForm() {
+  const form = document.body.querySelector('form')!;
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  });
+  await advance(MIN_PENDING_MS + 20);
+  return form;
+}
+
+it('shakes the form once on a failed submit, with the error announced politely', async () => {
+  render({ onSubmit: () => false, failureLabel: "Couldn't create it" });
+  const form = await submitForm();
+  expect(form.classList.contains('pa-shake')).toBe(true);
+  expect(document.body.querySelector('[role="alert"]')?.getAttribute('aria-live')).toBe('polite');
+  act(() => { form.dispatchEvent(new Event('animationend')); });
+  expect(form.classList.contains('pa-shake')).toBe(false);
+});
+
+it('shakes on a thrown submit too, and never on success or on a keystroke', async () => {
+  render({ onSubmit: () => { throw new Error('nope'); } });
+  const failed = await submitForm();
+  expect(failed.classList.contains('pa-shake')).toBe(true);
+  act(() => { failed.dispatchEvent(new Event('animationend')); });
+  render({ onSubmit: () => undefined, children: <input name="name" defaultValue="x" /> });
+  const input = document.body.querySelector('input')!;
+  act(() => { input.dispatchEvent(new Event('input', { bubbles: true })); });
+  expect(document.body.querySelector('form')!.classList.contains('pa-shake')).toBe(false);
+});
+
+it('drops the shake under Reduce Motion (the error text and colour remain)', async () => {
+  setReduceMotion(true);
+  try {
+    render({ onSubmit: () => false });
+    const form = await submitForm();
+    expect(form.classList.contains('pa-shake')).toBe(false);
+    expect(document.body.querySelector('[role="alert"]')).not.toBeNull();
+  } finally {
+    setReduceMotion(false);
+  }
 });

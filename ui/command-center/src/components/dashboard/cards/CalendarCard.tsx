@@ -29,6 +29,7 @@ import { IconButton } from '../../common/IconButton';
 import { Tooltip } from '../../common/Tooltip';
 import { segmentedTab, SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS } from '../../common/segmented';
 import { runViewTransition } from '../../../lib/viewTransition';
+import { slideClass, type SlideDirection } from '../../../lib/motion';
 import { EmptyNote, SectionTitle } from '../atoms';
 import { calendarAccessView } from './calendarAccess';
 import { CalendarAccessPanel } from './CalendarAccessPanel';
@@ -151,10 +152,20 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
     });
   }, []);
 
-  const goToday = () => setAnchor(nowMs);
-  const step = (dir: -1 | 1) => setAnchor(a => shiftAnchor(view, a, dir));
+  // Rule 4: stepping the date slides the body in the direction of travel (next
+  // = forward, previous = back); a view switch keeps its own transition.
+  const [stepNav, setStepNav] = useState<{ dir: SlideDirection; seq: number } | null>(null);
+  const goToday = () => {
+    setStepNav(n => ({ dir: nowMs >= anchor ? 'forward' : 'back', seq: (n?.seq ?? 0) + 1 }));
+    setAnchor(nowMs);
+  };
+  const step = (dir: -1 | 1) => {
+    setStepNav(n => ({ dir: dir > 0 ? 'forward' : 'back', seq: (n?.seq ?? 0) + 1 }));
+    setAnchor(a => shiftAnchor(view, a, dir));
+  };
   const switchView = (next: CalendarView) => {
     if (next === view) return;
+    setStepNav(null);
     const dir = CALENDAR_VIEWS.indexOf(next) < CALENDAR_VIEWS.indexOf(view) ? 'backward' : 'forward';
     runViewTransition(() => {
       setView(next);
@@ -312,8 +323,8 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       {compact ? (
         <CompactList events={ahead.events} nowMs={nowMs} onPick={pick} loading={loadingFirst} />
       ) : (
-        <div key={view} id={panelId} role="tabpanel" aria-labelledby={tabId(view)} tabIndex={0}
-          className="pa-enter" data-testid="calendar-body" style={{ minWidth: 0 }}>
+        <div key={`${view}:${stepNav?.seq ?? 0}`} id={panelId} role="tabpanel" aria-labelledby={tabId(view)} tabIndex={0}
+          className={stepNav ? slideClass(stepNav.dir) : 'pa-enter'} data-testid="calendar-body" style={{ minWidth: 0 }}>
           {readFailed ? (
             <div data-testid="calendar-failed" style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.md }}>
               <EmptyNote>The calendar could not be read just now</EmptyNote>

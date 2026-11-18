@@ -19,6 +19,7 @@ import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIn
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
 import { duration, ease, focusRing, font, radius, space, z, textSize } from '../../styles/tokens';
+import { animateSpring, releaseVelocity, rubberBandClamp } from '../../lib/motion';
 
 import { Tooltip } from '../common/Tooltip';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
@@ -39,6 +40,8 @@ export const CHAT_DOCK_COMPACT_BELOW = 1200;
  * stops being a panel beside the app; 960px is where a transcript stops gaining
  * anything from more width (bubbles hold their own reading measure).
  */
+/** The length rule 10's rubber band resists over when the dock is dragged past an end. */
+const RUBBER_DIM_PX = 160;
 export const CHAT_DOCK_MIN_WIDTH = 320;
 export const CHAT_DOCK_MAX_FRACTION = 0.5;
 export const CHAT_DOCK_MAX_CEILING = 960;
@@ -194,7 +197,9 @@ export function ChatDock() {
   const [dragging, setDragging] = useState(false);
   // Shrinking the window clamps what is DRAWN, not what is remembered: the
   // stored preference is left alone, so growing the window back restores it.
-  const width = compact ? CHAT_DOCK_MIN_WIDTH : Math.min(preferredWidth, maxWidth);
+  // Rule 10: while the pointer owns the width it may run past either end and
+  // resists (see ResizeEdge); at rest it is always inside [min, max].
+  const width = compact ? CHAT_DOCK_MIN_WIDTH : dragging ? preferredWidth : Math.min(preferredWidth, maxWidth);
 
   // ── Open/close motion (D9: spring, under 500ms, reduce-motion honored) ──
   //
@@ -399,7 +404,10 @@ function ResizeEdge({
   const [focused, setFocused] = useState(false);
   // R2 (pre-existing): KEYBOARD focus has its own look, distinct from hover.
   const [focusVisible, setFocusVisible] = useState(false);
-  const drag = useRef<{ id: number; startX: number; startWidth: number } | null>(null);
+  const drag = useRef<{
+    id: number; startX: number; startWidth: number;
+    last?: { pos: number; t: number }; prev?: { pos: number; t: number };
+  } | null>(null);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -413,7 +421,12 @@ function ResizeEdge({
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     // Dragging LEFT widens the dock — it lives on the right edge of the window.
-    onWidth(clampDockWidth(d.startWidth + (d.startX - e.clientX), maxWidth));
+    // Rule 10: past either end it resists (rubber band) instead of hard-stopping.
+    const raw = d.startWidth + (d.startX - e.clientX);
+    const live = Math.round(rubberBandClamp(raw, CHAT_DOCK_MIN_WIDTH, maxWidth, RUBBER_DIM_PX));
+    d.prev = d.last;
+    d.last = { pos: live, t: e.timeStamp };
+    onWidth(live);
   };
 
   const endDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -421,8 +434,20 @@ function ResizeEdge({
     if (!d) return;
     drag.current = null;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
-    setDragging(false);
-    onCommit(clampDockWidth(d.startWidth + (d.startX - e.clientX), maxWidth));
+    const target = clampDockWidth(d.startWidth + (d.startX - e.clientX), maxWidth);
+    const from = d.last?.pos ?? target;
+    if (reduceMotion || from === target) {
+      setDragging(false);
+      onCommit(target);
+      return;
+    }
+    // Rule 9: released past an end, it springs back carrying the release velocity
+    // (the dock stays `dragging`, so no CSS transition fights the spring).
+    const v = d.last ? releaseVelocity(d.prev ?? null, d.last) : 0;
+    animateSpring(from, target, v, (x, done) => {
+      onWidth(Math.round(x));
+      if (done) { setDragging(false); onCommit(target); }
+    });
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {

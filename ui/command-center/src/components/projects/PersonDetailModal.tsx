@@ -47,7 +47,7 @@ import { FiBookOpen, FiCalendar, FiCheck, FiCheckSquare, FiExternalLink, FiFileT
 import { apiFetch } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
-import { duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
@@ -1216,15 +1216,14 @@ function PersonDetailDock({ variant, children }: {
   variant: 'inline' | 'overlay';
   children: ReactNode;
 }) {
-  const { reduceMotion } = useTheme();
-
   if (variant === 'inline') {
     return (
       <div
         data-testid="person-detail-panel"
         style={{
+          // Rule 6: the width is constant, so the width transition that used
+          // to be here animated nothing; removed rather than kept as layout motion.
           width: DOCK_WIDTH, flexShrink: 0, height: '100%', minHeight: 0,
-          transition: reduceMotion ? 'none' : `width ${duration.smooth}ms ${ease.smooth}`,
         }}
       >
         {children}

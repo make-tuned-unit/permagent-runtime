@@ -323,10 +323,12 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
         <div style={{ marginTop: space.sm, height: 4, background: theme.fillSubtle, borderRadius: radius.xs }}>
           <div style={{
             height: '100%',
-            width: `${descPct}%`,
+            width: '100%',
+            transform: `scaleX(${descPct / 100})`,
+            transformOrigin: 'left',
             background: `linear-gradient(90deg, ${alpha(COLORS.neonCyan, 0.502)}, ${COLORS.neonCyan})`,
             borderRadius: radius.xs,
-            transition: `width ${duration.smooth}ms ${ease.smooth}`,
+            transition: `transform ${duration.smooth}ms ${ease.smooth}`,
           }} />
         </div>
       </Section>

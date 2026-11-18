@@ -21,7 +21,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import type { CSSProperties, ReactNode } from 'react';
 import { FiX } from 'react-icons/fi';
-import { duration, ease, font, icon, radius, shape, space, textSize, z } from '../../styles/tokens';
+import { duration, ease, exitScale, font, icon, radius, shape, space, textSize, z } from '../../styles/tokens';
+import { originFromTrigger } from '../../lib/motion';
 import { useTheme } from '../../styles/useTheme';
 import { Tooltip } from './Tooltip';
 import { IconButton } from './IconButton';
@@ -196,6 +197,17 @@ export function DetailModal({
     transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
   });
 
+  // Rule 1: the modal grows from the control that opened it, not from a
+  // default centre. Set before paint so the first frame already has it.
+  useLayoutEffect(() => {
+    if (!modal) return;
+    const panel = panelRef.current;
+    const opener = document.activeElement as HTMLElement | null;
+    if (!panel || !opener || opener === document.body || panel.contains(opener)) return;
+    const origin = originFromTrigger(opener.getBoundingClientRect(), panel.getBoundingClientRect());
+    if (origin) panel.style.setProperty('--pa-origin', origin);
+  }, [modal]);
+
   // Focus goes in on open and comes back out on close. Without the first, a
   // keyboard user's focus is still on the page behind the scrim when the dialog
   // appears; without the second, closing drops them at the top of the document
@@ -336,7 +348,7 @@ export function DetailModal({
         for (const p of scrolled) { const n = nodes[p.i]; if (n) { n.scrollTop = p.top; n.scrollLeft = p.left; } }
         const timing = { duration: duration.base, easing: ease.in, fill: 'forwards' as const };
         const runs = [ghost.animate([{ opacity: 1 }, { opacity: 0 }], timing)];
-        if (ghostPanel) runs.push(ghostPanel.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.98)' }], timing));
+        if (ghostPanel) runs.push(ghostPanel.animate([{ transform: 'scale(1)' }, { transform: `scale(${exitScale})` }], timing));
         const done = () => ghost.remove();
         Promise.all(runs.map(r => r.finished)).then(done, done);
         setTimeout(done, duration.base + 100);

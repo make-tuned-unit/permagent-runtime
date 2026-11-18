@@ -20,8 +20,9 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type FocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, shape } from '../../styles/tokens';
+import { concentric, duration, ease, enterScale, exitScale, font, radius, space, textSize, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { animateSpring, releaseVelocity, rubberBand, type SpringHandle } from '../../lib/motion';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
 import type { AppNotification } from '../../lib/notifications';
@@ -29,6 +30,10 @@ import type { AppNotification } from '../../lib/notifications';
 /** Horizontal drag distance (px) past which releasing counts as "swipe to
  *  dismiss" rather than an aborted drag that should spring back (R8 item 3). */
 const SWIPE_DISMISS_PX = 80;
+/** A flick faster than this (px/s) dismisses even a short swipe (rule 9). */
+const FLICK_DISMISS_PX_S = 600;
+/** The length rule 10's rubber band resists over when pulled the wrong way. */
+const RESIST_DIM_PX = 300;
 
 import { Tooltip } from '../common/Tooltip';
 /** Outer radius is the floating-glass step (D4) — the same one Tooltip uses
@@ -61,6 +66,14 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
   const [leaving, setLeaving] = useState(false);
   const [dragX, setDragX] = useState(0);
   const dragStartX = useRef<number | null>(null);
+  // Rule 9/10: the last two pointer samples give the release velocity; a
+  // release below the threshold springs back carrying it, and a pull toward
+  // the wrong side resists instead of hard-stopping at 0.
+  const lastSample = useRef<{ pos: number; t: number } | null>(null);
+  const prevSample = useRef<{ pos: number; t: number } | null>(null);
+  const spring = useRef<SpringHandle | null>(null);
+  const [springing, setSpringing] = useState(false);
+  useEffect(() => () => spring.current?.cancel(), []);
 
   // Timer bookkeeping lives in refs, not state — pausing/resuming on hover
   // must never itself trigger a render (that would restart the spring-in).
@@ -140,24 +153,38 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (leavingRef.current) return;
     pause();
+    spring.current?.cancel();
+    setSpringing(false);
     dragStartX.current = e.clientX;
+    lastSample.current = { pos: e.clientX, t: e.timeStamp };
+    prevSample.current = null;
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dragStartX.current == null) return;
-    setDragX(Math.max(0, e.clientX - dragStartX.current));
+    const dx = e.clientX - dragStartX.current;
+    prevSample.current = lastSample.current;
+    lastSample.current = { pos: e.clientX, t: e.timeStamp };
+    setDragX(dx < 0 ? rubberBand(dx, RESIST_DIM_PX) : dx);
   };
   const endDrag = () => {
     if (dragStartX.current == null) return;
     dragStartX.current = null;
-    if (dragX > SWIPE_DISMISS_PX) {
+    const v = lastSample.current ? releaseVelocity(prevSample.current, lastSample.current) : 0;
+    if (dragX > SWIPE_DISMISS_PX || (dragX > 0 && v > FLICK_DISMISS_PX_S)) {
       beginLeave();
-    } else {
+    } else if (reduceMotion || dragX === 0) {
       setDragX(0);
       resume();
+    } else {
+      setSpringing(true);
+      spring.current = animateSpring(dragX, 0, v, (x, done) => {
+        setDragX(x);
+        if (done) { setSpringing(false); resume(); }
+      });
     }
   };
 
-  const dragging = dragStartX.current != null;
+  const dragging = dragStartX.current != null || springing;
   const transform = reduceMotion
     ? undefined
     : dragging
@@ -165,11 +192,11 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
       : entered && !leaving
         ? 'translateY(0) scale(1)'
         : leaving
-          ? 'translateY(-4px) scale(0.98)'
-          : 'translateY(8px) scale(0.98)';
+          ? `translateY(-4px) scale(${exitScale})`
+          : `translateY(8px) scale(${enterScale})`;
 
   const opacity = dragging
-    ? Math.max(0.15, 1 - dragX / 240)
+    ? Math.max(0.15, 1 - Math.abs(dragX) / 240)
     : entered && !leaving ? 1 : 0;
 
   // B9: the exit is `exit` (150ms) on ease-in, not the entrance spring; under

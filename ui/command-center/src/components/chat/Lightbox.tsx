@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiX, FiChevronLeft, FiChevronRight } from 'react-icons/fi';
 import { alpha, color, control, icon, z } from '../../styles/tokens';
+import { slideClass, type SlideDirection } from '../../lib/motion';
 import { useTheme } from '../../styles/useTheme';
 import { IconButton } from '../common/IconButton';
 
@@ -48,8 +49,12 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
   const [index, setIndex] = useState(startIndex);
   const multi = images.length > 1;
 
-  const prev = useCallback(() => setIndex(i => (i > 0 ? i - 1 : images.length - 1)), [images.length]);
-  const next = useCallback(() => setIndex(i => (i < images.length - 1 ? i + 1 : 0)), [images.length]);
+  // Rule 4: the image slides in from the side you are travelling toward, even
+  // where the strip wraps (last -> first is still "next"). Null until the
+  // first step, so opening the viewer does not slide.
+  const [travel, setTravel] = useState<SlideDirection | null>(null);
+  const prev = useCallback(() => { setTravel('back'); setIndex(i => (i > 0 ? i - 1 : images.length - 1)); }, [images.length]);
+  const next = useCallback(() => { setTravel('forward'); setIndex(i => (i < images.length - 1 ? i + 1 : 0)); }, [images.length]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -101,9 +106,10 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
       )}
 
       <img
+        key={index}
         src={images[index]}
         alt=""
-        className="max-h-[90vh] max-w-[90vw] object-contain rounded-lg shadow-2xl"
+        className={`${travel ? slideClass(travel) + ' ' : ''}max-h-[90vh] max-w-[90vw] object-contain rounded-lg shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
       />
 

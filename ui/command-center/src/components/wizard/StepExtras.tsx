@@ -389,7 +389,7 @@ function MemorySetup({ onState, onPreference, onDownloading }: {
         <div>
           <div role="progressbar" aria-label={`Downloading ${model}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}
             style={{ height: 6, borderRadius: radius.pill, background: colors.fillActive, overflow: 'hidden' }}>
-            <div style={{ width: `${pct}%`, height: '100%', background: colors.cyan, transition: `width ${duration.slow}ms ${ease.out}` }} />
+            <div style={{ width: '100%', height: '100%', background: colors.cyan, transform: `scaleX(${pct / 100})`, transformOrigin: 'left', transition: `transform ${duration.slow}ms ${ease.out}` }} />
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: space.sm }}>
             <span style={{ fontFamily: font.mono, fontSize: textSize.caption, color: colors.textMuted }}>Downloading {model} · {pct}%</span>

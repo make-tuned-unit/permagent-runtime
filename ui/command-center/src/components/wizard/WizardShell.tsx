@@ -16,6 +16,7 @@ import { StepReview } from './StepReview';
 import { DEFAULT_TONE_ID, FALLBACK_AGENT_NAME, effectiveName, greetingFor, toneById } from './persona';
 import { clearDraft, loadDraft, saveDraft, type ModelChoice } from './wizardDraft';
 import { safeWizardError } from './wizardErrors';
+import { slideClass, useDirection } from '../../lib/motion';
 
 export const STEP_LABELS = ['Welcome', 'Model', 'Agent', 'Code folders', 'Extras', 'Review'] as const;
 const STEP = { welcome: 0, model: 1, agent: 2, folders: 3, extras: 4, review: 5 } as const;
@@ -44,6 +45,8 @@ export function WizardShell({ onComplete }: Props) {
   const { colors } = useTheme();
   const [initial] = useState(() => loadDraft(STEP_LABELS.length));
   const [step, setStep] = useState(initial.step);
+  // Rule 4: steps slide the way you are travelling; Back is the mirror.
+  const direction = useDirection(step);
   const [name, setName] = useState(initial.name);
   const [toneId, setToneId] = useState(initial.toneId || DEFAULT_TONE_ID);
   const [firstMessage, setFirstMessage] = useState(initial.firstMessage);
@@ -182,7 +185,7 @@ export function WizardShell({ onComplete }: Props) {
         <div />
       </header>
 
-      <main key={step} className="pa-enter" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <main key={step} className={slideClass(direction)} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {body}
       </main>
 

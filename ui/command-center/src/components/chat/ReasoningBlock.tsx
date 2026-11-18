@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { FiChevronRight } from 'react-icons/fi';
 import { font, space, textSize, transition } from '../../styles/tokens';
+import { Expand } from '../common/Expand';
 import { useTheme } from '../../styles/useTheme';
 
 /**
@@ -50,7 +51,7 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
         />
       </button>
 
-      {open && (
+      <Expand open={open}>
         <div
           style={{
             marginTop: space.xs,
@@ -67,7 +68,7 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
         >
           {thinking}
         </div>
-      )}
+      </Expand>
     </div>
   );
 }

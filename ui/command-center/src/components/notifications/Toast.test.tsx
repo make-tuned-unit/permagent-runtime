@@ -269,5 +269,19 @@ describe('ToastCard', () => {
       await advance(duration.snappy);
       expect(onDismiss).toHaveBeenCalledWith('n1');
     });
+
+    it('resists a pull the wrong way (rubber band, motion rule 10) instead of hard-stopping at 0', async () => {
+      await act(async () => {
+        root.render(
+          <ToastCard notification={makeNotification()} ttlMs={60_000} onDismiss={vi.fn()} onActivate={vi.fn()} />,
+        );
+      });
+      const el = card();
+      await act(async () => { el.dispatchEvent(new MouseEvent('pointerdown', { clientX: 200, bubbles: true })); });
+      await act(async () => { el.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, bubbles: true })); });
+      const shown = Number(/translateX\((-?[\d.]+)px\)/.exec(el.style.transform)?.[1]);
+      expect(shown).toBeLessThan(0);          // it moves ...
+      expect(shown).toBeGreaterThan(-100);    // ... but less than the pointer did
+    });
   });
 });

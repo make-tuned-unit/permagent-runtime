@@ -314,3 +314,12 @@ it('never opens a menu on a mutating item marked noAutofocus (R2-M3)', () => {
   expect(document.activeElement?.textContent).toBe('Rename');
   expect(items()[0].getAttribute('data-no-autofocus')).toBe('true');
 });
+
+it('grows from the trigger: --pa-origin is a point on the panel edge facing the anchor (motion rule 1)', () => {
+  act(() => { root.render(<MenuHarness onPick={() => {}} />); });
+  act(() => { document.getElementById('trigger')!.click(); });
+  const origin = panel()!.style.getPropertyValue('--pa-origin');
+  expect(origin).toMatch(/^\d+px \d+px$/);
+  // The corner keywords stay as the fallback for older callers.
+  expect(panel()!.style.getPropertyValue('--pa-pop-origin')).toMatch(/^(top|bottom) (left|right)$/);
+});
