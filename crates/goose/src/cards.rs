@@ -1233,6 +1233,39 @@ pub fn title_similarity(a: &str, b: &str) -> f64 {
 
 const TERMINAL_COLUMN_NAMES: &[&str] = &["done", "complete", "completed", "cancelled", "canceled"];
 
+/// `state_binding` values of the board's own terminal columns (finished or dropped).
+const TERMINAL_STATE_BINDINGS: &[&str] = &["complete", "cancelled"];
+
+/// Whether a card in this column is finished: the column is bound to a terminal
+/// state, or (for a manual column) is named like one. The ONE rule behind a
+/// to-do's `done` status, whatever a column is called.
+pub fn is_terminal_column(name: Option<&str>, state_binding: Option<&str>) -> bool {
+    state_binding.is_some_and(|binding| TERMINAL_STATE_BINDINGS.contains(&binding))
+        || name.is_some_and(|name| {
+            TERMINAL_COLUMN_NAMES.contains(&name.trim().to_lowercase().as_str())
+        })
+}
+
+/// The same rule as an SQL condition over a joined `board_columns` row aliased
+/// `alias` (a LEFT JOIN is fine: a missing column is not terminal). Built from
+/// constants only.
+pub fn terminal_column_sql(alias: &str) -> String {
+    let names = TERMINAL_COLUMN_NAMES
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let bindings = TERMINAL_STATE_BINDINGS
+        .iter()
+        .map(|binding| format!("'{binding}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "(lower(trim(COALESCE({alias}.name, ''))) IN ({names}) \
+         OR COALESCE({alias}.state_binding, '') IN ({bindings}))"
+    )
+}
+
 /// A to-do with a due date, resolved across every project for the dashboard.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DueCard {

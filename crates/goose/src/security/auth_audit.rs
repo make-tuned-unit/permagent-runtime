@@ -449,6 +449,8 @@ mod tests {
             ("DELETE", "/api/meetings/m1"),
             ("PUT", "/api/meetings/m1/summary"),
             ("PUT", "/api/meetings/m1/attendees"),
+            ("POST", "/api/meetings/m1/attendees"),
+            ("POST", "/api/meetings/m1/attendees/a1/unlink"),
             ("POST", "/api/meetings/m1/attendees/a1/confirm"),
             ("POST", "/api/meetings/m1/attendees/a1/decline"),
             ("DELETE", "/api/meetings/m1/attendees/a1"),

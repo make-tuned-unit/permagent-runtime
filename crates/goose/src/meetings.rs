@@ -157,6 +157,13 @@ pub struct MeetingFilter {
     /// instant are neither repeated nor skipped (pages on `(instant, id)`).
     #[serde(default)]
     pub before_id: Option<String>,
+    /// Only meetings that started (or, with no start, were created) at or after
+    /// this instant (RFC-3339; anything else is ignored).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Only meetings before this instant.
+    #[serde(default)]
+    pub to: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
 }
@@ -1039,6 +1046,14 @@ pub async fn list_meetings(
                 binds.push(normalized);
             }
         }
+    }
+    if let Some(from) = norm_instant(clean(filter.from.as_deref()).as_deref()) {
+        conds.push("COALESCE(m.started_at, m.created_at) >= ?");
+        binds.push(from);
+    }
+    if let Some(to) = norm_instant(clean(filter.to.as_deref()).as_deref()) {
+        conds.push("COALESCE(m.started_at, m.created_at) < ?");
+        binds.push(to);
     }
     let where_sql = if conds.is_empty() {
         String::new()
@@ -2263,10 +2278,6 @@ pub async fn set_owner_summary_tx(
 
 // ── Reads and small writes for the routes ──────────────────────────────────
 
-/// Card columns that mean a to-do is finished (lower case). The same list as the
-/// due-date dashboard uses for "not a to-do any more".
-const DONE_COLUMN_NAMES: &[&str] = &["done", "complete", "completed", "cancelled", "canceled"];
-const DONE_COLUMNS_SQL: &str = "'done','complete','completed','cancelled','canceled'";
 
 /// The meeting of a recording id. When the meetings table has no row yet (a
 /// recording saved before meetings existed that the boot backfill has not
@@ -2439,6 +2450,7 @@ pub async fn library_extras(
         return Ok(out);
     }
     let marks = vec!["?"; ids.len()].join(", ");
+    let terminal = crate::cards::terminal_column_sql("bc");
     let open_cards = format!(
         "SELECT COUNT(DISTINCT c.id) FROM meeting_triage_items i \
          JOIN meeting_triage t ON t.id = i.triage_id \
@@ -2447,7 +2459,7 @@ pub async fn library_extras(
          WHERE t.recording_id = m.id AND t.project_id = m.project_id \
            AND c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.superseded') IS NULL \
-           AND lower(COALESCE(bc.name, '')) NOT IN ({DONE_COLUMNS_SQL})"
+           AND NOT {terminal}"
     );
     let sql = format!(
         "SELECT m.id AS id, COALESCE(p.name, m.project_id) AS project_name, \
@@ -2512,7 +2524,8 @@ pub struct MeetingCard {
     pub id: String,
     pub title: String,
     pub column_name: Option<String>,
-    /// `open` or `done` (the card sits in a finished column).
+    /// `open` or `done`: the card sits in a terminal column (bound to `complete` or
+    /// `cancelled`, or named like one), by the board's own rule.
     pub status: String,
     pub owner_label: Option<String>,
     pub owner_entity_uuid: Option<String>,
@@ -2531,6 +2544,7 @@ pub async fn meeting_cards(
 ) -> Result<Vec<MeetingCard>, String> {
     let rows = sqlx::query(
         "SELECT c.id AS id, c.title AS title, bc.name AS column_name, \
+                bc.state_binding AS state_binding, \
                 c.metadata_json AS metadata_json, (c.archived_at IS NOT NULL) AS archived \
          FROM meeting_triage_items i \
          JOIN meeting_triage t ON t.id = i.triage_id \
@@ -2553,9 +2567,8 @@ pub async fn meeting_cards(
                 .unwrap_or(serde_json::Value::Null);
             let text = |key: &str| metadata.get(key).and_then(|v| v.as_str()).map(str::to_string);
             let column_name: Option<String> = r.get("column_name");
-            let done = column_name
-                .as_deref()
-                .is_some_and(|name| DONE_COLUMN_NAMES.contains(&name.to_lowercase().as_str()));
+            let binding: Option<String> = r.get("state_binding");
+            let done = crate::cards::is_terminal_column(column_name.as_deref(), binding.as_deref());
             MeetingCard {
                 id: r.get("id"),
                 title: r.get("title"),
@@ -2637,6 +2650,7 @@ pub async fn owed_by_person(
     pool: &Pool<Sqlite>,
     entity_uuid: &str,
 ) -> Result<Vec<OwedCard>, String> {
+    let terminal = crate::cards::terminal_column_sql("bc");
     let sql = format!(
         "SELECT c.id AS id, c.title AS title, c.project_id AS project_id, \
                 COALESCE(bc.name, '') AS column_name, \
@@ -2655,7 +2669,7 @@ pub async fn owed_by_person(
          WHERE c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.owner_entity_uuid') = ? \
            AND json_extract(c.metadata_json, '$.superseded') IS NULL \
-           AND lower(COALESCE(bc.name, '')) NOT IN ({DONE_COLUMNS_SQL}) \
+           AND NOT {terminal} \
          ORDER BY due IS NULL, due ASC, c.created_at ASC, c.id ASC LIMIT 200"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -2813,6 +2827,117 @@ pub async fn repoint_person(
     .await
     .map_err(|e| e.to_string())?;
     Ok(outcome)
+}
+
+// ── Single-row attendee edits ──────────────────────────────────────────────
+
+/// Add ONE attendee (the owner's action), without touching the others. The same
+/// linking rule as a new row on the owner path: a pick of an existing person links
+/// (`manual`), an exact email links (`email_exact`), a name alone is only a
+/// suggestion. Marks the list as the owner's. Errors: "already an attendee" when the
+/// person the entry resolves to is already in the meeting, or the same email (or, with
+/// no email, name) already has a row; "at most N attendees"; "display name is required".
+pub async fn add_attendee(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+    new: &NewAttendee,
+) -> Result<MeetingAttendee, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let result = async {
+        if !meeting_exists(&mut tx, meeting_id).await? {
+            return Err("Meeting not found".to_string());
+        }
+        let existing = list_attendees_conn(&mut tx, meeting_id).await?;
+        if existing.len() >= MAX_ATTENDEES {
+            return Err(format!("at most {MAX_ATTENDEES} attendees"));
+        }
+        let prepared = prepare_attendees(&mut tx, std::slice::from_ref(new), true, &[]).await?;
+        let Some(one) = prepared.into_iter().next() else {
+            return Err("display name is required".to_string());
+        };
+        let key = identity_key(one.new.email.as_deref(), &one.new.display_name);
+        let same_row = existing
+            .iter()
+            .any(|e| identity_key(e.email.as_deref(), &e.display_name) == key);
+        let holder = match one.decision.entity_uuid.as_deref() {
+            Some(uuid) => row_holding_entity(&mut tx, meeting_id, uuid).await?,
+            None => None,
+        };
+        if same_row || holder.is_some() {
+            return Err("that person is already an attendee of this meeting".to_string());
+        }
+        let id = Uuid::now_v7().to_string();
+        sqlx::query(
+            "INSERT INTO meeting_attendees \
+             (id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, email, \
+              source, match_kind, confirmed, person_meeting_id, link_declined, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, \
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        )
+        .bind(&id)
+        .bind(meeting_id)
+        .bind(&one.decision.entity_uuid)
+        .bind(&one.decision.suggested_entity_uuid)
+        .bind(&one.new.display_name)
+        .bind(&one.new.email)
+        .bind(&one.new.source)
+        .bind(one.decision.match_kind.as_str())
+        .bind(one.decision.confirmed as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        mark_attendees_owner(&mut tx, meeting_id).await?;
+        get_attendee_conn(&mut tx, meeting_id, &id)
+            .await?
+            .ok_or_else(|| "Attendee not found".to_string())
+    }
+    .await;
+    finish(tx, result).await
+}
+
+/// Cut the link of ONE attendee (the owner's action): the person is no longer
+/// filed under this meeting, and the row stays declined (only an explicit pick or a
+/// confirm links it again). "is not linked" when it has no link. Reports the
+/// per-person row it held as orphaned, for the caller to refile.
+pub async fn unlink_attendee(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+    attendee_id: &str,
+) -> Result<AttendeeChange, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let result = async {
+        let current = get_attendee_conn(&mut tx, meeting_id, attendee_id)
+            .await?
+            .ok_or_else(|| "Attendee not found".to_string())?;
+        if current.entity_uuid.is_none() {
+            return Err("Attendee is not linked to a person".to_string());
+        }
+        sqlx::query(
+            "UPDATE meeting_attendees SET entity_uuid = NULL, suggested_entity_uuid = NULL, \
+               match_kind = 'unmatched', confirmed = 0, person_meeting_id = NULL, \
+               link_declined = 1 \
+             WHERE id = ? AND meeting_id = ?",
+        )
+        .bind(attendee_id)
+        .bind(meeting_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        mark_attendees_owner(&mut tx, meeting_id).await?;
+        let attendee = get_attendee_conn(&mut tx, meeting_id, attendee_id).await?;
+        Ok::<AttendeeChange, String>(AttendeeChange {
+            attendee,
+            orphaned_person_meeting_id: current.person_meeting_id,
+        })
+    }
+    .await;
+    finish(tx, result).await
 }
 
 #[cfg(test)]

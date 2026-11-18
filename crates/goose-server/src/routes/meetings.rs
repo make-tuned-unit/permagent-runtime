@@ -12,6 +12,8 @@
 //!   PUT    /api/meetings/{id}/attendees                — { attendees: [...] }
 //!   POST   /api/meetings/{id}/attendees/{aid}/confirm  — { entityUuid }
 //!   POST   /api/meetings/{id}/attendees/{aid}/decline  — say no to a suggested person
+//!   POST   /api/meetings/{id}/attendees                — add one attendee
+//!   POST   /api/meetings/{id}/attendees/{aid}/unlink   — cut one attendee's link
 //!   DELETE /api/meetings/{id}/attendees/{aid}
 //!   POST   /api/meetings/{id}/regenerate               — { instruction?, force? }
 //!   GET    /api/follow-ups?from=&to=&open=&limit=      — follow-ups the owner owes
@@ -155,9 +157,16 @@ fn core_error(error: String) -> ApiError {
     let lower = error.to_lowercase();
     let status = if lower.contains("not found") {
         StatusCode::NOT_FOUND
-    } else if lower.contains("is required") || lower.contains("must not be empty") {
+    } else if lower.contains("is required")
+        || lower.contains("must not be empty")
+        || lower.contains("at most")
+    {
         StatusCode::BAD_REQUEST
-    } else if lower.contains("is linked") || lower.contains("already belongs") {
+    } else if lower.contains("is linked")
+        || lower.contains("is not linked")
+        || lower.contains("already belongs")
+        || lower.contains("already an attendee")
+    {
         StatusCode::CONFLICT
     } else {
         return ApiError::internal(error);
@@ -486,7 +495,21 @@ struct ListQuery {
     q: Option<String>,
     before: Option<String>,
     before_id: Option<String>,
+    /// Date bounds on `occurredAt` (`from` inclusive, `to` exclusive): RFC-3339, or
+    /// `YYYY-MM-DD` (09:00 local that day, as for follow-ups).
+    from: Option<String>,
+    to: Option<String>,
     limit: Option<usize>,
+}
+
+/// A `from`/`to` bound as an RFC-3339 instant, or a 400 naming it.
+fn normalised_bound(name: &str, raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => person_meetings::parse_rfc3339_or_date(value)
+            .map(|instant| Some(instant.to_rfc3339()))
+            .map_err(|_| ApiError::bad_request(format!("{name} must be RFC-3339 or YYYY-MM-DD"))),
+        None => Ok(None),
+    }
 }
 
 /// GET /api/meetings — newest first. `q` searches titles, attendee names and
@@ -512,6 +535,8 @@ async fn list_meetings_handler(
         q: query.q,
         before: query.before,
         before_id: query.before_id,
+        from: normalised_bound("from", query.from.as_deref())?,
+        to: normalised_bound("to", query.to.as_deref())?,
         limit: query.limit,
     };
     let list = meetings::list_meetings(&pool, &filter)
@@ -786,6 +811,60 @@ async fn decline_attendee_handler(
     Ok(Json(MeetingWithAttendee {
         meeting: detail_of(&pool, &meeting.id).await?,
         attendee: Some(attendee_view(&pool, declined).await),
+    }))
+}
+
+/// POST /api/meetings/{id}/attendees `{ displayName, email?, entityUuid?, source? }` —
+/// add ONE attendee without sending the list. The same linking rule as a new row on
+/// the owner path (a pick or an exact email links, a name alone only suggests).
+/// 409 when that person is already an attendee; 400 without a display name or over 50
+/// attendees. Answers like confirm: the meeting plus the new `attendee`.
+async fn add_attendee_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+    ApiJson(new): ApiJson<NewAttendee>,
+) -> Result<Json<MeetingWithAttendee>, ApiError> {
+    if new.display_name.trim().is_empty() {
+        return Err(ApiError::bad_request("displayName is required"));
+    }
+    let pool = pool_of(&state).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
+    let added = meetings::add_attendee(&pool, &meeting.id, &new)
+        .await
+        .map_err(core_error)?;
+    refresh_people(&pool, &meeting.id).await?;
+    notes_changed(&meeting.project_id);
+    people_changed(&meeting.project_id);
+    Ok(Json(MeetingWithAttendee {
+        meeting: detail_of(&pool, &meeting.id).await?,
+        attendee: Some(attendee_view(&pool, added).await),
+    }))
+}
+
+/// POST /api/meetings/{id}/attendees/{aid}/unlink — cut the link of ONE attendee.
+/// The person is refiled out of the meeting and the row stays declined. 409 when the
+/// attendee is not linked. Answers like confirm: the meeting plus `attendee`.
+async fn unlink_attendee_handler(
+    State(state): State<Arc<AppState>>,
+    Path((id, attendee_id)): Path<(String, String)>,
+    ApiQuery(hint): ApiQuery<HintQuery>,
+) -> Result<Json<MeetingWithAttendee>, ApiError> {
+    let pool = pool_of(&state).await?;
+    let meeting = load_hinted(&pool, &id, hint.project_id).await?;
+    let change = meetings::unlink_attendee(&pool, &meeting.id, &attendee_id)
+        .await
+        .map_err(core_error)?;
+    refresh_people(&pool, &meeting.id).await?;
+    notes_changed(&meeting.project_id);
+    people_changed(&meeting.project_id);
+    let resulting = match change.attendee {
+        Some(attendee) => Some(attendee_view(&pool, attendee).await),
+        None => None,
+    };
+    Ok(Json(MeetingWithAttendee {
+        meeting: detail_of(&pool, &meeting.id).await?,
+        attendee: resulting,
     }))
 }
 
@@ -1248,7 +1327,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         )
         .route("/api/meetings/{id}/transcript", get(get_transcript_handler))
         .route("/api/meetings/{id}/summary", put(put_summary_handler))
-        .route("/api/meetings/{id}/attendees", put(put_attendees_handler))
+        .route(
+            "/api/meetings/{id}/attendees",
+            put(put_attendees_handler).post(add_attendee_handler),
+        )
         .route(
             "/api/meetings/{id}/attendees/{attendee_id}",
             delete(remove_attendee_handler),
@@ -1260,6 +1342,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/meetings/{id}/attendees/{attendee_id}/decline",
             post(decline_attendee_handler),
+        )
+        .route(
+            "/api/meetings/{id}/attendees/{attendee_id}/unlink",
+            post(unlink_attendee_handler),
         )
         .route("/api/meetings/{id}/regenerate", post(regenerate_handler))
         .route("/api/follow-ups", get(list_follow_ups_handler))
@@ -2468,7 +2554,7 @@ mod tests {
         let wrong = send("GET", notes.clone(), Some("not-the-token".to_string())).await;
         assert_eq!(wrong, anonymous);
 
-        let endpoints: [(&'static str, String); 17] = [
+        let endpoints: [(&'static str, String); 19] = [
             ("GET", "/api/meetings".to_string()),
             ("GET", "/api/meetings/settings".to_string()),
             ("PUT", "/api/meetings/settings".to_string()),
@@ -2478,6 +2564,8 @@ mod tests {
             ("GET", "/api/meetings/m1/transcript".to_string()),
             ("PUT", "/api/meetings/m1/summary".to_string()),
             ("PUT", "/api/meetings/m1/attendees".to_string()),
+            ("POST", "/api/meetings/m1/attendees".to_string()),
+            ("POST", "/api/meetings/m1/attendees/a1/unlink".to_string()),
             ("POST", "/api/meetings/m1/attendees/a1/confirm".to_string()),
             ("POST", "/api/meetings/m1/attendees/a1/decline".to_string()),
             ("DELETE", "/api/meetings/m1/attendees/a1".to_string()),
@@ -2769,5 +2857,187 @@ mod tests {
         let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
         assert_eq!(row_with(&m["cards"], "id", &dated)["due"], "2026-02-02");
         row_with(&m["cards"], "id", &odd_card);
+    }
+
+    // ── Single-row attendee writes, terminal columns, date bounds ──────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn one_attendee_is_added_and_unlinked_without_sending_the_list() {
+        let fx = fixture().await;
+        let t = tag();
+        let email = format!("dee-{t}@example.com");
+        let dee = person(&fx.pool, &format!("Dee {t}"), Some(&email)).await;
+        let bo = person(&fx.pool, &format!("Bo {t}"), None).await;
+        let id = seed(&fx.pool, "addone", vec![attendee(&format!("Cy {t}"), None)]).await;
+        let add = format!("/api/meetings/{id}/attendees");
+
+        // An exact email links; the meeting is filed under Dee; the other row stays.
+        let (status, added) = call(
+            &fx.app,
+            "POST",
+            &add,
+            Some(serde_json::json!({ "displayName": format!("Dee {t}"), "email": email })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{added}");
+        assert_eq!(added["attendee"]["entityUuid"], dee.as_str());
+        assert_eq!(added["attendee"]["matchKind"], "email_exact");
+        assert_eq!(added["attendee"]["confirmed"], true);
+        assert_eq!(added["attendees"].as_array().unwrap().len(), 2);
+        row_with(&added["people"], "entityUuid", &dee);
+        // The same person again is a conflict, by pick or by email.
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            &add,
+            Some(serde_json::json!({ "displayName": "Dee again", "entityUuid": dee })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            &add,
+            Some(serde_json::json!({ "displayName": format!("Dee {t}"), "email": email })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        // A name alone only suggests; a pick links; a stranger is unmatched.
+        let (_, named) = call(
+            &fx.app,
+            "POST",
+            &add,
+            Some(serde_json::json!({ "displayName": format!("Bo {t}") })),
+        )
+        .await;
+        assert_eq!(named["attendee"]["confirmed"], false);
+        assert_eq!(named["attendee"]["suggestedEntityUuid"], bo.as_str());
+        let (_, stranger) = call(
+            &fx.app,
+            "POST",
+            &add,
+            Some(serde_json::json!({ "displayName": format!("Guest {t}") })),
+        )
+        .await;
+        assert_eq!(stranger["attendee"]["matchKind"], "unmatched");
+        // Missing name: 400. Unknown meeting: 404.
+        let (status, _) = call(&fx.app, "POST", &add, Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            "/api/meetings/r4-unknown/attendees",
+            Some(serde_json::json!({ "displayName": "x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Unlink Dee: no longer filed, the row stays declined; a repeat is a conflict.
+        let dee_row = added["attendee"]["id"].as_str().unwrap().to_string();
+        let unlink = format!("{add}/{dee_row}/unlink");
+        let (status, cut) = call(&fx.app, "POST", &unlink, None).await;
+        assert_eq!(status, StatusCode::OK, "{cut}");
+        assert_eq!(cut["attendee"]["confirmed"], false);
+        assert_eq!(cut["attendee"]["linkDeclined"], true);
+        assert!(cut["attendee"]["entityUuid"].is_null());
+        assert_eq!(cut["people"], serde_json::json!([]));
+        let (status, _) = call(&fx.app, "POST", &unlink, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) =
+            call(&fx.app, "POST", &format!("{add}/nobody/unlink"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // The other attendees were never touched.
+        let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(m["attendees"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn the_terminal_rule_reads_the_state_binding_as_well_as_the_name() {
+        use permagent::cards::is_terminal_column;
+        assert!(is_terminal_column(Some("Shipped"), Some("complete")));
+        assert!(is_terminal_column(Some("Dropped"), Some("cancelled")));
+        assert!(is_terminal_column(Some(" DONE "), None));
+        assert!(!is_terminal_column(Some("Backlog"), None));
+        assert!(!is_terminal_column(Some("Review"), Some("review")));
+        assert!(!is_terminal_column(None, None));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_card_in_a_column_bound_to_complete_is_done_whatever_it_is_called() {
+        let fx = fixture().await;
+        let t = tag();
+        let ana = person(&fx.pool, &format!("Ana {t}"), None).await;
+        let id = seed(&fx.pool, "terminal", vec![]).await;
+        let shipped = permagent::cards::create_column(
+            &fx.pool,
+            permagent::cards::CreateColumn {
+                project_id: PERSONAL_PROJECT_ID.to_string(),
+                name: format!("Shipped {t}"),
+                position: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE board_columns SET state_binding = 'complete' WHERE id = ?")
+            .bind(&shipped.id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let open = card_for(&fx.pool, &id, serde_json::json!({ "owner_entity_uuid": ana })).await;
+        let owner = serde_json::json!({ "owner_entity_uuid": ana });
+        let finished = card_for(&fx.pool, &id, owner).await;
+        sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
+            .bind(&shipped.id)
+            .bind(&finished)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+
+        let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(row_with(&m["cards"], "id", &finished)["status"], "done");
+        assert_eq!(row_with(&m["cards"], "id", &open)["status"], "open");
+        let (_, list) = call(&fx.app, "GET", &format!("/api/meetings?q={id}"), None).await;
+        assert_eq!(row_with(&list["meetings"], "id", &id)["openTodoCount"], 1);
+        let (_, owed) = call(&fx.app, "GET", &format!("/api/people/{ana}/owed"), None).await;
+        assert_eq!(owed["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(owed["cards"][0]["id"], open.as_str());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn the_library_takes_date_bounds() {
+        let fx = fixture().await;
+        let t = tag();
+        let id = seed(&fx.pool, &format!("dates-{t}"), vec![]).await; // starts 2026-11-18T10:00Z
+        let find = |query: String| {
+            let app = fx.app.clone();
+            async move { call(&app, "GET", &format!("/api/meetings?q=dates-{query}"), None).await }
+        };
+        let ids = |list: &Value| -> Vec<String> {
+            list["meetings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (_, all) = find(t.clone()).await;
+        assert_eq!(ids(&all), vec![id.clone()]);
+        let (_, inside) =
+            find(format!("{t}&from=2026-11-18T09:00:00Z&to=2026-11-18T11:00:00Z")).await;
+        assert_eq!(ids(&inside), vec![id.clone()]);
+        // `from` is inclusive, `to` exclusive.
+        let (_, edge) = find(format!("{t}&from=2026-11-18T10:00:00Z")).await;
+        assert_eq!(ids(&edge), vec![id.clone()]);
+        let (_, until) = find(format!("{t}&to=2026-11-18T10:00:00Z")).await;
+        assert!(ids(&until).is_empty());
+        let (_, after) = find(format!("{t}&from=2026-11-18T10:00:01Z")).await;
+        assert!(ids(&after).is_empty());
+        let (status, bad) =
+            call(&fx.app, "GET", "/api/meetings?from=last-week", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(bad["error"].is_string());
     }
 }
