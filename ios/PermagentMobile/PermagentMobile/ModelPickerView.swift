@@ -83,6 +83,8 @@ struct ModelPickerView: View {
     @State private var loading = true
     @State private var switchCount = 0
     @State private var expandedProvider: String?
+    /// Per-provider shake counters, bumped when switching to one of its models fails.
+    @State private var failedSwitches: [String: Int] = [:]
     @ObservedObject private var selection = ModelSelectionStore.shared
 
     var body: some View {
@@ -102,27 +104,31 @@ struct ModelPickerView: View {
                         Text("via \(currentProvider)")
                             .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                     }
+                    .transition(.enterFromTrigger)
                 }
 
                 if let errorText {
                     Text(errorText)
                         .font(.brandCaption).foregroundStyle(Brand.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.enterFromTrigger)
                 }
 
                 if loading {
                     ProgressView().tint(ChatSurface.spark).padding(.top, 30)
+                        .transition(.enterFromTrigger)
                 } else if providers.isEmpty {
                     SparkEmptyState(
                         line: "No providers ready",
                         caption: "Save an API key in the desktop app (Settings → API keys) and it appears here."
                     )
                     .padding(.top, 30)
+                    .transition(.enterFromTrigger)
                 } else {
                     ForEach(providers) { provider in
                         RaisedCard {
                             Button {
-                                withAnimation(.easeOut(duration: 0.16)) {
+                                Motion.animate(Motion.expand) {
                                     expandedProvider = expandedProvider == provider.id ? nil : provider.id
                                 }
                             } label: {
@@ -142,9 +148,12 @@ struct ModelPickerView: View {
                                 .frame(minHeight: DesignPolicy.controlSize)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
 
                             if expandedProvider == provider.id {
+                            // Clipped while it grows (rule 5) — the card's own
+                            // shadow stays outside the clip.
+                            VStack(spacing: 10) {
                             ForEach(provider.models, id: \.self) { model in
                                 Button {
                                     select(provider: provider.id, model: model)
@@ -170,11 +179,15 @@ struct ModelPickerView: View {
                                                 in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.pressable)
                                 .disabled(busyModel != nil)
                             }
                             }
+                            .clipped()
+                            .transition(.enterFrom(.top))
+                            }
                         }
+                        .shake(trigger: failedSwitches[provider.id] ?? 0)
                     }
                     Text(scope == .voice
                         ? "Applies to the next spoken turn. The current turn finishes on its existing model."
@@ -184,6 +197,9 @@ struct ModelPickerView: View {
                 }
             }
             .padding()
+            .motion(Motion.enter, value: errorText)
+            .motion(Motion.enter, value: loading)
+            .motion(Motion.enter, value: currentModel)
         }
         .background { AppBackdrop() }
         .safeAreaPadding(.top, 12)
@@ -302,6 +318,7 @@ struct ModelPickerView: View {
             } catch {
                 errorText = ModelSwitchFeedback.unknown
             }
+            if errorText != nil { failedSwitches[provider, default: 0] += 1 }
             busyModel = nil
         }
     }

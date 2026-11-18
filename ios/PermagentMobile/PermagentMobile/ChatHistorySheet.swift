@@ -98,8 +98,10 @@ struct ChatHistorySheet: View {
             Group {
                 if let error {
                     ScrollView { HubErrorCard(text: error) { await load() }.padding() }
+                        .transition(.enterFromTrigger)
                 } else if !loaded {
                     ProgressView().tint(ChatSurface.spark).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.enterFromTrigger)
                 } else if sessions.isEmpty {
                     emptyState("No conversations yet.",
                                "Threads you start will be listed here for you to return to.")
@@ -128,8 +130,13 @@ struct ChatHistorySheet: View {
                     .listStyle(.insetGrouped)
                     .scrollContentBackground(.hidden)
                     .refreshable { await load() }
+                    .transition(.enterFromTrigger)
                 }
             }
+            .motion(Motion.enter, value: error)
+            .motion(Motion.enter, value: loaded)
+            .motion(Motion.enter, value: sessions.isEmpty)
+            .motion(Motion.enter, value: filtered.isEmpty)
             .background(ChatSurface.bg.ignoresSafeArea())
             .navigationTitle("Conversations")
             .navigationBarTitleDisplayMode(.inline)
@@ -148,6 +155,7 @@ struct ChatHistorySheet: View {
         SparkEmptyState(line: title, caption: body)
             .padding(32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(.enterFromTrigger)
     }
 
     private func row(_ s: SessionSummary) -> some View {
@@ -190,11 +198,11 @@ struct ChatHistorySheet: View {
     /// back if the hub refuses, so a failure is never silent.
     private func delete(_ s: SessionSummary) async {
         let snapshot = sessions
-        withAnimation { sessions.removeAll { $0.id == s.id } }
+        Motion.animate(Motion.expand) { sessions.removeAll { $0.id == s.id } }
         do {
             try await APIClient.shared.send("/api/sessions/\(s.id)", method: "DELETE")
         } catch {
-            withAnimation { sessions = snapshot }
+            Motion.animate(Motion.expand) { sessions = snapshot }
             self.error = "Couldn't delete that conversation."
         }
     }
@@ -204,7 +212,7 @@ struct ChatHistorySheet: View {
         do {
             let r = try await APIClient.shared.get("/api/sessions", as: Response.self)
             let all = r.sessions ?? []
-            withAnimation(Motion.spring) {
+            Motion.animate(Motion.expand) {
                 sessions = all
                     .filter { ($0.sessionType ?? "user") == "user" }
                     .filter { ($0.messageCount ?? 0) > 0 }

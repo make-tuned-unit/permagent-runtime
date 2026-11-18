@@ -195,16 +195,25 @@ struct DictateView: View {
     @State private var micDenied = false
     @State private var recordTaps = 0
     @State private var savedCount = 0
+    /// Direction of the next stage change (rule 4): capture -> review -> saved
+    /// slide forward; "start over" slides back. Flipped one render BEFORE the
+    /// change, because a leaving view keeps the transition it was last drawn with.
+    @State private var stageForward = true
+    /// Bumped by a failed save only — shakes the review form beside the red text.
+    @State private var shakeCount = 0
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
             Group {
                 switch phase {
-                case .idle, .recording, .transcribing: captureStage
-                case .review, .saving: reviewStage
+                case .idle, .recording, .transcribing:
+                    captureStage.transition(.directional(forward: stageForward))
+                case .review, .saving:
+                    reviewStage.transition(.directional(forward: stageForward))
                 case .saved(let project, let cards, let inNote):
                     savedStage(project: project, cards: cards, todosInNote: inNote)
+                        .transition(.directional(forward: stageForward))
                 }
             }
             // Fill BEFORE painting, and let the paint reach the edges.
@@ -241,13 +250,13 @@ struct DictateView: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                         .foregroundStyle(ChatSurface.text)
-                        .animation(Motion.ease, value: Int(recorder.elapsed))
+                        .motion(Motion.enter, value: Int(recorder.elapsed))
                     LevelMeter(levels: recorder.levels)
                     Text("Tap stop when you're done. A quick note stops itself at ten minutes — for anything longer, use Record a meeting.")
                         .font(.brandCaption).foregroundStyle(ChatSurface.dim)
                         .multilineTextAlignment(.center).padding(.horizontal, 36)
                 }
-                .transition(.opacity)
+                .transition(.enterFromTrigger)
             case .transcribing:
                 VStack(spacing: 14) {
                     ThinkingDots()
@@ -258,13 +267,13 @@ struct DictateView: View {
                         .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                         .multilineTextAlignment(.center).padding(.horizontal, 40)
                 }
-                .transition(.opacity)
+                .transition(.enterFromTrigger)
             default:
                 SparkEmptyState(
                     line: "Something on your mind?",
                     caption: "Speak it; it lands as a note on a project you choose. Say \u{201C}I need to\u{2026}\u{201D} and \(identity.name) proposes it as a to-do."
                 )
-                .transition(.opacity)
+                .transition(.enterFromTrigger)
             }
 
             ZStack {
@@ -288,13 +297,13 @@ struct DictateView: View {
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(phase == .transcribing)
                 .opacity(phase == .transcribing ? 0.35 : 1)
                 .accessibilityLabel(phase == .recording ? "Stop recording" : "Start recording")
             }
             .frame(height: 140)
-            .animation(Motion.spring, value: phase)
+            .motion(Motion.expand, value: phase)
 
             if let errorText {
                 VStack(alignment: .leading, spacing: 8) {
@@ -314,7 +323,7 @@ struct DictateView: View {
                         .strokeBorder(ChatSurface.border, lineWidth: 1)
                 )
                 .padding(.horizontal, 24)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(.enterFromTrigger)
             }
 
             Spacer()
@@ -328,19 +337,19 @@ struct DictateView: View {
             if phase == .idle {
                 VStack(spacing: 10) {
                     NavigationLink { MeetingView() } label: { meetingRow }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                     NavigationLink { NotesView() } label: { notesRow }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.pressable)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 6)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .transition(.enterFromTrigger)
             }
 
             Spacer()
         }
-        .animation(Motion.ease, value: errorText)
-        .animation(Motion.ease, value: phase)
+        .motion(Motion.expand, value: errorText)
+        .motion(Motion.expand, value: phase)
     }
 
     /// The row that opens meeting mode.
@@ -458,7 +467,7 @@ struct DictateView: View {
                             .font(.caption2).foregroundStyle(ChatSurface.dim)
                         ForEach($todos) { $todo in
                             Button {
-                                withAnimation(Motion.ease) { todo.included.toggle() }
+                                Motion.animate(Motion.enter) { todo.included.toggle() }
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: todo.included ? "checkmark.circle.fill" : "circle")
@@ -471,9 +480,10 @@ struct DictateView: View {
                                     Spacer()
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                         }
                     }
+                    .transition(.enterFromTrigger)
                 }
 
                 // Confirm-first: the note is written nowhere until a project is
@@ -498,12 +508,13 @@ struct DictateView: View {
                                 .font(.caption).foregroundStyle(ChatSurface.dim)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
 
                 if let errorText {
                     Text(errorText).font(.brandCaption).foregroundStyle(Brand.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.enterFromTrigger)
                 }
 
                 SparkCTA(
@@ -517,6 +528,9 @@ struct DictateView: View {
                     .padding(.top, 2)
             }
             .padding()
+            .shake(trigger: shakeCount)
+            .motion(Motion.enter, value: errorText)
+            .motion(Motion.expand, value: todos.count)
         }
         .scrollDismissesKeyboard(.interactively)
         .sheet(isPresented: $pickingProject) { projectPicker }
@@ -624,7 +638,7 @@ struct DictateView: View {
             recorder.onFinish = { url in handleClip(url) }
             do {
                 try recorder.start()
-                withAnimation(Motion.spring) { phase = .recording }
+                Motion.animate(Motion.expand) { phase = .recording }
             } catch {
                 recorder.onFinish = nil
                 errorText = "Couldn't start the microphone — close other recording apps and try again."
@@ -635,10 +649,10 @@ struct DictateView: View {
     private func handleClip(_ url: URL?) {
         guard let url else {
             errorText = "Recording failed — nothing was captured."
-            withAnimation(Motion.ease) { phase = .idle }
+            Motion.animate(Motion.enter) { phase = .idle }
             return
         }
-        withAnimation(Motion.ease) { phase = .transcribing }
+        Motion.animate(Motion.enter) { phase = .transcribing }
         Task {
             // THE LOST MEETING (2026-08-18) DIED HERE. This used to be
             // `defer { try? FileManager.default.removeItem(at: url) }`, which
@@ -665,20 +679,21 @@ struct DictateView: View {
                     // not a confirmation worth deleting over — a better model,
                     // or a listen back, may still recover it.
                     errorText = "Didn't catch anything. The recording is kept — it's in Record a meeting → waiting to send."
-                    withAnimation(Motion.ease) { phase = .idle }
+                    Motion.animate(Motion.enter) { phase = .idle }
                     return
                 }
                 hubHasTheWords = true
                 transcript = text
                 todos = TodoExtractor.propose(from: text).map { ProposedTodo(text: $0) }
                 projects = (try? await APIClient.shared.projects()) ?? []
-                withAnimation(Motion.spring) { phase = .review }
+                stageForward = true
+                Motion.animate(Motion.slide) { phase = .review }
             } catch APIError.dictationUnavailable {
                 errorText = "Your hub has no dictation model yet — open the desktop app once to set up local Whisper. Your recording is kept and will send itself when it can."
-                withAnimation(Motion.ease) { phase = .idle }
+                Motion.animate(Motion.enter) { phase = .idle }
             } catch {
                 errorText = "Couldn't reach your hub — is your Mac awake and on the tailnet? Your recording is kept, not lost: it's waiting under Record a meeting."
-                withAnimation(Motion.ease) { phase = .idle }
+                Motion.animate(Motion.enter) { phase = .idle }
             }
         }
     }
@@ -686,7 +701,7 @@ struct DictateView: View {
     private func save() {
         guard let project = chosenProject, canSave else { return }
         errorText = nil
-        phase = .saving
+        Motion.animate(Motion.enter) { phase = .saving }
         Task {
             do {
                 let confirmed = todos.filter(\.included).map(\.text)
@@ -718,7 +733,8 @@ struct DictateView: View {
                 }
 
                 savedCount += 1
-                withAnimation(Motion.spring) {
+                stageForward = true
+                Motion.animate(Motion.slide) {
                     phase = .saved(project: project.name, cards: created, todosInNote: todosInNote)
                 }
                 if failedCards > 0 {
@@ -726,6 +742,7 @@ struct DictateView: View {
                 }
             } catch {
                 errorText = "Couldn't save the note — check the hub and try again. Nothing was lost."
+                shakeCount += 1
                 phase = .review
             }
         }
@@ -733,12 +750,24 @@ struct DictateView: View {
 
     private func reset() {
         recorder.cancel()
-        transcript = ""
-        todos = []
-        chosenProject = nil
-        errorText = nil
-        micDenied = false
-        withAnimation(Motion.ease) { phase = .idle }
+        // Back mirrors forward (rule 4). The direction is flipped now so the
+        // stage on screen is redrawn with it, and the stage change itself
+        // follows on the next tick; the state clear moves with it so the
+        // leaving stage does not flash empty first.
+        stageForward = false
+        Task { @MainActor in
+            await Task.yield()
+            transcript = ""
+            todos = []
+            chosenProject = nil
+            errorText = nil
+            micDenied = false
+            Motion.animate(Motion.slide) { phase = .idle }
+            // Restore "forward" once the slide has finished, not before: the
+            // outgoing stage must keep the direction it was drawn with.
+            try? await Task.sleep(for: .milliseconds(600))
+            stageForward = true
+        }
     }
 
     private func timeString(_ t: TimeInterval) -> String {
@@ -784,13 +813,16 @@ struct LevelMeter: View {
     var body: some View {
         HStack(alignment: .center, spacing: 3) {
             ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
+                // Transform, not layout (rule 6): a fixed 36 pt capsule scaled
+                // from its centre, so no frame animates on every audio tick.
                 Capsule()
                     .fill(Brand.cyan.opacity(0.25 + 0.75 * level))
-                    .frame(width: 3, height: 6 + 30 * level)
+                    .frame(width: 3, height: 36)
+                    .scaleEffect(y: (6 + 30 * level) / 36)
             }
         }
         .frame(height: 40)
-        .animation(Motion.ease, value: levels)
+        .motion(Motion.meter, value: levels)
         .accessibilityLabel("Microphone level")
     }
 }

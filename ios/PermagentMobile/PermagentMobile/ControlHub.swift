@@ -105,7 +105,7 @@ struct ControlHubView: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 }
 
@@ -139,7 +139,18 @@ struct VoiceIdentityView: View {
                         .font(.brandCaption)
                         .foregroundStyle(ChatSurface.muted)
 
-                    RaisedCard { content }
+                    RaisedCard {
+                        // Clipped inside the card so the enrollment slide never
+                        // escapes it, while the card's own shadow stays whole.
+                        VStack(alignment: .leading, spacing: 10) { content }
+                            .clipped()
+                            .motion(Motion.enter, value: preparing)
+                            .motion(Motion.enter, value: preparationError)
+                            .motion(Motion.enter, value: engine.enrolling)
+                            .motion(Motion.enter, value: engine.printEnrolled)
+                            .motion(Motion.slide, value: engine.enrollHave)
+                            .motion(Motion.enter, value: engine.notice)
+                    }
 
                     if onboarding, !engine.printEnrolled {
                         Button("Skip for now") {
@@ -204,6 +215,7 @@ struct VoiceIdentityView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.enterFromTrigger)
         } else if let preparationError {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Voice identity isn't ready")
@@ -216,6 +228,7 @@ struct VoiceIdentityView: View {
                     .buttonStyle(.borderedProminent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.enterFromTrigger)
         } else if engine.enrolling, let prompt = engine.enrollPrompt {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Sentence \(min(engine.enrollHave + 1, engine.enrollNeed)) of \(engine.enrollNeed)")
@@ -233,6 +246,10 @@ struct VoiceIdentityView: View {
                     .foregroundStyle(ChatSurface.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Sentence 1 -> 2 -> 3 is an ordered flow (rule 4): each prompt
+            // slides in from the trailing side. There is no back step.
+            .id(engine.enrollHave)
+            .transition(.directional(forward: true))
         } else if engine.printEnrolled {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Your voice is protected", systemImage: "checkmark.shield.fill")
@@ -249,6 +266,7 @@ struct VoiceIdentityView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.enterFromTrigger)
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Only answer your voice", systemImage: "waveform.badge.person.crop")
@@ -262,6 +280,7 @@ struct VoiceIdentityView: View {
                     .disabled(!engine.identityModelAvailable)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.enterFromTrigger)
         }
 
         if let notice = engine.notice {
@@ -269,12 +288,14 @@ struct VoiceIdentityView: View {
                 .font(.brandCaption)
                 .foregroundStyle(Brand.warning)
                 .padding(.top, 8)
+                .transition(.enterFromTrigger)
         }
         if case .failed(let reason) = engine.state {
             Text(reason)
                 .font(.brandCaption)
                 .foregroundStyle(Brand.danger)
                 .padding(.top, 8)
+                .transition(.enterFromTrigger)
         }
     }
 
@@ -363,7 +384,7 @@ struct HubErrorCard: View {
                         .foregroundStyle(ChatSurface.text)
                         .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

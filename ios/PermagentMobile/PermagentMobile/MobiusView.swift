@@ -95,6 +95,7 @@ struct MobiusView: View {
     @StateObject private var frames = MobiusFrames.shared
     @State private var index = 0
     @State private var timer: Timer?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var width: CGFloat { (size * mobiusAspect).rounded() }
 
@@ -134,7 +135,9 @@ struct MobiusView: View {
         .frame(width: width, height: size)
         .onAppear {
             frames.load()
-            start()
+            // Reduce Motion: hold the first frame as a still mark instead of
+            // playing the 76-frame revolution.
+            if !reduceMotion { start() }
         }
         .onDisappear { stop() }
     }

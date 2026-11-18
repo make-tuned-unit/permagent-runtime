@@ -291,16 +291,7 @@ extension View {
     func tabularNums() -> some View { self.monospacedDigit() }
 }
 
-// ── Motion tokens ────────────────────────────────────────────────────────────
-enum Motion {
-    /// The house ease — matches tokens.ts `ease.out` feel for view transitions.
-    static let ease = Animation.easeOut(duration: 0.22)
-    /// Springy, for content arrival (message bubbles, card removal).
-    static let spring = Animation.spring(response: 0.34, dampingFraction: 0.82)
-    /// Slow inhale/exhale — live-state pulses (the recording ring). Pair with
-    /// `.repeatForever(autoreverses: true)` at the call site.
-    static let breath = Animation.easeInOut(duration: 1.1)
-}
+// Motion tokens live in Shared/Motion.swift (one vocabulary for iPhone + Watch).
 
 /// The house primary CTA: ribbon-gradient fill, deep-void label, continuous
 /// radius. One shape for every "do the thing" button (pairing Connect, note
@@ -324,9 +315,6 @@ struct PrimaryCTA: View {
     var enabled: Bool = true
     let action: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pressed = false
-
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
     }
@@ -349,17 +337,12 @@ struct PrimaryCTA: View {
                 // without the hard bright border the glass style was drawing.
                 .overlay(shape.strokeBorder(Color.white.opacity(enabled ? 0.16 : 0.06), lineWidth: 0.5))
                 .shadow(color: Brand.cyanGlow.opacity(enabled ? 0.35 : 0), radius: 14, y: 5)
-                .scaleEffect(pressed && enabled && !reduceMotion ? 0.975 : 1)
-                .animation(Motion.ease, value: pressed)
         }
-        .buttonStyle(.plain)
+        // The press itself answers (rule 2): the style tracks the real touch,
+        // so a drag-off cancels it, unlike the zero-distance drag it replaces.
+        .buttonStyle(.pressable)
         .disabled(!enabled)
-        .animation(Motion.ease, value: enabled)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in pressed = true }
-                .onEnded { _ in pressed = false }
-        )
+        .motion(Motion.enter, value: enabled)
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -497,9 +480,9 @@ struct SparkCTA: View {
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(!enabled)
-        .animation(Motion.ease, value: enabled)
+        .motion(Motion.enter, value: enabled)
     }
 }
 

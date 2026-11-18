@@ -50,18 +50,22 @@ struct SchedulesView: View {
     @State private var errorText: String?
     @State private var busy: Set<String> = []
     @State private var actionCount = 0
+    /// Per-job counter, bumped when that job's run / pause / stop fails — shakes its card.
+    @State private var failedCommands: [String: Int] = [:]
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
                 if let errorText {
                     HubErrorCard(text: errorText) { await load() }
+                        .transition(.enterFromTrigger)
                 }
 
                 if !loaded && jobs.isEmpty && errorText == nil {
                     ProgressView()
                         .tint(ChatSurface.spark)
                         .padding(.top, 40)
+                        .transition(.enterFromTrigger)
                 }
 
                 if loaded && jobs.isEmpty && errorText == nil {
@@ -70,13 +74,19 @@ struct SchedulesView: View {
                         caption: "Ask \(identity.name) to create one, or add it from the desktop — it'll show here with run and pause controls."
                     )
                     .padding(.top, 60)
+                    .transition(.enterFromTrigger)
                 }
 
                 ForEach(jobs) { job in
                     jobCard(job)
+                        .shake(trigger: failedCommands[job.id] ?? 0)
+                        .transition(.enterFromTrigger)
                 }
             }
             .padding()
+            .motion(Motion.expand, value: errorText)
+            .motion(Motion.expand, value: loaded)
+            .motion(Motion.expand, value: jobs.map(\.id))
         }
         .background { AppBackdrop() }
         .navigationTitle("Automations")
@@ -173,7 +183,7 @@ struct SchedulesView: View {
                 .foregroundStyle(tint)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(busy.contains(job.id))
     }
 
@@ -187,6 +197,7 @@ struct SchedulesView: View {
                 actionCount += 1
                 await load()
             } catch {
+                failedCommands[job.id, default: 0] += 1
                 errorText = "Couldn't \(label(for: verb)) \(job.name) — check the hub, or use the desktop."
             }
             busy.remove(job.id)

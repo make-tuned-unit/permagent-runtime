@@ -45,14 +45,18 @@ private struct RootView: View {
                 DesignPreviewRoot(screen: preview)
             } else if session.isPaired {
                 MainTabs().environmentObject(session)
+                    .transition(.enterFromTrigger)
             } else {
                 PairingView().environmentObject(session)
+                    .transition(.enterFromTrigger)
             }
             #else
             if session.isPaired {
                 MainTabs().environmentObject(session)
+                    .transition(.enterFromTrigger)
             } else {
                 PairingView().environmentObject(session)
+                    .transition(.enterFromTrigger)
             }
             #endif
             // Splash sits OVER the real UI rather than gating it, so
@@ -70,6 +74,10 @@ private struct RootView: View {
         // both palettes are already in place. The tab bar (and every
         // stock control) tints to the spark accent.
         .tint(ChatSurface.spark)
+        // Pairing <-> the app is a state change, not a hard cut.
+        .motion(Motion.enter, value: session.isPaired)
+        // A light / dark flip lands on one frame (rule 7).
+        .themeInstant()
         .task { if !isDesignPreview { await session.bootstrap() } }
         .fullScreenCover(isPresented: $route.showVoice) {
             VoiceView()
