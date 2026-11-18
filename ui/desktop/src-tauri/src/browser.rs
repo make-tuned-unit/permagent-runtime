@@ -1012,8 +1012,9 @@ pub async fn create_browser_webview(
     // WKWebView hides navigator.mediaDevices unless the private
     // `_mediaCaptureEnabled` preference is set. The main and chat WINDOWS get
     // it by invoking `enable_media_capture_cmd` from their own JS on mount —
-    // a route unavailable to this webview, whose JS belongs to the remote
-    // page and has no Tauri bridge. So it must be applied here, at creation,
+    // a route this webview must NOT have: its JS belongs to the remote page.
+    // Tauri gives it a command bridge anyway, but `ipc_origin::guard` refuses
+    // every app command from a non-app origin. So it must be applied here, at creation,
     // from the Rust side. Best-effort and non-fatal, exactly like the window
     // path: a failure means no camera/mic in the browser, not a dead tab.
     #[cfg(target_os = "macos")]
@@ -2207,7 +2208,7 @@ mod tests {
         assert!(
             js.contains("window.open("),
             "window.open is the ONLY channel out of a page webview — a remote \
-             page has no Tauri bridge — so the gesture must be re-expressed as \
+             page is refused every app command by ipc_origin::guard — so the gesture must be re-expressed as \
              one, which routes it back through on_new_window."
         );
     }
