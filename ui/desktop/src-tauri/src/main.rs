@@ -91,6 +91,12 @@ pub(crate) fn apply_media_capture(webview: &tauri::webview::PlatformWebview) {
                 );
             }
         }
+        // tauri-runtime-wry hands `with_webview` closures three +1 retained
+        // pointers and never releases them (lib.rs:4013-4018); both callers
+        // pass a PlatformWebview owned by their closure and do not touch it
+        // afterwards, so release it here.
+        // SAFETY: called once per PlatformWebview, as its last use.
+        unsafe { crate::ipc_origin::release_platform_webview(webview) };
     }
 }
 

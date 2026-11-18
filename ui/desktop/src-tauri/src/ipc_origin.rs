@@ -209,9 +209,12 @@ fn ever_app_origin_labels() -> std::sync::MutexGuard<'static, HashSet<String>> {
 /// do not report a nil URL.
 #[cfg(target_os = "macos")]
 pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<Url> {
-    use std::sync::Arc;
-    let slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let out = slot.clone();
+    // A channel, not a shared slot: on the main thread the closure runs inline
+    // and the value is ready at once; from any other thread (the ipc://
+    // custom-protocol handler may not be on the main thread) the closure is
+    // queued to the main thread and we wait for it, as `url()` does, but with
+    // a bound so a wedged main thread cannot hang us (None = unreadable).
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
     webview
         .with_webview(move |w| {
             let read = objc2::exception::catch(std::panic::AssertUnwindSafe(|| unsafe {
@@ -232,15 +235,35 @@ pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<U
                 }
                 Some((&*(text as *const NSString)).to_string())
             }));
-            if let Ok(Some(value)) = read {
-                if let Ok(mut guard) = out.lock() {
-                    *guard = Some(value);
-                }
-            }
+            let _ = tx.send(read.ok().flatten());
+            // SAFETY: `w` is owned by this closure and not used after this.
+            unsafe { release_platform_webview(&w) };
         })
         .ok()?;
-    let text = slot.lock().ok().and_then(|g| g.clone())?;
+    let text = rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten()?;
     Url::parse(&text).ok()
+}
+
+/// Release the three pointers tauri-runtime-wry hands a `with_webview` closure.
+/// The runtime passes them through `Retained::into_raw` (+1 retained,
+/// tauri-runtime-wry-2.11.0 `lib.rs:4013-4018`) and never releases them, so
+/// every `with_webview` call leaks three references unless the closure does.
+/// `inner()` is the WKWebView, `controller()` the WKUserContentController
+/// (`manager`), `ns_window()` the NSWindow, all through the same field order.
+///
+/// # Safety
+/// Call at most once per `PlatformWebview`, as the last use of it, and only for
+/// a `PlatformWebview` that came from `with_webview` on macOS.
+#[cfg(target_os = "macos")]
+pub(crate) unsafe fn release_platform_webview(w: &tauri::webview::PlatformWebview) {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    for ptr in [w.inner(), w.controller(), w.ns_window()] {
+        if !ptr.is_null() {
+            // `from_raw` takes ownership of one +1 reference; dropping releases it.
+            drop(unsafe { Retained::from_raw(ptr as *mut AnyObject) });
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -342,8 +365,11 @@ where
 {
     move |invoke: Invoke<R>| {
         let webview = invoke.message.webview_ref();
-        let verdict: Result<(), String> = match webview.url() {
-            Ok(current) => {
+        // `Webview::url()` can panic inside this IPC message callback (nil or
+        // unparseable URL) and abort the app; read it nil-safely and refuse
+        // when it cannot be read.
+        let verdict: Result<(), String> = match current_url_nil_safe(webview) {
+            Some(current) => {
                 let dev = dev_url_for(webview.config().build.dev_url.as_ref());
                 if is_app_origin(&current, dev) {
                     Ok(())
@@ -351,7 +377,7 @@ where
                     Err(origin_label(&current))
                 }
             }
-            Err(_) => Err("unreadable".to_string()),
+            None => Err("unreadable".to_string()),
         };
         match verdict {
             Ok(()) => handler(invoke),
@@ -704,28 +730,31 @@ mod tests {
     fn no_new_window_allow_and_no_app_window_on_new_window() {
         let allow = concat!("NewWindowResponse", "::Allow");
         let hook = concat!(".on_new_", "window(");
-        for (name, src) in [
-            ("accessibility.rs", include_str!("accessibility.rs")),
-            ("activity.rs", include_str!("activity.rs")),
-            ("browser.rs", include_str!("browser.rs")),
-            ("calendar.rs", include_str!("calendar.rs")),
-            ("chrome.rs", include_str!("chrome.rs")),
-            ("daemon.rs", include_str!("daemon.rs")),
-            ("files.rs", include_str!("files.rs")),
-            ("ipc_origin.rs", include_str!("ipc_origin.rs")),
-            ("main.rs", include_str!("main.rs")),
-            ("menu.rs", include_str!("menu.rs")),
-            ("runtime_target.rs", include_str!("runtime_target.rs")),
-            ("system_audio.rs", include_str!("system_audio.rs")),
-            ("system_audio_lifecycle.rs", include_str!("system_audio_lifecycle.rs")),
-            ("terminal.rs", include_str!("terminal.rs")),
-        ] {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() >= 10, "source walk found only {} files", files.len());
+        let mut browser_hooks = 0;
+        for path in &files {
+            let src = std::fs::read_to_string(path).expect("read source");
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
             assert!(!src.contains(allow), "{name} must never return the new-window Allow response");
-            if name != "browser.rs" {
+            if name == "browser.rs" {
+                browser_hooks += src.matches(hook).count();
+            } else {
                 assert!(!src.contains(hook), "{name}: app windows must install no on_new_window");
             }
         }
-        assert_eq!(include_str!("browser.rs").matches(hook).count(), 1);
+        assert_eq!(browser_hooks, 1);
     }
 
     #[test]
