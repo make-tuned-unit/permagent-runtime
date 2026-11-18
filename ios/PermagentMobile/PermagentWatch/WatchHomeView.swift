@@ -39,6 +39,7 @@ struct WatchHomeView: View {
                     }
                 }
                 .padding(.horizontal, 4)
+                .motion(Motion.enter, value: relay.notice)
             }
             .navigationDestination(item: $dest) { d in
                 switch d {
@@ -112,11 +113,12 @@ struct WatchHomeView: View {
 }
 
 private struct WatchActionButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? Motion.pressScale : 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(Motion.resolved(Motion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
 
@@ -177,6 +179,11 @@ struct WatchChatView: View {
                     }
                 }
                 .padding(.horizontal, 6)
+                .motion(Motion.enter, value: relay.chatText.isEmpty)
+                .motion(Motion.enter, value: relay.chatUserText.isEmpty)
+                .motion(Motion.enter, value: denied)
+                .motion(Motion.enter, value: listenError)
+                .motion(Motion.enter, value: relay.notice)
             }
         }
         .navigationTitle(relay.agentName)
@@ -318,6 +325,14 @@ struct WatchNoteView: View {
                     }
                 }
                 .padding(.horizontal, 4)
+                .motion(Motion.enter, value: recorder.isRecording)
+                .motion(Motion.enter, value: relay.noteBusy)
+                .motion(Motion.enter, value: relay.noteSaved)
+                .motion(Motion.enter, value: relay.noteTranscript.isEmpty)
+                .motion(Motion.enter, value: relay.resolvedProject?.id)
+                .motion(Motion.enter, value: denied)
+                .motion(Motion.enter, value: listenError)
+                .motion(Motion.enter, value: relay.notice)
             }
         }
         .navigationTitle("Dictate")
@@ -389,7 +404,7 @@ private struct DictationWaveform: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeOut(duration: 0.12), value: level)
+        .motion(Motion.meter, value: level)
         .accessibilityHidden(true)
     }
 
@@ -414,7 +429,7 @@ private struct WatchOrbButton: View {
             VoiceOrbView(level: level, speaking: speaking, thinking: thinking, listening: listening)
                 .frame(width: size, height: size)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(!enabled)
         .accessibilityLabel(enabled ? "Stop listening" : "Orb")
     }

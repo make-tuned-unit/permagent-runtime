@@ -35,7 +35,7 @@ struct WatchVoiceView: View {
                                      thinking: thinking, listening: client.phase == .listening)
                             .frame(width: 84, height: 84)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .accessibilityLabel(orbHint)
 
                     Text(client.phase.label)
@@ -50,6 +50,7 @@ struct WatchVoiceView: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(4)
                             .accessibilityIdentifier("watchVoiceTranscript")
+                            .transition(.enterFromTrigger)
                     }
                     if !client.reply.isEmpty {
                         Text(client.reply)
@@ -57,6 +58,7 @@ struct WatchVoiceView: View {
                             .foregroundStyle(ChatSurface.text)
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("watchVoiceReply")
+                            .transition(.enterFromTrigger)
                     }
                     if let toast = client.toast {
                         Text(toast)
@@ -64,6 +66,7 @@ struct WatchVoiceView: View {
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("watchVoiceToast")
+                            .transition(.enterFromTrigger)
                     }
                     if client.directUnavailable {
                         Button("Retry") { client.retry() }
@@ -89,10 +92,14 @@ struct WatchVoiceView: View {
                             .frame(maxWidth: .infinity, minHeight: 40)
                             .background(ChatSurface.spark, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                     .accessibilityLabel("Finish conversation")
                 }
                 .padding(.horizontal, 6)
+                .motion(Motion.enter, value: client.transcript.isEmpty)
+                .motion(Motion.enter, value: client.reply.isEmpty)
+                .motion(Motion.enter, value: client.toast)
+                .motion(Motion.enter, value: client.directUnavailable)
             }
         }
         .navigationTitle(relay.agentName)
