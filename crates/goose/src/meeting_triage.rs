@@ -2195,13 +2195,20 @@ fn post_commit_apply_side_effects(input: &ApplyInput<'_>, new_cards: &[NewCardFe
 /// the meeting, the per-person rows, the proposal cards, the Brain records and
 /// the `completed` status. Safe to run again with the same result.
 ///
-/// The owner's own text wins twice over. A summary the owner edited before the
-/// run is replaced only when the run was a regenerate with `force`; and when
-/// the owner edited it WHILE the run was working (the meeting's edit counter is
-/// no longer the one the run started from), it is kept even with `force`. In
-/// both cases the summary and the note body are left alone, the cards and the
-/// per-person rows are still filed, and the receipt says so (`summary_kept`,
-/// `summary_conflict`).
+/// The owner's own text wins twice over.
+///
+/// A summary the owner edited BEFORE the run is replaced only when the run was
+/// a regenerate with `force`. Otherwise the summary and the note body are left
+/// alone (`summary_kept` on the receipt); the cards and the per-person rows are
+/// still filed, because that write-up is the one the owner is waiting for.
+///
+/// A summary the owner edited WHILE the run was working (the meeting's edit
+/// counter is no longer the one the run started from) is kept even with
+/// `force`, and that run's write-up is shown nowhere: no summary, no note
+/// body, no cards, no per-person notes, no Brain record, and the stored result
+/// is dropped. The row completes with `summary_kept` and `summary_conflict`
+/// set and its cards as they were;
+/// the owner regenerates (with `force`) to get a write-up over the new text.
 async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, String> {
     if !meeting_writeup::valid_extraction(input.parsed) {
         return Err("invalid meeting extraction; refusing to complete triage".to_string());
@@ -2283,19 +2290,23 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
             .await?;
     }
 
-    let (card_ids, new_cards) = materialize_cards_in_tx(
-        &mut tx,
-        &input.project.id,
-        input.row,
-        &writeup.todos,
-        &input.row.note_id,
-        &numbered,
-        true,
-    )
-    .await?;
+    let (card_ids, new_cards) = if summary_conflict {
+        (Vec::new(), Vec::new())
+    } else {
+        materialize_cards_in_tx(
+            &mut tx,
+            &input.project.id,
+            input.row,
+            &writeup.todos,
+            &input.row.note_id,
+            &numbered,
+            true,
+        )
+        .await?
+    };
 
     let people = match (&meeting, attendees.as_deref()) {
-        (Some(meeting), Some(rows)) => {
+        (Some(meeting), Some(rows)) if !summary_conflict => {
             sync_person_rows_in_tx(
                 &mut tx,
                 meeting,
@@ -2343,7 +2354,7 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
         )
         .await?;
     }
-    if let Some(meeting) = &meeting {
+    if let (Some(meeting), false) = (&meeting, summary_conflict) {
         feed_meeting_record_tx(
             &mut tx,
             meeting,
@@ -2360,7 +2371,8 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
     let result_json = serde_json::to_string(input.parsed).map_err(|e| e.to_string())?;
     sqlx::query(
         "UPDATE meeting_triage SET status = 'completed', last_error = NULL,
-         result_json = COALESCE(result_json, ?), card_ids_json = ?,
+         result_json = CASE WHEN ? = 1 THEN NULL ELSE COALESCE(result_json, ?) END,
+         card_ids_json = CASE WHEN ? = 1 THEN card_ids_json ELSE ? END,
          truncated = CASE WHEN ? = 1 THEN 1 ELSE truncated END,
          session_id = COALESCE(?, session_id), privacy_route = COALESCE(?, privacy_route),
          orchestrator_name = COALESCE(?, orchestrator_name),
@@ -2370,7 +2382,12 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
          WHERE id = ?",
     )
+    // A write-up that lost to an owner edit is kept nowhere, not even as the
+    // stored result (nothing may be re-filed from it later), and it made no
+    // cards: the row keeps the ones it had.
+    .bind(summary_conflict as i64)
     .bind(&result_json)
+    .bind(summary_conflict as i64)
     .bind(serde_json::to_string(&card_ids).unwrap_or_else(|_| "[]".into()))
     .bind(input.truncated as i64)
     .bind(input.session_id)
@@ -2601,7 +2618,9 @@ async fn owner_summary_in_tx(
     Ok(true)
 }
 
-/// The stored write-up of a recording, when it has a valid one.
+/// The write-up on file for a recording, when it has a valid one. (The result
+/// of a run that lost to an owner edit is dropped when that run completes, so
+/// it is never re-filed from here.)
 fn stored_writeup(row: Option<&TriageRow>) -> Option<(Vec<String>, ParsedWriteup)> {
     let value = row
         .and_then(|row| row.result_json.as_deref())
@@ -5262,11 +5281,25 @@ mod tests {
     #[tokio::test]
     async fn an_edit_that_arrives_during_a_run_is_kept_even_with_force() {
         let pool = test_pool().await;
-        let (project, saved) = saved_meeting(&pool, "rec-race", RAW_BODY, vec![]).await;
-        let first = writeup(&[], "## Pricing\n- v1", serde_json::json!([]), serde_json::json!([]));
-        finish_writeup(&pool, &project, &saved.triage.id, &first)
+        let ana = person(&pool, "Ana Lopez", Some("ana@example.com")).await;
+        let (project, saved) = saved_meeting(
+            &pool,
+            "rec-race",
+            RAW_BODY,
+            vec![attendee("Ana Lopez", Some("ana@example.com"))],
+        )
+        .await;
+        let ids = attendee_ids(&pool, "rec-race").await;
+        let first = writeup(
+            &ids,
+            "## Pricing\n- v1",
+            serde_json::json!([{"title": "Send the quote", "context": "c", "owner": 1}]),
+            serde_json::json!([{"attendee": 1, "notes_markdown": "- First notes"}]),
+        );
+        let first_cards = finish_writeup(&pool, &project, &saved.triage.id, &first)
             .await
             .unwrap();
+        assert_eq!(first_cards.len(), 1);
         let meeting = meetings::get_meeting(&pool, "rec-race").await.unwrap().unwrap();
         let edited = set_owner_summary(&pool, "rec-race", "First edit", &meeting.updated_at)
             .await
@@ -5285,14 +5318,28 @@ mod tests {
         let owner_body = note_body(&pool, &project, &saved.note.id).await;
 
         let second = writeup(
-            &[],
+            &ids,
             "## Pricing\n- written meanwhile",
-            serde_json::json!([]),
-            serde_json::json!([]),
+            serde_json::json!([{"title": "A card nobody should see", "context": "c"}]),
+            serde_json::json!([{"attendee": 1, "notes_markdown": "- Notes nobody should see",
+                "follow_up": {"text": "Unseen follow-up", "due": null}}]),
         );
-        finish_writeup(&pool, &project, &saved.triage.id, &second)
+        let made = finish_writeup(&pool, &project, &saved.triage.id, &second)
             .await
             .unwrap();
+        assert!(made.is_empty(), "the losing write-up is shown nowhere");
+        let cards: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards WHERE project_id = ?")
+            .bind(&project)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cards, 1);
+        // Not later either: re-filing people does not draw on that write-up.
+        refresh_meeting_people(&pool, "rec-race").await.unwrap();
+        let rows = person_meetings::list_for_person(&pool, &ana).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].notes.contains("First notes"));
+        assert_eq!(rows[0].follow_up_note, "");
         let meeting = meetings::get_meeting(&pool, "rec-race").await.unwrap().unwrap();
         assert_eq!(meeting.summary_markdown.as_deref(), Some("Second edit"));
         assert!(meeting.summary_edited);
@@ -5307,6 +5354,9 @@ mod tests {
         assert!(receipt.summary_kept);
         assert!(receipt.summary_conflict, "the receipt records the conflict");
         assert!(receipt.last_error.is_none());
+        assert_eq!(receipt.card_ids, first_cards, "the row keeps the cards it had");
+        let row = fetch_by_id(&pool, &saved.triage.id).await.unwrap().unwrap();
+        assert!(row.result_json.is_none(), "the losing write-up is not kept at all");
     }
 
     #[tokio::test]
@@ -5812,10 +5862,11 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(elsewhere, 0);
-        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        let own: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+            .bind(&session.id)
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(sessions, 1);
+        assert!(own >= 2, "the prompt and the reply are on the triage session");
     }
 }
