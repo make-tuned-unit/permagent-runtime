@@ -902,53 +902,54 @@ export interface MeetingParts {
 /** One person on a meeting (`GET /api/meetings/{id}` → `attendees`). A person
  *  is LINKED only when `confirmed` and `entityUuid` are both set. A name-only
  *  match is `matchKind:"name_suggestion"` with `suggestedEntityUuid`; it is never
- *  a link until the owner confirms it. `suggestedName`/`suggestedDetail` are
- *  OPTIONAL display fields the server may resolve (the contract does not give
- *  them yet; the client resolves them from the people list when absent). */
+ *  a link until the owner confirms it. The server resolves the suggested person's
+ *  `suggestedDisplayName` and `suggestedCompany`. */
 export interface MeetingAttendee {
   id: string;
   displayName: string;
   email?: string | null;
   entityUuid?: string | null;
   suggestedEntityUuid?: string | null;
-  suggestedName?: string | null;
-  suggestedDetail?: string | null;
+  suggestedDisplayName?: string | null;
+  suggestedCompany?: string | null;
+  linkDeclined?: boolean;
   matchKind: 'manual' | 'email_exact' | 'name_suggestion' | 'unmatched';
   confirmed: boolean;
   source?: string;
+  personMeetingId?: string | null;
 }
 
-/** A to-do card made from a meeting (`cards` on the detail). `status` is
- *  `done` once the card is finished. `superseded` is a card the latest write-up
- *  no longer has but the owner had touched; `archived` is an untouched one the
- *  write-up retired. */
+/** A to-do card made from a meeting (`cards` on the detail). `ownerLabel` is
+ *  the server's words for the owner ("You", a person's name, or null);
+ *  `status` is `done` once finished; `archived` cards are hidden; `superseded`
+ *  ones are kept but flagged. */
 export interface MeetingCard {
   id: string;
   title: string;
+  columnName?: string | null;
   status?: 'open' | 'done' | string;
   archived?: boolean;
   superseded?: boolean;
-  /** Set when the owner of the to-do is a confirmed person. */
+  ownerLabel?: string | null;
   ownerEntityUuid?: string | null;
-  ownerName?: string | null;
-  /** True when the to-do is the owner's own ("You"). */
-  ownerIsYou?: boolean;
   /** ISO date or date-time; absent for "No date". */
   due?: string | null;
 }
 
-/** One confirmed attendee's own row from the write-up (`people`). */
+/** One confirmed attendee's own row (`people`): their notes and follow-up. */
 export interface MeetingPersonRow {
-  attendeeId?: string;
+  personMeetingId: string;
   entityUuid: string;
   displayName: string;
-  notesMarkdown?: string | null;
-  /** The `person_meetings.id`, used for the follow-up-done write. */
-  personMeetingId?: string | null;
-  followUp?: { text: string; due?: string | null; done: boolean } | null;
+  notes?: string | null;
+  followUpAt?: string | null;
+  followUpNote?: string | null;
+  followUpDone?: boolean;
 }
 
-/** `GET /api/meetings/{id}`: the structured parts plus who, what and when. */
+/** `GET /api/meetings/{id}`: the structured parts plus who, what and when.
+ *  `updatedAt` is the opaque version TOKEN (sent back as `expectedUpdatedAt`);
+ *  `updatedAtTime` is the timestamp for display. */
 export interface MeetingDetail extends MeetingParts {
   id: string;
   projectId: string;
@@ -958,16 +959,18 @@ export interface MeetingDetail extends MeetingParts {
   titleSource?: 'auto' | 'calendar' | 'user';
   startedAt?: string | null;
   endedAt?: string | null;
+  durationMs?: number | null;
+  updatedAtTime?: string | null;
   sides?: 'mic' | 'system' | 'both' | null;
   attendees?: MeetingAttendee[];
   cards?: MeetingCard[];
   people?: MeetingPersonRow[];
-  triage?: Partial<MeetingTriageReceipt> | null;
+  receipt?: Partial<MeetingTriageReceipt> | null;
 }
 
-/** One row of `GET /api/meetings` (the library). Fields beyond the R1
- *  `MeetingSummary` (`people`, `projectName`, `openCount`, `writeup`) are
- *  ASSUMED here: the contract does not return them yet. */
+/** One row of `GET /api/meetings` (the library). `updatedAt` here is a plain
+ *  time and `versionToken` is the token. `attendees` are the first four
+ *  CONFIRMED people only. */
 export interface MeetingListItem {
   id: string;
   projectId: string;
@@ -977,26 +980,49 @@ export interface MeetingListItem {
   startedAt?: string | null;
   endedAt?: string | null;
   createdAt?: string;
-  people?: { name: string; linked: boolean; entityUuid?: string | null }[];
-  openCount?: number;
-  /** `ready` once a write-up exists; `writing` while it runs; `not-written` after a failure or skip. */
-  writeup?: 'ready' | 'writing' | 'not-written';
+  occurredAt?: string | null;
+  durationMs?: number | null;
+  attendees?: { entityUuid: string; displayName: string }[];
+  attendeeCount?: number;
+  confirmedAttendeeCount?: number;
+  hasSummary?: boolean;
+  openTodoCount?: number;
+  openOwnTodoCount?: number;
+  openFollowUpCount?: number;
+  /** Latest write-up run: pending, running, completed, failed, skipped, or null. */
+  status?: 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | null;
 }
 
 export interface MeetingList {
   meetings: MeetingListItem[];
   truncated?: boolean;
+  transcriptSearch?: boolean;
+  next?: { before: string; beforeId: string } | null;
 }
 
 export interface MeetingListQuery {
   projectId?: string;
   person?: string;
   q?: string;
-  /** Keyset paging: the last row's start time and id. */
+  /** Keyset paging: the response's `next` cursor. */
   before?: string;
   beforeId?: string;
   limit?: number;
 }
+
+/** An open to-do owned by a person (`GET /api/people/{id}/owed`). */
+export interface OwedCard {
+  id: string;
+  title: string;
+  projectId: string;
+  columnName?: string | null;
+  due?: string | null;
+  meetingId?: string | null;
+  meetingTitle?: string | null;
+}
+
+/** Where a ticked card came from, so unticking can put it back (this session). */
+const cardCameFrom = new Map<string, string>();
 
 /** One entry of `PUT /api/meetings/{id}/attendees`. */
 export interface MeetingAttendeeWrite {
@@ -2897,7 +2923,7 @@ export const api = {
    *  `updateMeetingSummary`). Older daemons answer 404/405; the thrown error
    *  carries `.status`. The response may be the saved note or empty. */
   updateProjectNote: (projectId: string, noteId: string, body: string, expectedUpdatedAt: string) =>
-    apiFetch<ProjectNote | undefined>(
+    apiFetch<(ProjectNote & { versionToken?: string }) | undefined>(
       `/api/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}`,
       { method: 'PUT', body: JSON.stringify({ body, expectedUpdatedAt }) },
     ),
@@ -2937,7 +2963,7 @@ export const api = {
     if (query.person) qs.set('person', query.person);
     if (query.q) qs.set('q', query.q);
     if (query.before) qs.set('before', query.before);
-    if (query.beforeId) qs.set('before_id', query.beforeId);
+    if (query.beforeId) qs.set('beforeId', query.beforeId);
     if (query.limit) qs.set('limit', String(query.limit));
     const tail = qs.toString();
     return apiFetchOptional<MeetingList>(`/api/meetings${tail ? `?${tail}` : ''}`);
@@ -2962,9 +2988,23 @@ export const api = {
   /** Confirm a person for an attendee (`POST …/attendees/{aid}/confirm` `{ entityUuid }`).
    *  The response may carry a DIFFERENT attendee id (the row can merge into an existing one). */
   confirmMeetingAttendee: (meetingId: string, attendeeId: string, entityUuid: string) =>
-    apiFetch<{ attendee?: MeetingAttendee } | MeetingAttendee | undefined>(
+    apiFetch<(Partial<MeetingDetail> & { attendee?: MeetingAttendee }) | undefined>(
       `/api/meetings/${encodeURIComponent(meetingId)}/attendees/${encodeURIComponent(attendeeId)}/confirm`,
       { method: 'POST', body: JSON.stringify({ entityUuid }) },
+    ),
+
+  /** Say no to a suggestion (`POST …/attendees/{aid}/decline`): the name stays, as typed-in, and is not offered again. */
+  declineMeetingAttendee: (meetingId: string, attendeeId: string) =>
+    apiFetch<(Partial<MeetingDetail> & { attendee?: MeetingAttendee }) | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/attendees/${encodeURIComponent(attendeeId)}/decline`,
+      { method: 'POST' },
+    ),
+
+  /** Delete a meeting (`DELETE /api/meetings/{id}?confirm={id}`); 409 while a write-up runs. */
+  deleteMeeting: (meetingId: string) =>
+    apiFetch<unknown>(
+      `/api/meetings/${encodeURIComponent(meetingId)}?confirm=${encodeURIComponent(meetingId)}`,
+      { method: 'DELETE' },
     ),
 
   /** Remove an attendee (`DELETE …/attendees/{aid}`). */
@@ -2974,13 +3014,41 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  /** Tick a to-do made from a meeting. NOT in the contract: assumed
-   *  `PUT /api/meetings/{id}/todos/{cardId}` `{ done }`. */
-  setMeetingTodoDone: (meetingId: string, cardId: string, done: boolean) =>
-    apiFetch<unknown>(
-      `/api/meetings/${encodeURIComponent(meetingId)}/todos/${encodeURIComponent(cardId)}`,
-      { method: 'PUT', body: JSON.stringify({ done }) },
-    ),
+  /** Tick or untick a to-do. A to-do IS a project card: it is moved to the
+   *  project's done column (or back) the way the board moves a card
+   *  (`PATCH /api/projects/{pid}/cards/{id}` `{ columnId }`), after reading the
+   *  board's columns and cards the way the board does. Untick returns the card
+   *  to the column it came from in this session, else the first open column. */
+  setCardDone: async (projectId: string, cardId: string, done: boolean): Promise<void> => {
+    const base = `/api/projects/${encodeURIComponent(projectId)}`;
+    const [columns, cards] = await Promise.all([
+      apiFetch<{ id: string; name: string; position: number; stateBinding?: string | null }[]>(`${base}/columns`),
+      apiFetch<{ id: string; columnId: string }[]>(`${base}/cards`),
+    ]);
+    const isDone = (c: { name: string; stateBinding?: string | null }) =>
+      ['complete', 'cancelled'].includes(c.stateBinding ?? '') || /^(done|complete|completed|cancelled|canceled)$/i.test(c.name);
+    const card = cards.find(c => c.id === cardId);
+    if (!card) throw Object.assign(new Error('Card not found'), { status: 404 });
+    const sorted = [...columns].sort((x, y) => x.position - y.position);
+    let target: string | undefined;
+    if (done) {
+      const doneCols = sorted.filter(isDone);
+      target = (doneCols.find(c => c.stateBinding === 'complete') ?? doneCols[0])?.id;
+      if (target && card.columnId !== target) cardCameFrom.set(cardId, card.columnId);
+    } else {
+      const back = cardCameFrom.get(cardId);
+      target = back && columns.some(c => c.id === back) ? back : sorted.find(c => !isDone(c))?.id;
+      cardCameFrom.delete(cardId);
+    }
+    if (!target) throw Object.assign(new Error('No column to move the card to'), { status: 409 });
+    if (card.columnId === target) return;
+    await apiFetch(`${base}/cards/${encodeURIComponent(cardId)}`, { method: 'PATCH', body: JSON.stringify({ columnId: target }) });
+  },
+
+  /** What a person owes the owner: open to-dos whose owner is that person
+   *  (`GET /api/people/{id}/owed`). */
+  getPersonOwed: (entityUuid: string) =>
+    apiFetchOptional<{ cards: OwedCard[] }>(`/api/people/${encodeURIComponent(entityUuid)}/owed`),
 
   /** Tick a follow-up (the existing person-meeting write: `PATCH /api/people/{id}/meetings/{pmid}`). */
   setFollowUpDone: (entityUuid: string, personMeetingId: string, done: boolean) =>

@@ -11,12 +11,12 @@ import { act } from 'react-dom/test-utils';
 const A = vi.hoisted(() => ({
   getMeeting: vi.fn(), getMeetingTranscript: vi.fn(), updateMeetingSummary: vi.fn(), regenerateMeeting: vi.fn(),
   getMeetingTriage: vi.fn(), renameMeeting: vi.fn(), setMeetingAttendees: vi.fn(), confirmMeetingAttendee: vi.fn(),
-  removeMeetingAttendee: vi.fn(), setMeetingTodoDone: vi.fn(), setFollowUpDone: vi.fn(),
+  removeMeetingAttendee: vi.fn(), setCardDone: vi.fn(), setFollowUpDone: vi.fn(), declineMeetingAttendee: vi.fn(), deleteMeeting: vi.fn(),
 }));
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/api', () => ({ api: A, apiFetch, getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
 
-import { MeetingPage, resetPeopleIndex } from './MeetingPage';
+import { MeetingPage } from './MeetingPage';
 import { useCommandCenter } from '../../lib/store';
 import type { MeetingDetail } from '../../lib/api';
 import { byLabel, byText, click, flush, httpError, key, mount, type, type Mounted } from './testUtils';
@@ -29,16 +29,16 @@ const base = (over: Partial<MeetingDetail> = {}): MeetingDetail => ({
   provenance: { route: 'cloud_session', provider: 'anthropic', model: 'claude-x' },
   attendees: [
     { id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e-dana', matchKind: 'manual', confirmed: true },
-    { id: 'a2', displayName: 'Marcus', matchKind: 'name_suggestion', suggestedEntityUuid: 'e-marcus', confirmed: false },
+    { id: 'a2', displayName: 'Marcus', matchKind: 'name_suggestion', suggestedEntityUuid: 'e-marcus', suggestedDisplayName: 'Marcus Lee', suggestedCompany: 'Acme', linkDeclined: false, confirmed: false },
     { id: 'a3', displayName: 'Sam', matchKind: 'unmatched', confirmed: false },
   ],
   cards: [
-    { id: 'c1', title: 'Send the revised quote', status: 'open', ownerIsYou: true, due: '2026-11-20T12:00:00Z' },
-    { id: 'c2', title: 'Share seat usage', status: 'open', ownerName: 'Dana Whitfield', ownerEntityUuid: 'e-dana' },
-    { id: 'c3', title: 'Old idea', status: 'open', archived: true },
+    { id: 'c1', title: 'Send the revised quote', columnName: 'To do', status: 'open', ownerLabel: 'You', ownerEntityUuid: null, due: '2026-11-20T12:00:00Z' },
+    { id: 'c2', title: 'Share seat usage', columnName: 'To do', status: 'open', ownerLabel: 'Dana Whitfield', ownerEntityUuid: 'e-dana', due: null },
+    { id: 'c3', title: 'Old idea', status: 'open', archived: true, ownerLabel: null, ownerEntityUuid: null },
   ],
-  people: [{ entityUuid: 'e-dana', displayName: 'Dana Whitfield', personMeetingId: 'pm1', followUp: { text: 'Send the quote', due: '2026-11-20T12:00:00Z', done: false } }],
-  triage: { status: 'completed' },
+  people: [{ entityUuid: 'e-dana', displayName: 'Dana Whitfield', personMeetingId: 'pm1', notes: 'Wants it signed', followUpAt: '2026-11-20T12:00:00Z', followUpNote: 'Send the quote', followUpDone: false }],
+  receipt: { status: 'completed' },
   ...over,
 });
 
@@ -52,15 +52,11 @@ const render = async (meeting: MeetingDetail | Error = base()) => {
 };
 
 beforeEach(() => {
-  resetPeopleIndex();
   Object.values(A).forEach(f => f.mockReset());
   A.getMeetingTriage.mockResolvedValue({ status: 'completed' });
   A.setMeetingAttendees.mockResolvedValue({});
   A.confirmMeetingAttendee.mockResolvedValue({});
-  apiFetch.mockReset().mockImplementation(async (url: string) => {
-    if (url === '/api/people') return [{ entity_uuid: 'e-marcus', display_name: 'Marcus Lee', role: 'Procurement', company: 'Acme' }];
-    return [];
-  });
+  apiFetch.mockReset().mockResolvedValue([]);
   back.mockReset();
   useCommandCenter.setState({ activeMeeting: null });
 });
@@ -85,31 +81,36 @@ describe('people chips', () => {
     expect(byLabel(m.container, /Ghost, in your contacts/)).toBeUndefined();
   });
 
-  it('Yes confirms with the suggested id, then reloads (the attendee id may change)', async () => {
+  it('Yes confirms with the suggested id and uses the reply (the attendee id may change)', async () => {
     await render();
-    A.getMeeting.mockResolvedValue(base({
+    const after = base({
       attendees: [
         { id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e-dana', matchKind: 'manual', confirmed: true },
         { id: 'a-new', displayName: 'Marcus Lee', entityUuid: 'e-marcus', matchKind: 'manual', confirmed: true },
       ],
-    }));
+      updatedAt: '2026-11-18T14:41:00.000Z#2',
+    });
+    A.getMeeting.mockClear();
+    A.confirmMeetingAttendee.mockResolvedValue({ ...after, attendee: { id: 'a-new', displayName: 'Marcus Lee' } });
     await click(byLabel(m.container, 'Yes, Marcus is Marcus Lee'));
     await flush(3);
     expect(A.confirmMeetingAttendee).toHaveBeenCalledWith('rec-1', 'a2', 'e-marcus');
+    expect(A.getMeeting).not.toHaveBeenCalled(); // the reply is used, no second fetch
     expect(byLabel(m.container, 'Marcus Lee, in your contacts. Open their page')).toBeTruthy();
     expect(m.container.textContent).toContain("Linked. Marcus's page now has this meeting.");
   });
 
-  it('dismissing sends unlink for that entry only, and keeps linked people linked in the write', async () => {
+  it('saying no declines the suggestion (not an unlink), and the name stays as typed-in', async () => {
     await render();
+    A.declineMeetingAttendee.mockResolvedValue({ ...base({ attendees: [
+      { id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e-dana', matchKind: 'manual', confirmed: true },
+      { id: 'a2', displayName: 'Marcus', matchKind: 'unmatched', linkDeclined: true, confirmed: false },
+    ], updatedAt: 'tok#2' }), attendee: { id: 'a2' } });
     await click(byLabel(m.container, 'No, Marcus is not Marcus Lee'));
-    await flush(2);
-    const list = A.setMeetingAttendees.mock.calls[0]![1];
-    expect(list).toEqual([
-      { displayName: 'Dana Whitfield', source: 'manual', entityUuid: 'e-dana' },
-      { displayName: 'Marcus', source: 'manual', unlink: true },
-      { displayName: 'Sam', source: 'manual' },
-    ]);
+    await flush(3);
+    expect(A.declineMeetingAttendee).toHaveBeenCalledWith('rec-1', 'a2');
+    expect(A.setMeetingAttendees).not.toHaveBeenCalled();
+    expect(byLabel(m.container, 'Marcus, typed in, not in your contacts')).toBeTruthy();
   });
 
   it('unlinking a linked person sends unlink: true', async () => {
@@ -128,8 +129,7 @@ describe('people chips', () => {
   });
 
   it('without a resolvable name the suggestion reads "not linked" and offers no Yes', async () => {
-    apiFetch.mockImplementation(async () => []);
-    await render();
+    await render(base({ attendees: [{ id: 'a2', displayName: 'Marcus', matchKind: 'name_suggestion', suggestedEntityUuid: 'e-marcus', suggestedDisplayName: null, confirmed: false }] }));
     expect(byLabel(m.container, 'Marcus, not linked')?.textContent).toContain('not linked');
     expect(byLabel(m.container, /^Yes, /)).toBeUndefined();
   });
@@ -313,23 +313,23 @@ describe('Write again', () => {
 });
 
 describe('to-dos and follow-ups', () => {
-  it('shows owner and due, hides archived cards, and ticks through the to-do route', async () => {
+  it('shows owner and due, hides archived cards, and ticks by moving the card', async () => {
     await render();
     expect(m.container.textContent).toContain('Send the revised quote');
     expect(m.container.textContent).toContain('You');
     expect(m.container.textContent).toContain('Fri 20 Nov');
     expect(m.container.textContent).toContain('No date');
     expect(m.container.textContent).not.toContain('Old idea');
-    A.setMeetingTodoDone.mockResolvedValue({});
+    A.setCardDone.mockResolvedValue(undefined);
     await click(byLabel(m.container, 'Done: Send the revised quote'));
     await flush(2);
-    expect(A.setMeetingTodoDone).toHaveBeenCalledWith('rec-1', 'c1', true);
+    expect(A.setCardDone).toHaveBeenCalledWith('p1', 'c1', true); // moved on the project's board, no new route
     expect(byLabel(m.container, 'Done: Send the revised quote')?.getAttribute('aria-checked')).toBe('true');
   });
 
   it('a failed tick goes back and says so', async () => {
     await render();
-    A.setMeetingTodoDone.mockRejectedValue(httpError(500));
+    A.setCardDone.mockRejectedValue(httpError(500));
     await click(byLabel(m.container, 'Done: Share seat usage'));
     await flush(3);
     expect(byLabel(m.container, 'Done: Share seat usage')?.getAttribute('aria-checked')).toBe('false');
@@ -345,7 +345,7 @@ describe('to-dos and follow-ups', () => {
   });
 
   it('marks a superseded to-do as not in the latest notes', async () => {
-    await render(base({ cards: [{ id: 'c9', title: 'Reworded', status: 'open', superseded: true }] }));
+    await render(base({ cards: [{ id: 'c9', title: 'Reworded', status: 'open', superseded: true, ownerLabel: null, ownerEntityUuid: null }] }));
     expect(m.container.textContent).toContain('Not in the latest notes');
   });
 });
@@ -378,20 +378,20 @@ describe('your notes and the transcript', () => {
 
 describe('states', () => {
   it('writing: shows the sentence, no side column', async () => {
-    await render(base({ summaryMarkdown: null, triage: { status: 'running' } }));
+    await render(base({ summaryMarkdown: null, receipt: { status: 'running' } }));
     expect(m.container.textContent).toContain('Writing your notes…');
     expect(m.container.textContent).not.toContain('To-dos');
   });
 
   it('not written: says what is saved and offers one primary', async () => {
-    await render(base({ summaryMarkdown: null, triage: { status: 'failed' } }));
+    await render(base({ summaryMarkdown: null, receipt: { status: 'failed' } }));
     expect(m.container.textContent).toContain('The notes could not be written.');
     expect(m.container.textContent).toContain('Your recording, transcript and typed notes are saved.');
     expect(byText(m.container, 'button', 'Write the notes')).toBeTruthy();
   });
 
   it('local model did not answer', async () => {
-    await render(base({ summaryMarkdown: null, triage: { status: 'failed', privacyRoute: 'local_unreachable' } }));
+    await render(base({ summaryMarkdown: null, receipt: { status: 'failed', privacyRoute: 'local_unreachable' } }));
     expect(m.container.textContent).toContain('The model on this Mac did not answer.');
     expect(m.container.textContent).toContain('Nothing was sent anywhere.');
   });
@@ -429,5 +429,30 @@ describe('states', () => {
     await render();
     await key(document, 'Escape');
     expect(back).toHaveBeenCalled();
+  });
+
+  it('Delete meeting… asks first with the spec wording, deletes with the id confirmed, then goes back', async () => {
+    await render();
+    A.deleteMeeting.mockResolvedValue({ deleted: true });
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    expect(document.body.textContent).toContain('Delete this meeting?');
+    expect(document.body.textContent).toContain('The notes, transcript and recording are removed. To-dos already on a board stay there.');
+    expect(A.deleteMeeting).not.toHaveBeenCalled();
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(A.deleteMeeting).toHaveBeenCalledWith('rec-1');
+    expect(back).toHaveBeenCalled();
+  });
+
+  it('a delete refused while the notes are being written says so and stays', async () => {
+    await render();
+    A.deleteMeeting.mockRejectedValue(httpError(409));
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(document.body.textContent).toContain('still being written');
+    expect(back).not.toHaveBeenCalled();
   });
 });

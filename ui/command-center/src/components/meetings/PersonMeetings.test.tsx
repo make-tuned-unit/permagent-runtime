@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../lib/api', () => ({ api: {}, apiFetch: vi.fn(), getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
 
+const setCardDone = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/api', () => ({ api: { setCardDone }, apiFetch: vi.fn(), getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
 import { PersonMeetingsList } from './PersonMeetings';
 import { useCommandCenter } from '../../lib/store';
 import type { PersonMeeting } from '../projects/types';
@@ -95,5 +96,18 @@ describe('the person page meetings', () => {
     await render([row({ id: 'a', notes: '![x](https://evil.example/a.png) [j](javascript:alert(1)) ok' })]);
     expect(m.container.querySelector('img')).toBeNull();
     expect([...m.container.querySelectorAll('a')].some(a => a.getAttribute('href')?.startsWith('javascript:'))).toBe(false);
+  });
+
+  it('lists what the person owes you and ticks it by moving the card', async () => {
+    setCardDone.mockResolvedValue(undefined);
+    m = await mount(<PersonMeetingsList rows={[row({ id: 'a' })]} firstName="Dana" onFollowUpDone={vi.fn()} now={now}
+      owed={[{ id: 'c1', title: 'Share seat usage', projectId: 'p1', columnName: 'To do', due: at(2026, 11, 23), meetingId: 'rec-a', meetingTitle: 'Acme renewal sync' }]} />);
+    await flush(2);
+    expect(m.container.textContent).toContain('Dana owes');
+    expect(m.container.textContent).toContain('Share seat usage');
+    expect(m.container.textContent).toContain('from Acme renewal sync');
+    await click(byLabel(m.container, 'Done: Share seat usage'));
+    await flush(2);
+    expect(setCardDone).toHaveBeenCalledWith('p1', 'c1', true);
   });
 });

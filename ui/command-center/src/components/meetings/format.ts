@@ -108,12 +108,23 @@ export function dueLabel(iso: string | null | undefined, now: Date = new Date(),
   return overdueWording && startOfDay(d) < startOfDay(now) ? `Was due ${text}` : text;
 }
 
-/** Up to two names, then "and N others". */
-export function peopleLine(names: string[]): string {
+/** Up to two names, then "and N others". `total` is the real head count when
+ *  the list holds only the first few (the library sends four confirmed names
+ *  and the full count). */
+export function peopleLine(names: string[], total?: number): string {
   const clean = names.filter(Boolean);
-  if (clean.length <= 2) return clean.join(', ');
-  const rest = clean.length - 2;
-  return `${clean[0]}, ${clean[1]} and ${rest} ${rest === 1 ? 'other' : 'others'}`;
+  const count = Math.max(total ?? 0, clean.length);
+  if (count <= 2) return clean.join(', ');
+  const rest = count - Math.min(2, clean.length);
+  if (clean.length === 0) return `${count} people`;
+  return `${clean.slice(0, 2).join(', ')} and ${rest} ${rest === 1 ? 'other' : 'others'}`;
+}
+
+/** "32 min" from a length in milliseconds (the service's `durationMs`). */
+export function durationFromMs(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
+  const start = new Date(0);
+  return durationLabel(start.toISOString(), new Date(ms).toISOString());
 }
 
 /** "3 to do" for the library row's open count. */

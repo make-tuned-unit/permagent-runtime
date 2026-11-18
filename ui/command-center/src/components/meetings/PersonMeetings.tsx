@@ -11,6 +11,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { MarkdownContent } from '../chat/MarkdownContent';
 import type { PersonMeeting } from '../projects/types';
+import { api, type OwedCard } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { dueLabel, lastMetLine, parseTime, shortDate } from './format';
 import { TickBox } from './TickBox';
@@ -22,8 +23,10 @@ function openMeeting(row: PersonMeeting) {
   if (row.meeting_id) useCommandCenter.getState().openMeeting(row.meeting_id, row.note_id);
 }
 
-export function PersonMeetingsList({ rows, firstName, onFollowUpDone, now }: {
+export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [], now }: {
   rows: PersonMeeting[];
+  /** Open to-dos this person owns (`GET /api/people/{id}/owed`). */
+  owed?: OwedCard[];
   firstName: string;
   onFollowUpDone: (row: PersonMeeting, done: boolean) => void | Promise<unknown>;
   now?: Date;
@@ -51,6 +54,37 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, now }: {
     finally { setPending(p => { const n = new Set(p); n.delete(r.id); return n; }); }
   };
 
+  const [owedTicked, setOwedTicked] = useState<Record<string, boolean>>({});
+  const [owedPending, setOwedPending] = useState<Set<string>>(new Set());
+  const tickOwed = async (c: OwedCard, next: boolean) => {
+    setOwedTicked(t => ({ ...t, [c.id]: next }));
+    setOwedPending(p => new Set(p).add(c.id));
+    try { await api.setCardDone(c.projectId, c.id, next); } catch { setOwedTicked(t => ({ ...t, [c.id]: !next })); }
+    finally { setOwedPending(p => { const n = new Set(p); n.delete(c.id); return n; }); }
+  };
+  const owedRow = (c: OwedCard) => {
+    const done = !!owedTicked[c.id];
+    return (
+      <div key={`owed:${c.id}`} style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.sm}px 0` }}>
+        <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={owedPending.has(c.id)} onChange={n => { void tickOwed(c, n); }} label={`Done: ${c.title}`} /></span>
+        <span style={{ width: 76, flexShrink: 0, fontSize: textSize.caption, color: colors.textMuted, paddingTop: space.xxs }}>{`${firstName} owes`}</span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: textSize.body, lineHeight: 1.4, color: done ? colors.textMuted : colors.text, textDecoration: done ? 'line-through' : 'none' }}>{c.title}</div>
+          {c.meetingTitle && (
+            <div style={{ fontSize: textSize.caption, color: colors.textDim }}>
+              {c.meetingId ? (
+                <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={() => useCommandCenter.getState().openMeeting(c.meetingId!)}
+                  style={{ '--pa-btn-fg': colors.textDim, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-pad': '0', fontSize: textSize.caption, fontWeight: 400 } as CSSProperties}>
+                  {`from ${c.meetingTitle}`}
+                </Button>
+              ) : `from ${c.meetingTitle}`}
+            </div>
+          )}
+        </div>
+        <span style={{ fontSize: textSize.caption, color: colors.text, flexShrink: 0 }}>{dueLabel(c.due, clock, true)}</span>
+      </div>
+    );
+  };
   const itemRow = (r: PersonMeeting) => {
     const done = isDone(r);
     return (
@@ -76,10 +110,11 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, now }: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
       {rows.length > 0 && <div style={{ fontSize: textSize.body, color: colors.textMuted }}>{lastMetLine(rows.map(r => r.starts_at), clock)}</div>}
-      {(openItems.length > 0 || doneItems.length > 0) && (
+      {(openItems.length > 0 || doneItems.length > 0 || owed.length > 0) && (
         <div>
-          {openItems.length > 0 && <div style={{ ...type.label, color: colors.textMuted, marginBottom: space.sm }}>{`Open with ${firstName}`}</div>}
+          {(openItems.length > 0 || owed.length > 0) && <div style={{ ...type.label, color: colors.textMuted, marginBottom: space.sm }}>{`Open with ${firstName}`}</div>}
           {openItems.map(itemRow)}
+          {owed.map(owedRow)}
           {doneItems.length > 0 && (
             <>
               <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => setShowDone(v => !v)} aria-expanded={showDone}

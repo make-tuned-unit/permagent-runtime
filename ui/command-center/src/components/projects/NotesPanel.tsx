@@ -53,6 +53,10 @@ interface EditingState {
   /** First Cancel/Esc on a dirty draft asks; the second discards. */
   confirmDiscard: boolean;
 }
+/** The version an edit is based on: the service's opaque token when it sends one, else `updated_at`. */
+function versionOf(n: ProjectNote): string | null {
+  return n.versionToken ?? n.updated_at ?? null;
+}
 function newEditing(id: string, text: string, baseUpdatedAt: string | null): EditingState {
   return { id, kind: 'note', draft: text, original: text, baseUpdatedAt, phase: 'editing', error: null, conflict: null, confirmDiscard: false };
 }
@@ -185,7 +189,7 @@ export function NotesPanel({ project }: { project: Project }) {
     if (resume) {
       next = resume;
     } else {
-      next = newEditing(note.id, note.body, note.updated_at ?? null);
+      next = newEditing(note.id, note.body, versionOf(note));
     }
     // Read the editor as it is NOW (typing may have happened during the fetch)
     // and park it through that, never from the state captured at click time.
@@ -213,7 +217,7 @@ export function NotesPanel({ project }: { project: Project }) {
   /** The version of the edited text the panel currently knows the service holds. */
   const knownVersion = (e: EditingState): { text: string; updatedAt: string | null } | null => {
     const n = notes.find(x => x.id === e.id);
-    return n ? { text: n.body, updatedAt: n.updated_at ?? null } : null;
+    return n ? { text: n.body, updatedAt: versionOf(n) } : null;
   };
 
   const saveEdit = async () => {
@@ -240,8 +244,11 @@ export function NotesPanel({ project }: { project: Project }) {
     try {
       {
         const saved = await api.updateProjectNote(project.id, id, cur.draft, base);
-        const newVersion = saved && typeof saved === 'object' && saved.updated_at ? saved.updated_at : null;
-        setNotes(prev => prev.map(n => (n.id === id ? { ...n, body: cur.draft, updated_at: newVersion ?? n.updated_at } : n)));
+        const newVersion = saved && typeof saved === 'object' && (saved.versionToken || saved.updated_at) ? (saved.versionToken ?? saved.updated_at) : null;
+        setNotes(prev => prev.map(n => (n.id === id ? {
+          ...n, body: cur.draft, updated_at: saved?.updated_at ?? n.updated_at,
+          ...(newVersion && saved?.versionToken ? { versionToken: saved.versionToken } : {}),
+        } : n)));
         if (!newVersion) void load(); // never guess the new version
       }
       setEditing(e => (e && e.id === id ? null : e));
@@ -251,6 +258,9 @@ export function NotesPanel({ project }: { project: Project }) {
       const status = (e as { status?: number }).status;
       if (status === 409) {
         settle({ conflict: { server: null, loading: false, failed: false } });
+      } else if (status === 422) {
+        // A meeting note is edited on its meeting page (reason: meeting_note).
+        settle({ error: 'A meeting is edited on its meeting page.' });
       } else if (status === 404 || status === 405) {
         // Distinguish "deleted elsewhere" from "this service has no such route".
         let gone = false;
@@ -279,7 +289,7 @@ export function NotesPanel({ project }: { project: Project }) {
         const fresh = Array.isArray(list) ? list.find(n => n.id === id) : undefined;
         if (!fresh) { patch(null, 'This note was deleted elsewhere. Your draft is kept here.'); return; }
         setNotes(list);
-        patch({ server: { text: fresh.body, updatedAt: fresh.updated_at ?? null }, loading: false, failed: false });
+        patch({ server: { text: fresh.body, updatedAt: versionOf(fresh) }, loading: false, failed: false });
       }
     } catch {
       patch({ server: null, loading: false, failed: true });

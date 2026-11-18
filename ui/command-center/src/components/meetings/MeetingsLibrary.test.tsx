@@ -18,9 +18,12 @@ import { byLabel, byText, click, flush, httpError, key, mount, type, type Mounte
 const iso = (d: Date) => d.toISOString();
 const ago = (days: number, h = 10) => { const d = new Date(); d.setDate(d.getDate() - days); d.setHours(h, 0, 0, 0); return iso(d); };
 const item = (id: string, over: Partial<MeetingListItem> = {}): MeetingListItem => ({
-  id, projectId: 'p1', projectName: 'Acme renewal', title: `Meeting ${id}`, noteId: `n-${id}`,
-  startedAt: ago(0, 9), endedAt: ago(0, 10), people: [{ name: 'Dana Whitfield', linked: true, entityUuid: 'e-dana' }], openCount: 0, writeup: 'ready', ...over,
-});
+  id, projectId: 'p1', projectName: 'Acme renewal', title: `Meeting ${id}`, noteId: `n-${id}`, source: 'desktop',
+  startedAt: ago(0, 9), endedAt: ago(0, 10), occurredAt: ago(0, 9), durationMs: 3_600_000, createdAt: ago(0, 9),
+  attendees: [{ entityUuid: 'e-dana', displayName: 'Dana Whitfield' }], attendeeCount: 1, confirmedAttendeeCount: 1,
+  hasSummary: true, summaryEdited: false, updatedAt: ago(0, 10), versionToken: `${ago(0, 10)}#1`,
+  openTodoCount: 0, openOwnTodoCount: 0, openFollowUpCount: 0, status: 'completed', ...over,
+} as MeetingListItem);
 
 let m: Mounted;
 const onOpen = vi.fn();
@@ -31,15 +34,15 @@ const render = async () => { m = await mount(<MeetingsLibrary onOpen={onOpen} />
 describe('MeetingsLibrary', () => {
   it('groups by day, shows a row per meeting, and opens one on click', async () => {
     listMeetings.mockResolvedValue({ meetings: [
-      item('a', { title: 'Acme renewal sync', openCount: 3, people: [{ name: 'A', linked: true }, { name: 'B', linked: true }, { name: 'C', linked: false }, { name: 'D', linked: false }] }),
-      item('b', { startedAt: ago(1), endedAt: ago(1, 11), title: 'Hiring debrief', writeup: 'writing' }),
-      item('c', { startedAt: ago(40), endedAt: ago(40, 11), title: 'Old one', writeup: 'not-written' }),
+      item('a', { title: 'Acme renewal sync', openTodoCount: 5, openOwnTodoCount: 2, openFollowUpCount: 1, attendeeCount: 4, confirmedAttendeeCount: 2, attendees: [{ entityUuid: 'e-a', displayName: 'A' }, { entityUuid: 'e-b', displayName: 'B' }] }),
+      item('b', { occurredAt: ago(1), startedAt: ago(1), title: 'Hiring debrief', status: 'running', hasSummary: false }),
+      item('c', { occurredAt: ago(40), startedAt: ago(40), title: 'Old one', status: 'failed', hasSummary: false }),
     ] });
     await render();
     const text = m.container.textContent!;
     expect(text).toContain('Today'); expect(text).toContain('Yesterday');
     expect(text).toContain('A, B and 2 others');
-    expect(text).toContain('3 to do');
+    expect(text).toContain('3 to do'); // their own open to-dos plus open follow-ups, not the other attendees'
     expect(text).toContain('1 hr');
     expect(text).toContain('Writing notes');
     expect(text).toContain('Notes not written');
@@ -79,13 +82,13 @@ describe('MeetingsLibrary', () => {
   });
 
   it('pages with the last row\'s start time and id', async () => {
-    const first = item('a', { startedAt: '2026-11-17T09:00:00Z' });
-    listMeetings.mockResolvedValueOnce({ meetings: [first], truncated: true });
+    const first = item('a', { startedAt: '2026-11-17T09:00:00Z', occurredAt: '2026-11-17T09:00:00Z' });
+    listMeetings.mockResolvedValueOnce({ meetings: [first], truncated: true, next: { before: '2026-11-17T09:00:00Z', beforeId: 'a' } });
     await render();
-    listMeetings.mockResolvedValueOnce({ meetings: [item('b', { startedAt: '2026-11-16T09:00:00Z' })], truncated: false });
+    listMeetings.mockResolvedValueOnce({ meetings: [item('b', { startedAt: '2026-11-16T09:00:00Z', occurredAt: '2026-11-16T09:00:00Z' })], truncated: false });
     await click(byText(m.container, 'button', 'Show older meetings'));
     await flush(3);
-    expect(listMeetings).toHaveBeenLastCalledWith(expect.objectContaining({ before: '2026-11-17T09:00:00Z', beforeId: 'a' }));
+    expect(listMeetings).toHaveBeenLastCalledWith(expect.objectContaining({ before: '2026-11-17T09:00:00Z', beforeId: 'a' })); // camelCase, from the response's next
     expect(m.container.textContent).toContain('Meeting b');
     expect(byText(m.container, 'button', 'Show older meetings')).toBeUndefined();
   });

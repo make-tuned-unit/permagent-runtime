@@ -327,6 +327,8 @@ export interface ProjectNote {
   export_path?: string | null;
   created_at: string;
   updated_at: string;
+  /** The opaque version token (`<updated_at>#<version>`): what an edit sends back as `expectedUpdatedAt`. */
+  versionToken?: string;
   /** Optional, newer daemons only: `"meeting"` for a recorded-meeting note. */
   kind?: string | null;
   /** Optional, newer daemons only: the recording id, which is also the meeting id. */

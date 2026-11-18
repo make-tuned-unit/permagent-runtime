@@ -450,3 +450,31 @@ describe('deleting asks first', () => {
     expect(deleteProjectNote).not.toHaveBeenCalled();
   });
 });
+
+describe('note versions', () => {
+  it('an edit sends the service token (versionToken) as expectedUpdatedAt, and keeps the token it gets back', async () => {
+    listProjectNotes.mockResolvedValue([{ ...plain, versionToken: '2026-08-10T12:00:00Z#4' }]);
+    updateProjectNote.mockResolvedValue({ ...plain, body: 'new', updated_at: '2026-08-10T13:00:00Z', versionToken: '2026-08-10T13:00:00Z#5' });
+    await render();
+    await open('Plain');
+    await click(editButtons()[0]);
+    await type(textarea()!, 'new');
+    await click(byText('Save changes'));
+    expect(updateProjectNote).toHaveBeenCalledWith('p1', 'n1', 'new', '2026-08-10T12:00:00Z#4');
+    await click(editButtons()[0]);
+    await type(textarea()!, 'newer');
+    await click(byText('Save changes'));
+    expect(updateProjectNote).toHaveBeenLastCalledWith('p1', 'n1', 'newer', '2026-08-10T13:00:00Z#5');
+  });
+
+  it('a 422 for a meeting note says it is edited on its page and keeps the draft', async () => {
+    updateProjectNote.mockRejectedValue(Object.assign(new Error('x'), { status: 422 }));
+    await render();
+    await open('Plain');
+    await click(editButtons()[0]);
+    await type(textarea()!, 'x');
+    await click(byText('Save changes'));
+    expect(q('[role="alert"]')?.textContent).toContain('edited on its meeting page');
+    expect(textarea()!.value).toBe('x');
+  });
+});

@@ -44,7 +44,7 @@ import { RelationshipBreakdown } from '../people/RelationshipSignal';
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FiBookOpen, FiCalendar, FiCheckSquare, FiExternalLink, FiFileText, FiPlus, FiTrash2 } from 'react-icons/fi';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, type OwedCard } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
 import { duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
@@ -264,6 +264,7 @@ export function PersonDetailModal({
   const [relationships, setRelationships] = useState<PersonRelationship[]>([]);
   const [activity, setActivity] = useState<PersonActivity[]>([]);
   const [meetings, setMeetings] = useState<PersonMeeting[]>([]);
+  const [owed, setOwed] = useState<OwedCard[]>([]);
   const [allPeople, setAllPeople] = useState<Person[]>([]);
   const [relatedStatus, setRelatedStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -329,6 +330,10 @@ export function PersonDetailModal({
       if (!Array.isArray(next)) throw new Error('Invalid meetings response');
       setMeetings(next);
       setMeetingsStatus('ready');
+      // What they owe you: best-effort; the section simply has no such rows without it.
+      void apiFetch<{ cards?: OwedCard[] }>(`/api/people/${encodeURIComponent(view.entity_uuid)}/owed`)
+        .then(r => { if (generation === meetingsGeneration.current) setOwed(Array.isArray(r?.cards) ? r.cards : []); })
+        .catch(() => { if (generation === meetingsGeneration.current) setOwed([]); });
     } catch {
       if (generation === meetingsGeneration.current) setMeetingsStatus('error');
     }
@@ -752,6 +757,7 @@ export function PersonDetailModal({
                     colors={colors}
                     personName={view.display_name}
                     rows={meetings}
+                    owed={owed}
                     projects={personProjects}
                     status={meetingsStatus}
                     adding={addingMeeting}
@@ -1033,8 +1039,8 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
   </section>;
 }
 
-function MeetingsSection({ colors, personName, rows, projects, status, adding, title, starts, notes, projectId, syncCalendar, followUp, followUpAt, followUpNote, saving, onStart, onCancel, onTitle, onStarts, onNotes, onProject, onSyncCalendar, onFollowUp, onFollowUpAt, onFollowUpNote, onAdd, onRetry, onFollowUpDone }: {
-  colors: ReturnType<typeof useTheme>['colors']; personName: string; rows: PersonMeeting[];
+function MeetingsSection({ colors, personName, rows, owed, projects, status, adding, title, starts, notes, projectId, syncCalendar, followUp, followUpAt, followUpNote, saving, onStart, onCancel, onTitle, onStarts, onNotes, onProject, onSyncCalendar, onFollowUp, onFollowUpAt, onFollowUpNote, onAdd, onRetry, onFollowUpDone }: {
+  colors: ReturnType<typeof useTheme>['colors']; personName: string; rows: PersonMeeting[]; owed: OwedCard[];
   projects: PersonProject[];
   status: 'loading' | 'ready' | 'error'; adding: boolean; title: string; starts: string; notes: string;
   projectId: string; syncCalendar: boolean;
@@ -1053,7 +1059,7 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
     {status === 'loading' && <SkeletonText lines={3} />}
     {status === 'error' && <Small colors={colors}>{`Could not load meetings with ${first}.`} <Button size="regular" colors={colors} variant="bare" onClick={onRetry} style={linkVars(colors)}>Try again</Button></Small>}
     {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>{`No meetings with ${first} yet. When ${first} is in a meeting you record, what was said and what you owe each other shows up here.`}</Small>}
-    {status === 'ready' && rows.length > 0 && <PersonMeetingsList rows={rows} firstName={first} onFollowUpDone={onFollowUpDone} />}
+    {status === 'ready' && rows.length > 0 && <PersonMeetingsList rows={rows} owed={owed} firstName={first} onFollowUpDone={onFollowUpDone} />}
     {adding && <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginTop: space.md }}>
       <TextField aria-label="Meeting title" value={title} onChange={e => onTitle(e.target.value)} placeholder={`Meeting with ${personName}`} style={fieldFill} />
       <TextField aria-label="Meeting time" type="datetime-local" value={starts} onChange={e => onStarts(e.target.value)} style={fieldFill} />

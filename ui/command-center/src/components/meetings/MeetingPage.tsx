@@ -11,43 +11,31 @@
  * to the agent. "Send to agent" is not rendered (§2.5: no server node yet).
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { FiChevronLeft, FiChevronRight, FiCopy, FiEdit2, FiMoreHorizontal, FiPlus, FiType } from 'react-icons/fi';
-import { api, apiFetch, type MeetingAttendee, type MeetingAttendeeWrite, type MeetingCard, type MeetingDetail } from '../../lib/api';
+import { FiChevronLeft, FiChevronRight, FiCopy, FiEdit2, FiMoreHorizontal, FiPlus, FiTrash2, FiType } from 'react-icons/fi';
+import { api, type MeetingAttendee, type MeetingAttendeeWrite, type MeetingCard, type MeetingDetail } from '../../lib/api';
 import { font, space, textSize, transition, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
 import { TextField } from '../common/Field';
-import { Menu, MenuItem, isPopoverOpen, Popover } from '../common/Popover';
+import { Menu, MenuItem, MenuSeparator, isPopoverOpen, Popover } from '../common/Popover';
 import { SkeletonText, Skeleton } from '../common/Skeleton';
 import { StateBlock } from '../common/StateBlock';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
 import { MarkdownContent } from '../chat/MarkdownContent';
-import type { DirectoryPerson } from '../projects/types';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { Expand } from './Expand';
-import { durationLabel, linesLabel, pageWhen, transcriptMeta, writtenCaption } from './format';
+import { statusOf, durationFromMs, durationLabel, linesLabel, pageWhen, transcriptMeta, writtenCaption } from './format';
 import { openCardOnBoard, openPersonPage } from './navigation';
 import { attendeeKind, PersonChip, PersonPicker } from './people';
 import { ColumnHeading, FollowUpRow, TodoRow } from './SideColumn';
 import { SummaryEditor } from './SummaryEditor';
 import { SummaryView } from './SummaryView';
 import { TranscriptColumn } from './TranscriptColumn';
-import { useMeetingLoad, useSummaryEdit, useWriteAgain } from './useMeeting';
+import { useMeetingLoad, validMeeting, useSummaryEdit, useWriteAgain } from './useMeeting';
 import { motionVars } from './motion';
 import { WriteAgainPopover } from './WriteAgainPopover';
 import './meetings.css';
-
-// ── people lookup (names for a suggestion the server has not named) ──────────
-
-let peopleIndex: Promise<DirectoryPerson[]> | null = null;
-/** Test hook: forget the cached people list. */
-export function resetPeopleIndex(): void { peopleIndex = null; }
-function loadPeopleIndex(): Promise<DirectoryPerson[]> {
-  if (!peopleIndex) {
-    peopleIndex = apiFetch<DirectoryPerson[]>('/api/people').then(r => (Array.isArray(r) ? r : [])).catch(() => { peopleIndex = null; return []; });
-  }
-  return peopleIndex;
-}
 
 function SkelBox({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
@@ -110,6 +98,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   const [writeOpen, setWriteOpen] = useState(false);
   const addRef = useRef<HTMLButtonElement>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [typedFor, setTypedFor] = useState<{ id: string; el: HTMLElement } | null>(null);
   const typedAnchor = useRef<HTMLElement | null>(null);
   typedAnchor.current = typedFor?.el ?? null;
@@ -131,42 +120,31 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
 
   // ── people ─────────────────────────────────────────────────────────────────
   const attendees = useMemo(() => m?.attendees ?? [], [m?.attendees]);
-  const [names, setNames] = useState<Record<string, { name: string; detail?: string }>>({});
   const [confirming, setConfirming] = useState<string | null>(null);
-  useEffect(() => {
-    const need = attendees.filter(a => attendeeKind(a) === 'suggested' && !a.suggestedName);
-    if (need.length === 0) return;
-    let live = true;
-    void loadPeopleIndex().then(list => {
-      if (!live) return;
-      const next: Record<string, { name: string; detail?: string }> = {};
-      for (const a of need) {
-        const p = list.find(x => x.entity_uuid === a.suggestedEntityUuid);
-        if (p) next[a.id] = { name: p.display_name, detail: [p.role, p.company].filter(Boolean).join(', ') || undefined };
-      }
-      setNames(prev => ({ ...prev, ...next }));
-    });
-    return () => { live = false; };
-  }, [attendees]);
 
   const putAttendees = async (list: MeetingAttendeeWrite[], failure: string): Promise<boolean> => {
     try { await api.setMeetingAttendees(meetingId, list); await reload(); return true; } catch { say(failure, { error: true }); return false; }
+  };
+  /** The reply is the meeting plus the resulting attendee (its id may differ from the one sent). */
+  const takeReply = async (r: unknown) => {
+    if (validMeeting(r)) { merge(r as MeetingDetail); return; }
+    await reload();
   };
   const confirmSuggestion = async (a: MeetingAttendee) => {
     if (!a.suggestedEntityUuid) return;
     setConfirming(a.id);
     try {
-      // The server may answer with a DIFFERENT attendee id (the row can merge into an existing one): reload, never patch by id.
-      await api.confirmMeetingAttendee(meetingId, a.id, a.suggestedEntityUuid);
-      const who = a.suggestedName || names[a.id]?.name || a.displayName;
-      await reload();
+      const r = await api.confirmMeetingAttendee(meetingId, a.id, a.suggestedEntityUuid);
+      const who = r?.attendee?.displayName || a.suggestedDisplayName || a.displayName;
+      await takeReply(r);
       say(`Linked. ${who.split(/\s+/)[0]}'s page now has this meeting.`);
     } catch { say('Could not link that person. Nothing was changed.', { error: true }); }
     finally { setConfirming(null); }
   };
-  /** Dismiss a suggestion: the name stays, as a typed-in one, and is not offered again. */
-  const dismissSuggestion = (a: MeetingAttendee) => {
-    void putAttendees(writeList(attendees, x => (x.id === a.id ? { unlink: true } : null)), 'Could not update the people. Nothing was changed.');
+  /** Say no to a suggestion: the name stays, as a typed-in one, and is not offered again. */
+  const dismissSuggestion = async (a: MeetingAttendee) => {
+    try { await takeReply(await api.declineMeetingAttendee(meetingId, a.id)); }
+    catch { say('Could not update the people. Nothing was changed.', { error: true }); }
   };
   const unlinkPerson = (a: MeetingAttendee) => {
     void putAttendees(writeList(attendees, x => (x.id === a.id ? { unlink: true } : null)), 'Could not unlink that person. Nothing was changed.');
@@ -200,7 +178,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     } finally { setPendingTick(p => { const n = new Set(p); n.delete(key); return n; }); }
   };
   const cards: MeetingCard[] = useMemo(() => (m?.cards ?? []).filter(c => !c.archived), [m?.cards]);
-  const followUps = useMemo(() => (m?.people ?? []).filter(p => p.followUp && p.followUp.text), [m?.people]);
+  const followUps = useMemo(() => (m?.people ?? []).filter(p => p.followUpNote), [m?.people]);
 
   // ── keyboard: ⌘E edits; Esc closes the transcript, then goes back ──────────
   const editing = editor.edit !== null;
@@ -223,7 +201,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   const wasWriting = useRef(false);
   const [arrived, setArrived] = useState(false);
 
-  const triageActive = m?.triage?.status === 'pending' || m?.triage?.status === 'running';
+  const triageActive = m?.receipt?.status === 'pending' || m?.receipt?.status === 'running';
   const summary = m?.summaryMarkdown?.trim() ?? '';
   const writing = !summary && (wa.phase !== 'idle' || triageActive);
   useEffect(() => {
@@ -293,7 +271,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
   }
 
   // ── ready ──────────────────────────────────────────────────────────────────
-  const duration = durationLabel(m.startedAt, m.endedAt);
+  const duration = durationFromMs(m.durationMs) ?? durationLabel(m.startedAt, m.endedAt);
   const when = pageWhen(m.startedAt ?? undefined);
   const hasTranscript = m.hasTranscript !== false;
   const notes = m.userNotes?.trim() ?? '';
@@ -316,10 +294,10 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
           );
         }
         if (kind === 'suggested') {
-          const s = a.suggestedName ? { name: a.suggestedName, detail: a.suggestedDetail ?? undefined } : names[a.id] ?? null;
+          const s = a.suggestedDisplayName ? { name: a.suggestedDisplayName, detail: a.suggestedCompany ?? undefined } : null;
           return (
             <PersonChip key={a.id} kind="suggested" name={a.displayName} suggestion={s} confirming={confirming === a.id}
-              onConfirm={() => { void confirmSuggestion(a); }} onDismissSuggestion={() => dismissSuggestion(a)} />
+              onConfirm={() => { void confirmSuggestion(a); }} onDismissSuggestion={() => { void dismissSuggestion(a); }} />
           );
         }
         return (
@@ -377,7 +355,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
       </div>
     );
   } else {
-    const t = m.triage ?? {};
+    const t = m.receipt ?? {};
     const unreachable = t.privacyRoute === 'local_unreachable';
     const skipped = t.status === 'skipped';
     const first = unreachable ? 'The notes were not written. The model on this Mac did not answer.' : skipped ? 'The notes were not written, because no model is set up for this.' : 'The notes could not be written.';
@@ -467,7 +445,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
                   const done = key in ticks ? ticks[key]! : c.status === 'done';
                   return (
                     <TodoRow key={c.id} card={c} done={done} pending={pendingTick.has(key)}
-                      onToggle={next => { void tick(key, next, () => api.setMeetingTodoDone(meetingId, c.id, next), 'Could not update that to-do. Try again.'); }}
+                      onToggle={next => { void tick(key, next, () => api.setCardDone(m.projectId, c.id, next), 'Could not update that to-do. Try again.'); }}
                       onOpen={() => openCardOnBoard(m.projectId, c.id)} />
                   );
                 })}
@@ -478,7 +456,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
                   <div style={{ borderBottom: `1px solid ${colors.border}` }}>
                     {followUps.map(p => {
                       const key = `fu:${p.entityUuid}`;
-                      const done = key in ticks ? ticks[key]! : !!p.followUp?.done;
+                      const done = key in ticks ? ticks[key]! : !!p.followUpDone;
                       return (
                         <FollowUpRow key={p.entityUuid} row={p} done={done} pending={pendingTick.has(key)}
                           onToggle={next => {
@@ -500,7 +478,26 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
         <MenuItem icon={<FiEdit2 size={13} />} shortcut="⌘E" disabled={!summary} onSelect={() => editor.start()}>Edit notes</MenuItem>
         <MenuItem icon={<FiCopy size={13} />} disabled={!summary} onSelect={() => { void copyNotes(); }}>Copy notes</MenuItem>
         <MenuItem icon={<FiType size={13} />} onSelect={() => setRenaming(m.title)}>Rename…</MenuItem>
+        <MenuSeparator />
+        <MenuItem icon={<FiTrash2 size={13} />} destructive onSelect={() => setConfirmDelete(true)}>Delete meeting…</MenuItem>
       </Menu>
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete this meeting?"
+          consequence="The notes, transcript and recording are removed. To-dos already on a board stay there."
+          confirmLabel="Delete meeting"
+          failureLabel="Could not delete the meeting"
+          onConfirm={async () => {
+            try { await api.deleteMeeting(meetingId); } catch (e) {
+              if (statusOf(e) === 409) throw new Error('The notes are still being written. Try again when they are done.');
+              throw e;
+            }
+            setConfirmDelete(false);
+            onBack();
+          }}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
       <WriteAgainPopover open={writeOpen} onClose={() => setWriteOpen(false)} anchorRef={writeRef} edited={!!m.summaryEdited}
         onSubmit={(instruction, force) => wa.start(instruction, force)} />
       <PersonPicker open={addOpen} onClose={() => setAddOpen(false)} anchorRef={addRef} exclude={excluded}

@@ -24,7 +24,8 @@ export function TodoRow({ card, done, pending, onToggle, onOpen }: {
   onOpen: () => void;
 }) {
   const { colors } = useTheme();
-  const owner = card.ownerIsYou ? 'You' : card.ownerName || 'No owner';
+  // The service's words for the owner; no owner at all is the owner's own to-do.
+  const owner = !card.ownerLabel && !card.ownerEntityUuid ? 'You' : card.ownerLabel || 'You';
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
       <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: ${card.title}`} /></span>
@@ -54,7 +55,6 @@ export function FollowUpRow({ row, done, pending, onToggle, onOpenPerson }: {
   onOpenPerson: () => void;
 }) {
   const { colors } = useTheme();
-  const f = row.followUp!;
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
       <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: follow up with ${row.displayName}`} /></span>
@@ -63,8 +63,8 @@ export function FollowUpRow({ row, done, pending, onToggle, onOpenPerson }: {
           style={{ '--pa-btn-pad': '0', '--pa-btn-fg': colors.text, '--pa-btn-weight': 600, justifyContent: 'flex-start', height: 'auto', minHeight: 0, fontSize: textSize.body, lineHeight: 1.4 } as React.CSSProperties}>
           {row.displayName}
         </Button>
-        <div style={{ fontSize: textSize.body, lineHeight: 1.4, color: done ? colors.textMuted : colors.text, textDecoration: done ? 'line-through' : 'none' }}>{f.text}</div>
-        <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs }}>{dueLabel(f.due)}</div>
+        <div style={{ fontSize: textSize.body, lineHeight: 1.4, color: done ? colors.textMuted : colors.text, textDecoration: done ? 'line-through' : 'none' }}>{row.followUpNote}</div>
+        <div style={{ fontSize: textSize.caption, color: colors.textMuted, marginTop: space.xxs }}>{dueLabel(row.followUpAt)}</div>
       </div>
     </div>
   );

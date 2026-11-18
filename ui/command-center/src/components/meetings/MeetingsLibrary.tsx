@@ -48,7 +48,7 @@ type Status = 'loading' | 'ready' | 'error' | 'unavailable';
 export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId?: string | null) => void }) {
   const { colors } = useTheme();
   const [items, setItems] = useState<MeetingListItem[]>([]);
-  const [truncated, setTruncated] = useState(false);
+  const [next, setNext] = useState<{ before: string; beforeId: string } | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   const [more, setMore] = useState<'idle' | 'loading' | 'error'>('idle');
   const [query, setQuery] = useState('');
@@ -66,18 +66,18 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
     return () => clearTimeout(t);
   }, [query]);
 
-  const fetchPage = useCallback(async (reset: boolean, after?: MeetingListItem) => {
+  const fetchPage = useCallback(async (reset: boolean, after?: { before: string; beforeId: string }) => {
     const g = ++gen.current;
     if (reset) setStatus('loading'); else setMore('loading');
     try {
       const r = await api.listMeetings({
         q: debounced || undefined, person: filters.person?.id, projectId: filters.project?.id, limit: PAGE,
-        ...(after ? { before: after.startedAt ?? after.createdAt, beforeId: after.id } : {}),
+        ...(after ? { before: after.before, beforeId: after.beforeId } : {}),
       });
       if (g !== gen.current) return;
       if (!r || !Array.isArray(r.meetings)) throw Object.assign(new Error('bad'), { status: 404 });
       setItems(prev => (reset ? r.meetings : [...prev, ...r.meetings]));
-      setTruncated(!!r.truncated);
+      setNext(r.truncated ? r.next ?? null : null);
       setStatus('ready'); setMore('idle');
     } catch (e) {
       if (g !== gen.current) return;
@@ -103,17 +103,16 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
   }, []);
 
   const now = useMemo(() => new Date(), [items]); // eslint-disable-line react-hooks/exhaustive-deps
-  const shown = useMemo(() => items.filter(m => inWhen(m.startedAt ?? m.createdAt, filters.when, now)), [items, filters.when, now]);
+  const shown = useMemo(() => items.filter(m => inWhen(m.occurredAt ?? m.startedAt ?? m.createdAt, filters.when, now)), [items, filters.when, now]);
   const searching = debounced !== '';
   const filtered = filters.person !== null || filters.project !== null || filters.when !== 'any';
 
   // People and projects found in the loaded meetings: the search's first two groups, and the filter's choices.
   const peopleSeen = useMemo(() => {
     const map = new Map<string, { id: string; name: string; count: number }>();
-    for (const m of items) for (const p of m.people ?? []) {
-      if (!p.entityUuid) continue;
+    for (const m of items) for (const p of m.attendees ?? []) {
       const cur = map.get(p.entityUuid);
-      if (cur) cur.count += 1; else map.set(p.entityUuid, { id: p.entityUuid, name: p.name, count: 1 });
+      if (cur) cur.count += 1; else map.set(p.entityUuid, { id: p.entityUuid, name: p.displayName, count: 1 });
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [items]);
@@ -130,7 +129,7 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
   const groups = useMemo(() => {
     const out: { label: string; rows: MeetingListItem[] }[] = [];
     for (const m of shown) {
-      const label = dayGroup(m.startedAt ?? m.createdAt, now);
+      const label = dayGroup(m.occurredAt ?? m.startedAt ?? m.createdAt, now);
       const last = out[out.length - 1];
       if (last && last.label === label) last.rows.push(m); else out.push({ label, rows: [m] });
     }
@@ -271,9 +270,9 @@ export function MeetingsLibrary({ onOpen }: { onOpen: (meetingId: string, noteId
             <Button colors={colors} variant="ghost" size="regular" onClick={() => setFilters(NO_FILTERS)}>Clear filters</Button>
           </div>
         )}
-        {truncated && status === 'ready' && (
+        {next && status === 'ready' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, justifyContent: 'center', marginTop: space.xl }}>
-            <Button colors={colors} variant="ghost" size="regular" pending={more === 'loading'} flashSuccess={false} onClick={() => { void fetchPage(false, items[items.length - 1]); }}>Show older meetings</Button>
+            <Button colors={colors} variant="ghost" size="regular" pending={more === 'loading'} flashSuccess={false} onClick={() => { void fetchPage(false, next); }}>Show older meetings</Button>
             {more === 'error' && <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger }}>Could not load more. Try again.</span>}
           </div>
         )}
