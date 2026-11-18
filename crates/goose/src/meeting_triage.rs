@@ -2049,7 +2049,8 @@ async fn materialize_cards_in_tx(
         }
         // A reworded to-do: same owner and due, similar words, and the best match
         // for both sides with nothing tied for it.
-        let mut pairs: Vec<(usize, usize, usize, usize)> = Vec::new();
+        // (to-do, card, shared, total, claimable)
+        let mut pairs: Vec<(usize, usize, usize, usize, bool)> = Vec::new();
         for (t, todo) in todos.iter().enumerate() {
             if assigned[t].is_some() {
                 continue;
@@ -2071,9 +2072,10 @@ async fn materialize_cards_in_tx(
                     .iter()
                     .filter(|i| i.card_id == loose[c].card_id)
                     .collect();
-                if !ours && !card_untouched(state, &own_items, column_id.as_deref()) {
-                    continue;
-                }
+                // A card the owner has dealt with is never claimed, but it still
+                // rivals: a to-do as close to it as to another card is ambiguous
+                // and matches nothing.
+                let claimable = ours || card_untouched(state, &own_items, column_id.as_deref());
                 let owner_matches = state.metadata.get("owner_attendee").and_then(|v| v.as_u64())
                     == todo.owner.map(|number| number as u64);
                 let due_matches = state.metadata.get("due").and_then(|v| v.as_str())
@@ -2083,16 +2085,17 @@ async fn materialize_cards_in_tx(
                 }
                 let (shared, total) = title_overlap(&wanted, &title_tokens(&loose[c].title));
                 if total > 0 && shared * 5 >= total * 3 {
-                    pairs.push((t, c, shared, total));
+                    pairs.push((t, c, shared, total, claimable));
                 }
             }
         }
         // `a` beats `b` when it overlaps more: shared/total compared cross-multiplied.
-        let at_least = |a: &(usize, usize, usize, usize), b: &(usize, usize, usize, usize)| {
+        let at_least = |a: &(usize, usize, usize, usize, bool),
+                        b: &(usize, usize, usize, usize, bool)| {
             a.2 * b.3 >= b.2 * a.3
         };
         let mut matched: Vec<(usize, usize)> = Vec::new();
-        for pair in &pairs {
+        for pair in pairs.iter().filter(|pair| pair.4) {
             let rivalled = pairs.iter().any(|other| {
                 !std::ptr::eq(pair, other)
                     && (other.0 == pair.0 || other.1 == pair.1)
