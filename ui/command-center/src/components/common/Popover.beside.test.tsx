@@ -1,0 +1,91 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Beside-the-anchor placement (right-end / right-start): the first placement
+ * aligns to the anchor; every later one keeps the top and moves up only by the
+ * overflow, never above 16px from the top. jsdom has no layout, so sizes are
+ * supplied through offsetHeight / getBoundingClientRect.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act, createRef } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { Popover, keepTop } from './Popover';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root; let host: HTMLDivElement; let anchor: HTMLDivElement;
+let panelHeight = 300;
+const roCallbacks: Array<() => void> = [];
+
+beforeEach(() => {
+  panelHeight = 300;
+  roCallbacks.length = 0;
+  (globalThis as Record<string, unknown>).ResizeObserver = class { constructor(cb: () => void) { roCallbacks.push(cb); } observe() {} disconnect() {} };
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return (this as HTMLElement).getAttribute('data-popover') ? panelHeight : 0; } });
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return (this as HTMLElement).getAttribute('data-popover') ? 320 : 0; } });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  anchor = document.createElement('div'); document.body.append(anchor);
+  anchor.getBoundingClientRect = () => ({ top: 570, bottom: 610, left: 12, right: 200, width: 188, height: 40, x: 12, y: 570, toJSON() {} }) as DOMRect;
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); anchor.remove(); });
+
+const panel = () => document.querySelector<HTMLElement>('[data-popover]')!;
+const top = () => parseFloat(panel().style.top);
+const left = () => parseFloat(panel().style.left);
+async function open() {
+  const ref = createRef<HTMLElement>();
+  (ref as { current: HTMLElement | null }).current = anchor;
+  await act(async () => root.render(<Popover open onClose={() => {}} anchorRef={ref} placement="right-end"><div>content</div></Popover>));
+}
+const resize = () => act(() => { for (const cb of roCallbacks) cb(); });
+
+describe('keepTop', () => {
+  it('keeps the top while the panel fits, moves up by the overflow only, never above 16px', () => {
+    expect(keepTop(311, 400, 800)).toBe(311);
+    expect(keepTop(311, 497, 800)).toBe(311 - (311 + 497 - 784));
+    expect(keepTop(311, 2000, 800)).toBe(16);
+  });
+});
+
+describe('right-end', () => {
+  it('first placement: bottom aligned to the anchor, 16px clear of it', async () => {
+    await open();
+    expect(top()).toBe(610 - 300);
+    expect(left()).toBe(200 + 16);
+  });
+
+  it('opening Options after placement: the top does not move while the panel still fits', async () => {
+    await open();
+    const first = top();
+    panelHeight = 420; // 310 + 420 = 730 <= 784
+    resize();
+    expect(top()).toBe(first);
+  });
+
+  it('overflowing the window moves it up by the overflow only', async () => {
+    await open();
+    const first = top();
+    panelHeight = 497; // 310 + 497 = 807 > 784 by 23
+    resize();
+    expect(top()).toBe(first - 23);
+  });
+
+  it('a scroll (as inside the results list) does not move it', async () => {
+    await open();
+    panelHeight = 497; resize();
+    const settled = top();
+    act(() => { window.dispatchEvent(new Event('scroll')); window.dispatchEvent(new Event('resize')); });
+    expect(top()).toBe(settled);
+  });
+
+  it('a panel taller than the window less its margins scrolls inside instead of leaving it', async () => {
+    await open();
+    panelHeight = 900;
+    resize();
+    expect(top()).toBe(16);
+    expect(panel().style.maxHeight).toBe('768px');
+    expect(panel().style.overflowY).toBe('auto');
+  });
+});
