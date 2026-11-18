@@ -4234,15 +4234,7 @@ fn meeting_card_row(r: &sqlx::sqlite::SqliteRow) -> MeetingCardRow {
     };
     let column_name: Option<String> = r.get("column_name");
     let binding: Option<String> = r.get("state_binding");
-    let finished_name = column_name.as_deref().is_some_and(|name| {
-        matches!(
-            name.trim().to_lowercase().as_str(),
-            "done" | "complete" | "completed" | "cancelled" | "canceled"
-        )
-    });
-    let finished_binding = binding
-        .as_deref()
-        .is_some_and(|binding| matches!(binding, "done" | "completed" | "cancelled"));
+    let closed = crate::cards::is_terminal_column(column_name.as_deref(), binding.as_deref());
     MeetingCardRow {
         card_id: r.get("card_id"),
         meeting_id: r.get("meeting_id"),
@@ -4255,11 +4247,11 @@ fn meeting_card_row(r: &sqlx::sqlite::SqliteRow) -> MeetingCardRow {
             .get("superseded")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
-        closed: finished_name || finished_binding,
+        closed,
         owner_attendee: metadata.get("owner_attendee").and_then(|v| v.as_u64()),
         owner_entity_uuid: text("owner_entity_uuid"),
         owner_label: text("owner_label"),
-        due: text("due"),
+        due: text("dueDate").or_else(|| text("due")),
     }
 }
 
