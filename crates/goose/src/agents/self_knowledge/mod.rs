@@ -2703,8 +2703,8 @@ mod tests {
         use crate::agents::platform_extensions::{
             analyze, app_conductor, app_perception, apps, browser, chatrecall, configure_app,
             council, dashboard, desktop, developer, ext_manager, file_to_project, finance,
-            forecaster, harness_watch, inbox_tools, listen, model_manager, orchestrator, people,
-            project_manager, pronunciation, public_apis, recipe_author, retrospect, skills,
+            forecaster, harness_watch, inbox_tools, listen, meetings, model_manager, orchestrator,
+            people, project_manager, pronunciation, public_apis, recipe_author, retrospect, skills,
             storage_health, summarize, summon, todo,
         };
 
@@ -2792,6 +2792,10 @@ mod tests {
                 harness_watch::HarnessWatchClient::get_tools(),
             ),
             (listen::EXTENSION_NAME, listen::ListenClient::get_tools()),
+            (
+                meetings::EXTENSION_NAME,
+                meetings::MeetingsClient::get_tools(),
+            ),
             (
                 crate::agents::platform_extensions::media::EXTENSION_NAME,
                 crate::agents::platform_extensions::media::MediaClient::get_tools(),

@@ -2375,6 +2375,112 @@ pub async fn repoint_person(
     Ok(outcome)
 }
 
+// ── Read side for the agent's meeting tools ────────────────────────────────
+
+/// Filters of [`list_meetings_for_agent`]. All of them AND together.
+#[derive(Debug, Clone, Default)]
+pub struct AgentMeetingFilter {
+    pub project_id: Option<String>,
+    /// Only meetings where this person is a CONFIRMED attendee.
+    pub person_entity_uuid: Option<String>,
+    /// Meetings that started (or, with no start, were created) at or after this.
+    pub since: Option<String>,
+    /// Meetings that started (or were created) before this.
+    pub until: Option<String>,
+    /// Case-insensitive substring over title, summary and attendee names.
+    pub q: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMeetingList {
+    pub meetings: Vec<MeetingSummary>,
+    /// Meetings that matched, before `limit`.
+    pub total: usize,
+}
+
+/// Newest first, like [`list_meetings`], with a date range, a search that also
+/// reads attendee names, and the exact number of matches.
+pub async fn list_meetings_for_agent(
+    pool: &Pool<Sqlite>,
+    filter: &AgentMeetingFilter,
+) -> Result<AgentMeetingList, String> {
+    let limit = filter.limit.clamp(1, MAX_LIST_LIMIT);
+    let mut conds: Vec<&str> = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    if let Some(project_id) = clean(filter.project_id.as_deref()) {
+        conds.push("m.project_id = ?");
+        binds.push(project_id);
+    }
+    if let Some(person) = clean(filter.person_entity_uuid.as_deref()) {
+        conds.push(
+            "EXISTS (SELECT 1 FROM meeting_attendees a \
+             WHERE a.meeting_id = m.id AND a.entity_uuid = ? AND a.confirmed = 1)",
+        );
+        binds.push(person);
+    }
+    if let Some(since) = clean(filter.since.as_deref()) {
+        conds.push("COALESCE(m.started_at, m.created_at) >= ?");
+        binds.push(norm_instant(Some(&since)).unwrap_or(since));
+    }
+    if let Some(until) = clean(filter.until.as_deref()) {
+        conds.push("COALESCE(m.started_at, m.created_at) < ?");
+        binds.push(norm_instant(Some(&until)).unwrap_or(until));
+    }
+    if let Some(q) = clean(filter.q.as_deref()) {
+        conds.push(
+            "(m.title LIKE ? ESCAPE '\\' OR m.summary_markdown LIKE ? ESCAPE '\\' \
+             OR EXISTS (SELECT 1 FROM meeting_attendees a \
+                WHERE a.meeting_id = m.id AND a.display_name LIKE ? ESCAPE '\\'))",
+        );
+        let pattern = format!("%{}%", escape_like(&q));
+        binds.push(pattern.clone());
+        binds.push(pattern.clone());
+        binds.push(pattern);
+    }
+    let where_sql = if conds.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", conds.join(" AND "))
+    };
+    let count_sql = format!("SELECT COUNT(*) FROM meetings m {where_sql}");
+    let mut count_query = sqlx::query(sqlx::AssertSqlSafe(count_sql));
+    for value in &binds {
+        count_query = count_query.bind(value.clone());
+    }
+    let total = count_query
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .get::<i64, _>(0)
+        .max(0) as usize;
+    let sql = format!(
+        "SELECT m.id, m.project_id, m.note_id, m.title, m.title_source, m.started_at, \
+         m.ended_at, m.source, m.summary_edited, m.created_at, m.updated_at, m.version, \
+         (m.summary_markdown IS NOT NULL AND m.summary_markdown != '') AS has_summary, \
+         (SELECT COUNT(*) FROM meeting_attendees a WHERE a.meeting_id = m.id) \
+             AS attendee_count, \
+         (SELECT COUNT(*) FROM meeting_attendees a \
+             WHERE a.meeting_id = m.id AND a.confirmed = 1 AND a.entity_uuid IS NOT NULL) \
+             AS confirmed_attendee_count \
+         FROM meetings m {where_sql} \
+         ORDER BY COALESCE(m.started_at, m.created_at) DESC, m.id DESC LIMIT ?"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in &binds {
+        query = query.bind(value.clone());
+    }
+    let rows = query
+        .bind(limit as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(AgentMeetingList {
+        meetings: rows.iter().map(row_to_summary).collect(),
+        total,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
