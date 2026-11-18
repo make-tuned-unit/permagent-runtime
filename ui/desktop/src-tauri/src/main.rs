@@ -9,6 +9,7 @@ mod calendar;
 mod chrome;
 mod daemon;
 mod files;
+mod ipc_origin;
 mod menu;
 mod runtime_target;
 mod system_audio;
@@ -31,7 +32,10 @@ fn enable_media_capture(window: &tauri::WebviewWindow) {
 /// `Webview` as well as a `WebviewWindow`. The in-app browser (browser.rs) is a
 /// child webview hosting third-party pages, and a child cannot enable itself:
 /// `enable_media_capture_cmd` is invoked from JS, and the JS running in a
-/// browser webview is Zoom's or Google Meet's, which has no Tauri bridge. So
+/// browser webview is Zoom's or Google Meet's. Tauri DOES hand that page a
+/// command bridge (every webview gets one), but `ipc_origin::guard` refuses
+/// every app command from a non-app origin, so the page cannot call this and
+/// must not be able to. So
 /// the browser webview had no media capture at all and `getUserMedia` failed —
 /// no video call could run in the app (reported 2026-08-04).
 #[cfg(target_os = "macos")]
@@ -87,6 +91,12 @@ pub(crate) fn apply_media_capture(webview: &tauri::webview::PlatformWebview) {
                 );
             }
         }
+        // tauri-runtime-wry hands `with_webview` closures three +1 retained
+        // pointers and never releases them (lib.rs:4013-4018); both callers
+        // pass a PlatformWebview owned by their closure and do not touch it
+        // afterwards, so release it here.
+        // SAFETY: called once per PlatformWebview, as its last use.
+        unsafe { crate::ipc_origin::release_platform_webview(webview) };
     }
 }
 
@@ -279,6 +289,10 @@ fn main() {
                 .js_init_script(format!(
                     "Object.defineProperty(window, '__PERMAGENT_LAUNCH_EPOCH_MS__', {{ value: {launch_epoch_ms} }});"
                 ))
+                // Global navigation hook, chained with the per-webview ones
+                // (tauri manager/webview.rs:577-605): an app window sitting on
+                // the app origin may not be navigated anywhere else.
+                .on_navigation(|webview, url| ipc_origin::app_window_hook(webview, url))
                 .build(),
         )
         .plugin(tauri_plugin_shell::init())
@@ -370,7 +384,10 @@ fn main() {
         .manage(terminal::PtySessions::new())
         .manage(browser::BrowserSessions::new())
         .manage(system_audio::SystemAudioState::new())
-        .invoke_handler(tauri::generate_handler![
+        // Every app command passes ipc_origin::guard first: Tauri gives EVERY
+        // webview the command bridge, including the in-app browser's remote
+        // pages, and does not origin-check app commands itself.
+        .invoke_handler(ipc_origin::guard(tauri::generate_handler![
             terminal::spawn_pty_session,
             terminal::write_to_pty,
             terminal::resize_pty,
@@ -416,7 +433,7 @@ fn main() {
             calendar::calendar_events_in_range,
             calendar::open_calendar_app,
             calendar::open_calendar_privacy_settings,
-        ])
+        ]))
         .setup(|app| {
             // `transparent: true` in the config does not survive the signed
             // bundle (tauri#13415): the window came back opaque and buried the

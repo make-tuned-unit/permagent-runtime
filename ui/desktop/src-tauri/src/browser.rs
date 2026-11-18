@@ -750,6 +750,8 @@ fn create_opener_preserving_popup(
     let id = WEBVIEW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let label = format!("browser-popup-{id}");
     let blank: url::Url = "about:blank".parse().expect("about:blank is a valid URL");
+    let popup_dev_url =
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned();
 
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
         .window_features(features)
@@ -758,6 +760,7 @@ fn create_opener_preserving_popup(
         .focused(true)
         .visible(true)
         .resizable(true)
+        .on_navigation(crate::ipc_origin::popup_navigation_filter(popup_dev_url.clone()))
         .on_document_title_changed(|window, title| {
             if !title.trim().is_empty() {
                 let _ = window.set_title(&title);
@@ -807,7 +810,10 @@ pub async fn create_browser_webview(
 ) -> Result<String, String> {
     let id = WEBVIEW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let label = format!("browser-{id}");
-    let parsed_url = guard_browser_url(&url)?;
+    let parsed_url = guard_browser_url(
+        &url,
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()),
+    )?;
     let webview_url = WebviewUrl::External(parsed_url);
 
     let owner = window_label.unwrap_or_else(|| "main".to_string());
@@ -821,6 +827,8 @@ pub async fn create_browser_webview(
     let title_app = app.clone();
     let popup_id = label.clone();
     let popup_app = app.clone();
+    let popup_nav_dev_url =
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned();
     let download_id = label.clone();
     let download_app = app.clone();
     // Pending downloads keyed by source URL, carried Requested -> Finished.
@@ -832,6 +840,12 @@ pub async fn create_browser_webview(
         // is still a link; the script itself keeps its context menu to the top
         // frame, where an overlay is not clipped to an ad iframe's box.
         .initialization_script_for_all_frames(links_init_script())
+        // Remote pages may only navigate to http(s): a navigation to
+        // tauri://localhost would load the app's own bundle in this webview
+        // (an app-origin caller). A pure deny filter; never a tab-identity source.
+        .on_navigation(crate::ipc_origin::browser_navigation_filter(
+            crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned(),
+        ))
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
@@ -944,6 +958,13 @@ pub async fn create_browser_webview(
         // prevents Build + detached panes from each opening a tab. Matching
         // page_load's emit path keeps popup delivery on the channel that is
         // known to reach the shell.
+        // NEVER return the Allow response from this closure (or add an
+        // on_new_window to any app window): wry would build a bare WKWebView
+        // from the opener's configuration, sharing its scripts and `ipc`
+        // handler, so its messages would arrive under the opener's label and
+        // the IPC guard would judge them by the opener's URL. Only Deny and
+        // Create (a webview we built, with its own filters) are acceptable.
+        // Pinned by ipc_origin::tests::no_new_window_allow_and_no_app_window_on_new_window.
         .on_new_window(move |url, features| {
             // Say so, every time. The three prior regressions (#240, #709,
             // #973) all survived because a dropped popup left NO trace: the
@@ -955,6 +976,16 @@ pub async fn create_browser_webview(
             println!(
                 "[permagent-app] browser: new-window request from {popup_id} -> {target} (sized={has_size})"
             );
+
+            // A popup may not open onto the app's own origin or protocols
+            // (see ipc_origin::browser_may_navigate). Deny without emitting,
+            // so no tab is made for it either.
+            if !crate::ipc_origin::popup_may_navigate(&url, popup_nav_dev_url.as_ref()) {
+                eprintln!(
+                    "[permagent-app] browser: new-window request from {popup_id} refused (app origin or protocol target)"
+                );
+                return tauri::webview::NewWindowResponse::Deny;
+            }
 
             // Google / GitHub / Apple sign-in (and any `window.open` that
             // asked for a size) must keep `window.opener`. Re-opening as a
@@ -1012,8 +1043,9 @@ pub async fn create_browser_webview(
     // WKWebView hides navigator.mediaDevices unless the private
     // `_mediaCaptureEnabled` preference is set. The main and chat WINDOWS get
     // it by invoking `enable_media_capture_cmd` from their own JS on mount —
-    // a route unavailable to this webview, whose JS belongs to the remote
-    // page and has no Tauri bridge. So it must be applied here, at creation,
+    // a route this webview must NOT have: its JS belongs to the remote page.
+    // Tauri gives it a command bridge anyway, but `ipc_origin::guard` refuses
+    // every app command from a non-app origin. So it must be applied here, at creation,
     // from the Rust side. Best-effort and non-fatal, exactly like the window
     // path: a failure means no camera/mic in the browser, not a dead tab.
     #[cfg(target_os = "macos")]
@@ -1089,7 +1121,10 @@ pub async fn navigate_browser(
     webview_id: String,
     url: String,
 ) -> Result<(), String> {
-    let parsed = guard_browser_url(&url)?;
+    let parsed = guard_browser_url(
+        &url,
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()),
+    )?;
     let webview = app
         .get_webview(&webview_id)
         .ok_or_else(|| "Webview not found".to_string())?;
@@ -1103,13 +1138,19 @@ pub async fn navigate_browser(
 /// so the native command is the final URL trust boundary. Build browser tabs
 /// are web-only: never hand WebKit `javascript:`, `file:`, `data:`, or custom
 /// schemes even if a caller bypasses the normal address-bar normalization.
-fn guard_browser_url(raw: &str) -> Result<url::Url, String> {
+fn guard_browser_url(raw: &str, dev_url: Option<&url::Url>) -> Result<url::Url, String> {
     let parsed: url::Url = raw.parse().map_err(|e| format!("Invalid URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!(
             "Only http(s) browser URLs are allowed, got {}",
             parsed.scheme()
         ));
+    }
+    // Same rule as the navigation filter: a tab must never be pointed at the
+    // app's own origin (tauri.localhost on Windows, the dev server in debug),
+    // not even briefly: WebKit's live URL names a pending load's destination.
+    if !crate::ipc_origin::browser_may_navigate(&parsed, dev_url) {
+        return Err("That address belongs to the app itself and cannot be opened in a browser tab".to_string());
     }
     Ok(parsed)
 }
@@ -1917,16 +1958,24 @@ mod tests {
     }
 
     #[test]
-    fn the_all_frames_navigation_hook_is_not_wired() {
+    fn the_all_frames_navigation_hook_is_only_a_deny_filter() {
         let src = include_str!("browser.rs");
-        assert!(
-            !src.contains(concat!(".on_", "navigation(")),
-            "This hook fires for SUBFRAMES too, so anything derived from it can \
-             be an ad iframe's URL rather than the page's. It was removed on \
-             purpose. If you need to intercept or block navigations, do that \
-             here — but never emit tab identity from it, and update this test \
-             deliberately rather than deleting it."
-        );
+        let needle = concat!(".on_", "navigation(");
+        // The hook fires for SUBFRAMES too, so nothing derived from it may be
+        // tab identity. It is allowed ONLY as the pure app-origin deny filter in
+        // ipc_origin (one for the child webview, one for the popup window).
+        let mut count = 0;
+        for (idx, _) in src.match_indices(needle) {
+            let rest = &src[idx + needle.len()..];
+            assert!(
+                rest.starts_with("crate::ipc_origin::browser_navigation_filter(")
+                    || rest.starts_with("crate::ipc_origin::popup_navigation_filter("),
+                "on_navigation may only be wired to the ipc_origin deny filters; \
+                 never emit tab identity from it (it fires for ad iframes too)."
+            );
+            count += 1;
+        }
+        assert_eq!(count, 2, "child webview and sign-in popup must both be filtered");
     }
 
     /// The event name is a contract with Browser.tsx, which has a matching
@@ -2031,14 +2080,18 @@ mod tests {
 
     #[test]
     fn browser_navigation_accepts_only_http_schemes() {
-        assert!(guard_browser_url("https://example.com/thread").is_ok());
+        assert!(guard_browser_url("https://example.com/thread", None).is_ok());
+        assert!(guard_browser_url("https://tauri.localhost/", None).is_err());
+        let dev: url::Url = "http://localhost:5273".parse().unwrap();
+        assert!(guard_browser_url("http://localhost:5273/x", Some(&dev)).is_err());
+        assert!(guard_browser_url("http://localhost:5273/x", None).is_ok());
         for unsafe_url in [
             "javascript:alert(1)",
             "file:///etc/passwd",
             "data:text/html,hi",
         ] {
             assert!(
-                guard_browser_url(unsafe_url).is_err(),
+                guard_browser_url(unsafe_url, None).is_err(),
                 "accepted {unsafe_url}"
             );
         }
@@ -2207,7 +2260,7 @@ mod tests {
         assert!(
             js.contains("window.open("),
             "window.open is the ONLY channel out of a page webview — a remote \
-             page has no Tauri bridge — so the gesture must be re-expressed as \
+             page is refused every app command by ipc_origin::guard — so the gesture must be re-expressed as \
              one, which routes it back through on_new_window."
         );
     }
