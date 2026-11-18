@@ -95,37 +95,51 @@ pub fn dev_url_for(configured: Option<&Url>) -> Option<&Url> {
     }
 }
 
-/// May a browser webview (remote pages) navigate to `url`?
-///
-/// Only `http:`/`https:` with a host, and never the app's own origin. This is
-/// what stops a remote page turning its webview into an app-origin caller by
-/// navigating it to `tauri://localhost/..` (or `asset:`, `ipc:`, `file:`), and
-/// on Windows to `http(s)://tauri.localhost`. `data:`, `blob:`, `about:` and
-/// `javascript:` are refused too. NOTE: WebKit calls the navigation hook for
-/// subframes as well, so an iframe loading `data:`/`blob:`/`about:srcdoc` is
-/// also refused.
-pub fn browser_may_navigate(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && !is_app_origin(url, None)
+/// May a browser webview (remote pages, including their subframes) navigate to
+/// `url`? Everything is allowed EXCEPT the app's own origin and protocols:
+///   * schemes `tauri`, `asset`, `ipc` (any host);
+///   * `http(s)://tauri.localhost` (any port, on every platform: it is never a
+///     real web site, and on Windows it is the app);
+///   * anything `is_app_origin(url, dev_url)` accepts (so the debug dev origin
+///     too, when given);
+///   * `file:`.
+/// `about:*`, `data:`, `blob:`, `javascript:`, `ws:` etc. stay allowed: real
+/// sites use them in subframes (WebKit calls the hook for every frame and the
+/// hook cannot tell which), and the IPC guard already refuses every one of
+/// them as a command caller. This filter exists only to stop a remote page
+/// turning its webview into an app-origin caller by navigating to the app.
+pub fn browser_may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
+    if matches!(url.scheme(), "tauri" | "asset" | "ipc" | "file") {
+        return false;
+    }
+    if matches!(url.scheme(), "http" | "https") {
+        if let Some(host) = url.host_str() {
+            if host.trim_end_matches('.').eq_ignore_ascii_case("tauri.localhost") {
+                return false;
+            }
+        }
+    }
+    !is_app_origin(url, dev_url)
 }
 
-/// Same rule for the sign-in popup window, which is created on `about:blank`
-/// and then receives the opener's pending navigation, so exactly
-/// `about:blank` must pass.
-pub fn popup_may_navigate(url: &Url) -> bool {
-    browser_may_navigate(url) || url.as_str() == "about:blank"
+/// The sign-in popup follows the same rule (`about:blank`, its initial load,
+/// is simply allowed).
+pub fn popup_may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
+    browser_may_navigate(url, dev_url)
 }
 
 fn log_refused_navigation(url: &Url) {
     let origin = origin_label(url);
     if !already_logged("navigation", &origin) {
-        eprintln!("[permagent-app] browser: navigation to {origin} refused (only http/https allowed)");
+        eprintln!("[permagent-app] browser: navigation to {origin} refused (app origin or protocol)");
     }
 }
 
-/// `on_navigation` handler for browser child webviews.
-pub fn browser_navigation_filter() -> impl Fn(&Url) -> bool + Send + 'static {
-    |url: &Url| {
-        let ok = browser_may_navigate(url);
+/// `on_navigation` handler for browser child webviews. `dev_url` is the
+/// already-gated dev origin ([`dev_url_for`]) or `None`.
+pub fn browser_navigation_filter(dev_url: Option<Url>) -> impl Fn(&Url) -> bool + Send + 'static {
+    move |url: &Url| {
+        let ok = browser_may_navigate(url, dev_url.as_ref());
         if !ok {
             log_refused_navigation(url);
         }
@@ -134,9 +148,9 @@ pub fn browser_navigation_filter() -> impl Fn(&Url) -> bool + Send + 'static {
 }
 
 /// `on_navigation` handler for sign-in popup windows.
-pub fn popup_navigation_filter() -> impl Fn(&Url) -> bool + Send + 'static {
-    |url: &Url| {
-        let ok = popup_may_navigate(url);
+pub fn popup_navigation_filter(dev_url: Option<Url>) -> impl Fn(&Url) -> bool + Send + 'static {
+    move |url: &Url| {
+        let ok = popup_may_navigate(url, dev_url.as_ref());
         if !ok {
             log_refused_navigation(url);
         }
@@ -370,60 +384,57 @@ mod tests {
     }
 
     #[test]
-    fn browsers_navigate_only_to_http_and_https() {
+    fn browsers_may_navigate_anywhere_except_the_app() {
         for s in [
             "http://example.com/",
             "https://example.com/a?b=c#d",
             "HTTPS://EXAMPLE.COM/",
             "http://localhost:3000/",
             "http://127.0.0.1:5273/",
-        ] {
-            assert!(browser_may_navigate(&u(s)), "{s} must be allowed");
-        }
-        for s in [
-            "tauri://localhost/index.html",
-            "TAURI://LOCALHOST/",
-            "tauri://localhost/index.html?view=pane&kind=terminal",
-            "asset://localhost/etc/passwd",
-            "ipc://localhost/get_daemon_token",
-            "file:///etc/passwd",
-            "data:text/html,<script>1</script>",
-            "blob:https://example.com/3f1c2d6a-0000-0000-0000-000000000000",
-            "javascript:alert(1)",
+            "https://tauri.localhost.evil.com/",
+            // Subframe-typical URLs real sites use.
             "about:blank",
             "about:srcdoc",
-            "ftp://example.com/",
+            "blob:https://docs.google.com/3f1c2d6a-0000-0000-0000-000000000000",
+            "data:text/html,<p>hi</p>",
+            "javascript:void(0)",
             "ws://example.com/",
-            "view-source:https://example.com/",
         ] {
-            assert!(!browser_may_navigate(&u(s)), "{s} must be refused");
+            assert!(browser_may_navigate(&u(s), None), "{s} must be allowed");
+            assert!(popup_may_navigate(&u(s), None), "{s} must be allowed (popup)");
         }
     }
 
     #[test]
-    fn windows_app_origin_cannot_be_navigated_to_by_a_remote_page() {
-        // http(s)://tauri.localhost is the app on Windows only.
-        for s in ["http://tauri.localhost/", "https://tauri.localhost/index.html"] {
-            assert_eq!(browser_may_navigate(&u(s)), !cfg!(windows), "{s}");
-        }
-    }
-
-    #[test]
-    fn popup_may_also_load_exactly_about_blank() {
-        assert!(popup_may_navigate(&u("about:blank")));
-        assert!(popup_may_navigate(&u("https://accounts.google.com/o/oauth2/v2/auth?x=1")));
+    fn browsers_may_not_navigate_to_the_app() {
         for s in [
-            "about:blank#x",
-            "about:blank?x",
-            "about:srcdoc",
             "tauri://localhost/index.html",
-            "file:///etc/passwd",
-            "data:text/html,hi",
-            "blob:https://example.com/x",
-            "javascript:alert(1)",
+            "tauri://localhost/index.html?view=pane&kind=terminal",
+            "TAURI://LOCALHOST/",
+            "tauri://anything/",
+            "asset://localhost/x",
+            "ipc://localhost/x",
+            "http://tauri.localhost/",
+            "https://tauri.localhost:443/",
+            "http://tauri.localhost:8080/x",
+            "HTTP://TAURI.LOCALHOST/",
+            "http://tauri.localhost./",
+            "file:///etc/hosts",
         ] {
-            assert!(!popup_may_navigate(&u(s)), "{s} must be refused");
+            assert!(!browser_may_navigate(&u(s), None), "{s} must be refused");
+            assert!(!popup_may_navigate(&u(s), None), "{s} must be refused (popup)");
         }
+    }
+
+    #[test]
+    fn browsers_may_not_navigate_to_the_dev_origin_when_given() {
+        let d = dev();
+        for s in ["http://localhost:5273/", "HTTP://LOCALHOST:5273/index.html?view=pane"] {
+            assert!(!browser_may_navigate(&u(s), Some(&d)), "{s} must be refused");
+            assert!(!popup_may_navigate(&u(s), Some(&d)), "{s} must be refused (popup)");
+            assert!(browser_may_navigate(&u(s), None), "{s} is an ordinary site without a dev url");
+        }
+        assert!(browser_may_navigate(&u("http://localhost:5274/"), Some(&d)));
     }
 
     /// Source guard: the handler must stay wrapped, otherwise the whole file

@@ -750,6 +750,8 @@ fn create_opener_preserving_popup(
     let id = WEBVIEW_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let label = format!("browser-popup-{id}");
     let blank: url::Url = "about:blank".parse().expect("about:blank is a valid URL");
+    let popup_dev_url =
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned();
 
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
         .window_features(features)
@@ -758,7 +760,7 @@ fn create_opener_preserving_popup(
         .focused(true)
         .visible(true)
         .resizable(true)
-        .on_navigation(crate::ipc_origin::popup_navigation_filter())
+        .on_navigation(crate::ipc_origin::popup_navigation_filter(popup_dev_url.clone()))
         .on_document_title_changed(|window, title| {
             if !title.trim().is_empty() {
                 let _ = window.set_title(&title);
@@ -822,6 +824,8 @@ pub async fn create_browser_webview(
     let title_app = app.clone();
     let popup_id = label.clone();
     let popup_app = app.clone();
+    let popup_nav_dev_url =
+        crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned();
     let download_id = label.clone();
     let download_app = app.clone();
     // Pending downloads keyed by source URL, carried Requested -> Finished.
@@ -836,7 +840,9 @@ pub async fn create_browser_webview(
         // Remote pages may only navigate to http(s): a navigation to
         // tauri://localhost would load the app's own bundle in this webview
         // (an app-origin caller). A pure deny filter; never a tab-identity source.
-        .on_navigation(crate::ipc_origin::browser_navigation_filter())
+        .on_navigation(crate::ipc_origin::browser_navigation_filter(
+            crate::ipc_origin::dev_url_for(app.config().build.dev_url.as_ref()).cloned(),
+        ))
         .on_download(move |_webview, event| {
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
@@ -961,12 +967,12 @@ pub async fn create_browser_webview(
                 "[permagent-app] browser: new-window request from {popup_id} -> {target} (sized={has_size})"
             );
 
-            // A popup may not open onto tauri:, asset:, file:, data:, blob:,
-            // javascript: ... (see ipc_origin::browser_may_navigate). Deny
-            // without emitting, so no tab is made for it either.
-            if !crate::ipc_origin::popup_may_navigate(&url) {
+            // A popup may not open onto the app's own origin or protocols
+            // (see ipc_origin::browser_may_navigate). Deny without emitting,
+            // so no tab is made for it either.
+            if !crate::ipc_origin::popup_may_navigate(&url, popup_nav_dev_url.as_ref()) {
                 eprintln!(
-                    "[permagent-app] browser: new-window request from {popup_id} refused (non-http target)"
+                    "[permagent-app] browser: new-window request from {popup_id} refused (app origin or protocol target)"
                 );
                 return tauri::webview::NewWindowResponse::Deny;
             }
@@ -1937,14 +1943,14 @@ mod tests {
         let src = include_str!("browser.rs");
         let needle = concat!(".on_", "navigation(");
         // The hook fires for SUBFRAMES too, so nothing derived from it may be
-        // tab identity. It is allowed ONLY as the pure http(s) deny filter in
+        // tab identity. It is allowed ONLY as the pure app-origin deny filter in
         // ipc_origin (one for the child webview, one for the popup window).
         let mut count = 0;
         for (idx, _) in src.match_indices(needle) {
             let rest = &src[idx + needle.len()..];
             assert!(
-                rest.starts_with("crate::ipc_origin::browser_navigation_filter())")
-                    || rest.starts_with("crate::ipc_origin::popup_navigation_filter())"),
+                rest.starts_with("crate::ipc_origin::browser_navigation_filter(")
+                    || rest.starts_with("crate::ipc_origin::popup_navigation_filter("),
                 "on_navigation may only be wired to the ipc_origin deny filters; \
                  never emit tab identity from it (it fires for ad iframes too)."
             );
