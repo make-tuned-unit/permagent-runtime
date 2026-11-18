@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, useCallback, type CSSProperties } from 'react';
 import { FiX, FiChevronLeft, FiChevronRight } from 'react-icons/fi';
 import { alpha, color, control, duration, icon, z } from '../../styles/tokens';
 import { slideClass, type SlideDirection } from '../../lib/motion';
@@ -49,12 +49,14 @@ export function Lightbox({ images, startIndex, onClose: onClosed }: LightboxProp
   // Rule 1: it leaves with the scrim fade (`pa-scrim-out`, --pa-dur-base)
   // instead of vanishing; `onClosed` fires when that has played.
   const [leaving, setLeaving] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>();
   const onClose = useCallback(() => {
     if (leaving) return;
     if (reduceMotion) { onClosed(); return; }
     setLeaving(true);
-    setTimeout(onClosed, duration.base);
+    closeTimer.current = setTimeout(onClosed, duration.base);
   }, [leaving, reduceMotion, onClosed]);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
   const [index, setIndex] = useState(startIndex);
   const multi = images.length > 1;
 

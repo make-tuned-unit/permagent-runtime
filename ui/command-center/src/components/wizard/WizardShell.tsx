@@ -191,7 +191,7 @@ export function WizardShell({ onComplete }: Props) {
       </main>
 
       {saveError && (
-        <ShakeAlert signal={saveError} style={{
+        <ShakeAlert live="assertive" signal={saveError} style={{
           // Centred without a transform, so the shake can use one.
           position: 'absolute', left: 0, right: 0, marginInline: 'auto', bottom: space.huge * 3,
           display: 'flex', alignItems: 'center', gap: space.xl, width: `min(600px, calc(100% - ${space.huge * 2}px))`,

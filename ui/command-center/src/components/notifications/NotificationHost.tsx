@@ -142,6 +142,8 @@ export function NotificationHost() {
           (which sits just above Settings). */}
       <Presence show={open}>
 <div data-notifications-ui style={{
+          // Rule 1: the tray grows from the sidebar row it is anchored beside.
+          ['--pa-origin' as string]: 'bottom left',
           position: 'fixed', bottom: 96, left: trayLeft, zIndex: z.tray, width: 320,
           maxHeight: '60vh', overflowY: 'auto',
           ...glass,

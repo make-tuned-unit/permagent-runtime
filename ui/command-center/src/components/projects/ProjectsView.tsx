@@ -435,7 +435,8 @@ projects, onOpenProject, onStatusChange }: {
                 )}
                 {isOver && <span style={{ fontSize: textSize.micro, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
               </button>
-              <Expand open={isOpen && colProjects.length > 0}>
+              <Expand open={isOpen}>
+                {colProjects.length > 0 ? (
 <div id={shelfId} className="project-card-grid project-shelf-grid">
                   {colProjects.map(project => (
                     <ProjectCard
@@ -447,10 +448,10 @@ projects, onOpenProject, onStatusChange }: {
                     />
                   ))}
                 </div>
-</Expand>
-              <Expand open={isOpen && colProjects.length === 0}>
+                ) : (
 <div id={shelfId} style={{ padding: `${space.xs}px 14px ${space.xl}px`, fontSize: textSize.micro, color: colors.textDim }}>Empty.</div>
-</Expand>
+                )}
+              </Expand>
             </div>
           );
         })}
@@ -665,7 +666,7 @@ export function ProjectKanban({ project }: { project: Project }) {
   // edge, and glides on release (spring seeded with the pointer velocity). It
   // is decorative: the drop logic in the pointer effect is unchanged.
   const ghostVelocity = useRef(createVelocityTracker());
-  const { position: settlePos, start: startSettle } = useGhostSettle();
+  const { position: settlePos, start: startSettle, cancel: cancelSettle } = useGhostSettle();
   // Distinguish a click (open detail) from a drag (move column): a press that
   // never travels past the threshold is a click. #503.
   const pressStart = useRef<{ x: number; y: number } | null>(null);
@@ -786,7 +787,9 @@ export function ProjectKanban({ project }: { project: Project }) {
         const bounds = { w: window.innerWidth, h: window.innerHeight };
         const offset = { x: space.md, y: -space.xl };
         const from = ghostPosition({ x: e.clientX, y: e.clientY }, offset, box, bounds);
-        const col = targetCol ? colRefs.current.get(targetCol)?.getBoundingClientRect() : null;
+        // Only a drop into ANOTHER column flies there; the same column glides home.
+        const movedCol = targetCol && cards.find(c => c.id === draggingCard)?.columnId !== targetCol;
+        const col = movedCol && targetCol ? colRefs.current.get(targetCol)?.getBoundingClientRect() : null;
         const home = pressStart.current;
         const to = col ? { x: col.left + space.lg, y: col.top + space.lg }
           : home ? ghostPosition(home, offset, box, bounds) : from;
@@ -836,6 +839,7 @@ export function ProjectKanban({ project }: { project: Project }) {
     dragMoved.current = false;
     setDraggingCard(cardId);
     setGhostPos({ x: e.clientX, y: e.clientY });
+    cancelSettle();
     ghostVelocity.current.reset();
     ghostVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
     setGhostLabel(title);
@@ -1223,7 +1227,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
    * Hover LIFTS: `elevationRaised` + the `surfaceHi` fill, which is the Mac
    * pointer affordance D10 asks for and this card had nothing of (it only
    * changed its border colour). Press SETTLES: the shadow collapses back to
-   * flat and the card scales to 0.98 under the finger, which is the physical
+   * flat and the card scales to `pressScale` (0.97) under the finger, which is the physical
    * feedback that this thing is now attached to the pointer — the affordance
    * that says press-to-drag before the drag has travelled a pixel.
    *

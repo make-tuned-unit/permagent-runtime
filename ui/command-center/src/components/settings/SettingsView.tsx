@@ -1429,7 +1429,7 @@ export function ModelsPanel({ goto }: PanelProps) {
       <Section title="Local models (Ollama)" sub="Install Ollama on this Mac, download a model, then choose it for Chat. Each step runs only when you select it.">
         {ollamaError && <Row label="Status" hint="The latest Ollama check failed.">
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
-            <ShakeAlert as="span" signal={ollamaError} style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</ShakeAlert>
+            <ShakeAlert as="span" live="assertive" shake={false} signal={ollamaError} style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</ShakeAlert>
             <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
           </div>
         </Row>}
@@ -1903,7 +1903,7 @@ export function SovereigntyBlock() {
   return (
     <>
       {error && (
-        <ShakeAlert signal={error} style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="regular" onClick={refreshStatus}>Retry status</Button></ShakeAlert>
+        <ShakeAlert live="assertive" shake={false} signal={error} style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="regular" onClick={refreshStatus}>Retry status</Button></ShakeAlert>
       )}
 
       <Section title="Sovereign mode" sub="Live — writes the daemon's global sovereign flag, enforced at the model request boundary for every session.">

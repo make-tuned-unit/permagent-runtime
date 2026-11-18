@@ -266,8 +266,12 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
         }}
       >
         <button
-          onClick={() => {
-            if (maxTravel.current >= DRAG_SLOP_PX) return;
+          onClick={e => {
+            // The click that follows a drag is swallowed once; the gesture is then
+            // forgotten. A keyboard activation (detail 0) is never part of a drag.
+            const wasDrag = maxTravel.current >= DRAG_SLOP_PX && e.detail !== 0;
+            maxTravel.current = 0;
+            if (wasDrag) return;
             if (onActivate(notification) !== false) beginLeave();
           }}
           style={{

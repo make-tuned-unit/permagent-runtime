@@ -17,16 +17,20 @@ export interface ShakeAlertProps {
   signal: unknown;
   children: ReactNode;
   as?: 'div' | 'span';
+  /** Announcement politeness. `assertive` for what used to be a bare `role="alert"`. */
+  live?: 'polite' | 'assertive';
+  /** Shake on appearance. False for load failures: only a failed SUBMIT shakes. */
+  shake?: boolean;
   style?: CSSProperties;
   className?: string;
   'data-testid'?: string;
 }
 
-export function ShakeAlert({ signal, children, as = 'div', style, className, ...rest }: ShakeAlertProps) {
+export function ShakeAlert({ signal, children, as = 'div', live = 'polite', shake = true, style, className, ...rest }: ShakeAlertProps) {
   const ref = useRef<HTMLElement>(null);
-  useEffect(() => { if (signal) shakeElement(ref.current); }, [signal]);
+  useEffect(() => { if (signal && shake) shakeElement(ref.current); }, [signal, shake]);
   return createElement(as, {
-    ref, role: 'alert', 'aria-live': 'polite', className, 'data-testid': rest['data-testid'],
+    ref, role: 'alert', 'aria-live': live, className, 'data-testid': rest['data-testid'],
     // A transform only applies to a box: a span shakes as inline-block.
     style: as === 'span' ? { display: 'inline-block', ...style } : style,
   }, children);

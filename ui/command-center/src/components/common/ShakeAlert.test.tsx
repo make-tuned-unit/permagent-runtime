@@ -23,7 +23,7 @@ it('shakes once when the failure appears, announced politely, and not on re-rend
   expect(el().classList.contains('pa-shake')).toBe(false);
   act(() => root.render(<ShakeAlert signal="Nope">Nope</ShakeAlert>));
   expect(el().classList.contains('pa-shake')).toBe(true);
-  expect(el().getAttribute('aria-live')).toBe('polite');
+  expect(el().getAttribute('aria-live')).toBe('polite');   // the default
   act(() => { el().dispatchEvent(new Event('animationend')); });
   act(() => root.render(<ShakeAlert signal="Nope">Nope</ShakeAlert>));
   expect(el().classList.contains('pa-shake')).toBe(false);
@@ -37,4 +37,11 @@ it('a span shakes as inline-block; Reduce Motion drops the shake but keeps the t
   expect(el().style.display).toBe('inline-block');
   expect(el().classList.contains('pa-shake')).toBe(false);
   expect(el().textContent).toBe('x');
+});
+
+it('live="assertive" is announced assertively; shake={false} (a load failure) never shakes', () => {
+  act(() => root.render(<ShakeAlert live="assertive" shake={false} signal="Could not load">Could not load</ShakeAlert>));
+  expect(el().getAttribute('aria-live')).toBe('assertive');
+  expect(el().getAttribute('role')).toBe('alert');
+  expect(el().classList.contains('pa-shake')).toBe(false);
 });

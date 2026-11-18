@@ -22,17 +22,20 @@ export function detailsCssAnimates(): boolean {
 /** Easing for WAAPI: the CSS variable is not usable there, so the bezier twin. */
 const EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
-const running = new WeakSet<HTMLDetailsElement>();
+const running = new Map<HTMLDetailsElement, Animation>();
 
 function animateHeight(el: HTMLDetailsElement, from: number, to: number, done?: () => void) {
   if (typeof el.animate !== 'function' || from === to) { done?.(); return; }
-  running.add(el);
+  running.get(el)?.cancel();
   const prevOverflow = el.style.overflow;
   el.style.overflow = 'hidden';
-  const anim = el.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: duration.smooth, easing: EASING });
-  const finish = () => { el.style.overflow = prevOverflow; running.delete(el); done?.(); };
-  anim.onfinish = finish;
-  anim.oncancel = finish;
+  // Same duration as the CSS path (the snappy settle).
+  const anim = el.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: duration.snappy, easing: EASING });
+  running.set(el, anim);
+  const cleanup = () => { el.style.overflow = prevOverflow; if (running.get(el) === anim) running.delete(el); };
+  anim.onfinish = () => { cleanup(); done?.(); };
+  // Cancelled (a new click took over): never run the pending `done`.
+  anim.oncancel = cleanup;
 }
 
 export function installDetailsFallback(root: Document = document): () => void {
@@ -41,7 +44,9 @@ export function installDetailsFallback(root: Document = document): () => void {
     const summary = (e.target as Element | null)?.closest?.('summary');
     const details = summary?.parentElement;
     if (!summary || !(details instanceof HTMLDetailsElement)) return;
-    if (prefersReducedMotion() || running.has(details) || typeof details.animate !== 'function') return;
+    if (prefersReducedMotion() || typeof details.animate !== 'function') return;
+    // Re-entrant click: the running animation yields to the new one.
+    running.get(details)?.cancel();
     const from = details.offsetHeight;
     if (details.open) {
       e.preventDefault();

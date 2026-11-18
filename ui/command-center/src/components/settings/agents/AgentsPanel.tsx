@@ -753,7 +753,7 @@ function AgentDetailPane({
       )}
 
       <Section title="Work review" sub="Rows are exact attribution to this id — empty means nothing is attributed, not that the agent was idle.">
-        {workError && <ShakeAlert signal={workError} style={{ fontSize: textSize.caption, color: colors.danger }}>{workError}</ShakeAlert>}
+        {workError && <ShakeAlert shake={false} signal={workError} style={{ fontSize: textSize.caption, color: colors.danger }}>{workError}</ShakeAlert>}
         {!workError && !work && <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading work…</div>}
         {work && <WorkReviewBlock work={work} />}
       </Section>

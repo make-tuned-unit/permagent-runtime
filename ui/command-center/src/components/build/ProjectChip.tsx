@@ -108,7 +108,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
       </Tooltip>
 
       {/* Dropdown */}
-      <Presence show={open}>
+      <Presence show={open} anchorRef={ref}>
 <div style={{
           // Anchored to the chip's LEFT edge so the menu opens rightward
           // across the header, not off toward the browser pane.

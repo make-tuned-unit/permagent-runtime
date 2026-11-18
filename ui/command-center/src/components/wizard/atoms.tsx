@@ -310,7 +310,7 @@ export function Select({
         <span>{current ? current.label : placeholder}</span>
         <FiChevronDown size={12} aria-hidden style={{ opacity: 0.6, transform: open ? 'rotate(180deg)' : 'none', transition: `transform ${duration.base}ms ${ease.out}` }} />
       </button>
-      <Presence show={open} enterClass="pa-popover-in" exitClass="pa-popover-out">
+      <Presence show={open} anchorRef={triggerRef} enterClass="pa-popover-in" exitClass="pa-popover-out">
 <div id={listId} role="listbox" aria-label={ariaLabel}  style={{
           position: 'absolute', top: `calc(100% + ${space.sm}px)`, left: 0, right: 0,
           maxHeight: 260, overflowY: 'auto',

@@ -114,7 +114,7 @@ export function Dashboard() {
   // where the card lands. Decorative only; the drop logic below is unchanged.
   const dragVelocity = useRef(createVelocityTracker());
   const ghostName = useRef('');
-  const { position: settlePos, start: startSettle } = useGhostSettle();
+  const { position: settlePos, start: startSettle, cancel: cancelSettle } = useGhostSettle();
   const gridRef = useRef<HTMLDivElement>(null);
   const cellRefFns = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
 
@@ -242,9 +242,10 @@ export function Dashboard() {
     dragGhostSize.current = { w: rect.width, h: rect.height };
     setDragSrcId(cardId);
     setDragPos({ x: e.clientX, y: e.clientY });
+    cancelSettle();
     dragVelocity.current.reset();
     dragVelocity.current.push({ x: e.clientX, y: e.clientY }, e.timeStamp);
-  }, [isEditMode]);
+  }, [isEditMode, cancelSettle]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!dragSrcId) return;

@@ -81,3 +81,19 @@ it('keepMounted keeps the children (and their state) through a close, inert and 
   expect(body()!.hasAttribute('inert')).toBe(true);
   expect(body()!.getAttribute('aria-hidden')).toBe('true');
 });
+
+it("keepMounted='lazy' mounts nothing until the first open, then keeps the children through closes", () => {
+  act(() => root.render(<Expand open={false} keepMounted="lazy"><input id="lz" defaultValue="a" /></Expand>));
+  expect(body()).toBeNull();
+  expect(container.querySelector('#lz')).toBeNull();
+  act(() => root.render(<Expand open keepMounted="lazy"><input id="lz" defaultValue="a" /></Expand>));
+  flush();
+  const input = container.querySelector<HTMLInputElement>('#lz')!;
+  expect(input).not.toBeNull();
+  input.value = 'kept';
+  act(() => root.render(<Expand open={false} keepMounted="lazy"><input id="lz" defaultValue="a" /></Expand>));
+  flush(duration.snappy * 2);
+  expect(container.querySelector('#lz')).toBe(input);
+  expect(input.value).toBe('kept');
+  expect(body()!.hasAttribute('inert')).toBe(true);
+});

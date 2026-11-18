@@ -33,7 +33,8 @@ export function ghostPosition(pointer: Point, offset: Point, size: Size, bounds:
 
 export interface VelocityTracker {
   push: (p: Point, t: number) => void;
-  velocity: () => Point;
+  /** px/s per axis; zero when the pointer had stopped before `now` (default: the clock). */
+  velocity: (now?: number) => Point;
   reset: () => void;
 }
 
@@ -42,11 +43,11 @@ export function createVelocityTracker(): VelocityTracker {
   let last: { p: Point; t: number } | null = null;
   return {
     push(p, t) { prev = last; last = { p, t }; },
-    velocity() {
+    velocity(now = typeof performance !== 'undefined' ? performance.now() : undefined) {
       if (!prev || !last) return { x: 0, y: 0 };
       return {
-        x: releaseVelocity({ pos: prev.p.x, t: prev.t }, { pos: last.p.x, t: last.t }),
-        y: releaseVelocity({ pos: prev.p.y, t: prev.t }, { pos: last.p.y, t: last.t }),
+        x: releaseVelocity({ pos: prev.p.x, t: prev.t }, { pos: last.p.x, t: last.t }, now),
+        y: releaseVelocity({ pos: prev.p.y, t: prev.t }, { pos: last.p.y, t: last.t }, now),
       };
     },
     reset() { prev = null; last = null; },
@@ -58,7 +59,7 @@ export function createVelocityTracker(): VelocityTracker {
  * animates both axes and `position` is the current top-left (null when idle).
  * Instant (no ghost) under reduced motion, which `animateSpring` already honours.
  */
-export function useGhostSettle(): { position: Point | null; start: (from: Point, to: Point, v: Point) => void } {
+export function useGhostSettle(): { position: Point | null; start: (from: Point, to: Point, v: Point) => void; cancel: () => void } {
   const [position, setPosition] = useState<Point | null>(null);
   const handles = useRef<SpringHandle[]>([]);
   const cancel = useCallback(() => { handles.current.forEach(h => h.cancel()); handles.current = []; }, []);
@@ -74,5 +75,7 @@ export function useGhostSettle(): { position: Point | null; start: (from: Point,
       animateSpring(from.y, to.y, v.y, (y, d) => { cur.y = y; if (d) finish(); else setPosition({ ...cur }); }),
     ];
   }, [cancel]);
-  return { position, start };
+  /** A new press takes over: stop the glide and drop the lingering ghost. */
+  const stop = useCallback(() => { cancel(); setPosition(null); }, [cancel]);
+  return { position, start, cancel: stop };
 }

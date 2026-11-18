@@ -10,7 +10,7 @@
  *
  * Mounting: the children are mounted while open and for the length of the
  * close, then unmounted, so a closed disclosure does not keep a long body in
- * the tree. `keepMounted` keeps them mounted for good (a transcript that must
+ * the tree. `keepMounted` keeps them mounted for good (`'lazy'`: from the first open on) (a transcript that must
  * not be refetched, a form that keeps its state); closed, the body is still
  * `inert` and `aria-hidden`. Under reduced motion it mounts and unmounts at once.
  *
@@ -21,7 +21,7 @@
  * inside it. The caller owns where focus goes (normally it is on the toggle
  * button, which sits outside the body, so nothing is lost).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 
 import { duration } from '../../styles/tokens';
@@ -33,8 +33,10 @@ export interface ExpandProps {
   id?: string;
   className?: string;
   style?: CSSProperties;
-  /** Keep the children mounted while closed (default: unmount after the close). */
-  keepMounted?: boolean;
+  /** Keep the children mounted while closed (default: unmount after the close).
+   *  `'lazy'`: mount on the FIRST open, then keep them (an expensive body that
+   *  need not exist until someone asks for it, and must not be rebuilt after). */
+  keepMounted?: boolean | 'lazy';
   'data-testid'?: string;
 }
 
@@ -67,7 +69,10 @@ export function Expand({ open, children, id, className, style, keepMounted = fal
     return () => clearTimeout(t);
   }, [open, reduceMotion]);
 
-  if (!keepMounted && !present && !open) return null;
+  const everOpened = useRef(open);
+  if (open) everOpened.current = true;
+  const retained = keepMounted === true || (keepMounted === 'lazy' && everOpened.current);
+  if (!retained && !present && !open) return null;
   const hidden = !open;
   return (
     <div
@@ -80,7 +85,7 @@ export function Expand({ open, children, id, className, style, keepMounted = fal
       {...(hidden ? { inert: '' } : null)}
       style={style}
     >
-      <div className="pa-expand__inner">{keepMounted || present || open ? children : null}</div>
+      <div className="pa-expand__inner">{retained || present || open ? children : null}</div>
     </div>
   );
 }

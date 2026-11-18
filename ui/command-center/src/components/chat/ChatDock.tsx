@@ -443,6 +443,23 @@ function ResizeEdge({
     setDragging(true);
   };
 
+  // The gesture can end without a pointerup: the edge unmounts (window under
+  // 1200 px, dock closed) or the browser takes the capture away. Finish it the
+  // way a release would, so `dragging` and an out-of-range width never stick.
+  const live = useRef({ maxWidth, onSettle, onCommit, setDragging });
+  live.current = { maxWidth, onSettle, onCommit, setDragging };
+  const abort = useCallback(() => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    const { maxWidth: max, onSettle: settleTo, onCommit: commit, setDragging: setDrag } = live.current;
+    const from = d.last?.pos ?? d.startWidth;
+    const target = clampDockWidth(from, max);
+    if (from === target) { setDrag(false); commit(target); return; }
+    settleTo(from, target, 0);
+  }, []);
+  useEffect(() => abort, [abort]);
+
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
@@ -512,6 +529,7 @@ function ResizeEdge({
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={abort}
       onKeyDown={onKeyDown}
       onDoubleClick={onDoubleClick}
       onFocus={e => {

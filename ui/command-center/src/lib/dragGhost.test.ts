@@ -42,8 +42,20 @@ describe('createVelocityTracker (rule 9)', () => {
     t.push({ x: 0, y: 0 }, 0);
     t.push({ x: 10, y: -5 }, 20);
     t.push({ x: 30, y: -5 }, 40);
-    expect(t.velocity()).toEqual({ x: 1000, y: 0 });
+    expect(t.velocity(45)).toEqual({ x: 1000, y: 0 });
     t.reset();
     expect(t.velocity()).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe('velocity staleness (rule 9)', () => {
+  it('is zero when the pointer had stopped before release, and clamped when fast', () => {
+    const t = createVelocityTracker();
+    t.push({ x: 0, y: 0 }, 0);
+    t.push({ x: 40, y: 0 }, 10);
+    expect(t.velocity(20)).toEqual({ x: 4000, y: 0 });   // 4000 px/s: at the clamp
+    expect(t.velocity(500)).toEqual({ x: 0, y: 0 });     // held still for 490 ms
+    t.push({ x: 1000, y: 0 }, 11);
+    expect(t.velocity(12).x).toBe(4000);                  // clamped
   });
 });

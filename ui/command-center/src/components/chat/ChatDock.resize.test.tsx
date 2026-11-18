@@ -246,6 +246,21 @@ describe('chat dock width', () => {
       expect(dockBox().style.transition).not.toBe('none');
     });
 
+    it('the pointer still down when the window narrows (the edge unmounts): the gesture is finished, not stranded', () => {
+      render(); run(3);
+      const edge = container.querySelector('[role="separator"]') as HTMLElement;
+      act(() => { edge.dispatchEvent(at('pointerdown', 900, 0)); });
+      act(() => { edge.dispatchEvent(at('pointermove', 1700, 100)); });   // dragged under the minimum
+      expect(parseFloat(panel().style.width)).toBeLessThan(CHAT_DOCK_MIN_WIDTH);
+      act(() => { setViewport(1100); window.dispatchEvent(new Event('resize')); });
+      run(240);
+      act(() => { setViewport(2560); window.dispatchEvent(new Event('resize')); });
+      run(3);
+      expect(parseFloat(panel().style.width)).toBeGreaterThanOrEqual(CHAT_DOCK_MIN_WIDTH);
+      expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_MIN_WIDTH));
+      expect(dockBox().style.transition).not.toBe('none');
+    });
+
     it('closing the dock mid-spring still ends in a clamped, persisted width', () => {
       render(); run(3);
       dragBelowMinAndRelease();
