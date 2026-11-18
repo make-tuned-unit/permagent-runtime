@@ -160,15 +160,24 @@ describe('chat dock width', () => {
     expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_WIDTH + 60));
   });
 
-  it('refuses to drag past either end of the range', () => {
+  it('resists dragging past either end of the range (rubber band) and settles back inside it on release', async () => {
     render();
     const edge = container.querySelector('[role="separator"]') as HTMLElement;
     act(() => { edge.dispatchEvent(pointer('pointerdown', 900)); });
     act(() => { edge.dispatchEvent(pointer('pointermove', -2000)); });
-    expect(panel().style.width).toBe(`${CHAT_DOCK_MAX_CEILING}px`);
+    const over = parseFloat(panel().style.width);
+    // Motion rule 10: past the end it gives a little, never as far as the pointer went.
+    expect(over).toBeGreaterThan(CHAT_DOCK_MAX_CEILING);
+    expect(over).toBeLessThan(CHAT_DOCK_MAX_CEILING + 160);
     act(() => { edge.dispatchEvent(pointer('pointermove', 1600)); });
-    expect(panel().style.width).toBe(`${CHAT_DOCK_MIN_WIDTH}px`);
+    const under = parseFloat(panel().style.width);
+    expect(under).toBeLessThan(CHAT_DOCK_MIN_WIDTH);
+    expect(under).toBeGreaterThan(CHAT_DOCK_MIN_WIDTH - 160);
     act(() => { edge.dispatchEvent(pointer('pointerup', 1600)); });
+    // Motion rule 9: the release springs back (it does not snap) and lands on the clamp.
+    await act(async () => { await new Promise(r => setTimeout(r, 1500)); });
+    expect(panel().style.width).toBe(`${CHAT_DOCK_MIN_WIDTH}px`);
+    expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_MIN_WIDTH));
   });
 
   it('follows the window: shrinking it clamps the dock, growing it back restores the preference', () => {
