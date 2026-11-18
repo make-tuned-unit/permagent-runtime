@@ -199,7 +199,9 @@ export function ChatDock() {
   // stored preference is left alone, so growing the window back restores it.
   // Rule 10: while the pointer owns the width it may run past either end and
   // resists (see ResizeEdge); at rest it is always inside [min, max].
-  const width = compact ? CHAT_DOCK_MIN_WIDTH : dragging ? preferredWidth : Math.min(preferredWidth, maxWidth);
+  const width = compact ? CHAT_DOCK_MIN_WIDTH
+    : dragging ? Math.max(CHAT_DOCK_MIN_WIDTH - RUBBER_DIM_PX, preferredWidth)
+    : Math.min(preferredWidth, maxWidth);
 
   // ── Open/close motion (D9: spring, under 500ms, reduce-motion honored) ──
   //
@@ -235,6 +237,20 @@ export function ChatDock() {
     setWidth(w);
     writeDockWidth(w);
   }, [maxWidth]);
+
+  // The release spring is OWNED HERE, not by ResizeEdge: that component unmounts
+  // when the window drops under 1200 px or the dock closes, and a spring tied to
+  // it would be cancelled mid-flight and strand `dragging` and an unclamped width.
+  const spring = useRef<SpringHandle | null>(null);
+  const grab = useCallback(() => { spring.current?.cancel(); spring.current = null; }, []);
+  const settle = useCallback((from: number, target: number, velocity: number) => {
+    spring.current?.cancel();
+    spring.current = animateSpring(from, target, velocity, (x, done) => {
+      setWidth(Math.round(x));
+      if (done) { spring.current = null; setDragging(false); commitWidth(target); }
+    });
+  }, [commitWidth]);
+  useEffect(() => () => { spring.current?.cancel(); }, []);
 
   if (!open && !closing) return null;
 
@@ -313,6 +329,8 @@ export function ChatDock() {
             setDragging={setDragging}
             onWidth={setWidth}
             onCommit={commitWidth}
+            onSettle={settle}
+            onGrab={grab}
           />
         )}
 
@@ -391,6 +409,8 @@ function ResizeEdge({
   setDragging,
   onWidth,
   onCommit,
+  onSettle,
+  onGrab,
 }: {
   width: number;
   maxWidth: number;
@@ -398,14 +418,16 @@ function ResizeEdge({
   setDragging: (v: boolean) => void;
   onWidth: (px: number) => void;
   onCommit: (px: number) => void;
+  /** Spring from a dragged-out width to the clamped one (owned by ChatDock). */
+  onSettle: (from: number, target: number, velocity: number) => void;
+  /** A new grab takes over from a spring still running. */
+  onGrab: () => void;
 }) {
   const { colors, reduceMotion } = useTheme();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   // R2 (pre-existing): KEYBOARD focus has its own look, distinct from hover.
   const [focusVisible, setFocusVisible] = useState(false);
-  const spring = useRef<SpringHandle | null>(null);
-  useEffect(() => () => spring.current?.cancel(), []);
   const drag = useRef<{
     id: number; startX: number; startWidth: number;
     last?: { pos: number; t: number }; prev?: { pos: number; t: number };
@@ -415,8 +437,7 @@ function ResizeEdge({
     if (e.button !== 0) return;
     e.preventDefault();
     // Grabbing it mid-spring takes over: the spring stops, its pending commit never fires.
-    spring.current?.cancel();
-    spring.current = null;
+    onGrab();
     drag.current = { id: e.pointerId, startX: e.clientX, startWidth: width };
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setDragging(true);
@@ -448,12 +469,8 @@ function ResizeEdge({
     }
     // Rule 9: released past an end, it springs back carrying the release velocity
     // (the dock stays `dragging`, so no CSS transition fights the spring).
-    const v = d.last ? releaseVelocity(d.prev ?? null, d.last) : 0;
-    spring.current?.cancel();
-    spring.current = animateSpring(from, target, v, (x, done) => {
-      onWidth(Math.round(x));
-      if (done) { spring.current = null; setDragging(false); onCommit(target); }
-    });
+    const v = d.last ? releaseVelocity(d.prev ?? null, d.last, e.timeStamp) : 0;
+    onSettle(from, target, v);
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {

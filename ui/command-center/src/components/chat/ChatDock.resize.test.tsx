@@ -160,7 +160,7 @@ describe('chat dock width', () => {
     expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_WIDTH + 60));
   });
 
-  it('resists dragging past either end of the range (rubber band) and settles back inside it on release', async () => {
+  it('resists dragging past either end of the range (rubber band) while the pointer holds it', () => {
     render();
     const edge = container.querySelector('[role="separator"]') as HTMLElement;
     act(() => { edge.dispatchEvent(pointer('pointerdown', 900)); });
@@ -172,12 +172,93 @@ describe('chat dock width', () => {
     act(() => { edge.dispatchEvent(pointer('pointermove', 1600)); });
     const under = parseFloat(panel().style.width);
     expect(under).toBeLessThan(CHAT_DOCK_MIN_WIDTH);
-    expect(under).toBeGreaterThan(CHAT_DOCK_MIN_WIDTH - 160);
+    expect(under).toBeGreaterThanOrEqual(CHAT_DOCK_MIN_WIDTH - 160);
     act(() => { edge.dispatchEvent(pointer('pointerup', 1600)); });
-    // Motion rule 9: the release springs back (it does not snap) and lands on the clamp.
-    await act(async () => { await new Promise(r => setTimeout(r, 1500)); });
-    expect(panel().style.width).toBe(`${CHAT_DOCK_MIN_WIDTH}px`);
-    expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_MIN_WIDTH));
+  });
+
+  // The release spring, with Reduce Motion OFF and a hand-driven requestAnimationFrame.
+  describe('release spring (Reduce Motion off)', () => {
+    let frames: Array<(t: number) => void>;
+    let now: number;
+    beforeEach(() => {
+      localStorage.setItem('permagent-reduce-motion', 'false');
+      frames = []; now = 0;
+      vi.stubGlobal('requestAnimationFrame', (cb: (t: number) => void) => { frames.push(cb); return frames.length; });
+      vi.stubGlobal('cancelAnimationFrame', () => {});
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+    const frame = () => act(() => { const cbs = frames; frames = []; now += 16; cbs.forEach(cb => cb(now)); });
+    const run = (n: number) => { for (let i = 0; i < n; i += 1) frame(); };
+    const at = (type: string, x: number, t: number) => {
+      const e = pointer(type, x);
+      Object.defineProperty(e, 'timeStamp', { value: t });
+      return e;
+    };
+    function dragBelowMinAndRelease() {
+      const edge = container.querySelector('[role="separator"]') as HTMLElement;
+      act(() => { edge.dispatchEvent(at('pointerdown', 900, 0)); });
+      act(() => { edge.dispatchEvent(at('pointermove', 1500, 100)); });
+      act(() => { edge.dispatchEvent(at('pointermove', 1700, 116)); });
+      act(() => { edge.dispatchEvent(at('pointerup', 1700, 120)); });
+    }
+
+    it('springs from the dragged-out width back to the minimum over several frames and then persists it', () => {
+      render(); run(3);
+      dragBelowMinAndRelease();
+      const start = parseFloat(panel().style.width);
+      expect(start).toBeLessThan(CHAT_DOCK_MIN_WIDTH);
+      expect(start).toBeGreaterThanOrEqual(CHAT_DOCK_MIN_WIDTH - 160);
+      expect(localStorage.getItem(WIDTH_KEY)).toBeNull();           // not committed mid-flight
+      run(2);
+      const mid = parseFloat(panel().style.width);
+      expect(mid).not.toBe(start);                                    // it is moving, not snapped
+      // It carries the release velocity (outward first), then comes back.
+      run(40);
+      expect(Math.abs(parseFloat(panel().style.width) - CHAT_DOCK_MIN_WIDTH)).toBeLessThan(Math.abs(start - CHAT_DOCK_MIN_WIDTH));
+      run(240);
+      expect(panel().style.width).toBe(`${CHAT_DOCK_MIN_WIDTH}px`);
+      expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_MIN_WIDTH));
+    });
+
+    it('a fling never carries the dock further under the minimum than the rubber band allows', () => {
+      render(); run(3);
+      const edge = container.querySelector('[role="separator"]') as HTMLElement;
+      act(() => { edge.dispatchEvent(at('pointerdown', 900, 0)); });
+      act(() => { edge.dispatchEvent(at('pointermove', 1100, 8)); });
+      act(() => { edge.dispatchEvent(at('pointermove', 1300, 9)); });  // 200 px in 1 ms
+      act(() => { edge.dispatchEvent(at('pointerup', 1300, 10)); });
+      let lowest = Infinity;
+      for (let i = 0; i < 120; i += 1) { frame(); lowest = Math.min(lowest, parseFloat(panel().style.width)); }
+      expect(lowest).toBeGreaterThanOrEqual(CHAT_DOCK_MIN_WIDTH - 160);
+      expect(panel().style.width).toBe(`${CHAT_DOCK_MIN_WIDTH}px`);
+    });
+
+    it('the spring survives the resize edge unmounting (window drops under 1200 px mid-flight): it still lands inside the range and persists', () => {
+      render(); run(3);
+      dragBelowMinAndRelease();
+      run(2);
+      act(() => { setViewport(1100); window.dispatchEvent(new Event('resize')); });
+      run(240);
+      act(() => { setViewport(2560); window.dispatchEvent(new Event('resize')); });
+      run(3);
+      expect(parseFloat(panel().style.width)).toBeGreaterThanOrEqual(CHAT_DOCK_MIN_WIDTH);
+      expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_MIN_WIDTH));
+      expect(dockBox().style.transition).not.toBe('none');
+    });
+
+    it('closing the dock mid-spring still ends in a clamped, persisted width', () => {
+      render(); run(3);
+      dragBelowMinAndRelease();
+      run(2);
+      storeState.chatDockOpen = false;
+      act(() => { root.render(<ChatDock />); });
+      run(240);
+      storeState.chatDockOpen = true;
+      act(() => { root.render(<ChatDock />); });
+      run(10);
+      expect(parseFloat(panel().style.width)).toBeGreaterThanOrEqual(CHAT_DOCK_MIN_WIDTH);
+      expect(localStorage.getItem(WIDTH_KEY)).toBe(String(CHAT_DOCK_MIN_WIDTH));
+    });
   });
 
   it('follows the window: shrinking it clamps the dock, growing it back restores the preference', () => {
