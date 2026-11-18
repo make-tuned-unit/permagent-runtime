@@ -1204,7 +1204,7 @@ a[href]:active,
 }
 /* A native <details> gets the same for free where ::details-content exists;
    elsewhere it opens at once, as before. */
-@supports (interpolate-size: allow-keywords) and selector(::details-content) {
+@supports (interpolate-size: allow-keywords) { @supports selector(::details-content) {
   details::details-content {
     height: 0;
     overflow: clip;
@@ -1213,6 +1213,7 @@ a[href]:active,
       content-visibility var(--pa-dur-snappy, 462ms) allow-discrete;
   }
   details[open]::details-content { height: auto; }
+}
 }
 /* Reduced motion: the body appears/disappears at once and fades (opacity only);
    no height travel under either mechanism. */
