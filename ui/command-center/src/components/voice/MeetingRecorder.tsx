@@ -45,7 +45,7 @@ import { MeetingStartPopover } from './MeetingStartPopover';
 import { PanelFrame } from './PanelFrame';
 import { RecoveredMeetingCardBody, recoveredSummary } from './RecoveredMeetingCard';
 import { openMeeting } from './openMeeting';
-import { anchorFromRect, onNewMeetingRequest, type NewMeetingAnchor } from './newMeetingBridge';
+import { anchorFromRect, onNewMeeting, type NewMeetingAnchor } from '../meetings/newMeeting';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
@@ -221,7 +221,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   liveRef.current = live;
   const finishingRef = useRef(state === 'finishing');
   finishingRef.current = state === 'finishing';
-  useEffect(() => onNewMeetingRequest(anchor => {
+  useEffect(() => onNewMeeting(anchor => {
     if (liveRef.current) useCommandCenter.getState().openChatDock();
     else if (!finishingRef.current) openStart(anchor);
   }), [openStart]);

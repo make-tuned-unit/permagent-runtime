@@ -75,6 +75,7 @@ describe('PersonDetailModal meetings', () => {
     expect(body.title).toBe('Coffee');
     expect(body.starts_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(body.starts_at.endsWith('Z') || body.starts_at.includes('+') || body.starts_at.includes('-')).toBe(true);
-    expect(body.follow_up_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    // Follow up in a week is off by default now: no follow-up is sent unless the owner turns it on.
+    expect(body.follow_up_at).toBeUndefined();
   });
 });

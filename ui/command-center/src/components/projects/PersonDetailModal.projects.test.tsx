@@ -112,9 +112,10 @@ describe('PersonDetailModal projects row', () => {
     expect(start).not.toBeNull();
     await act(async () => { start!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 
-    const calendar = container.querySelector<HTMLInputElement>('input[aria-label="Also add to Apple Calendar"]');
+    // The Calendar choice is a switch labelled "Add to Calendar" now (it was a checkbox).
+    const calendar = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Add to Calendar"]');
     expect(calendar).not.toBeNull();
-    expect(calendar!.checked).toBe(false);
+    expect(calendar!.getAttribute('aria-checked')).toBe('false');
     await act(async () => { button('Log meeting').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     const request = apiFetch.mock.calls.find(([url, options]) => url.endsWith('/meetings') && options?.method === 'POST');
     expect(request).toBeDefined();
@@ -122,9 +123,9 @@ describe('PersonDetailModal projects row', () => {
 
     const nextStart = container.querySelector<HTMLButtonElement>('button[aria-label="Log a meeting"]')!;
     await act(async () => { nextStart.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
-    const optedIn = container.querySelector<HTMLInputElement>('input[aria-label="Also add to Apple Calendar"]')!;
+    const optedIn = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Add to Calendar"]')!;
     await act(async () => { optedIn.click(); });
-    expect(optedIn.checked).toBe(true);
+    expect(optedIn.getAttribute('aria-checked')).toBe('true');
     await act(async () => { button('Log meeting').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     const createRequests = apiFetch.mock.calls.filter(([url, options]) => url.endsWith('/meetings') && options?.method === 'POST');
     expect(JSON.parse(createRequests[1][1].body).sync_calendar).toBe(true);

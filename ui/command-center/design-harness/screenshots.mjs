@@ -11,7 +11,7 @@ import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const origin = 'http://127.0.0.1:5317';
+const origin = `http://127.0.0.1:${process.env.HARNESS_PORT || 5317}`;
 const outDir = resolve(process.argv[2] || 'design-harness/shots');
 mkdirSync(outDir, { recursive: true });
 
@@ -55,7 +55,7 @@ const MORE = [
   { id: 'real-dock', file: 'real-live-more-docked-1280x800', w: 1280, h: 800, steps: MORE_STEPS },
   { id: 'real-dock', file: 'real-live-more-docked-1024x640', w: 1024, h: 640, steps: MORE_STEPS },
 ];
-const STATES = process.env.SET === 'more' || process.env.SET === 'fix' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
 const BANNED = /\b(triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|system audio(?! recording))\b/i;
@@ -67,6 +67,7 @@ let failed = false;
 try {
   const shots = [];
   for (const state of STATES) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${state.replace(/^built-/, '')}-${name}.png`, rt: false });
+  for (const st of (process.env.HARNESS_RT || '').split(',').filter(Boolean)) for (const [theme, name] of THEMES) shots.push({ state: st, theme, file: `${st}-${name}-reduce-transparency.png`, rt: true });
   if (process.env.SET === 'more') {
     for (const x of MORE) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
   } else if (process.env.SET === 'fix') {
@@ -77,7 +78,7 @@ try {
   } else if (process.env.SET === 'upa') {
     shots.push({ state: 'built-live', theme: 'dark', file: 'live-dark-reduce-transparency.png', rt: true });
     shots.push({ state: 'built-live', theme: 'silver', file: 'live-light-reduce-transparency.png', rt: true });
-  } else {
+  } else if (!process.env.HARNESS_STATES) {
     shots.push({ state: 'live', theme: 'dark', file: 'live-dark-reduce-transparency.png', rt: true });
     shots.push({ state: 'live', theme: 'silver', file: 'live-light-reduce-transparency.png', rt: true });
   }
@@ -116,7 +117,7 @@ try {
       }
     }
     await page.locator(SURFACE).first().waitFor({ state: 'visible', timeout: 20000 });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(shot.state.startsWith('u3-') ? 1500 : 400);
     const surface = page.locator(SURFACE).first();
     const controls = await surface.locator(CONTROLS).count();
     const menuItems = await page.locator('[role="menuitem"]').count();

@@ -19,7 +19,8 @@ import { tmpdir } from 'node:os';
 import react from '@vitejs/plugin-react';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-export const harnessOrigin = 'http://127.0.0.1:5317';
+const PORT = Number(process.env.HARNESS_PORT || 5317);
+export const harnessOrigin = `http://127.0.0.1:${PORT}`;
 // node_modules is a symlink into another worktree in the lane checkouts: keep
 // Vite's dependency cache out of it.
 const cacheDir = process.env.PERMAGENT_UI_CACHE_DIR || resolve(tmpdir(), 'permagent-design-harness-vite');
@@ -36,8 +37,8 @@ export default {
   resolve: { dedupe: ['react', 'react-dom'] },
   optimizeDeps: { entries: ['design-harness/index.html'] },
   server: {
-    host: '127.0.0.1', port: 5317, strictPort: true, open: false,
-    hmr: { host: '127.0.0.1', clientPort: 5317 },
+    host: '127.0.0.1', port: PORT, strictPort: true, open: false,
+    hmr: { host: '127.0.0.1', clientPort: PORT },
     fs: { strict: true, allow: [root, cacheDir, modules], deny: ['.env', '.env.*', '*.{crt,pem,key}', '**/.git/**'] },
   },
 };

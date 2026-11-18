@@ -1,0 +1,65 @@
+/*
+ * Meetings surfaces: the summary's typography and the motion this node needs.
+ * Every number comes from a custom property the component sets from tokens.ts
+ * (--ms-*); nothing here invents a size or a duration.
+ *
+ * LOCAL MOTION BLOCK (docs/design/MOTION_RULES_2026-11-18.md). The shared
+ * utilities (.pa-enter, .pa-shake, .pa-expand, src/lib/motion.ts) are being
+ * added on another branch. These are the local stand-ins, named .ms-*, marked
+ * so they can be swapped for the shared ones at merge. The shake's numbers
+ * (350ms, 6px, 4 cycles) are the rules' NEW `shake` token.
+ */
+
+/* ── Summary typography (§4d): 15px at the reading leading, dot bullets ── */
+.ms-summary { max-width: 68ch; font-size: var(--ms-fs); line-height: var(--ms-leading); color: var(--ms-fg); overflow-wrap: anywhere; }
+.ms-summary h1, .ms-summary h2, .ms-summary h3, .ms-summary h4 {
+  font-size: var(--ms-fs); line-height: var(--ms-head-lh); font-weight: 600; margin: 0 0 var(--ms-gap-sm);
+}
+.ms-summary > :not(:first-child):is(h1, h2, h3, h4) { margin-top: var(--ms-gap-section); }
+.ms-summary p { margin: 0 0 var(--ms-gap-sm); white-space: pre-line; }
+.ms-summary ul, .ms-summary ol { list-style: none; margin: 0 0 var(--ms-gap-sm); padding: 0; counter-reset: ms; }
+.ms-summary li { position: relative; padding-left: var(--ms-indent); margin: 0 0 var(--ms-gap-sm); white-space: pre-line; }
+.ms-summary ul > li::before {
+  content: ''; position: absolute; left: 0; top: 0.62em; width: var(--ms-dot); height: var(--ms-dot);
+  border-radius: var(--ms-dot-r); background: var(--ms-dim);
+}
+.ms-summary li > p { margin: 0; }
+/* The shared renderer spaces list items with Tailwind's space-y (specificity 0,3,0): these outrank it so every gap is the same. */
+.ms-summary :is(ul, ol) > li:first-child { margin: 0; }
+.ms-summary :is(ul, ol) > li:not([hidden]):not(:first-child) { margin: var(--ms-gap-sm) 0 0; }
+.ms-summary ol > li { counter-increment: ms; }
+.ms-summary ol > li::before { content: counter(ms) '.'; position: absolute; left: 0; color: var(--ms-dim); }
+.ms-summary[data-dim='true'] { opacity: 0.6; }
+
+/* ── LOCAL MOTION: enter from 0.97 with opacity, origin at the trigger ── */
+@keyframes ms-enter { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
+.ms-enter {
+  transform-origin: var(--ms-origin, top center);
+  animation: ms-enter var(--ms-dur-enter) var(--ms-ease-out) backwards;
+  animation-delay: var(--ms-enter-delay, 0ms);
+}
+@keyframes ms-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ── LOCAL MOTION: directional slide between the library and a page ── */
+@keyframes ms-slide-in-right { from { opacity: 0; transform: translateX(var(--ms-slide)); } to { opacity: 1; transform: none; } }
+@keyframes ms-slide-in-left { from { opacity: 0; transform: translateX(calc(var(--ms-slide) * -1)); } to { opacity: 1; transform: none; } }
+.ms-slide-forward { animation: ms-slide-in-right var(--ms-dur-smooth) var(--ms-ease-smooth) both; }
+.ms-slide-back { animation: ms-slide-in-left var(--ms-dur-smooth) var(--ms-ease-smooth) both; }
+
+/* ── LOCAL MOTION: a failed save shakes the action row once ── */
+@keyframes ms-shake {
+  0%, 100% { transform: translateX(0); }
+  12.5%, 37.5%, 62.5%, 87.5% { transform: translateX(var(--ms-shake)); }
+  25%, 50%, 75% { transform: translateX(calc(var(--ms-shake) * -1)); }
+}
+.ms-shake { animation: ms-shake 350ms var(--ms-ease-out) 1; }
+
+/* ── Reduced motion: movement becomes the 150ms fade; the shake is dropped ── */
+@media (prefers-reduced-motion: reduce) {
+  .ms-enter, .ms-slide-forward, .ms-slide-back { animation: ms-fade var(--ms-dur-fade) linear both; transform: none; }
+  .ms-shake { animation: none; }
+}
+:root[data-reduce-motion='true'] .ms-enter,
+:root[data-reduce-motion='true'] .ms-slide-forward,
+:root[data-reduce-motion='true'] .ms-slide-back { animation: ms-fade var(--ms-dur-fade) linear both; transform: none; }
+:root[data-reduce-motion='true'] .ms-shake { animation: none; }

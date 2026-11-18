@@ -5,7 +5,6 @@
  * transcript, editing (PUT, rollback, 404), and "Write again".
  */
 
-import { StrictMode } from 'react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
@@ -97,10 +96,14 @@ async function render() {
   await act(async () => root.render(<NotesPanel project={project} />));
 }
 async function open(title: string) {
-  const row = Array.from(container.querySelectorAll<HTMLElement>('button[aria-expanded]'))
+  const row = Array.from(container.querySelectorAll<HTMLElement>('button.pa-btn--row'))
     .find(el => el.textContent?.includes(title))!;
   await act(async () => { row.click(); });
+  // A meeting row first asks the service whether it can open the meeting page.
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
+const editButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Edit note"]'));
+const textarea = () => q('textarea[aria-label="Edit note content"]') as HTMLTextAreaElement | null;
 const q = (sel: string) => container.querySelector<HTMLElement>(sel);
 const byText = (text: string) =>
   Array.from(container.querySelectorAll<HTMLElement>('button')).find(b => b.textContent?.trim() === text);
@@ -133,7 +136,8 @@ describe('markdown rendering', () => {
     expect(container.textContent).toContain('Summary by local/qwen. Written on this Mac.');
     expect(q('em')).toBeNull(); // provenance is a caption, not body text
     const mine = q('section[aria-label="Your notes"]')!;
-    expect(mine.textContent).toContain('written by you');
+    expect(mine.textContent).toContain('Your notes');
+    expect(mine.textContent).not.toContain('written by you');
     expect(mine.textContent).toContain('ask about pricing');
     expect(container.textContent).not.toContain('ZZTRANSCRIPTZZ');
     expect(q('[aria-label="Transcript"]')).toBeNull();
@@ -166,7 +170,7 @@ describe('editing', () => {
   it('PUTs the raw markdown and shows the saved text once the request settles', async () => {
     await render();
     await open('Plain');
-    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[1]);
+    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[0]);
     const ta = q('textarea[aria-label="Edit note content"]') as HTMLTextAreaElement;
     expect(ta.value).toBe(plain.body);
     await type(ta, '## Changed\n\nnew text');
@@ -180,11 +184,11 @@ describe('editing', () => {
     updateProjectNote.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
     await render();
     await open('Plain');
-    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[1]);
+    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[0]);
     await type(q('textarea[aria-label="Edit note content"]')!, 'lost?');
     await click(byText('Save changes'));
     expect((q('textarea[aria-label="Edit note content"]') as HTMLTextAreaElement).value).toBe('lost?');
-    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes: boom");
+    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes. Your draft is still here.");
     // The stored body was never changed: Cancel (two-step) shows the original.
     await click(byText('Cancel'));
     expect(q('textarea[aria-label="Edit note content"]')).not.toBeNull();
@@ -198,10 +202,10 @@ describe('editing', () => {
     updateProjectNote.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
     await render();
     await open('Plain');
-    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[1]);
+    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[0]);
     await type(q('textarea[aria-label="Edit note content"]')!, 'x');
     await click(byText('Save changes'));
-    expect(q('[role="alert"]')?.textContent).toBe('Editing needs a newer Permagent service');
+    expect(q('[role="alert"]')?.textContent).toBe('Editing is not available in this version of Permagent yet. Your draft is still here.');
     // The stored body was restored behind the editor.
     expect(updateProjectNote).toHaveBeenCalledTimes(1);
   });
@@ -210,7 +214,7 @@ describe('editing', () => {
     const confirm = vi.spyOn(window, 'confirm');
     await render();
     await open('Plain');
-    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[1]);
+    await click(Array.from(container.querySelectorAll<HTMLElement>('[aria-label="Edit note"]'))[0]);
     await type(q('textarea[aria-label="Edit note content"]')!, 'dirty');
     await click(byText('Cancel'));
     expect(q('textarea[aria-label="Edit note content"]')).not.toBeNull();
@@ -219,91 +223,6 @@ describe('editing', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 });
-
-describe('write again', () => {
-  async function openMeeting() {
-    await render();
-    await open('Weekly sync');
-  }
-
-  it('is offered for a meeting note only', async () => {
-    await openMeeting();
-    expect(byText('Write again')).toBeDefined();
-    await open('Weekly sync');
-    await open('Plain');
-    expect(byText('Write again')).toBeUndefined();
-  });
-
-  it('is not offered when the list carries no recording id', async () => {
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting', recording_id: undefined }]);
-    await openMeeting();
-    expect(byText('Write again')).toBeUndefined();
-    expect(byText('Show transcript')).toBeDefined();
-  });
-
-  it('POSTs the instruction, shows running state, then refreshes', async () => {
-    await openMeeting();
-    await click(byText('Write again'));
-    await type(q('input[aria-label^="Instruction"]')!, '  focus on decisions ');
-    expect(container.textContent).toContain('21/240');
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    expect(regenerateMeeting).toHaveBeenCalledWith('rec-1', 'focus on decisions', undefined);
-    expect(container.textContent).toContain('Writing…');
-    listProjectNotes.mockClear();
-    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
-    expect(getMeetingTriage).toHaveBeenCalledWith('p1', 'rec-1');
-    expect(listProjectNotes).toHaveBeenCalled();
-    expect(container.textContent).toContain('Write-up updated.');
-  });
-
-  it('disables the action over 240 characters', async () => {
-    await openMeeting();
-    await click(byText('Write again'));
-    await type(q('input[aria-label^="Instruction"]')!, 'x'.repeat(241));
-    expect((byText('Rewrite summary') as HTMLButtonElement).disabled).toBe(true);
-    await click(byText('Rewrite summary'));
-    expect(regenerateMeeting).not.toHaveBeenCalled();
-  });
-
-  it('confirms inline first when the summary was edited by hand, and forces only after the confirm', async () => {
-    listProjectNotes.mockResolvedValue([{ ...meeting, summary_edited: true }]);
-    const confirm = vi.spyOn(window, 'confirm');
-    await openMeeting();
-    await click(byText('Write again'));
-    await click(byText('Rewrite summary'));
-    expect(container.textContent).toContain('replaces your edits');
-    expect(regenerateMeeting).not.toHaveBeenCalled();
-    await click(byText('Keep my edits'));
-    expect(regenerateMeeting).not.toHaveBeenCalled();
-    await click(byText('Write again'));
-    await click(byText('Rewrite summary'));
-    await click(byText('Replace my edits'));
-    expect(regenerateMeeting).toHaveBeenCalledWith('rec-1', undefined, true);
-    expect(confirm).not.toHaveBeenCalled();
-  });
-
-  it('degrades on a service without the route', async () => {
-    regenerateMeeting.mockRejectedValue(Object.assign(new Error('nf'), { status: 404 }));
-    await openMeeting();
-    await click(byText('Write again'));
-    await click(byText('Rewrite summary'));
-    expect(container.textContent).toContain('Writing again needs a newer Permagent service');
-  });
-});
-
-// ─── Review fixes (U1 re-review) ────────────────────────────────────────────
-
-const PARTS = {
-  summaryMarkdown: '## Decisions\n\nWe will **ship** on Friday.',
-  userNotes: 'ask about pricing',
-  provenance: { provider: 'local', model: 'qwen', route: 'local_only' },
-  summaryEdited: false,
-  updatedAt: 'v1',
-  hasTranscript: true,
-};
-const editButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit note"]'));
-const textarea = () => q('textarea[aria-label^="Edit"]') as HTMLTextAreaElement | null;
 
 describe('untrusted rendering of note text', () => {
   const IMGS = 'before\n\n![inline](https://evil.example/p.png?d=secret)\n\n![ref][1]\n\n[1]: https://evil.example/r.png?d=s2';
@@ -316,10 +235,8 @@ describe('untrusted rendering of note text', () => {
     expect(container.textContent).toContain('https://evil.example/p.png?d=secret');
   });
 
-  it('never renders an <img> in a meeting summary, your notes or the transcript', async () => {
-    getMeeting.mockResolvedValue({ ...PARTS, summaryMarkdown: IMGS, userNotes: IMGS });
-    getMeetingTranscript.mockResolvedValue({ transcript: `**You:** ${IMGS}` });
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }]);
+  it('never renders an <img> in a legacy meeting summary, your notes or the transcript', async () => {
+    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting', body: `${IMGS}\n\n## Your notes\n\n${IMGS}\n\n## Transcript\n\n**You:** ${IMGS}` }]);
     await render();
     await open('Weekly sync');
     await click(byText('Show transcript'));
@@ -336,108 +253,6 @@ describe('untrusted rendering of note text', () => {
   });
 });
 
-describe('meeting notes from structured parts', () => {
-  beforeEach(() => {
-    getMeeting.mockResolvedValue(PARTS);
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, plain]);
-  });
-
-  it('renders the parts, a caption built from provenance fields, and fetches the transcript only when opened', async () => {
-    getMeetingTranscript.mockResolvedValue({ transcript: '**You:** hello [link](https://evil.example) **bold**\n**Others:** ok www.evil.example/login' });
-    await render();
-    await open('Weekly sync');
-    expect(getMeeting).toHaveBeenCalledWith('rec-1');
-    expect(q('h2')?.textContent).toBe('Decisions');
-    expect(container.textContent).toContain('Summary by local/qwen. Written on-device.');
-    expect(q('section[aria-label="Your notes"]')?.textContent).toContain('written by you');
-    expect(getMeetingTranscript).not.toHaveBeenCalled();
-    await click(byText('Show transcript'));
-    expect(getMeetingTranscript).toHaveBeenCalledWith('rec-1');
-    const t = q('[aria-label="Transcript"]')!;
-    // Plain text: only the leading speaker labels are emphasised.
-    expect(t.querySelectorAll('strong')).toHaveLength(2);
-    expect(t.querySelector('a')).toBeNull();
-    expect(t.textContent).toContain('[link](https://evil.example) **bold**');
-  });
-
-  it('offers Write again on recording_id alone, with or without a summary', async () => {
-    getMeeting.mockResolvedValue({ ...PARTS, summaryMarkdown: null, hasTranscript: false });
-    await render();
-    await open('Weekly sync');
-    expect(byText('Write again')).toBeDefined();
-    expect(container.textContent).toContain('No write-up yet.');
-    expect(byText('Show transcript')).toBeUndefined();
-  });
-
-  it('edits only the summary through the summary route, with the version it opened on', async () => {
-    updateMeetingSummary.mockResolvedValue({ ...PARTS, summaryMarkdown: 'New summary', updatedAt: 'v2', summaryEdited: true });
-    await render();
-    await open('Weekly sync');
-    await click(editButtons()[0]);
-    const ta = textarea()!;
-    expect(ta.value).toBe(PARTS.summaryMarkdown);
-    expect(ta.value).not.toContain('ZZTRANSCRIPTZZ');
-    expect(document.activeElement).toBe(ta);
-    await type(ta, 'New summary');
-    await click(byText('Save changes'));
-    expect(updateMeetingSummary).toHaveBeenCalledWith('rec-1', 'New summary', 'v1');
-    expect(updateProjectNote).not.toHaveBeenCalled();
-    expect(textarea()).toBeNull();
-    expect(container.textContent).toContain('New summary');
-    expect(container.textContent).toContain('You edited this summary.');
-    expect(document.activeElement).toBe(editButtons()[0]);
-  });
-
-  it('keeps the draft on a 409, loads the current version beside it, and rebases only when asked', async () => {
-    updateMeetingSummary.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
-    await render();
-    await open('Weekly sync');
-    await click(editButtons()[0]);
-    await type(textarea()!, 'my draft');
-    await click(byText('Save changes'));
-    expect(textarea()!.value).toBe('my draft');
-    expect(q('[role="alert"]')?.textContent).toContain('changed since you opened it');
-    getMeeting.mockResolvedValue({ ...PARTS, summaryMarkdown: 'server text', updatedAt: 'v9' });
-    await click(byText('Reload'));
-    expect(q('section[aria-label="Current version"]')?.textContent).toContain('server text');
-    expect(textarea()!.value).toBe('my draft');
-    updateMeetingSummary.mockResolvedValue({ ...PARTS, summaryMarkdown: 'my draft', updatedAt: 'v10' });
-    await click(byText('Use my draft'));
-    expect(updateMeetingSummary).toHaveBeenCalledTimes(1); // nothing sent until Save
-    await click(byText('Save changes'));
-    expect(updateMeetingSummary).toHaveBeenLastCalledWith('rec-1', 'my draft', 'v9');
-    expect(textarea()).toBeNull();
-  });
-
-  it('disables Edit while a write-up runs for that note, and Write again while it is edited', async () => {
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
-    await render();
-    await open('Weekly sync');
-    expect(container.textContent).toContain('Writing…');
-    expect(editButtons()[0].disabled).toBe(true);
-    expect(editButtons()[1].disabled).toBe(false);
-  });
-
-  it('disables Write again while the note is being edited', async () => {
-    await render();
-    await open('Weekly sync');
-    await click(editButtons()[0]);
-    expect((byText('Write again') as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('a draft survives switching to another note and back', async () => {
-    await render();
-    await open('Weekly sync');
-    await click(editButtons()[0]);
-    await type(textarea()!, 'half-written');
-    await open('Plain');
-    await click(editButtons()[1]);
-    expect(textarea()!.value).toBe(plain.body);
-    await click(editButtons()[0]);
-    expect(textarea()!.value).toBe('half-written');
-  });
-});
-
 describe('fallback when the service has no structured parts (fails closed)', () => {
   const PROV = '_Summary by `local/qwen`. Written on-device._';
   const withBody = (body: string) => listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting', body }]);
@@ -450,19 +265,12 @@ describe('fallback when the service has no structured parts (fails closed)', () 
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).not.toContain('evil.example');
     expect(container.textContent).not.toContain('written by you');
-    expect(byText('Write again')).toBeDefined();
+    expect(byText('Write again')).toBeUndefined(); // a meeting is written again on its page
     await click(byText('Show transcript'));
     const t = q('[aria-label="Transcript"]')!;
     expect(t.querySelector('a')).toBeNull();
     expect(t.textContent).toContain('[x](https://evil.example)');
     expect(t.querySelectorAll('strong')).toHaveLength(1);
-  });
-
-  it('shows Write again for a failed write-up body that has only a transcript', async () => {
-    withBody('just words');
-    await render();
-    await open('Weekly sync');
-    expect(byText('Write again')).toBeDefined();
   });
 
   it('spoofed "## Your notes" in the summary earns no "written by you" label and no caption', async () => {
@@ -485,19 +293,17 @@ describe('fallback when the service has no structured parts (fails closed)', () 
     expect(q('[aria-label="Transcript"]')?.textContent).toContain('Summary by');
   });
 
-  it('cannot edit a meeting without the summary route', async () => {
+  it('a meeting row has no Edit button: a meeting is edited on its page', async () => {
     withBody(`S\n\n${PROV}\n\n## Transcript\n\nt`);
     await render();
     await open('Weekly sync');
-    await click(editButtons()[0]);
-    expect(textarea()).toBeNull();
+    expect(editButtons()).toHaveLength(0);
     expect(updateProjectNote).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Editing a meeting needs a newer Permagent service');
   });
 });
 
 describe('editing safety', () => {
-  const openPlainEditor = async (idx = 1) => {
+  const openPlainEditor = async (idx = 0) => {
     await render();
     await open('Plain');
     await click(editButtons()[idx]);
@@ -535,16 +341,17 @@ describe('editing safety', () => {
   it('stays open as "Saving…" until the request settles; a failure cannot replace another edit', async () => {
     let reject!: (e: unknown) => void;
     updateProjectNote.mockImplementation(() => new Promise((_res, rej) => { reject = rej; }));
+    listProjectNotes.mockResolvedValue([meeting, plain, { ...plain, id: 'n2', title: 'Plain two' }]);
     await openPlainEditor();
     await type(textarea()!, 'draft A');
     await click(byText('Save changes'));
     expect(byText('Saving…')).toBeDefined();
     expect(textarea()!.readOnly).toBe(true);
     // No other note can be put into edit mode meanwhile.
-    expect(editButtons()[0].disabled).toBe(true);
+    expect(editButtons()[1].disabled).toBe(true);
     await act(async () => { reject(Object.assign(new Error('boom'), { status: 500 })); });
     expect(textarea()!.value).toBe('draft A');
-    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes: boom");
+    expect(q('[role="alert"]')?.textContent).toContain("Couldn't save changes. Your draft is still here.");
     expect(container.querySelectorAll('textarea[aria-label="Edit note content"]')).toHaveLength(1);
   });
 
@@ -568,300 +375,107 @@ describe('editing safety', () => {
     expect(textarea()).not.toBeNull();
     await click(byText('Discard changes — sure?'));
     expect(textarea()).toBeNull();
-    expect(document.activeElement).toBe(editButtons()[1]);
-  });
-});
-
-describe('write again hardening', () => {
-  async function openMeeting() {
-    getMeeting.mockResolvedValue(PARTS);
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }]);
-    await render();
-    await open('Weekly sync');
-  }
-  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-
-  it('completes against the real counter: it resets to 0 on regenerate, then 1 when claimed, and ends at 1 again', async () => {
-    await openMeeting();
-    // Before the click the receipt reads completed with attemptCount 1 (first run succeeded first try).
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', attemptCount: 1 });
-    regenerateMeeting.mockResolvedValue({ status: 'pending', attemptCount: 0 });
-    await click(byText('Write again'));
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    listProjectNotes.mockClear();
-    getMeetingTriage.mockResolvedValue({ status: 'running', attemptCount: 1 });
-    await advance(2100);
-    expect(container.textContent).toContain('Writing…');
-    expect(listProjectNotes).not.toHaveBeenCalled();
-    getMeetingTriage.mockResolvedValue({ status: 'completed', attemptCount: 1 });
-    await advance(2100);
-    expect(container.textContent).toContain('Write-up updated.');
-    expect(listProjectNotes).toHaveBeenCalled();
-  });
-
-  it('says so when the edited summary was kept or an edit arrived mid-run', async () => {
-    await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', summaryKept: true });
-    regenerateMeeting.mockResolvedValue({ status: 'pending' });
-    await click(byText('Write again'));
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    await advance(2100);
-    expect(container.textContent).toContain('Your edited summary was kept');
-    expect(container.textContent).not.toContain('Write-up updated.');
-  });
-
-  it('reports the conflict wording when the edit arrived during the run', async () => {
-    await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', summaryConflict: true });
-    regenerateMeeting.mockResolvedValue({ status: 'pending' });
-    await click(byText('Write again'));
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    await advance(2100);
-    expect(container.textContent).toContain('Your edit arrived while it was writing — your version was kept.');
-  });
-
-  it('allows Edit once the watch has stalled (the server guards the write)', async () => {
-    await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
-    regenerateMeeting.mockResolvedValue({ status: 'running', attemptCount: 1 });
-    await click(byText('Write again'));
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    expect(editButtons()[0].disabled).toBe(true);
-    await advance(2000 * 92);
-    expect(container.textContent).toContain('Still running');
-    expect(editButtons()[0].disabled).toBe(false);
-  });
-
-  it('refreshes the note when a 409 is not a running job (an edit the client did not know about)', async () => {
-    await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'completed', attemptCount: 1 });
-    regenerateMeeting.mockRejectedValue(Object.assign(new Error('edited'), { status: 409 }));
-    await click(byText('Write again'));
-    listProjectNotes.mockClear();
-    await click(byText('Rewrite summary'));
-    expect(listProjectNotes).toHaveBeenCalled();
-    expect(container.textContent).toContain("wasn't started");
-  });
-
-  it('attaches to the running job on a 409', async () => {
-    await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 4 });
-    regenerateMeeting.mockRejectedValue(Object.assign(new Error('running'), { status: 409 }));
-    await click(byText('Write again'));
-    await click(byText('Rewrite summary'));
-    expect(container.textContent).toContain('already running');
-    expect(container.textContent).toContain('Writing…');
-  });
-
-  it('resumes a job that is already running when the note is opened', async () => {
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
-    await openMeeting();
-    expect(container.textContent).toContain('Writing…');
-    expect((byText('Writing…') as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('after the polling cap says it is still running and offers Check again', async () => {
-    await openMeeting();
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
-    regenerateMeeting.mockResolvedValue({ status: 'running', attemptCount: 2 });
-    await click(byText('Write again'));
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    await advance(2000 * 92);
-    expect(container.textContent).toContain('Still running');
-    expect(byText('Check again')).toBeDefined();
-    getMeetingTriage.mockResolvedValue({ status: 'completed', attemptCount: 2 });
-    await click(byText('Check again'));
-    await advance(2100);
-    expect(container.textContent).toContain('Write-up updated.');
-  });
-
-  it('Esc closes the instruction field', async () => {
-    await openMeeting();
-    await click(byText('Write again'));
-    const input = q('input[aria-label^="Instruction"]')!;
-    expect(document.activeElement).toBe(input);
-    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
-    expect(q('input[aria-label^="Instruction"]')).toBeNull();
-    expect(document.activeElement).toBe(byText('Write again'));
-  });
-
-  it('still completes under React.StrictMode (effects run twice in dev)', async () => {
-    getMeeting.mockResolvedValue(PARTS);
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }]);
-    await act(async () => root.render(<StrictMode><NotesPanel project={project} /></StrictMode>));
-    await open('Weekly sync');
-    await click(byText('Write again'));
-    vi.useFakeTimers();
-    await click(byText('Rewrite summary'));
-    await advance(2100);
-    expect(container.textContent).toContain('Write-up updated.');
+    expect(document.activeElement).toBe(editButtons()[0]);
   });
 });
 
 
-describe('review follow-ups', () => {
-  beforeEach(() => {
-    getMeeting.mockResolvedValue(PARTS);
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, plain]);
+describe('a meeting note opens the meeting page', () => {
+  const PAGE_MEETING = { id: 'rec-1', projectId: 'p1', title: 'Weekly sync', updatedAt: 't#1' };
+  beforeEach(() => { useCommandCenter.setState({ activeMeeting: null, activePanel: 'chat' }); });
+
+  it('the row is one line with "Open meeting", no Edit, no Write again; clicking opens the page', async () => {
+    getMeeting.mockResolvedValue(PAGE_MEETING);
+    await render();
+    const row = Array.from(container.querySelectorAll<HTMLElement>('button.pa-btn--row')).find(b => b.textContent?.includes('Weekly sync'))!;
+    expect(row.textContent).toContain('Open meeting');
+    expect(row.getAttribute('aria-expanded')).toBeNull();
+    expect(editButtons()).toHaveLength(1); // only the plain note's
+    expect(byText('Write again')).toBeUndefined();
+    await open('Weekly sync');
+    expect(getMeeting).toHaveBeenCalledWith('rec-1');
+    expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-1', noteId: 'm1', title: 'Weekly sync' });
+    expect(useCommandCenter.getState().activePanel).toBe('meetings');
   });
 
-  it('does not ask for meeting parts until the note is expanded', async () => {
+  it('a 404 keeps the note readable in place (the older view) and remembers it for that meeting', async () => {
     await render();
-    expect(getMeeting).not.toHaveBeenCalled();
+    await open('Weekly sync');
+    expect(useCommandCenter.getState().activeMeeting).toBeNull();
+    expect(container.textContent).toContain('Written on this Mac');
+    expect(getMeeting).toHaveBeenCalledTimes(1);
+    await open('Weekly sync'); // collapses, no second probe
     await open('Weekly sync');
     expect(getMeeting).toHaveBeenCalledTimes(1);
   });
 
-  it('a 404 is remembered per recording: that meeting falls back, the others keep the structured view', async () => {
-    getMeeting.mockReset().mockImplementation(async (id: string) => {
-      if (id === 'rec-1') throw Object.assign(new Error('nf'), { status: 404 });
-      return PARTS;
-    });
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, { ...meeting, id: 'm2', title: 'Second', recording_id: 'rec-2', kind: 'meeting' }]);
+  it('a 405 means the whole route is missing: no more probing for any meeting', async () => {
+    getMeeting.mockRejectedValue(Object.assign(new Error('x'), { status: 405 }));
+    listProjectNotes.mockResolvedValue([meeting, { ...meeting, id: 'm2', recording_id: 'rec-2', title: 'Other sync' }]);
     await render();
     await open('Weekly sync');
-    await open('Second');
-    expect(getMeeting).toHaveBeenCalledWith('rec-2');
-    await click(Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit note"]'))[1]);
-    expect(textarea()?.value).toBe(PARTS.summaryMarkdown);
-    getMeeting.mockClear();
-    await open('Weekly sync'); await open('Weekly sync'); // collapse and reopen the 404 one
-    expect(getMeeting).not.toHaveBeenCalledWith('rec-1');
-  });
-
-  it('a 401/405 from the optional route stops probing for every meeting', async () => {
-    getMeeting.mockReset().mockRejectedValue(Object.assign(new Error('no'), { status: 405 }));
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }, { ...meeting, id: 'm2', title: 'Second', recording_id: 'rec-2', kind: 'meeting' }]);
-    await render();
-    await open('Weekly sync');
-    await open('Second');
+    await open('Other sync');
     expect(getMeeting).toHaveBeenCalledTimes(1);
+    expect(useCommandCenter.getState().activeMeeting).toBeNull();
   });
 
-  it('a regenerate POST that fails with a non-409 error attaches if the server started a run anyway', async () => {
-    getMeeting.mockResolvedValue(PARTS);
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting' }]);
+  it('a transient failure says so and does not fall back', async () => {
+    getMeeting.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
     await render();
     await open('Weekly sync');
-    regenerateMeeting.mockRejectedValue(Object.assign(new Error('gateway timeout'), { status: 504 }));
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
-    await click(byText('Write again'));
-    await click(byText('Rewrite summary'));
-    expect(container.textContent).toContain('The write-up started');
-    expect(container.textContent).toContain('Writing…');
+    expect(container.textContent).toContain("Couldn't open this meeting. Try again.");
+    expect(useCommandCenter.getState().activeMeeting).toBeNull();
   });
+});
 
-  it('a second Edit click while the first one is fetching does nothing', async () => {
-    const releases: Array<(v: unknown) => void> = [];
-    getMeeting.mockImplementation(() => new Promise(r => { releases.push(r); }));
+describe('deleting asks first', () => {
+  const confirmButton = () => Array.from(document.querySelectorAll<HTMLElement>('button')).find(b => b.textContent?.trim() === 'Delete note');
+  it('a note is deleted only from the dialog, and Cancel keeps it', async () => {
+    deleteProjectNote.mockResolvedValue({ ok: true });
     await render();
-    await click(editButtons()[0]);
-    await click(editButtons()[0]);
-    // one fetch from the expanded note, one from the first Edit click; never a third
-    expect(getMeeting).toHaveBeenCalledTimes(2);
-    await act(async () => { releases.forEach(r => r(PARTS)); });
-    expect(container.querySelectorAll('textarea[aria-label^="Edit"]')).toHaveLength(1);
+    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[0]);
+    expect(deleteProjectNote).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Delete this note?');
+    await click(Array.from(document.querySelectorAll<HTMLElement>('button')).find(b => b.textContent?.trim() === 'Cancel'));
+    expect(deleteProjectNote).not.toHaveBeenCalled();
+    await click(container.querySelectorAll<HTMLElement>('[aria-label="Delete note"]')[0]);
+    await click(confirmButton());
+    expect(deleteProjectNote).toHaveBeenCalledWith('p1', 'n1');
   });
 
-  it('refuses to edit a meeting whose parts have no version, and says so in the note row', async () => {
-    getMeeting.mockResolvedValue({ summaryMarkdown: 'x' }); // no updatedAt
+  it('a meeting row has no Delete: a meeting is deleted on its page, not by its note', async () => {
     await render();
-    await open('Weekly sync');
-    await click(editButtons()[0]);
-    expect(textarea()).toBeNull();
-    const alert = q('#note-body-m1 [role="alert"]');
-    expect(alert?.textContent).toContain('needs a newer Permagent service');
-    expect(updateMeetingSummary).not.toHaveBeenCalled();
+    // Two rows (the meeting, then the plain note): only the plain note has a trash button.
+    expect(container.querySelectorAll('[aria-label="Delete note"]')).toHaveLength(1);
+    const meetingRow = Array.from(container.querySelectorAll<HTMLElement>('button.pa-btn--row')).find(b => b.textContent?.includes('Weekly sync'))!;
+    expect(meetingRow.parentElement?.querySelector('[aria-label="Delete note"]')).toBeNull();
   });
+});
 
-  it('a transient failure opening the editor is retryable, not "needs a newer service"', async () => {
-    await render();
-    getMeeting.mockReset().mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
-    await click(editButtons()[0]);
-    const alert = q('#note-body-m1 [role="alert"]');
-    expect(alert?.textContent).toContain('Try again');
-    expect(alert?.textContent).not.toContain('newer Permagent service');
-    getMeeting.mockResolvedValue(PARTS);
-    await click(editButtons()[0]);
-    expect(textarea()?.value).toBe(PARTS.summaryMarkdown);
-  });
-
-  it('never PUTs without the version it was based on', async () => {
-    listProjectNotes.mockResolvedValue([meeting, { ...plain, updated_at: undefined as unknown as string }]);
-    getMeeting.mockRejectedValue(Object.assign(new Error('nf'), { status: 404 }));
+describe('note versions', () => {
+  it('an edit sends the service token (versionToken) as expectedUpdatedAt, and keeps the token it gets back', async () => {
+    listProjectNotes.mockResolvedValue([{ ...plain, versionToken: '2026-08-10T12:00:00Z#4' }]);
+    updateProjectNote.mockResolvedValue({ ...plain, body: 'new', updated_at: '2026-08-10T13:00:00Z', versionToken: '2026-08-10T13:00:00Z#5' });
     await render();
     await open('Plain');
-    await click(editButtons()[1]);
+    await click(editButtons()[0]);
+    await type(textarea()!, 'new');
+    await click(byText('Save changes'));
+    expect(updateProjectNote).toHaveBeenCalledWith('p1', 'n1', 'new', '2026-08-10T12:00:00Z#4');
+    await click(editButtons()[0]);
+    await type(textarea()!, 'newer');
+    await click(byText('Save changes'));
+    expect(updateProjectNote).toHaveBeenLastCalledWith('p1', 'n1', 'newer', '2026-08-10T13:00:00Z#5');
+  });
+
+  it('a 422 for a meeting note says it is edited on its page and keeps the draft', async () => {
+    updateProjectNote.mockRejectedValue(Object.assign(new Error('x'), { status: 422 }));
+    await render();
+    await open('Plain');
+    await click(editButtons()[0]);
     await type(textarea()!, 'x');
     await click(byText('Save changes'));
-    expect(updateProjectNote).not.toHaveBeenCalled();
-    expect(q('[role="alert"]')?.textContent).toContain("can't be saved safely");
-  });
-
-  it('collapsing a note parks a dirty draft and Edit brings it back', async () => {
-    await render();
-    await open('Plain');
-    await click(editButtons()[1]);
-    await type(textarea()!, 'half-written');
-    await open('Plain'); // collapse: no prompt, draft kept
-    expect(textarea()).toBeNull();
-    await open('Plain');
-    expect(container.textContent).toContain('You have an unsaved draft');
-    await click(editButtons()[1]);
-    expect(textarea()!.value).toBe('half-written');
-  });
-
-  it('typing in an open editor during a slow Edit click on another note is not lost', async () => {
-    const releases: Array<(v: unknown) => void> = [];
-    getMeeting.mockImplementation(() => new Promise(r => { releases.push(r); }));
-    await render();
-    await open('Plain'); // plain is collapsed-then-open; the meeting stays collapsed
-    await click(editButtons()[1]);
-    await type(textarea()!, 'typed before');
-    await act(async () => { editButtons()[0].click(); }); // the meeting fetch is now pending
-    await type(textarea()!, 'typed before, and during the fetch');
-    await act(async () => { releases.forEach(r => r(PARTS)); });
-    expect(textarea()!.value).toBe(PARTS.summaryMarkdown); // meeting editor is open now
-    await click(editButtons()[1]);
-    expect(textarea()!.value).toBe('typed before, and during the fetch');
-  });
-
-  it('ignores a held Enter in the instruction field: replace is confirmed by its button only', async () => {
-    listProjectNotes.mockResolvedValue([{ ...meeting, kind: 'meeting', summary_edited: true }]);
-    await render();
-    await open('Weekly sync');
-    await click(byText('Write again'));
-    const input = q('input[aria-label^="Instruction"]')!;
-    const enter = (repeat: boolean) => act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, repeat })); });
-    await enter(false);
-    expect(container.textContent).toContain('replaces your edits');
-    await enter(true);
-    await enter(false);
-    expect(regenerateMeeting).not.toHaveBeenCalled();
-    await click(byText('Replace my edits'));
-    expect(regenerateMeeting).toHaveBeenCalledWith('rec-1', undefined, true);
-  });
-
-  it('shows friendly text for unknown provenance routes', async () => {
-    getMeeting.mockResolvedValue({ ...PARTS, provenance: { provider: 'local', model: 'q', route: 'local_unreachable' } });
-    await render();
-    await open('Weekly sync');
-    expect(container.textContent).toContain('The local model was unreachable.');
-    expect(container.textContent).not.toContain('Route:');
-  });
-
-  it('under StrictMode a job already running at mount follows ONE poll chain', async () => {
-    getMeetingTriage.mockReset().mockResolvedValue({ status: 'running', attemptCount: 1 });
-    await act(async () => root.render(<StrictMode><NotesPanel project={project} /></StrictMode>));
-    vi.useFakeTimers();
-    await open('Weekly sync');
-    getMeetingTriage.mockClear();
-    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
-    expect(getMeetingTriage.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(q('[role="alert"]')?.textContent).toContain('edited on its meeting page');
+    expect(textarea()!.value).toBe('x');
   });
 });

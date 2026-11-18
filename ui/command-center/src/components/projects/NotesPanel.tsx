@@ -21,13 +21,14 @@
  */
 
 import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, FiChevronRight, FiEdit2, FiRefreshCw } from 'react-icons/fi';
-import { api, type MeetingParts } from '../../lib/api';
+import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, FiChevronRight, FiEdit2 } from 'react-icons/fi';
+import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { useDictation } from '../../hooks/useDictation';
 import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { IconButton } from '../common/IconButton';
 import { TextArea, TextField } from '../common/Field';
 import { Panel } from './Panel';
@@ -37,21 +38,9 @@ import type { Project, ProjectNote } from './types';
 
 import { Tooltip } from '../common/Tooltip';
 
-type PartsState = { kind: 'server'; m: MeetingParts } | { kind: 'legacy'; status?: number };
-
-/** The minimum a meeting response must be before it is trusted: an object with a version. */
-function validMeetingParts(m: unknown): m is MeetingParts {
-  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
-  const o = m as Record<string, unknown>;
-  const optStr = (v: unknown) => v == null || typeof v === 'string';
-  return typeof o.updatedAt === 'string' && o.updatedAt !== '' && optStr(o.summaryMarkdown) && optStr(o.userNotes);
-}
-/** `key` is the note's `updated_at` the parts were fetched for. */
-interface PartsEntry { key: string; state: PartsState }
-
 interface EditingState {
   id: string;
-  kind: 'meeting' | 'note';
+  kind: 'note';
   draft: string;
   /** The text the editor opened on (dirty = draft differs). */
   original: string;
@@ -64,8 +53,12 @@ interface EditingState {
   /** First Cancel/Esc on a dirty draft asks; the second discards. */
   confirmDiscard: boolean;
 }
-function newEditing(id: string, kind: 'meeting' | 'note', text: string, baseUpdatedAt: string | null): EditingState {
-  return { id, kind, draft: text, original: text, baseUpdatedAt, phase: 'editing', error: null, conflict: null, confirmDiscard: false };
+/** The version an edit is based on: the service's opaque token when it sends one, else `updated_at`. */
+function versionOf(n: ProjectNote): string | null {
+  return n.versionToken ?? n.updated_at ?? null;
+}
+function newEditing(id: string, text: string, baseUpdatedAt: string | null): EditingState {
+  return { id, kind: 'note', draft: text, original: text, baseUpdatedAt, phase: 'editing', error: null, conflict: null, confirmDiscard: false };
 }
 
 export function NotesPanel({ project }: { project: Project }) {
@@ -106,64 +99,41 @@ export function NotesPanel({ project }: { project: Project }) {
     const t = setTimeout(() => setHighlightId(null), 2600);
     return () => clearTimeout(t);
   }, [pendingNote, notes, project.id, clearPendingNoteNavigation]);
+  const [confirmDelete, setConfirmDelete] = useState<ProjectNote | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadGeneration = useRef(0);
 
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
 
-  // ── Meeting parts ─────────────────────────────────────────────────────────
-  // A meeting note renders from structured parts (`GET /api/meetings/{id}`),
-  // fetched when the note is opened. A service without the route leaves the
-  // note on the fail-closed body parse ('legacy'); a legacy meeting cannot be
-  // edited (its summary has no route to be written through).
-  const [parts, setParts] = useState<Record<string, PartsEntry>>({});
-  const partsInflight = useRef(new Set<string>());
-  // Once a service answers 401/404/405 for the meetings route it is remembered
-  // as unavailable for this panel's life: no more probing on every open.
-  // A 404 is remembered per recording (that meeting falls back, the others keep
-  // the structured view); only a 401/405 says the whole route is missing.
-  const partsUnavailable = useRef(false);
-  const partsMissing = useRef(new Set<string>());
-  const fetchParts = useCallback(async (note: ProjectNote): Promise<PartsState> => {
-    if (partsUnavailable.current || partsMissing.current.has(note.recording_id as string)) return { kind: 'legacy', status: 404 };
+  // ── Opening a meeting ──────────────────────────────────────────────────────
+  // A meeting note's row opens the meeting page (`openMeeting(meetingId, noteId)`).
+  // The page needs the meetings routes; a service without them (401/404/405)
+  // keeps the note readable here, in place, as before (the fail-closed body
+  // parse). A 404 is remembered per recording; only a 401/405 says the whole
+  // route is missing.
+  const openMeetingPage = useCommandCenter(s => s.openMeeting);
+  const routeMissing = useRef(false);
+  const missing = useRef(new Set<string>());
+  const [legacyOpen, setLegacyOpen] = useState<Set<string>>(new Set());
+  const [opening, setOpening] = useState<string | null>(null);
+  const openMeeting = useCallback(async (note: ProjectNote) => {
+    const meetingId = note.recording_id as string;
+    const legacy = () => setLegacyOpen(prev => { const n = new Set(prev); if (n.has(note.id)) n.delete(note.id); else n.add(note.id); return n; });
+    if (routeMissing.current || missing.current.has(meetingId)) { legacy(); return; }
+    setRowNotice(n => (n?.id === note.id ? null : n));
+    setOpening(note.id);
     try {
-      const m = await api.getMeeting(note.recording_id as string);
-      if (validMeetingParts(m)) return { kind: 'server', m };
-      return { kind: 'legacy', status: 404 }; // wrapped, partial or version-less: not usable
+      const m = await api.getMeeting(meetingId);
+      if (!m || typeof m !== 'object' || typeof (m as { updatedAt?: unknown }).updatedAt !== 'string') { missing.current.add(meetingId); legacy(); return; }
+      openMeetingPage(meetingId, note.id, note.title);
     } catch (e) {
       const status = (e as { status?: number }).status;
-      if (status === 401 || status === 405) partsUnavailable.current = true;
-      else if (status === 404) partsMissing.current.add(note.recording_id as string);
-      return { kind: 'legacy', status };
-    }
-  }, []);
-  useEffect(() => {
-    for (const note of notes) {
-      if (!expanded.has(note.id) || !isMeetingNote(note) || !note.recording_id) continue;
-      const key = note.updated_at;
-      if (parts[note.id]?.key === key) continue;
-      const flight = `${note.id}|${key}`;
-      if (partsInflight.current.has(flight)) continue;
-      partsInflight.current.add(flight);
-      void fetchParts(note).then(state => {
-        partsInflight.current.delete(flight);
-        setParts(prev => ({ ...prev, [note.id]: { key, state } }));
-      });
-    }
-  }, [notes, expanded, parts, fetchParts]);
-
-  // ── Per-note write-up state ───────────────────────────────────────────────
-  // Notes whose write-up is running (reported by their WriteAgain control).
-  const [running, setRunning] = useState<Set<string>>(new Set());
-  const setRunningFor = useCallback((id: string, on: boolean) => {
-    setRunning(prev => {
-      if (prev.has(id) === on) return prev;
-      const next = new Set(prev);
-      if (on) next.add(id); else next.delete(id);
-      return next;
-    });
-  }, []);
+      if (status === 401 || status === 405) { routeMissing.current = true; legacy(); }
+      else if (status === 404) { missing.current.add(meetingId); legacy(); }
+      else setRowNotice({ id: note.id, text: "Couldn't open this meeting. Try again." });
+    } finally { setOpening(null); }
+  }, [openMeetingPage]);
 
   // ── Editing ───────────────────────────────────────────────────────────────
   // One note at a time. A meeting note edits ONLY its summary (through the
@@ -174,9 +144,6 @@ export function NotesPanel({ project }: { project: Project }) {
   const [editing, setEditing] = useState<EditingState | null>(null);
   // Unsaved drafts of notes the user moved away from, by note id.
   const [parked, setParked] = useState<Record<string, EditingState>>({});
-  // Meeting notes whose summary was edited by hand in this session (the list
-  // may also say so via `summary_edited`).
-  const [editedLocal, setEditedLocal] = useState<Set<string>>(new Set());
   const editingRef = useRef<EditingState | null>(null);
   editingRef.current = editing;
   // A message about one note's Edit, shown in that note's row.
@@ -208,7 +175,7 @@ export function NotesPanel({ project }: { project: Project }) {
   };
   const editStarting = useRef(new Set<string>());
   const startEdit = async (note: ProjectNote) => {
-    if (editingRef.current?.phase === 'saving' || running.has(note.id)) return;
+    if (editingRef.current?.phase === 'saving' || isMeetingNote(note)) return;
     // A second click while the first one's fetch is in flight does nothing.
     if (editStarting.current.has(note.id)) return;
     editStarting.current.add(note.id);
@@ -221,23 +188,8 @@ export function NotesPanel({ project }: { project: Project }) {
     let next: EditingState;
     if (resume) {
       next = resume;
-    } else if (isMeetingNote(note)) {
-      setExpanded(prev => new Set(prev).add(note.id)); // so a notice shows in the row
-      const state: PartsState = note.recording_id ? await fetchParts(note) : { kind: 'legacy', status: 404 };
-      if (state.kind !== 'server') {
-        const missing = state.status === undefined ? false : (state.status === 404 || state.status === 405 || state.status === 401);
-        setRowNotice({
-          id: note.id,
-          text: missing
-            ? 'Editing a meeting needs a newer Permagent service'
-            : "Couldn't open this meeting for editing. Try again.",
-        });
-        return;
-      }
-      setParts(prev => ({ ...prev, [note.id]: { key: note.updated_at, state } }));
-      next = newEditing(note.id, 'meeting', state.m.summaryMarkdown ?? '', state.m.updatedAt ?? null);
     } else {
-      next = newEditing(note.id, 'note', note.body, note.updated_at ?? null);
+      next = newEditing(note.id, note.body, versionOf(note));
     }
     // Read the editor as it is NOW (typing may have happened during the fetch)
     // and park it through that, never from the state captured at click time.
@@ -264,12 +216,8 @@ export function NotesPanel({ project }: { project: Project }) {
 
   /** The version of the edited text the panel currently knows the service holds. */
   const knownVersion = (e: EditingState): { text: string; updatedAt: string | null } | null => {
-    if (e.kind === 'meeting') {
-      const st = parts[e.id]?.state;
-      return st?.kind === 'server' ? { text: st.m.summaryMarkdown ?? '', updatedAt: st.m.updatedAt ?? null } : null;
-    }
     const n = notes.find(x => x.id === e.id);
-    return n ? { text: n.body, updatedAt: n.updated_at ?? null } : null;
+    return n ? { text: n.body, updatedAt: versionOf(n) } : null;
   };
 
   const saveEdit = async () => {
@@ -294,20 +242,13 @@ export function NotesPanel({ project }: { project: Project }) {
     const settle = (patch: Partial<EditingState>) =>
       setEditing(e => (e && e.id === id && e.phase === 'saving' ? { ...e, phase: 'editing', ...patch } : e));
     try {
-      if (cur.kind === 'meeting') {
-        const saved = await api.updateMeetingSummary(note.recording_id as string, cur.draft, base);
-        setParts(prev => {
-          const old = prev[id];
-          const base = old?.state.kind === 'server' ? old.state.m : {};
-          const m: MeetingParts = { ...base, ...(saved && typeof saved === 'object' ? saved : {}), summaryMarkdown: cur.draft, summaryEdited: true };
-          return { ...prev, [id]: { key: old?.key ?? note.updated_at, state: { kind: 'server', m } } };
-        });
-        setEditedLocal(prev => new Set(prev).add(id));
-        void load();
-      } else {
+      {
         const saved = await api.updateProjectNote(project.id, id, cur.draft, base);
-        const newVersion = saved && typeof saved === 'object' && saved.updated_at ? saved.updated_at : null;
-        setNotes(prev => prev.map(n => (n.id === id ? { ...n, body: cur.draft, updated_at: newVersion ?? n.updated_at } : n)));
+        const newVersion = saved && typeof saved === 'object' && (saved.versionToken || saved.updated_at) ? (saved.versionToken ?? saved.updated_at) : null;
+        setNotes(prev => prev.map(n => (n.id === id ? {
+          ...n, body: cur.draft, updated_at: saved?.updated_at ?? n.updated_at,
+          ...(newVersion && saved?.versionToken ? { versionToken: saved.versionToken } : {}),
+        } : n)));
         if (!newVersion) void load(); // never guess the new version
       }
       setEditing(e => (e && e.id === id ? null : e));
@@ -317,6 +258,9 @@ export function NotesPanel({ project }: { project: Project }) {
       const status = (e as { status?: number }).status;
       if (status === 409) {
         settle({ conflict: { server: null, loading: false, failed: false } });
+      } else if (status === 422) {
+        // A meeting note is edited on its meeting page (reason: meeting_note).
+        settle({ error: 'A meeting is edited on its meeting page.' });
       } else if (status === 404 || status === 405) {
         // Distinguish "deleted elsewhere" from "this service has no such route".
         let gone = false;
@@ -324,9 +268,9 @@ export function NotesPanel({ project }: { project: Project }) {
           const list = await api.listProjectNotes(project.id);
           gone = Array.isArray(list) && !list.some(n => n.id === id);
         } catch { /* cannot tell: assume the route is missing */ }
-        settle({ error: gone ? 'This note was deleted elsewhere. Your draft is kept here.' : 'Editing needs a newer Permagent service' });
+        settle({ error: gone ? 'This note was deleted elsewhere. Your draft is kept here.' : 'Editing is not available in this version of Permagent yet. Your draft is still here.' });
       } else {
-        settle({ error: `Couldn't save changes: ${(e as Error).message || 'request failed'}` });
+        settle({ error: "Couldn't save changes. Your draft is still here." });
       }
     }
   };
@@ -336,21 +280,16 @@ export function NotesPanel({ project }: { project: Project }) {
     const cur = editing;
     if (!cur) return;
     const id = cur.id;
-    const note = notes.find(n => n.id === id);
     const patch = (c: EditingState['conflict'], error: string | null = null) =>
       setEditing(e => (e && e.id === id ? { ...e, conflict: c, error } : e));
     patch({ server: null, loading: true, failed: false });
     try {
-      if (cur.kind === 'meeting') {
-        const m = await api.getMeeting(note?.recording_id as string);
-        setParts(prev => ({ ...prev, [id]: { key: prev[id]?.key ?? note?.updated_at ?? '', state: { kind: 'server', m } } }));
-        patch({ server: { text: m.summaryMarkdown ?? '', updatedAt: m.updatedAt ?? null }, loading: false, failed: false });
-      } else {
+      {
         const list = await api.listProjectNotes(project.id);
         const fresh = Array.isArray(list) ? list.find(n => n.id === id) : undefined;
         if (!fresh) { patch(null, 'This note was deleted elsewhere. Your draft is kept here.'); return; }
         setNotes(list);
-        patch({ server: { text: fresh.body, updatedAt: fresh.updated_at ?? null }, loading: false, failed: false });
+        patch({ server: { text: fresh.body, updatedAt: versionOf(fresh) }, loading: false, failed: false });
       }
     } catch {
       patch({ server: null, loading: false, failed: true });
@@ -374,8 +313,6 @@ export function NotesPanel({ project }: { project: Project }) {
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
-    // A transient fetch failure must not pin a note to the fallback.
-    setParts(prev => (prev[id]?.state.kind === 'legacy' ? Object.fromEntries(Object.entries(prev).filter(([k]) => k !== id)) : prev));
   };
 
   // One-click copy of the full note (title + body) — for pasting straight
@@ -457,7 +394,7 @@ export function NotesPanel({ project }: { project: Project }) {
       setNotes(prev => prev.filter(n => n.id !== note.id));
       return true;
     } catch (e) {
-      setError(`Couldn't delete note: ${(e as Error).message || 'request failed'}`);
+      setError("Couldn't delete the note. Try again.");
       return false;
     }
   };
@@ -585,7 +522,8 @@ export function NotesPanel({ project }: { project: Project }) {
       {status === 'ready' && notes.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
           {notes.map(note => {
-            const isOpen = expanded.has(note.id);
+            const meetingRow = isMeetingNote(note) && !!note.recording_id;
+            const isOpen = meetingRow ? legacyOpen.has(note.id) : expanded.has(note.id);
             return (
               // C4: a hover group — the row's fill steps up the fill ladder
               // (fillSubtle -> fillHover) on hover AND while keyboard focus is
@@ -612,10 +550,13 @@ export function NotesPanel({ project }: { project: Project }) {
                   <button
                     type="button"
                     className="pa-btn pa-btn--row"
-                    aria-expanded={isOpen}
-                    aria-label={`${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
-                    aria-controls={isOpen ? `note-body-${note.id}` : undefined}
-                    onClick={() => toggleExpanded(note.id)}
+                    aria-expanded={meetingRow && !legacyOpen.has(note.id) ? undefined : isOpen}
+                    aria-label={meetingRow && !legacyOpen.has(note.id)
+                      ? `Open meeting: ${note.title || firstLine(note.body)}`
+                      : `${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
+                    aria-controls={!(meetingRow && !legacyOpen.has(note.id)) && isOpen ? `note-body-${note.id}` : undefined}
+                    aria-busy={opening === note.id || undefined}
+                    onClick={() => { if (meetingRow) { void openMeeting(note); } else toggleExpanded(note.id); }}
                     style={{
                       appearance: 'none', background: 'transparent', border: 0, color: 'inherit',
                       font: 'inherit', textAlign: 'left', padding: 0,
@@ -637,20 +578,25 @@ export function NotesPanel({ project }: { project: Project }) {
                       {note.title || firstLine(note.body)}
                     </span>
                     <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
+                    {meetingRow && !legacyOpen.has(note.id) && (
+                      <span style={{ fontSize: textSize.micro, color: colors.accentText, flexShrink: 0, fontWeight: 600 }}>Open meeting</span>
+                    )}
                   </button>
-                  <Tooltip content={running.has(note.id) ? 'Editing is off while the write-up runs'
-                        : parked[note.id] ? 'Edit note (unsaved draft kept)' : 'Edit note'}>
-                    <IconButton
-                      colors={colors}
-                      size="small"
-                      onClick={() => { void startEdit(note); }}
-                      disabled={running.has(note.id) || (editing?.phase === 'saving' && editing.id !== note.id)}
-                      label="Edit note"
-                      style={{ '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
-                    >
-                      <FiEdit2 size={13} />
-                    </IconButton>
-                  </Tooltip>
+                  {/* A meeting is edited on its page; this row only opens it. */}
+                  {!meetingRow && (
+                    <Tooltip content={parked[note.id] ? 'Edit note (unsaved draft kept)' : 'Edit note'}>
+                      <IconButton
+                        colors={colors}
+                        size="small"
+                        onClick={() => { void startEdit(note); }}
+                        disabled={editing?.phase === 'saving' && editing.id !== note.id}
+                        label="Edit note"
+                        style={{ '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
+                      >
+                        <FiEdit2 size={13} />
+                      </IconButton>
+                    </Tooltip>
+                  )}
                   <Tooltip content="Copy note">
                     <IconButton
                       colors={colors}
@@ -668,21 +614,25 @@ export function NotesPanel({ project }: { project: Project }) {
                       {copiedId === note.id ? <FiCheck size={13} /> : <FiCopy size={13} />}
                     </IconButton>
                   </Tooltip>
+                  {/* A meeting is deleted on its meeting page: a note's own delete would leave the meeting, its transcript and its people's rows behind. */}
+                  {!meetingRow && (
                   <Tooltip content="Delete note">
                     <IconButton
                       colors={colors}
                       size="small"
-                      onClick={() => { return remove(note); }}
+                      onClick={() => { setConfirmDelete(note); }}
                       label="Delete note"
                       style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                     >
                       <FiTrash2 size={13} />
                     </IconButton>
                   </Tooltip>
+                  )}
                 </div>
-                {(isOpen || running.has(note.id)) && (
-                  // A running write-up keeps its control mounted (hidden) when the
-                  // note is collapsed, so polling and the Edit lock carry on.
+                {!isOpen && rowNotice?.id === note.id && (
+                  <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, padding: `0 ${space.lg}px ${space.md}px 29px` }}>{rowNotice.text}</div>
+                )}
+                {isOpen && (
                   <div id={`note-body-${note.id}`} hidden={!isOpen} style={{ padding: '0 10px 8px 29px' }}>
                     {editing?.id === note.id ? (
                       <NoteEditor
@@ -704,19 +654,8 @@ export function NotesPanel({ project }: { project: Project }) {
                             You have an unsaved draft of this note. Choose Edit to continue it.
                           </div>
                         )}
-                        <NoteContent note={note} parts={parts[note.id]} />
+                        <NoteContent note={note} />
                       </>
-                    )}
-                    {isMeetingNote(note) && note.recording_id && (
-                      <WriteAgain
-                        projectId={project.id}
-                        meetingId={note.recording_id}
-                        noteId={note.id}
-                        edited={!!note.summary_edited || editedLocal.has(note.id) || serverSummaryEdited(parts[note.id])}
-                        blocked={editing?.id === note.id}
-                        onRunningChange={on => setRunningFor(note.id, on)}
-                        onDone={() => { void load(); }}
-                      />
                     )}
                     {note.memory_key && (
                       <div style={{ marginTop: space.xs }}>
@@ -751,12 +690,22 @@ export function NotesPanel({ project }: { project: Project }) {
           })}
         </div>
       )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete this note?"
+          consequence="The note is removed from this project and its Brain memory. This cannot be undone."
+          confirmLabel="Delete note"
+          failureLabel="Could not delete the note"
+          onConfirm={async () => {
+            const ok = await remove(confirmDelete);
+            if (ok) setConfirmDelete(null);
+            return ok;
+          }}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
     </Panel>
   );
-}
-
-function serverSummaryEdited(entry: PartsEntry | undefined): boolean {
-  return entry?.state.kind === 'server' && !!entry.state.m.summaryEdited;
 }
 
 /** Collapsed-row label for an untitled note: its first non-empty line. */
@@ -786,25 +735,8 @@ function relativeTime(iso: string): string {
 }
 
 
-const ROUTE_STATEMENT: Record<string, string> = {
-  local_only: 'Written on-device.',
-  trusted_pool: 'Written on a trusted machine in your device pool.',
-  cloud_session: 'Written via your configured session provider.',
-  unknown: 'Write-up provenance was not recorded.',
-  local_unreachable: 'The local model was unreachable.',
-  skipped: 'No write-up was made.',
-};
-
-/** The caption under a summary, built from structured provenance fields (never from note text). */
-function provenanceCaption(p: MeetingParts['provenance']): string | null {
-  if (!p) return null;
-  const who = [p.provider, p.model].filter(Boolean).join('/');
-  const route = p.route ? (ROUTE_STATEMENT[p.route] ?? `Route: ${p.route}`) : '';
-  const text = [who ? `Summary by ${who}.` : '', route].filter(Boolean).join(' ');
-  return text || null;
-}
-
-/** The editor for one note (or one meeting's summary), with its Saving and conflict states. */
+/** The editor for one ordinary note, with its Saving and conflict states. (A
+ *  meeting's summary is edited on the meeting page.) */
 function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload, onKeepDraft }: {
   editing: EditingState;
   textareaRef: React.RefObject<HTMLTextAreaElement>;
@@ -817,15 +749,9 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
   const { colors } = useTheme();
   const saving = editing.phase === 'saving';
   const dirty = editing.draft !== editing.original;
-  const meeting = editing.kind === 'meeting';
   const c = editing.conflict;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-      {meeting && (
-        <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
-          Only the summary is editable here. Your notes and the transcript stay as recorded.
-        </div>
-      )}
       <TextArea
         ref={textareaRef}
         value={editing.draft}
@@ -836,7 +762,7 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); onSave(); }
           if (e.key === 'Escape') { e.preventDefault(); onCancel(true); }
         }}
-        aria-label={meeting ? 'Edit summary content' : 'Edit note content'}
+        aria-label="Edit note content"
         rows={10}
         style={{ minHeight: 120, fontFamily: font.mono, fontSize: textSize.caption, lineHeight: 1.5 }}
       />
@@ -849,7 +775,7 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
           borderLeft: `2px solid ${colors.danger}`, background: colors.fillSubtle, borderRadius: radius.sm,
           fontSize: textSize.micro, color: colors.text,
         }}>
-          <span>{`This ${meeting ? 'summary' : 'note'} changed since you opened it. Your draft is kept.`}</span>
+          <span>This note changed since you opened it. Your draft is kept.</span>
           {c.failed && <span style={{ color: colors.danger }}>Couldn't reload the current version.</span>}
           {!c.server && (
             <div>
@@ -893,78 +819,26 @@ function NoteEditor({ editing, textareaRef, onDraft, onSave, onCancel, onReload,
   );
 }
 
-/** A note body: markdown for ordinary notes; for a meeting note the summary,
- *  a quiet provenance caption, the user's own notes, and the transcript behind
- *  a disclosure that renders nothing until opened. Everything is untrusted
- *  text: no remote images, only http(s) links, no tag stripping. */
-function NoteContent({ note, parts }: { note: ProjectNote; parts: PartsEntry | undefined }) {
+/** A note body: markdown for ordinary notes. A meeting note is shown here ONLY
+ *  when the service has no meetings routes (the fail-closed body parse): the
+ *  summary, your notes, and the transcript behind a disclosure. Everything is
+ *  untrusted text: no remote images, only http(s) links, no tag stripping. */
+function NoteContent({ note }: { note: ProjectNote }) {
   const { colors } = useTheme();
   const text = { fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, overflowWrap: 'anywhere' as const };
   if (!isMeetingNote(note)) return <div style={text}><MarkdownContent untrusted content={note.body} /></div>;
-  if (note.recording_id && !parts) {
-    return <div role="status" style={{ fontSize: textSize.micro, color: colors.textDim }}>Loading meeting…</div>;
-  }
-  const server = parts?.state.kind === 'server' ? parts.state.m : null;
-  if (server) {
-    const caption = provenanceCaption(server.provenance);
-    const summary = server.summaryMarkdown?.trim() || '';
-    const notes = server.userNotes?.trim() || '';
-    const meetingId = note.recording_id as string;
-    return (
-      <MeetingView
-        text={text}
-        summary={summary}
-        emptySummary="No write-up yet."
-        caption={caption}
-        edited={!!server.summaryEdited}
-        userNotes={notes || null}
-        transcript={server.hasTranscript === false ? { none: true } : { load: () => api.getMeetingTranscript(meetingId).then(r => r.transcript ?? ''), key: server.updatedAt ?? note.updated_at }}
-      />
-    );
-  }
-  // Fallback: the service has no structured parts. The parse fails closed.
   const legacy = parseMeetingBody(note.body);
   return (
-    <MeetingView
-      text={text}
-      summary={legacy.summary}
-      emptySummary={null}
-      caption={legacy.provenance}
-      edited={false}
-      userNotes={legacy.userNotes}
-      transcript={{ text: legacy.transcript }}
-    />
-  );
-}
-
-type TranscriptSource = { none: true } | { text: string } | { load: () => Promise<string>; key: string };
-
-function MeetingView({ text, summary, emptySummary, caption, edited, userNotes, transcript }: {
-  text: CSSProperties; summary: string; emptySummary: string | null; caption: string | null; edited: boolean;
-  userNotes: string | null; transcript: TranscriptSource;
-}) {
-  const { colors } = useTheme();
-  return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-      {summary
-        ? <div style={text}><MarkdownContent untrusted content={summary} /></div>
-        : emptySummary && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>{emptySummary}</div>}
-      {caption && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>{caption}</div>}
-      {edited && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>You edited this summary.</div>}
-      {userNotes && (
-        <section aria-label="Your notes" style={{
-          borderLeft: `2px solid ${colors.cyan}`, padding: `${space.xs}px ${space.md}px`,
-          background: colors.fillSubtle, borderRadius: radius.sm,
-        }}>
-          <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.accentText, marginBottom: space.xs }}>
-            Your notes · written by you
-          </div>
-          <div style={{ ...text, color: colors.text }}><MarkdownContent untrusted content={userNotes} /></div>
+      {legacy.summary && <div style={text}><MarkdownContent untrusted content={legacy.summary} /></div>}
+      {legacy.provenance && <div style={{ fontSize: textSize.micro, color: colors.textDim }}>{legacy.provenance}</div>}
+      {legacy.userNotes && (
+        <section aria-label="Your notes">
+          <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted, marginBottom: space.xs }}>Your notes</div>
+          <div style={{ ...text, color: colors.text }}><MarkdownContent untrusted content={legacy.userNotes} /></div>
         </section>
       )}
-      {'none' in transcript
-        ? <div style={{ fontSize: textSize.micro, color: colors.textDim }}>No transcript was saved.</div>
-        : <TranscriptDisclosure source={transcript} text={text} />}
+      <TranscriptDisclosure text={legacy.transcript} style={text} />
     </div>
   );
 }
@@ -985,25 +859,10 @@ function renderTranscript(transcript: string) {
   });
 }
 
-/** The transcript behind a disclosure; fetched only when first opened. */
-function TranscriptDisclosure({ source, text }: { source: Exclude<TranscriptSource, { none: true }>; text: CSSProperties }) {
+/** The transcript behind a disclosure (legacy fallback only). */
+function TranscriptDisclosure({ text: content, style }: { text: string; style: CSSProperties }) {
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
-  const [fetched, setFetched] = useState<{ key: string; text: string } | null>(null);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
-  const load = 'load' in source ? source.load : null;
-  const key = 'load' in source ? source.key : '';
-  const loadRef = useRef(load);
-  loadRef.current = load;
-  useEffect(() => {
-    if (!open || !loadRef.current || status !== 'idle' || fetched?.key === key) return;
-    setStatus('loading');
-    loadRef.current().then(
-      t => { setFetched({ key, text: t }); setStatus('idle'); },
-      () => setStatus('error'),
-    );
-  }, [open, key, status, fetched]);
-  const content = 'text' in source ? source.text : fetched?.text ?? null;
   return (
     <div>
       <button
@@ -1020,248 +879,10 @@ function TranscriptDisclosure({ source, text }: { source: Exclude<TranscriptSour
         <FiChevronRight size={11} style={{ transform: open ? 'rotate(90deg)' : 'none' }} />
         {open ? 'Hide transcript' : 'Show transcript'}
       </button>
-      {open && status === 'loading' && (
-        <div role="status" style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>Loading transcript…</div>
-      )}
-      {open && status === 'error' && (
-        <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginTop: space.xs }}>
-          Couldn't load the transcript.{' '}
-          <Button size="regular" colors={colors} variant="bare" className="hover:underline" onClick={() => setStatus('idle')}
-            style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0', '--pa-btn-weight': 600,
-              fontFamily: font.body, fontSize: textSize.micro, display: 'inline-flex' } as CSSProperties}>
-            Try again
-          </Button>
-        </div>
-      )}
-      {open && content !== null && (
-        <div
-          role="region"
-          aria-label="Transcript"
-          tabIndex={0}
-          style={{ ...text, marginTop: space.xs, whiteSpace: 'pre-wrap', maxHeight: 360, overflowY: 'auto' }}
-        >
+      {open && (
+        <div role="region" aria-label="Transcript" tabIndex={0}
+          style={{ ...style, marginTop: space.xs, whiteSpace: 'pre-wrap', maxHeight: 360, overflowY: 'auto' }}>
           {content ? renderTranscript(content) : '(empty)'}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const INSTRUCTION_MAX = 240;
-const POLL_MS = 2000;
-const POLL_MAX = 90; // ~3 minutes per watch; "Check again" starts another
-const ACTIVE_STATUS = ['pending', 'running'];
-
-/** "Write again" for a meeting note: optional one-time instruction, then the
- *  write-up re-runs for the same recording; progress comes from the triage
- *  receipt and the note list refreshes when it settles. A job already running
- *  (another device, an earlier visit) is picked up on mount. */
-function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningChange, onDone }: {
-  projectId: string; meetingId: string; noteId: string; edited: boolean; blocked: boolean;
-  onRunningChange: (running: boolean) => void; onDone: () => void;
-}) {
-  const { colors } = useTheme();
-  const [open, setOpen] = useState(false);
-  const [instruction, setInstruction] = useState('');
-  const [phase, setPhase] = useState<'idle' | 'running' | 'stalled'>('idle');
-  const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
-  const [confirmReplace, setConfirmReplace] = useState(false);
-  const alive = useRef(true);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // A terminal receipt counts as THIS run's result only once this run has been
-  // seen pending/running (the POST's own receipt counts) — never by comparing
-  // `attemptCount`, which is a retry budget the server resets, not a run counter.
-  const seenActive = useRef(false);
-  // Which mount-time read is current (StrictMode runs the effect twice).
-  const mountGen = useRef(0);
-  const toggleRef = useRef<HTMLButtonElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const cb = useRef({ onDone, onRunningChange });
-  cb.current = { onDone, onRunningChange };
-
-  const tooLong = instruction.length > INSTRUCTION_MAX;
-
-  const poll = useCallback((attempt: number) => {
-    timer.current = setTimeout(async () => {
-      if (!alive.current) return;
-      try {
-        const r = await api.getMeetingTriage(projectId, meetingId);
-        if (!alive.current) return;
-        if (ACTIVE_STATUS.includes(r.status)) seenActive.current = true;
-        const terminal = r.status === 'completed' || r.status === 'failed' || r.status === 'skipped';
-        if (terminal && seenActive.current) {
-          setPhase('idle');
-          const detail = r.lastError ? `: ${String(r.lastError).replace(/\s+/g, ' ').slice(0, 160)}` : '.';
-          setMessage(r.status === 'completed'
-            ? (r.summaryConflict
-              ? { text: 'Your edit arrived while it was writing — your version was kept.', error: false }
-              : r.summaryKept
-                ? { text: 'Your edited summary was kept.', error: false }
-                : { text: 'Write-up updated.', error: false })
-            : { text: `Write-up ${r.status}${detail}`, error: true });
-          cb.current.onDone();
-          return;
-        }
-      } catch { /* keep polling until the budget runs out */ }
-      if (attempt >= POLL_MAX) {
-        setPhase('stalled');
-        setMessage({ text: 'Still running. This is taking longer than usual.', error: false });
-        return;
-      }
-      poll(attempt + 1);
-    }, POLL_MS);
-  }, [projectId, meetingId]);
-
-  useEffect(() => {
-    // Set true here, not only at creation: StrictMode runs cleanup and then the
-    // effect again on the same instance.
-    alive.current = true;
-    const gen = ++mountGen.current;
-    void (async () => {
-      try {
-        const r = await api.getMeetingTriage(projectId, meetingId);
-        // A superseded effect run (StrictMode) must not start a second poll chain.
-        if (!alive.current || mountGen.current !== gen) return;
-        if (ACTIVE_STATUS.includes(r.status)) {
-          seenActive.current = true;
-          if (timer.current) clearTimeout(timer.current);
-          setPhase('running');
-          poll(1);
-        }
-      } catch { /* no receipt: nothing is running */ }
-    })();
-    return () => { alive.current = false; mountGen.current += 1; if (timer.current) clearTimeout(timer.current); };
-  }, [projectId, meetingId, poll]);
-
-  // Stalled does not lock Edit: the server guards the write.
-  useEffect(() => { cb.current.onRunningChange(phase === 'running'); }, [phase]);
-  useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
-  useEffect(() => { if (blocked) { setOpen(false); setConfirmReplace(false); } }, [blocked]);
-
-  const start = async (force: boolean) => {
-    if (tooLong || phase !== 'idle' || blocked) return;
-    setMessage(null);
-    setConfirmReplace(false);
-    seenActive.current = false;
-    setPhase('running');
-    try {
-      const trimmed = instruction.trim();
-      await api.regenerateMeeting(meetingId, trimmed || undefined, force || undefined);
-      // The service answers with the receipt already pending/running for THIS
-      // run (or, for an older one with no receipt, we fall back to taking the
-      // first terminal status): either way the first terminal status from here
-      // is this run's result.
-      seenActive.current = true;
-      setOpen(false);
-      setInstruction('');
-      poll(1);
-    } catch (e) {
-      const status = (e as { status?: number }).status;
-      if (status === 409) {
-        // Already running (or refused): attach to the job only if one is active.
-        let r: Awaited<ReturnType<typeof api.getMeetingTriage>> | null = null;
-        try { r = await api.getMeetingTriage(projectId, meetingId); } catch { /* unknown */ }
-        if (r && ACTIVE_STATUS.includes(r.status)) {
-          seenActive.current = true;
-          setMessage({ text: 'A write-up is already running. Following it.', error: false });
-          setOpen(false);
-          poll(1);
-          return;
-        }
-        setPhase('idle');
-        setMessage({ text: "The write-up wasn't started. The summary may have changed elsewhere; the note is reloading, then try again.", error: true });
-        cb.current.onDone(); // the note refreshes so the next try sees the edited summary
-        return;
-      }
-      // The server may have accepted the run even though the answer was lost.
-      if (status !== 404 && status !== 405) {
-        try {
-          const r = await api.getMeetingTriage(projectId, meetingId);
-          if (ACTIVE_STATUS.includes(r.status)) {
-            seenActive.current = true;
-            setMessage({ text: 'The write-up started. Following it.', error: false });
-            setOpen(false);
-            poll(1);
-            return;
-          }
-        } catch { /* cannot tell: report the failure */ }
-      }
-      setPhase('idle');
-      setMessage({
-        text: status === 404 || status === 405
-          ? 'Writing again needs a newer Permagent service'
-          : `Couldn't start the write-up: ${(e as Error).message || 'request failed'}`,
-        error: true,
-      });
-    }
-  };
-
-  const submit = () => {
-    if (tooLong || phase !== 'idle' || blocked) return;
-    if (edited && !confirmReplace) { setConfirmReplace(true); return; }
-    void start(edited);
-  };
-
-  const closeField = () => { setOpen(false); setConfirmReplace(false); toggleRef.current?.focus(); };
-
-  return (
-    <div data-note={noteId} style={{ marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-        <Button size="regular" colors={colors} variant="bare" className="hover:underline"
-          ref={toggleRef}
-          disabled={phase !== 'idle' || blocked}
-          aria-expanded={open}
-          onClick={() => setOpen(v => !v)}
-          style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0', '--pa-btn-weight': 600,
-            gap: space.xs, fontFamily: font.body, fontSize: textSize.micro } as CSSProperties}>
-          {phase !== 'idle' ? <FiLoader size={10} className="pa-spin" /> : <FiRefreshCw size={10} />}
-          {phase !== 'idle' ? 'Writing…' : 'Write again'}
-        </Button>
-        {phase === 'stalled' && (
-          <Button size="regular" colors={colors} variant="bare" className="hover:underline"
-            onClick={() => { setPhase('running'); setMessage(null); poll(1); }}
-            style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0', '--pa-btn-weight': 600,
-              fontFamily: font.body, fontSize: textSize.micro } as CSSProperties}>
-            Check again
-          </Button>
-        )}
-        {message && (
-          <span role={message.error ? 'alert' : 'status'}
-            style={{ fontSize: textSize.micro, color: message.error ? colors.danger : colors.textMuted }}>{message.text}</span>
-        )}
-      </div>
-      {open && phase === 'idle' && !blocked && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
-          <TextField
-            ref={inputRef}
-            value={instruction}
-            onChange={e => { setInstruction(e.target.value); setConfirmReplace(false); }}
-            onKeyDown={e => {
-              if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); return; }
-              // The second step of the replace-confirm is a button only.
-              if (e.key === 'Enter') { e.preventDefault(); if (!confirmReplace) submit(); }
-              if (e.key === 'Escape') { e.preventDefault(); closeField(); }
-            }}
-            aria-label="Instruction for this write-up (optional)"
-            placeholder="Optional, one time: e.g. focus on decisions"
-            invalid={tooLong}
-          />
-          {confirmReplace ? (
-            <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', fontSize: textSize.micro, color: colors.text }}>
-              <span>This replaces your edits to the summary.</span>
-              <Button size="regular" colors={colors} variant="ghostOn" onClick={() => { void start(true); }}>Replace my edits</Button>
-              <Button size="regular" colors={colors} variant="ghost" onClick={closeField}>Keep my edits</Button>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-              <Button size="regular" colors={colors} variant="ghostOn" disabled={tooLong} onClick={submit}>
-                Rewrite summary
-              </Button>
-              <span aria-live="polite" style={{ fontSize: textSize.micro, color: tooLong ? colors.danger : colors.textDim }}>
-                {instruction.length}/{INSTRUCTION_MAX}
-              </span>
-            </div>
-          )}
         </div>
       )}
     </div>

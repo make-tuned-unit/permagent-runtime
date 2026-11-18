@@ -31,6 +31,7 @@ vi.mock('../../hooks/useMeetingDictation', async original => ({
   useMeetingDictation: () => mockDictation,
 }));
 import { MeetingRecorder } from './MeetingRecorder';
+import { hasNewMeetingListener } from '../meetings/newMeeting';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
@@ -323,7 +324,7 @@ describe('"New meeting" from the library (permagent:new-meeting)', () => {
   it('with no meeting in hand it opens Start anchored to the named element, and says a recorder is listening', async () => {
     mockDictation.state = 'idle';
     await render();
-    expect(window.__permagentNewMeetingListener).toBe(true);
+    expect(hasNewMeetingListener()).toBe(true);
     const button = document.createElement('button');
     button.getBoundingClientRect = () => ({ top: 20, bottom: 52, left: 900, right: 1000, width: 100, height: 32, x: 900, y: 20, toJSON() {} }) as DOMRect;
     document.body.append(button);
@@ -357,7 +358,7 @@ describe('"New meeting" from the library (permagent:new-meeting)', () => {
   it('stops listening when the recorder goes away', async () => {
     await render();
     act(() => root.unmount());
-    expect(window.__permagentNewMeetingListener).toBe(false);
+    expect(hasNewMeetingListener()).toBe(false);
     root = createRoot(host);
   });
 });

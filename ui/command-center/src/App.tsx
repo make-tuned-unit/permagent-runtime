@@ -5,6 +5,7 @@ import { useTheme } from './styles/useTheme';
 import { space, textSize } from './styles/tokens';
 import { Sidebar } from './components/sidebar/Sidebar';
 import { SettingsView } from './components/settings/SettingsView';
+import { MeetingsView } from './components/meetings/MeetingsView';
 import { HistoryView, isHistoryTab, type HistoryTabKey } from './components/history/HistoryView';
 import { SkillsPanel } from './components/skills/SkillsPanel';
 import { WorkspaceRenderer } from './components/workspaces/WorkspaceRenderer';
@@ -61,6 +62,7 @@ export function MainContent() {
   // The segment comes from the deep link's own section key (`pendingSettings
   // Section`), so "Settings → Spend" still opens Spend and not Sessions.
   const showHistory = activePanel === 'history';
+  const showMeetings = activePanel === 'meetings';
   const pendingSection = useCommandCenter(s => s.pendingSettingsSection);
   const setPendingSection = useCommandCenter(s => s.setPendingSettingsSection);
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
@@ -90,7 +92,7 @@ export function MainContent() {
     );
   }
 
-  if (!activeWorkspaceId && !showSettings && !showSkills && !showHistory) {
+  if (!activeWorkspaceId && !showSettings && !showSkills && !showHistory && !showMeetings) {
     if (workspacesError) {
       return (
         <StateBlock
@@ -119,21 +121,28 @@ export function MainContent() {
           <SkillsPanel onClose={() => setActivePanel('chat')} />
         </div>
       )}
-      {showHistory && (
+      {(showHistory || showMeetings) && (
         <div className="absolute inset-0 z-10">
-          <ErrorBoundary surface="History">
-            <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
-          </ErrorBoundary>
+          {showHistory && (
+            <ErrorBoundary surface="History">
+              <HistoryView initialTab={isHistoryTab(pendingSection) ? pendingSection : historyTab} />
+            </ErrorBoundary>
+          )}
+          {showMeetings && (
+            <ErrorBoundary surface="Meetings">
+              <MeetingsView />
+            </ErrorBoundary>
+          )}
         </div>
       )}
       {workspaces.map(ws => (
         <div
           key={ws.id}
           className="absolute inset-0"
-          style={{ display: (!showSettings && !showSkills && !showHistory && ws.id === activeWorkspaceId) ? 'block' : 'none' }}
+          style={{ display: (!showSettings && !showSkills && !showHistory && !showMeetings && ws.id === activeWorkspaceId) ? 'block' : 'none' }}
         >
           <ErrorBoundary surface="the workspace">
-            <WorkspaceRenderer workspaceId={ws.id} visible={!showSettings && !showSkills && !showHistory && ws.id === activeWorkspaceId} />
+            <WorkspaceRenderer workspaceId={ws.id} visible={!showSettings && !showSkills && !showHistory && !showMeetings && ws.id === activeWorkspaceId} />
           </ErrorBoundary>
         </div>
       ))}
