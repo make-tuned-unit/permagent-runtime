@@ -1622,7 +1622,146 @@ fn normalized_title(title: &str) -> String {
 struct TriageItem {
     item_key: String,
     title: String,
+    context: String,
     card_id: String,
+}
+
+/// The description a card gets from a to-do (and the text the "owner has not
+/// edited it" check compares with).
+fn card_description(context: &str) -> String {
+    format!("{context}\n\n— from meeting triage on this project")
+}
+
+/// What a card looks like now, for matching and for the "untouched" test.
+struct CardState {
+    title: String,
+    description: String,
+    column_id: String,
+    assigned_to: Option<String>,
+    archived: bool,
+    metadata: serde_json::Value,
+}
+
+async fn load_card_state(
+    tx: &mut Transaction<'_, Sqlite>,
+    card_id: &str,
+) -> Result<Option<CardState>, String> {
+    let row = sqlx::query(
+        "SELECT title, description, column_id, assigned_to, metadata_json, \
+                (archived_at IS NOT NULL) AS archived FROM cards WHERE id = ?",
+    )
+    .bind(card_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|r| CardState {
+        title: r.get("title"),
+        description: r.get("description"),
+        column_id: r.get("column_id"),
+        assigned_to: r.get("assigned_to"),
+        archived: r.get::<i64, _>("archived") != 0,
+        metadata: serde_json::from_str(&r.get::<String, _>("metadata_json"))
+            .unwrap_or(serde_json::Value::Null),
+    }))
+}
+
+/// The owner has not touched the card: still in the default column it was created
+/// in, nobody assigned, not archived, and title and description exactly as a
+/// to-do of this triage made them.
+fn card_untouched(state: &CardState, items: &[&TriageItem], default_column: Option<&str>) -> bool {
+    !state.archived
+        && state.assigned_to.is_none()
+        && default_column == Some(state.column_id.as_str())
+        && items
+            .iter()
+            .any(|item| {
+                item.title == state.title && card_description(&item.context) == state.description
+            })
+}
+
+fn title_tokens(title: &str) -> HashSet<String> {
+    normalized_title(title)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Token-set similarity of two titles as (shared, total): at least 0.6 is
+/// `shared * 5 >= total * 3`.
+fn title_overlap(a: &HashSet<String>, b: &HashSet<String>) -> (usize, usize) {
+    (a.intersection(b).count(), a.union(b).count())
+}
+
+/// A card made for a to-do that the new write-up no longer has. Untouched: archived
+/// (and flagged). Touched by the owner: kept, flagged `superseded` in its metadata.
+async fn supersede_card_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    card_id: &str,
+    archive: bool,
+) -> Result<(), String> {
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT metadata_json FROM cards WHERE id = ?")
+            .bind(card_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(current) = current else {
+        return Ok(());
+    };
+    let mut metadata = serde_json::from_str::<serde_json::Value>(&current)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.insert("superseded".to_string(), serde_json::json!(true));
+    }
+    let text = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE cards SET metadata_json = ?, \
+           archived_at = CASE WHEN ? \
+             THEN COALESCE(archived_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) \
+             ELSE archived_at END \
+         WHERE id = ?",
+    )
+    .bind(&text)
+    .bind(archive)
+    .bind(card_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// A to-do that comes back after its card was superseded takes the card back:
+/// the flag goes, and a card this module archived is restored.
+async fn revive_card_tx(tx: &mut Transaction<'_, Sqlite>, card_id: &str) -> Result<(), String> {
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT metadata_json FROM cards WHERE id = ?")
+            .bind(card_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some(current) = current else {
+        return Ok(());
+    };
+    let Ok(mut metadata) = serde_json::from_str::<serde_json::Value>(&current) else {
+        return Ok(());
+    };
+    let flagged = metadata
+        .as_object_mut()
+        .is_some_and(|object| object.remove("superseded").is_some());
+    if !flagged {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&metadata).map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE cards SET metadata_json = ?, archived_at = NULL WHERE id = ?")
+        .bind(&text)
+        .bind(card_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Refresh the owner/due metadata of a card this triage created. Title,
@@ -1695,11 +1834,16 @@ async fn remember_item_tx(
 ///
 /// Idempotent by item key (position + title): across a retry or a regenerate a
 /// to-do keeps its card id, and with it whatever the owner did to that card.
-/// A to-do that only MOVED (same title, other position) keeps its card too. A
-/// reworded to-do is a new card, and the card of a to-do that is no longer in
-/// the write-up is left exactly as it is: nothing here deletes, archives,
-/// moves or marks a card. With `create_missing` off no card is inserted; only
-/// the owner/due metadata of matched cards is refreshed.
+/// A to-do that only MOVED (same title, other position) keeps its card too, and
+/// so does a to-do that was only REWORDED when that can be told safely: same
+/// owner and due date, title token overlap of at least 0.6, one-to-one, a tie
+/// matches nothing (the card's title and description follow the new wording only
+/// while the owner has not edited them). A card of this triage whose to-do is no
+/// longer in the write-up is archived when the owner never touched it, and
+/// otherwise kept with `superseded: true` in its metadata; a returning to-do takes
+/// it back. Nothing is deleted. With `create_missing` off nothing is inserted,
+/// matched, archived or flagged; only the owner/due metadata of matched cards is
+/// refreshed.
 #[allow(clippy::too_many_arguments)]
 async fn materialize_cards_in_tx(
     tx: &mut Transaction<'_, Sqlite>,
@@ -1710,17 +1854,19 @@ async fn materialize_cards_in_tx(
     numbered: &[Option<&MeetingAttendee>],
     create_missing: bool,
 ) -> Result<(Vec<String>, Vec<NewCardFeed>), String> {
-    if todos.is_empty() {
+    if todos.is_empty() && !create_missing {
         return Ok((Vec::new(), Vec::new()));
     }
-    let column_id = if create_missing {
-        Some(default_column_id_tx(tx, project_id).await?)
-    } else {
+    let column_id = if !create_missing {
         None
+    } else if todos.is_empty() {
+        default_column_id_tx(tx, project_id).await.ok()
+    } else {
+        Some(default_column_id_tx(tx, project_id).await?)
     };
     let todos: Vec<&WriteupTodo> = todos.iter().take(MAX_MEETING_TODOS).collect();
     let rows = sqlx::query(
-        "SELECT item_key, title, card_id FROM meeting_triage_items
+        "SELECT item_key, title, context, card_id FROM meeting_triage_items
          WHERE triage_id = ? AND card_id IS NOT NULL AND card_id != ''",
     )
     .bind(&triage.id)
@@ -1732,6 +1878,7 @@ async fn materialize_cards_in_tx(
         .map(|r| TriageItem {
             item_key: r.get("item_key"),
             title: r.get("title"),
+            context: r.get("context"),
             card_id: r.get("card_id"),
         })
         .collect();
@@ -1770,12 +1917,112 @@ async fn materialize_cards_in_tx(
         }
     }
 
+    if create_missing {
+        // Cards of this triage that no to-do has claimed yet (once per card).
+        let mut loose: Vec<&TriageItem> = Vec::new();
+        for item in &existing {
+            if !claimed.contains(&item.card_id) && !loose.iter().any(|c| c.card_id == item.card_id)
+            {
+                loose.push(item);
+            }
+        }
+        let mut states: Vec<Option<CardState>> = Vec::with_capacity(loose.len());
+        for item in &loose {
+            states.push(load_card_state(tx, &item.card_id).await?);
+        }
+        // A reworded to-do: same owner and due, similar words, and the best match
+        // for both sides with nothing tied for it.
+        let mut pairs: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for (t, todo) in todos.iter().enumerate() {
+            if assigned[t].is_some() {
+                continue;
+            }
+            let wanted = title_tokens(&todo.title);
+            for (c, state) in states.iter().enumerate() {
+                let Some(state) = state else {
+                    continue;
+                };
+                let owner_matches = state.metadata.get("owner_attendee").and_then(|v| v.as_u64())
+                    == todo.owner.map(|number| number as u64);
+                let due_matches = state.metadata.get("due").and_then(|v| v.as_str())
+                    == todo.due.as_deref();
+                if !owner_matches || !due_matches {
+                    continue;
+                }
+                let (shared, total) = title_overlap(&wanted, &title_tokens(&loose[c].title));
+                if total > 0 && shared * 5 >= total * 3 {
+                    pairs.push((t, c, shared, total));
+                }
+            }
+        }
+        // `a` beats `b` when it overlaps more: shared/total compared cross-multiplied.
+        let at_least = |a: &(usize, usize, usize, usize), b: &(usize, usize, usize, usize)| {
+            a.2 * b.3 >= b.2 * a.3
+        };
+        let mut matched: Vec<(usize, usize)> = Vec::new();
+        for pair in &pairs {
+            let rivalled = pairs.iter().any(|other| {
+                !std::ptr::eq(pair, other)
+                    && (other.0 == pair.0 || other.1 == pair.1)
+                    && at_least(other, pair)
+            });
+            if !rivalled {
+                matched.push((pair.0, pair.1));
+            }
+        }
+        for (t, c) in matched {
+            let item = loose[c];
+            let (todo, key) = (todos[t], &keys[t]);
+            claimed.insert(item.card_id.clone());
+            assigned[t] = Some(item.card_id.clone());
+            remember_item_tx(tx, &triage.id, key, todo, &item.card_id).await?;
+            let own_items: Vec<&TriageItem> =
+                existing.iter().filter(|i| i.card_id == item.card_id).collect();
+            if let Some(state) = states[c].as_ref() {
+                let unedited = own_items.iter().any(|i| {
+                    i.title == state.title && card_description(&i.context) == state.description
+                });
+                if unedited {
+                    sqlx::query("UPDATE cards SET title = ?, description = ? WHERE id = ?")
+                        .bind(&todo.title)
+                        .bind(card_description(&todo.context))
+                        .bind(&item.card_id)
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        // What is left has no to-do in this write-up any more.
+        for (c, item) in loose.iter().enumerate() {
+            if claimed.contains(&item.card_id) {
+                continue;
+            }
+            let Some(state) = states[c].as_ref() else {
+                continue;
+            };
+            let flagged = state
+                .metadata
+                .get("superseded")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if state.archived || flagged {
+                continue;
+            }
+            let own_items: Vec<&TriageItem> =
+                existing.iter().filter(|i| i.card_id == item.card_id).collect();
+            let untouched = card_untouched(state, &own_items, column_id.as_deref());
+            supersede_card_tx(tx, &item.card_id, untouched).await?;
+        }
+    }
+
     let mut card_ids = Vec::new();
     let mut new_cards = Vec::new();
     for (index, todo) in todos.iter().enumerate() {
         let owner = card_owner(todo, numbered);
         let due = todo.due.as_deref();
         if let Some(card_id) = assigned[index].clone() {
+            revive_card_tx(tx, &card_id).await?;
             refresh_card_owner_tx(tx, &triage.id, &card_id, &owner, due).await?;
             card_ids.push(card_id);
             continue;
@@ -1809,7 +2056,7 @@ async fn materialize_cards_in_tx(
         .await
         .map_err(|e| e.to_string())?;
         let position = max_pos.unwrap_or(-1) + 1;
-        let description = format!("{}\n\n— from meeting triage on this project", todo.context);
+        let description = card_description(&todo.context);
         sqlx::query(
             "INSERT INTO cards (id, project_id, card_type, title, description, column_id, position, created_by, metadata_json)
              VALUES (?, ?, 'standard', ?, ?, ?, ?, 'henry', ?)
@@ -4946,7 +5193,8 @@ mod tests {
         assert_eq!(ana_after.3, "Send Ana the quote", "a follow-up is written once");
         assert_eq!(ana_after.4, 1, "and a finished one stays finished");
 
-        // A to-do that is gone from the next write-up keeps its card as it is.
+        // A to-do that is gone from the next write-up: its untouched card is
+        // archived; the card the owner moved and renamed stays, flagged.
         queue_regenerate(&pool, "rec-idem", None, false).await.unwrap();
         let third = writeup(&ids, "## Pricing\n- v3", serde_json::json!([]), serde_json::json!([]));
         let cards_four = finish_writeup(&pool, &project, &saved.triage.id, &third)
@@ -4960,7 +5208,120 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(kept, 2);
+        assert_eq!(kept, 1, "only the owner's card is still on the board");
+        let owner_card = card_metadata(&pool, &cards_one[0]).await;
+        assert_eq!(owner_card["superseded"], true);
+        let archived: Option<String> =
+            sqlx::query_scalar("SELECT archived_at FROM cards WHERE id = ?")
+                .bind(&cards_three[0])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(archived.is_some(), "the untouched card of the dropped to-do is archived");
+        assert_eq!(card_metadata(&pool, &cards_three[0]).await["superseded"], true);
+    }
+
+    async fn live_cards(pool: &Pool<Sqlite>, project_id: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT id FROM cards WHERE project_id = ? AND archived_at IS NULL ORDER BY created_at",
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reworded_todo_keeps_its_card_and_different_todos_never_collapse() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-reword", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-reword").await;
+        let first = writeup(
+            &ids,
+            "## Pricing\n- v1",
+            serde_json::json!([
+                {"title": "Send the pricing quote to Acme", "context": "first", "owner": null},
+                {"title": "Book the venue for March", "context": "second", "owner": null}
+            ]),
+            serde_json::json!([]),
+        );
+        let one = finish_writeup(&pool, &project, &saved.triage.id, &first)
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 2);
+
+        queue_regenerate(&pool, "rec-reword", None, false).await.unwrap();
+        let second = writeup(
+            &ids,
+            "## Pricing\n- v2",
+            serde_json::json!([
+                {"title": "Send Acme the pricing quote", "context": "reworded", "owner": null},
+                {"title": "Hire a caterer", "context": "different", "owner": null}
+            ]),
+            serde_json::json!([]),
+        );
+        let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
+            .await
+            .unwrap();
+        assert_eq!(two[0], one[0], "the reworded to-do keeps its card");
+        assert_ne!(two[1], one[1], "a different to-do is a new card");
+        let (title, description): (String, String) =
+            sqlx::query_as("SELECT title, description FROM cards WHERE id = ?")
+                .bind(&one[0])
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(title, "Send Acme the pricing quote");
+        assert!(description.starts_with("reworded"));
+        // The dropped venue card was untouched: archived, not left behind.
+        let live = live_cards(&pool, &project).await;
+        assert_eq!(live.len(), 2);
+        assert!(live.contains(&one[0]) && live.contains(&two[1]));
+        assert!(!live.contains(&one[1]));
+    }
+
+    #[tokio::test]
+    async fn a_reworded_title_the_owner_edited_keeps_its_text_and_ties_match_nothing() {
+        let pool = test_pool().await;
+        let (project, saved) = saved_meeting(&pool, "rec-tie", RAW_BODY, vec![]).await;
+        let ids = attendee_ids(&pool, "rec-tie").await;
+        let first = writeup(
+            &ids,
+            "## A\n- v1",
+            serde_json::json!([
+                {"title": "Send the quote to Acme", "context": "c1", "owner": null},
+                {"title": "Send the quote to Bolt", "context": "c2", "owner": null}
+            ]),
+            serde_json::json!([]),
+        );
+        let one = finish_writeup(&pool, &project, &saved.triage.id, &first)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE cards SET title = 'Mine' WHERE id = ?")
+            .bind(&one[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        queue_regenerate(&pool, "rec-tie", None, false).await.unwrap();
+        // "Send the quote to Cleo" is equally close to both old titles: no match.
+        let second = writeup(
+            &ids,
+            "## A\n- v2",
+            serde_json::json!([
+                {"title": "Send the quote to Cleo", "context": "c3", "owner": null}
+            ]),
+            serde_json::json!([]),
+        );
+        let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
+            .await
+            .unwrap();
+        assert!(!one.contains(&two[0]), "a tie is a new card");
+        // The owner's renamed card is kept and flagged; the untouched one is archived.
+        let live = live_cards(&pool, &project).await;
+        assert!(live.contains(&one[0]) && live.contains(&two[0]));
+        assert!(!live.contains(&one[1]));
+        assert_eq!(card_metadata(&pool, &one[0]).await["superseded"], true);
     }
 
     #[tokio::test]
