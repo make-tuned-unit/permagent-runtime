@@ -53,12 +53,13 @@ export function startFailureCopy(code: MeetingFailureCode | null, elapsedSeconds
 export function recoveredNotice(code: MeetingFailureCode | null): string | null {
   if (code === 'recovery-slots-full') return `${MAX_DRAFTS === 5 ? 'Five' : MAX_DRAFTS} recovered meetings are waiting. Save or delete one before starting another.`;
   if (code === 'recovered-save-failed') return 'Could not save it. Your words are still here.';
+  if (code === 'meeting-deleted') return 'This meeting was deleted on another device, so it was not saved. Your words are kept as a draft on this Mac.';
   if (code === 'draft-unwritable') return BODY['draft-unwritable']!;
   return null;
 }
 
 /** Every sentence this module can put on screen (the banned-word test walks it). */
 export function allFailureSentences(): string[] {
-  const codes: MeetingFailureCode[] = ['mic-refused', 'no-mic', 'mic-busy', 'other-side-refused', 'other-side-failed', 'nothing-said', 'recovery-slots-full', 'recovered-save-failed', 'single-app-unavailable', 'no-side-chosen', 'pause-resume-failed', 'piece-failed', 'transcription-not-ready', 'draft-unwritable', 'save-failed', 'previous-meeting-closing', 'unknown'];
+  const codes: MeetingFailureCode[] = ['mic-refused', 'no-mic', 'mic-busy', 'other-side-refused', 'other-side-failed', 'nothing-said', 'recovery-slots-full', 'recovered-save-failed', 'single-app-unavailable', 'no-side-chosen', 'pause-resume-failed', 'piece-failed', 'transcription-not-ready', 'draft-unwritable', 'save-failed', 'previous-meeting-closing', 'meeting-deleted', 'unknown'];
   return codes.flatMap(c => [startFailureCopy(c, 0).body, startFailureCopy(c, 30, true).title, startFailureCopy(c, 30, true).body, recoveredNotice(c) ?? '']).filter(Boolean);
 }

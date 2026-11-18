@@ -137,6 +137,22 @@ describe('nothing said', () => {
   });
 });
 
+describe('meeting deleted elsewhere', () => {
+  it('is final: the words are kept, there is no Try again, and no raw text shows', async () => {
+    Object.assign(mock, { errorCode: 'meeting-deleted', elapsedSeconds: 600 });
+    await render();
+    expect(dom()).toContain('This meeting was deleted on another device, so it was not saved.');
+    expect(dom()).toContain('Your words are kept as a draft on this Mac.');
+    expect(dom()).not.toContain('Try again');
+    expect(dom()).not.toMatch(BANNED);
+    expect(Array.from(document.querySelectorAll('[aria-label="The meeting was deleted"] button')).map(b => b.textContent)).toEqual(['Dismiss']);
+  });
+
+  it('a recovered draft that gets the same answer says so in the same words', () => {
+    expect(recoveredNotice('meeting-deleted')).toBe('This meeting was deleted on another device, so it was not saved. Your words are kept as a draft on this Mac.');
+  });
+});
+
 describe('recovered meeting', () => {
   const draft = { projectId: 'p', projectName: 'P', startedAt: '2026-11-16T09:00:00.000Z', parts: ['x'], farParts: [] };
   beforeEach(() => { Object.assign(mock, { state: 'idle', recoveredDrafts: [draft] }); });

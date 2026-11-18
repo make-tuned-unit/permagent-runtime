@@ -50,6 +50,7 @@ export type MeetingFailureCode =
   | 'nothing-said' | 'recovery-slots-full' | 'recovered-save-failed'
   | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
   | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed' | 'previous-meeting-closing'
+  | 'meeting-deleted'
   | 'unknown';
 
 export type MeetingDictationState =
@@ -543,6 +544,12 @@ export async function micStartFailure(e: unknown): Promise<{ message: string; co
     : name === 'NotFoundError' || message === NO_INPUT_DEVICE ? 'no-mic'
     : 'mic-busy';
   return { message, code };
+}
+
+/** A save answered 410 with `reason: "meeting_deleted"`: the meeting was deleted on another device. */
+function isMeetingDeleted(e: unknown): boolean {
+  const err = e as { status?: number; body?: { reason?: unknown } | null } | null;
+  return err?.status === 410 && err.body?.reason === 'meeting_deleted';
 }
 
 /** Preserve the setup/provider reason while making the missing segment explicit. */
@@ -1968,6 +1975,16 @@ export function useMeetingDictation() {
         setTarget(null);
         return { projectId, noteId };
       } catch (e) {
+        if (isMeetingDeleted(e)) {
+          // Final: the meeting was deleted elsewhere, so every retry would get the same 410. The words stay
+          // as a draft on this Mac; there is nothing to retry (no unsaved transcript is offered).
+          unsavedRef.current = null;
+          stopRequestedRef.current = false;
+          draftKeptRef.current = true;
+          setError('This meeting was deleted on another device, so it was not saved.', 'meeting-deleted');
+          setState('error');
+          return null;
+        }
         setError(`Couldn't save the meeting note: ${(e as Error).message || 'request failed'}. Your transcript is kept — retry the save.`, 'save-failed');
         setState('error');
         return null;
@@ -2146,6 +2163,11 @@ export function useMeetingDictation() {
       }, created.triage);
       return { projectId: d.projectId, noteId: created.id };
     } catch (e) {
+      if (isMeetingDeleted(e)) {
+        // Final, and the draft stays where it is for the owner to keep or dismiss.
+        setError('This meeting was deleted on another device, so it was not saved.', 'meeting-deleted');
+        return null;
+      }
       setError(`Couldn't save the recovered transcript: ${(e as Error).message || 'request failed'}.`, 'recovered-save-failed');
       return null;
     }

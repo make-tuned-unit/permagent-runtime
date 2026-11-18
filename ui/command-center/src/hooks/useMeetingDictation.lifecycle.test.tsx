@@ -1189,6 +1189,27 @@ describe('save failure, retry and races', () => {
     expect(readDrafts()).toEqual([]);
   });
 
+  it('a save answered 410 meeting_deleted is final: no retry is offered, the words stay as a draft, no raw message', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['words from a deleted meeting'];
+    speak(1);
+    createProjectNote.mockRejectedValueOnce(Object.assign(new Error('SERVER-RAW meeting was deleted'), { status: 410, body: { reason: 'meeting_deleted' } }));
+    const first = await run(() => r.h.stop());
+
+    expect(first).toBeNull();
+    expect(r.h.state).toBe('error');
+    expect(r.h.errorCode).toBe('meeting-deleted');
+    expect(r.h.hasUnsavedTranscript).toBe(false); // nothing to retry
+    expect(r.h.error).not.toMatch(/SERVER-RAW|retry/i);
+    expect(await run(() => r.h.retrySave())).toBeNull();
+    expect(createProjectNote).toHaveBeenCalledTimes(1);
+    // The words are still on this Mac, and closing the card does not delete them.
+    expect(readDrafts()[0]?.parts).toEqual(['words from a deleted meeting']);
+    act(() => r.h.discard());
+    expect(readDrafts()[0]?.parts).toEqual(['words from a deleted meeting']);
+  });
+
   it('a double Stop saves one note', async () => {
     const r = mount();
     await run(() => r.h.start(PROJECT_A));

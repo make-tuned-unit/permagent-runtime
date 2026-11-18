@@ -219,7 +219,7 @@ describe('afterStatusOf', () => {
 describe('after card copy', () => {
   it('every outcome says what is saved before anything else could be read as loss, with no machinery words', () => {
     for (const [status, copy] of Object.entries(OUTCOME_COPY)) {
-      expect(copy!.body, status).toMatch(/saved|safe|notes will be on the meeting|Open the meeting|nothing to keep/i);
+      expect(copy!.body, status).toMatch(/saved|safe|kept as a draft|notes will be on the meeting|Open the meeting|nothing to keep/i);
       expect(`${copy!.line} ${copy!.body}`, status).not.toMatch(/triage|orchestrator|daemon|provenance|receipt|queued|regenerate/i);
     }
     expect(durationLabel(1920)).toBe('32 min');

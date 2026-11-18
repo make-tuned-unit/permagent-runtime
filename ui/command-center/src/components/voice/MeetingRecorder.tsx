@@ -454,6 +454,14 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           </PanelFrame>
         );
       }
+      if (errorCode === 'meeting-deleted') {
+        // Final: the meeting is gone elsewhere. No retry; the words stay as a draft on this Mac.
+        return (
+          <PanelFrame docked={docked} label="The meeting was deleted">
+            <AfterCardBody meeting={{ title: target ? title : 'Meeting', durationSeconds: elapsedSeconds }} status="meeting-deleted" onDismiss={() => { void discard(); }} />
+          </PanelFrame>
+        );
+      }
       if (errorCode === 'nothing-said') {
         // The meeting ran and ended with nothing to write: an after-card outcome, not a failed start.
         return (
