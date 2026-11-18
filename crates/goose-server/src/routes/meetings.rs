@@ -1261,6 +1261,14 @@ pub(crate) async fn run_meeting_delete(
     ))
 }
 
+/// An `in_progress` refusal that names the meeting it is about.
+fn naming(mut error: ApiError, meeting_id: &str) -> ApiError {
+    if error.body["reason"] == "in_progress" {
+        error.body["meetingId"] = json!(meeting_id);
+    }
+    error
+}
+
 fn delete_error(error: DeleteMeetingError) -> ApiError {
     match error {
         DeleteMeetingError::NotFound => ApiError::not_found("Meeting"),
@@ -1337,7 +1345,7 @@ pub(crate) async fn delete_project_meetings(
             Err(error) if error.status == StatusCode::NOT_FOUND => {
                 if meeting_triage::delete_triage_rows(pool, project_id, &id, true)
                     .await
-                    .map_err(delete_error)?
+                    .map_err(|e| naming(delete_error(e), &id))?
                 {
                     let tomb = meetings::get_tombstone(pool, &id)
                         .await
@@ -1348,12 +1356,7 @@ pub(crate) async fn delete_project_meetings(
                     }
                 }
             }
-            Err(mut error) => {
-                if error.body["reason"] == "in_progress" {
-                    error.body["meetingId"] = json!(id);
-                }
-                return Err(error);
-            }
+            Err(error) => return Err(naming(error, &id)),
         }
     }
     Ok(())
@@ -3591,7 +3594,7 @@ mod tests {
         save_in_project(&fx.pool, &project.id, &recording).await;
 
         let refused = permagent::projects::delete_project(&fx.pool, &project.id).await;
-        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(refused.unwrap_err(), permagent::projects::MEETINGS_REMAIN);
         assert!(permagent::projects::get_project(&fx.pool, &project.id)
             .await
             .unwrap()
