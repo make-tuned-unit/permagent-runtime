@@ -1,3 +1,4 @@
+import { installDetailsFallback } from './lib/detailsFallback';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
 import { useTheme } from './styles/useTheme';
@@ -72,6 +73,9 @@ export function MainContent() {
   // state after that is deliberate — coming back to History where you left it
   // is what the Settings pane did, and what a destination should do.
   const [historyTab, setHistoryTab] = useState<HistoryTabKey>('sessions');
+  // Motion rule 5: every <details> animates, via CSS where the engine can and via
+  // one document listener where it cannot (lib/detailsFallback.ts).
+  useEffect(() => installDetailsFallback(), []);
   useEffect(() => {
     if (!showHistory || !isHistoryTab(pendingSection)) return;
     setHistoryTab(pendingSection);

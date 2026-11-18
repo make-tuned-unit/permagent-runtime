@@ -13,6 +13,7 @@ import { FileReadResult } from './FileReadResult';
 import { BashOutputResult } from './BashOutputResult';
 import { JsonResult } from './JsonResult';
 import { ToolResultImages } from './ToolResultImages';
+import { Expand } from '../common/Expand';
 
 function parseResult(result: string | undefined): unknown {
   if (!result) return undefined;
@@ -143,8 +144,8 @@ export function ToolResult({ call }: { call: ToolCall }) {
         <ToolResultImages images={call.images} alt={`Image from ${toolLabel(call.name)}`} />
       )}
 
-      {expanded && (
-        <div id={bodyId} className="px-3 py-2 space-y-2" style={{ borderTop: `1px solid ${colors.border}` }}>
+      <Expand open={expanded}>
+<div id={bodyId} className="px-3 py-2 space-y-2" style={{ borderTop: `1px solid ${colors.border}` }}>
           {/* The raw identifier, for anyone who needs to quote it back (a bug
               report, a skill they're editing) — demoted to mono/dim detail
               rather than the headline the badge above already renamed. */}
@@ -180,7 +181,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
             <div className="text-pa-caption1 italic" style={{ fontFamily: font.mono, color: colors.textMuted }}>Pending...</div>
           )}
         </div>
-      )}
+</Expand>
     </div>
   );
 }

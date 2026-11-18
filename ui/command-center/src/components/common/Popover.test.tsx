@@ -314,3 +314,35 @@ it('never opens a menu on a mutating item marked noAutofocus (R2-M3)', () => {
   expect(document.activeElement?.textContent).toBe('Rename');
   expect(items()[0].getAttribute('data-no-autofocus')).toBe('true');
 });
+
+it('grows from the trigger: --pa-origin is a point on the panel edge facing the anchor (motion rule 1)', () => {
+  act(() => { root.render(<MenuHarness onPick={() => {}} />); });
+  act(() => { document.getElementById('trigger')!.click(); });
+  expect(panel()!.style.getPropertyValue('--pa-origin')).toMatch(/^\d+px \d+px$/);
+  // The corner keywords stay as the fallback for older callers.
+  expect(panel()!.style.getPropertyValue('--pa-pop-origin')).toMatch(/^(top|bottom) (left|right)$/);
+});
+
+it('--pa-origin sits under the anchor centre, on the edge facing it (real boxes)', () => {
+  const proto = HTMLElement.prototype;
+  const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+  const ow = Object.getOwnPropertyDescriptor(proto, 'offsetWidth');
+  const oh = Object.getOwnPropertyDescriptor(proto, 'offsetHeight');
+  Object.defineProperty(proto, 'offsetWidth', { configurable: true, get() { return 200; } });
+  Object.defineProperty(proto, 'offsetHeight', { configurable: true, get() { return 100; } });
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    return this.id === 'trigger'
+      ? ({ left: 100, top: 40, width: 40, height: 20, right: 140, bottom: 60, x: 100, y: 40, toJSON() {} } as DOMRect)
+      : ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() {} } as DOMRect);
+  };
+  try {
+    act(() => { root.render(<MenuHarness onPick={() => {}} />); });
+    act(() => { document.getElementById('trigger')!.click(); });
+    // bottom-start: panel left = anchor.left (100); the anchor centre is 120, i.e. 20px into the panel; top edge.
+    expect(panel()!.style.getPropertyValue('--pa-origin')).toBe('20px 0px');
+  } finally {
+    Element.prototype.getBoundingClientRect = rect.value as () => DOMRect;
+    if (ow) Object.defineProperty(proto, 'offsetWidth', ow); else delete (proto as unknown as Record<string, unknown>).offsetWidth;
+    if (oh) Object.defineProperty(proto, 'offsetHeight', oh); else delete (proto as unknown as Record<string, unknown>).offsetHeight;
+  }
+});

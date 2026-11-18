@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useRef, useState, type CSSProperties } from 'react';
 import { FiArrowUpRight, FiInfo } from 'react-icons/fi';
 import type { ProbedMemoryRef, RecalledMemoryRef } from '../../lib/store';
 import { useCommandCenter } from '../../lib/store';
@@ -9,6 +9,7 @@ import { useTheme } from '../../styles/useTheme';
 import { sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
+import { Presence } from '../common/Presence';
 
 interface Props {
   probed: ProbedMemoryRef[];
@@ -23,6 +24,7 @@ export function CitationMarker({ probed, recalled }: Props) {
   const focusBrainMemory = useCommandCenter(s => s.focusBrainMemory);
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
   const total = probed.length + recalled.length;
   if (total === 0) return null;
 
@@ -36,7 +38,7 @@ export function CitationMarker({ probed, recalled }: Props) {
   };
 
   return (
-    <div style={{ position: 'relative', display: 'inline-block' }}>
+    <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
       {/* A disclosure toggle, not an action: it opens the citation list below
           and there is nothing to await, so the pending floor and the success
           tick would both be the wrong signal. It takes the shared `.pa-btn`
@@ -76,8 +78,8 @@ export function CitationMarker({ probed, recalled }: Props) {
           the menu corner, a layer token (was a literal 100), and its section
           labels in their written case with no tracking (R1-D1; the 10px size
           is frozen for the product ruling). */}
-      {expanded && (
-        <div id={listId} style={{
+      <Presence show={expanded} anchorRef={anchorRef}>
+<div id={listId} style={{
           position: 'absolute', bottom: '100%', right: 0,
           marginBottom: space.sm, width: 320,
           ...glass,
@@ -153,7 +155,7 @@ export function CitationMarker({ probed, recalled }: Props) {
             </Tooltip>
           ))}
         </div>
-      )}
+</Presence>
     </div>
   );
 }

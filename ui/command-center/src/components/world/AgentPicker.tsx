@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 import { ROSTER } from './agents';
 import { useOrchestratorName } from './shared/useOrchestratorName';
 import { useCommandCenter } from '../../lib/store';
@@ -13,6 +13,7 @@ import {
   hudBareVars,
   hudTransition,
 } from './hudChrome';
+import { Presence } from '../common/Presence';
 
 interface AgentPickerProps {
   selectedAgentId: string | null;
@@ -25,6 +26,7 @@ interface AgentPickerProps {
 // fly to and a HUD that exists, so selecting always "brings you to that agent."
 export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps) {
   const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLDivElement>(null);
   const { colors, reduceMotion } = useTheme();
   const glass = useGlass('glass');
   const orchestratorName = useOrchestratorName();
@@ -101,7 +103,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
       alignItems: 'center',
       gap: space.md,
     }}>
-      <div style={{ position: 'relative' }}>
+      <div ref={anchorRef} style={{ position: 'relative' }}>
         <div style={glassChip}>
           <Button size="legacy"
             colors={colors}
@@ -119,8 +121,8 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
           </Button>
         </div>
 
-        {open && (
-          <div style={dropdownStyle}>
+        <Presence show={open} anchorRef={anchorRef}>
+<div style={dropdownStyle}>
             {ROSTER.map((agent) => {
               const selectedRow = agent.id === selectedAgentId;
               return (
@@ -161,7 +163,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
               );
             })}
           </div>
-        )}
+</Presence>
       </div>
 
       {manageableAgentId && (

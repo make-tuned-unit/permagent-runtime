@@ -47,7 +47,7 @@ import { FiBookOpen, FiCalendar, FiCheck, FiCheckSquare, FiExternalLink, FiFileT
 import { apiFetch } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
-import { duration, ease, font, radius, space, textSize, alpha, z } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
@@ -60,6 +60,7 @@ import { PersonFace } from '../people/PersonFace';
 import { MergePersonPanel } from '../people/MergePersonPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { ShakeAlert } from '../common/ShakeAlert';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -784,13 +785,13 @@ export function PersonDetailModal({
               <PersonActivityTimeline colors={colors} rows={activity} status={activityStatus} onRetry={loadActivity} />
 
               {error && (
-                <div style={{
+                <ShakeAlert signal={error} style={{
                   fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
                   background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {error}
-                </div>
+                </ShakeAlert>
               )}
             </>
           )}
@@ -833,7 +834,7 @@ function MergeResultCard({ colors, report, undoing, undoReport, undoError, onUnd
           <Button size="regular" colors={colors} onClick={onUndo} pending={undoing} disabled={undoing} style={miniVars(colors)}>
             {undoing ? 'Undoing…' : 'Undo merge'}
           </Button>
-          {undoError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</span>}
+          {undoError && <ShakeAlert as="span" signal={undoError} style={{ fontSize: textSize.micro, color: colors.danger }}>{undoError}</ShakeAlert>}
         </div>
       )}
     </div>
@@ -871,7 +872,7 @@ function DeleteWarningCard({ colors, name, meetingsCount, projectsCount, deletin
           : `${projectsCount} project link${projectsCount === 1 ? '' : 's'}`}
         {' '}for {name}.
       </div>
-      {error && <div style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</div>}
+      {error && <ShakeAlert signal={error} style={{ fontSize: textSize.micro, color: colors.danger }}>{error}</ShakeAlert>}
       <div style={{ display: 'flex', gap: space.md }}>
         <Button size="regular" colors={colors} onClick={onCancel} disabled={deleting} style={ghostVars(colors)}>Keep</Button>
         <Button size="regular" colors={colors} onClick={onConfirm} pending={deleting} disabled={deleting} style={dangerVars(colors)}>
@@ -1216,15 +1217,14 @@ function PersonDetailDock({ variant, children }: {
   variant: 'inline' | 'overlay';
   children: ReactNode;
 }) {
-  const { reduceMotion } = useTheme();
-
   if (variant === 'inline') {
     return (
       <div
         data-testid="person-detail-panel"
         style={{
+          // Rule 6: the width is constant, so the width transition that used
+          // to be here animated nothing; removed rather than kept as layout motion.
           width: DOCK_WIDTH, flexShrink: 0, height: '100%', minHeight: 0,
-          transition: reduceMotion ? 'none' : `width ${duration.smooth}ms ${ease.smooth}`,
         }}
       >
         {children}

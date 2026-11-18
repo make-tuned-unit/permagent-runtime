@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha, pressScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -1009,7 +1009,7 @@ export function BrainView() {
                             }}
                             onMouseEnter={e => { if (interactive) (e.currentTarget as HTMLButtonElement).style.background = colors.fillHover; }}
                             onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.transform = 'none'; }}
-                            onPointerDown={e => { if (interactive) { (e.currentTarget as HTMLButtonElement).style.background = colors.fillActive; (e.currentTarget as HTMLButtonElement).style.transform = 'scale(0.97)'; } }}
+                            onPointerDown={e => { if (interactive) { (e.currentTarget as HTMLButtonElement).style.background = colors.fillActive; (e.currentTarget as HTMLButtonElement).style.transform = `scale(${pressScale})`; } }}
                             onPointerUp={e => { if (interactive) { (e.currentTarget as HTMLButtonElement).style.background = colors.fillHover; (e.currentTarget as HTMLButtonElement).style.transform = 'none'; } }}
                             onFocus={e => { if (interactive) (e.currentTarget as HTMLButtonElement).style.outline = `2px solid ${colors.cyan}`; }}
                             onBlur={e => { (e.currentTarget as HTMLButtonElement).style.outline = 'none'; }}

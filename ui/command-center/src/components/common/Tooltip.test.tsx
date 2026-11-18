@@ -437,3 +437,54 @@ describe('components/: zero native title= tooltips', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+describe('tooltip group timing (motion rule 8)', () => {
+  function two() {
+    act(() => {
+      root.render(
+        <>
+          <Tooltip content="First"><button type="button" id="a">a</button></Tooltip>
+          <Tooltip content="Second"><button type="button" id="b">b</button></Tooltip>
+        </>,
+      );
+    });
+    return [container.querySelector('#a')!, container.querySelector('#b')!] as const;
+  }
+  const over = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+  const out = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
+
+  it('the first tip waits 400 ms and animates in', () => {
+    expect(TOOLTIP_COLD_DELAY_MS).toBe(400);
+    const [a] = two();
+    over(a);
+    act(() => { vi.advanceTimersByTime(399); });
+    expect(tip()).toBeNull();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(tip()?.textContent).toBe('First');
+    expect(tip()!.style.transition).toContain('opacity');
+  });
+
+  it('a neighbour reached within 300 ms shows at once, with no animation', () => {
+    const [a, b] = two();
+    over(a);
+    act(() => { vi.advanceTimersByTime(TOOLTIP_COLD_DELAY_MS); });
+    out(a);
+    act(() => { vi.advanceTimersByTime(299); });
+    over(b);
+    expect(tip()?.textContent).toBe('Second');
+    expect(tip()!.style.transition).toBe('');
+    expect(tip()!.style.opacity).toBe('1');
+  });
+
+  it('after 300 ms of quiet the next tip waits again', () => {
+    const [a, b] = two();
+    over(a);
+    act(() => { vi.advanceTimersByTime(TOOLTIP_COLD_DELAY_MS); });
+    out(a);
+    act(() => { vi.advanceTimersByTime(300); });
+    over(b);
+    expect(tip()).toBeNull();
+    act(() => { vi.advanceTimersByTime(TOOLTIP_COLD_DELAY_MS); });
+    expect(tip()?.textContent).toBe('Second');
+  });
+});

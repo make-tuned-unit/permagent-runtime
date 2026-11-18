@@ -8,6 +8,7 @@ import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
 import { concentric, font, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { switchThemeInstantly } from '../../lib/motion';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -56,6 +57,7 @@ import { OnChainIdentitySection } from './OnChainIdentitySection';
 import { stashChatSetupIntent } from '../../lib/wizardIntent';
 import { recommendModel, type ModelTier } from '../../lib/modelTiers';
 import { LOCAL_RUNTIME_PROVIDER } from '../wizard/providerChoices';
+import { ShakeAlert } from '../common/ShakeAlert';
 
 // The PreviewBadge/PreviewNotice machinery (2026-07-10 audit) is gone: every
 // preview-only control has been either wired to real state or removed
@@ -1427,7 +1429,7 @@ export function ModelsPanel({ goto }: PanelProps) {
       <Section title="Local models (Ollama)" sub="Install Ollama on this Mac, download a model, then choose it for Chat. Each step runs only when you select it.">
         {ollamaError && <Row label="Status" hint="The latest Ollama check failed.">
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
-            <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</span>
+            <ShakeAlert as="span" live="assertive" shake={false} signal={ollamaError} style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</ShakeAlert>
             <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
           </div>
         </Row>}
@@ -1610,8 +1612,8 @@ function AppearancePanel() {
                 aria-checked={on}
                 aria-label={th.l}
                 tabIndex={0}
-                onClick={() => setThemeFn(th.id)}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setThemeFn(th.id); } }}
+                onClick={() => switchThemeInstantly(() => setThemeFn(th.id))}
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchThemeInstantly(() => setThemeFn(th.id)); } }}
                 // C5: the shared pressable states (hover lift, press dip) and
                 // the global focus ring — it suppressed the ring and recoloured
                 // its border from JS focus handlers. The chosen theme keeps its
@@ -1901,7 +1903,7 @@ export function SovereigntyBlock() {
   return (
     <>
       {error && (
-        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="regular" onClick={refreshStatus}>Retry status</Button></div>
+        <ShakeAlert live="assertive" shake={false} signal={error} style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="regular" onClick={refreshStatus}>Retry status</Button></ShakeAlert>
       )}
 
       <Section title="Sovereign mode" sub="Live — writes the daemon's global sovereign flag, enforced at the model request boundary for every session.">

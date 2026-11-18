@@ -10,7 +10,7 @@
  *   - the `panel` glass tier (menus and popovers carry text — spec §1.3), with
  *     `shape.menu` (12) for menus and `shape.popover` (16) for popovers, and
  *     the concentric radius handed to its rows;
- *   - it "morphs out of the button": scale 0.94 -> 1 + fade from the anchor's
+ *   - it "morphs out of the button": scale `enterScale` (0.97) -> 1, origin at the anchor's centre (`--pa-origin`) + fade from the anchor's
  *     side on the snappy spring, and LEAVES (opacity + scale 0.98, 150ms
  *     ease-in) instead of vanishing — it stays mounted for the exit (spec
  *     §4.2). Reduce Motion: no scale, no delay;
@@ -103,7 +103,7 @@ function initialFocus(panel: HTMLElement, role: string): HTMLElement | null {
 const GAP = space.sm;
 const MARGIN = space.md;
 
-interface Pos { top: number; left: number; origin: string }
+interface Pos { top: number; left: number; origin: string; /** Rule 1: a point on the panel's near edge, under the anchor's centre. */ point: string }
 
 function place(anchor: DOMRect, panel: { width: number; height: number }, placement: PopoverPlacement): Pos {
   const vw = window.innerWidth;
@@ -114,7 +114,14 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
   const top = side === 'bottom' ? anchor.bottom + GAP : anchor.top - GAP - panel.height;
   let left = align === 'start' ? anchor.left : anchor.right - panel.width;
   left = Math.min(Math.max(MARGIN, left), Math.max(MARGIN, vw - MARGIN - panel.width));
-  return { top, left, origin: `${side === 'bottom' ? 'top' : 'bottom'} ${align === 'start' ? 'left' : 'right'}` };
+  // Rule 1: the origin is the trigger. x = the anchor's centre, in the panel's
+  // own coordinates; y = the edge facing the anchor.
+  const ax = Math.min(Math.max(anchor.left + anchor.width / 2 - left, 0), panel.width);
+  return {
+    top, left,
+    origin: `${side === 'bottom' ? 'top' : 'bottom'} ${align === 'start' ? 'left' : 'right'}`,
+    point: `${Math.round(ax)}px ${side === 'bottom' ? '0px' : `${panel.height}px`}`,
+  };
 }
 
 export function Popover({
@@ -242,6 +249,7 @@ export function Popover({
           fontFamily: font.body,
           ...glassSurface(glass.panel, reduceTransparency),
           '--pa-pop-origin': pos?.origin ?? 'top left',
+          '--pa-origin': pos?.point,
           pointerEvents: leaving ? 'none' : undefined,
         } as CSSProperties}
       >

@@ -9,6 +9,7 @@ import { SkillEditor } from './SkillEditor';
 import { SkillExecutionHistory } from './SkillExecutionHistory';
 
 import { Tooltip } from '../common/Tooltip';
+import { Expand } from '../common/Expand';
 interface SkillDetailPanelProps {
   skill: SkillState;
 }
@@ -228,15 +229,15 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                 {showDefinition ? <FiChevronDown size={11} /> : <FiChevronRight size={11} />}
                 Definition JSON
               </button>
-              {showDefinition && (
-                <pre
+              <Expand open={showDefinition}>
+<pre
                   id={definitionId}
                   className="mt-2 rounded p-3 text-pa-micro overflow-x-auto max-h-64 overflow-y-auto"
                   style={{ fontFamily: font.mono, backgroundColor: alpha(colors.surface, 0.502), color: colors.textMuted }}
                 >
                   {JSON.stringify(skill, null, 2)}
                 </pre>
-              )}
+</Expand>
             </div>
 
             {/* Execution history */}

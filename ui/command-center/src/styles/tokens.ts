@@ -1,4 +1,5 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
+import { switchThemeInstantly } from '../lib/themeFlip';
 
 /**
  * THE canonical Permagent neon accent (issue #193, ruled 2026-06-23:
@@ -310,6 +311,35 @@ export const duration = {
   fast: 120, base: 200, slow: 320, press: 100, enter: 250, exit: 150, fade: 150,
   smooth: 400, snappy: 462, bouncy: 785,
 } as const;
+
+/**
+ * The owner's motion playbook numbers (2026-11-18, docs/design/MOTION_RULES).
+ * Where a duration or spring already existed above, that token is the value;
+ * these are the ones the app had none for. Bridged to CSS by `cssScaleVars()`
+ * as `--pa-enter-scale`, `--pa-exit-scale`, `--pa-press-scale`,
+ * `--pa-shake-ms`, `--pa-shake-px`, `--pa-slide-distance` (the shake's 4 cycles
+ * are the keyframe's 8 swings; `shake.cycles` is pinned against them in tests).
+ *
+ *   enterScale   an element appears from 0.97, never from 0 (rule 1)
+ *   exitScale    ... and leaves to 0.98
+ *   pressScale   a pressed control dips to 0.97 on the press itself (rule 2)
+ *   shake        a failed submit: one horizontal shake, 350 ms, 6 px, 4 cycles
+ *   tooltipDelay the FIRST tooltip waits 400 ms (rule 8)
+ *   tooltipSkip  ... a neighbour reached within 300 ms of the last one shows at
+ *                once with no animation
+ *   releaseSpring the JS spring a flick carries its velocity into (rule 9)
+ *   rubberBandC  resistance past the end of a range (rule 10)
+ */
+export const enterScale = 0.97;
+export const exitScale = 0.98;
+export const pressScale = 0.97;
+export const shake = { ms: 350, px: 6, cycles: 4 } as const;
+/** How far a newly mounted ordered view travels in from (rule 4), px. */
+export const slideDistance = 16;
+export const tooltipDelay = 400;
+export const tooltipSkip = 300;
+export const releaseSpring = { stiffness: 400, damping: 35 } as const;
+export const rubberBandC = 0.55;
 
 /** What an interaction is, and therefore how it moves (spec §4.2). */
 export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' | 'exit' | 'bounce';
@@ -1456,8 +1486,11 @@ export function setTheme(pref: ThemePref) {
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (_themePref === 'system') {
-      _activeTheme = _resolve('system');
-      _notify();
+      // Motion rule 7: the OS day/night flip lands on one frame too.
+      switchThemeInstantly(() => {
+        _activeTheme = _resolve('system');
+        _notify();
+      });
     }
   });
 }
@@ -1519,6 +1552,12 @@ export function cssScaleVars(): Record<string, string> {
   out['--pa-type-scale'] = String(_textScale);
   out['--pa-focus-width'] = `${focusRing.width}px`;
   out['--pa-focus-offset'] = `${focusRing.offset}px`;
+  out['--pa-enter-scale'] = String(enterScale);
+  out['--pa-exit-scale'] = String(exitScale);
+  out['--pa-press-scale'] = String(pressScale);
+  out['--pa-shake-ms'] = `${shake.ms}ms`;
+  out['--pa-shake-px'] = `${shake.px}px`;
+  out['--pa-slide-distance'] = `${slideDistance}px`;
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
   out['--pa-ease-in'] = ease.in;

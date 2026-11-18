@@ -18,6 +18,7 @@ import type { Project } from './types';
 import { guardFixDirective } from '../grow/guardFixDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentSelectLabel } from '../grow/codingAgents';
 import { rememberedAgent } from '../grow/ActionCard';
+import { Expand } from '../common/Expand';
 
 /** C4/H1: the severity enum's display labels. A value outside the table is
  *  shown exactly as the server sent it — data is never re-cased. */
@@ -466,11 +467,11 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
             <Button colors={colors} size="small" style={small} aria-expanded={showClosed} onClick={() => setShowClosed(v => !v)}>
               {showClosed ? 'Hide' : 'Show'} closed ({counts.fixed} fixed, {counts.dismissed} dismissed)
             </Button>
-            {showClosed && (
-              <div data-testid="guard-closed" style={{ display: 'flex', flexDirection: 'column', gap: space.xl, marginTop: space.lg }}>
+            <Expand open={showClosed}>
+<div data-testid="guard-closed" style={{ display: 'flex', flexDirection: 'column', gap: space.xl, marginTop: space.lg }}>
                 {closed.map(renderFinding)}
               </div>
-            )}
+</Expand>
           </div>
         )}
       </div>

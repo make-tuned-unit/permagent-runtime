@@ -7,6 +7,7 @@ import { TextField } from '../common/Field';
 import { requiredKeysSet } from './financeLabs';
 
 import { Tooltip } from '../common/Tooltip';
+import { Expand } from '../common/Expand';
 export const POLYBOT_SECRET_FIELDS: Array<{
   key: string;
   label: string;
@@ -152,8 +153,8 @@ export function PolybotKeys({
                 </Button>
               )}
             </div>
-            {open && (
-              <div data-testid="polybot-key-editor" style={{ display: 'flex', gap: space.sm }}>
+            <Expand open={open}>
+<div data-testid="polybot-key-editor" style={{ display: 'flex', gap: space.sm }}>
                 {/* C6: the Field primitive (the 11px mono value it had):
                     rim, hover rim, the global ring (it was suppressed
                     inline). R3: the medium box, 24 as Save beside it (it
@@ -189,7 +190,7 @@ export function PolybotKeys({
                   </span>
                 </Tooltip>
               </div>
-            )}
+</Expand>
             {r.error && (
               <div role="alert" style={{ ...type.caption, color: colors.danger }}>{r.error}</div>
             )}

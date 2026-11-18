@@ -16,6 +16,8 @@ import { StepReview } from './StepReview';
 import { DEFAULT_TONE_ID, FALLBACK_AGENT_NAME, effectiveName, greetingFor, toneById } from './persona';
 import { clearDraft, loadDraft, saveDraft, type ModelChoice } from './wizardDraft';
 import { safeWizardError } from './wizardErrors';
+import { slideClass, useDirection } from '../../lib/motion';
+import { ShakeAlert } from '../common/ShakeAlert';
 
 export const STEP_LABELS = ['Welcome', 'Model', 'Agent', 'Code folders', 'Extras', 'Review'] as const;
 const STEP = { welcome: 0, model: 1, agent: 2, folders: 3, extras: 4, review: 5 } as const;
@@ -44,6 +46,8 @@ export function WizardShell({ onComplete }: Props) {
   const { colors } = useTheme();
   const [initial] = useState(() => loadDraft(STEP_LABELS.length));
   const [step, setStep] = useState(initial.step);
+  // Rule 4: steps slide the way you are travelling; Back is the mirror.
+  const direction = useDirection(step);
   const [name, setName] = useState(initial.name);
   const [toneId, setToneId] = useState(initial.toneId || DEFAULT_TONE_ID);
   const [firstMessage, setFirstMessage] = useState(initial.firstMessage);
@@ -182,13 +186,14 @@ export function WizardShell({ onComplete }: Props) {
         <div />
       </header>
 
-      <main key={step} className="pa-enter" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <main key={step} className={slideClass(direction)} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {body}
       </main>
 
       {saveError && (
-        <div role="alert" style={{
-          position: 'absolute', left: '50%', bottom: space.huge * 3, transform: 'translateX(-50%)',
+        <ShakeAlert live="assertive" signal={saveError} style={{
+          // Centred without a transform, so the shake can use one.
+          position: 'absolute', left: 0, right: 0, marginInline: 'auto', bottom: space.huge * 3,
           display: 'flex', alignItems: 'center', gap: space.xl, width: `min(600px, calc(100% - ${space.huge * 2}px))`,
           padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.lg, zIndex: 10,
           background: colors.bgDeeper, border: `1px solid ${colors.danger}`, boxShadow: colors.elevationFloating,
@@ -229,7 +234,7 @@ export function WizardShell({ onComplete }: Props) {
               } as CSSProperties}
             >Continue anyway</Button>
           </Tooltip>
-        </div>
+        </ShakeAlert>
       )}
     </div>
   );

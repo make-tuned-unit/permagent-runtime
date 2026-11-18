@@ -35,6 +35,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from './Button';
 import { DetailModal } from './DetailModal';
 import { Tooltip } from './Tooltip';
+import { useShake } from '../../lib/motion';
 
 export interface FormModalProps {
   /** Names the thing being made or changed — "New automation", not "Form". */
@@ -85,6 +86,10 @@ export function FormModal({
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const formId = useId();
+  // Rule 3: a failed submit shakes the form once (never on a keystroke); the
+  // sentence below carries the reason and the danger colour, so the shake is
+  // never the only signal.
+  const { ref: formRef, shake } = useShake<HTMLFormElement>();
 
   const run = useCallback(async () => {
     if (pending) return;
@@ -92,14 +97,15 @@ export function FormModal({
     setFailure(null);
     try {
       const result = await onSubmit();
-      if (result === false) setFailure(failureLabel);
+      if (result === false) { setFailure(failureLabel); shake(); }
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       setFailure(detail ? `${failureLabel} — ${detail}` : failureLabel);
+      shake();
     } finally {
       setPending(false);
     }
-  }, [onSubmit, failureLabel, pending]);
+  }, [onSubmit, failureLabel, pending, shake]);
 
   return (
     <DetailModal
@@ -152,6 +158,7 @@ export function FormModal({
       </>}
     >
       <form
+        ref={formRef}
         id={formId}
         onSubmit={e => { e.preventDefault(); void run(); }}
         style={{ display: 'flex', flexDirection: 'column', gap: 14 }}

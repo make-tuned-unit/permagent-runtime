@@ -269,5 +269,89 @@ describe('ToastCard', () => {
       await advance(duration.snappy);
       expect(onDismiss).toHaveBeenCalledWith('n1');
     });
+
+    it('resists a pull the wrong way (rubber band, motion rule 10) instead of hard-stopping at 0', async () => {
+      await act(async () => {
+        root.render(
+          <ToastCard notification={makeNotification()} ttlMs={60_000} onDismiss={vi.fn()} onActivate={vi.fn()} />,
+        );
+      });
+      const el = card();
+      await act(async () => { el.dispatchEvent(new MouseEvent('pointerdown', { clientX: 200, bubbles: true })); });
+      await act(async () => { el.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, bubbles: true })); });
+      const shown = Number(/translateX\((-?[\d.]+)px\)/.exec(el.style.transform)?.[1]);
+      expect(shown).toBeLessThan(0);          // it moves ...
+      expect(shown).toBeGreaterThan(-100);    // ... but less than the pointer did
+    });
+
+    // Click vs drag is decided from the gesture (largest travel), not from dragX.
+    function ptr(type: string, clientX: number, t: number): Event {
+      const ev = new MouseEvent(type, { clientX, bubbles: true });
+      Object.defineProperty(ev, 'timeStamp', { value: t });
+      return ev;
+    }
+    async function gesture(el: HTMLElement, steps: Array<[string, number, number]>, click = true) {
+      for (const [type, x, t] of steps) await act(async () => { el.dispatchEvent(ptr(type, x, t)); });
+      if (click) await act(async () => { (el.querySelector('button') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })); });
+    }
+    async function mount(onDismiss = vi.fn(), onActivate = vi.fn()) {
+      await act(async () => { root.render(<ToastCard notification={makeNotification()} ttlMs={60_000} onDismiss={onDismiss} onActivate={onActivate} />); });
+      return { el: card(), onDismiss, onActivate };
+    }
+
+    it('a click with a 1 px slip still activates', async () => {
+      const { el, onActivate } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 101, 30], ['pointerup', 101, 40]]);
+      expect(onActivate).toHaveBeenCalledTimes(1);
+      expect(el.style.transform).not.toMatch(/translateX/);
+    });
+
+    it('a click that slips left by 2 px activates too', async () => {
+      const { el, onActivate } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 98, 30], ['pointerup', 98, 40]]);
+      expect(onActivate).toHaveBeenCalledTimes(1);
+    });
+
+    it('a 6 px drift in 8 ms is not a flick: it springs back, does not dismiss, and the click is swallowed', async () => {
+      const { el, onDismiss, onActivate } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 106, 8], ['pointerup', 106, 9]]);
+      await advance(duration.snappy * 3);
+      expect(onDismiss).not.toHaveBeenCalled();
+      expect(onActivate).not.toHaveBeenCalled();
+    });
+
+    it('a real flick (fast, 30 px) dismisses', async () => {
+      const { el, onDismiss } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 110, 10], ['pointermove', 130, 20], ['pointerup', 130, 25]], false);
+      await advance(duration.snappy);
+      expect(onDismiss).toHaveBeenCalledWith('n1');
+    });
+
+    it('after a drag has sprung back, a keyboard activation (Enter on the button) activates', async () => {
+      const { el, onActivate } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 130, 10], ['pointerup', 130, 400]], false);
+      await advance(duration.snappy * 3);
+      const btn = el.querySelector('button') as HTMLElement;
+      await act(async () => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 })); });
+      expect(onActivate).toHaveBeenCalledTimes(1);
+    });
+
+    it('the click right after a real drag is swallowed once, then clicks work again', async () => {
+      const { el, onActivate } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 130, 10], ['pointerup', 130, 400]], false);
+      const btn = el.querySelector('button') as HTMLElement;
+      await act(async () => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })); });
+      expect(onActivate).not.toHaveBeenCalled();
+      await advance(duration.snappy * 3);
+      await act(async () => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })); });
+      expect(onActivate).toHaveBeenCalledTimes(1);
+    });
+
+    it('a slow 30 px drag then a pause does not flick (stale velocity), it springs back', async () => {
+      const { el, onDismiss } = await mount();
+      await gesture(el, [['pointerdown', 100, 0], ['pointermove', 130, 10], ['pointerup', 130, 400]], false);
+      await advance(duration.snappy * 3);
+      expect(onDismiss).not.toHaveBeenCalled();
+    });
   });
 });

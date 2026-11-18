@@ -24,6 +24,7 @@ import { AsOf } from '../common/AsOf';
 import { Button } from '../common/Button';
 import { Chip, type ChipTone } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
+import { Expand } from '../common/Expand';
 
 const POLL_MS = 15_000;
 const PREVIEW_RUNS = 3;
@@ -147,6 +148,7 @@ export function RecentRunsPanel() {
           bubbles here) and the "View all" control is excluded below. */}
       <div
         data-testid="recent-runs-header"
+        className="pa-pressable"
         onClick={e => {
           const inner = (e.target as HTMLElement).closest('button');
           if (inner && inner.getAttribute('data-testid') !== 'recent-runs-toggle') return;
@@ -261,8 +263,8 @@ export function RecentRunsPanel() {
                     Open transcript
                   </Button>
                 </div>
-                {isOpen && run.evidence && (
-                  <pre style={{
+                <Expand open={!!(isOpen && run.evidence)}>
+<pre style={{
                     margin: 0, padding: `${space.md}px ${space.xl}px ${space.xl}px ${space.huge + space.xxl}px`,
                     fontFamily: font.mono, fontSize: textSize.micro, lineHeight: 1.6,
                     color: colors.textMuted, background: colors.codeBg,
@@ -270,7 +272,7 @@ export function RecentRunsPanel() {
                   }}>
                     {run.evidence}
                   </pre>
-                )}
+</Expand>
               </div>
             );
           })}

@@ -29,6 +29,7 @@ import { IconButton } from '../../common/IconButton';
 import { Tooltip } from '../../common/Tooltip';
 import { segmentedTab, SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS } from '../../common/segmented';
 import { runViewTransition } from '../../../lib/viewTransition';
+import { slideClass, type SlideDirection } from '../../../lib/motion';
 import { EmptyNote, SectionTitle } from '../atoms';
 import { calendarAccessView } from './calendarAccess';
 import { CalendarAccessPanel } from './CalendarAccessPanel';
@@ -151,10 +152,44 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
     });
   }, []);
 
-  const goToday = () => setAnchor(nowMs);
-  const step = (dir: -1 | 1) => setAnchor(a => shiftAnchor(view, a, dir));
+  // Rule 4: stepping the date slides the body in the direction of travel (next
+  // = forward, previous = back); a view switch keeps its own transition.
+  const [stepNav, setStepNav] = useState<{ dir: SlideDirection; seq: number } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const stepRef = useRef<HTMLDivElement>(null);
+  // What to carry across the inner remount: whether focus was inside it, and
+  // the week view's horizontal scroll.
+  const carry = useRef<{ focusInside: boolean; scrollLeft: number } | null>(null);
+  const noteCarry = () => {
+    carry.current = {
+      focusInside: Boolean(stepRef.current?.contains(document.activeElement)),
+      scrollLeft: stepRef.current?.querySelector<HTMLElement>('[data-testid="calendar-week-scroll"]')?.scrollLeft ?? 0,
+    };
+  };
+  useLayoutEffect(() => {
+    const c = carry.current;
+    carry.current = null;
+    if (!c) return;
+    // Focus was in the old body, which is gone: keep it in the card (the tabpanel).
+    if (c.focusInside) panelRef.current?.focus({ preventScroll: true });
+    const sc = stepRef.current?.querySelector<HTMLElement>('[data-testid="calendar-week-scroll"]');
+    if (sc) sc.scrollLeft = c.scrollLeft;
+  }, [stepNav?.seq]);
+  const goToday = () => {
+    // Already there: nothing travels, so nothing slides.
+    if (startOfDay(nowMs) === startOfDay(anchor)) { setAnchor(nowMs); return; }
+    noteCarry();
+    setStepNav(n => ({ dir: nowMs >= anchor ? 'forward' : 'back', seq: (n?.seq ?? 0) + 1 }));
+    setAnchor(nowMs);
+  };
+  const step = (dir: -1 | 1) => {
+    noteCarry();
+    setStepNav(n => ({ dir: dir > 0 ? 'forward' : 'back', seq: (n?.seq ?? 0) + 1 }));
+    setAnchor(a => shiftAnchor(view, a, dir));
+  };
   const switchView = (next: CalendarView) => {
     if (next === view) return;
+    setStepNav(null);
     const dir = CALENDAR_VIEWS.indexOf(next) < CALENDAR_VIEWS.indexOf(view) ? 'backward' : 'forward';
     runViewTransition(() => {
       setView(next);
@@ -312,8 +347,11 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       {compact ? (
         <CompactList events={ahead.events} nowMs={nowMs} onPick={pick} loading={loadingFirst} />
       ) : (
-        <div key={view} id={panelId} role="tabpanel" aria-labelledby={tabId(view)} tabIndex={0}
-          className="pa-enter" data-testid="calendar-body" style={{ minWidth: 0 }}>
+        <div key={view} ref={panelRef} id={panelId} role="tabpanel" aria-labelledby={tabId(view)} tabIndex={0}
+          className={stepNav ? undefined : 'pa-enter'} data-testid="calendar-body" style={{ minWidth: 0 }}>
+          {/* The tabpanel node (a tab stop with focus inside it) never remounts to animate a step:
+              only this inner wrapper does. */}
+          <div key={stepNav?.seq ?? 0} ref={stepRef} className={stepNav ? slideClass(stepNav.dir) : undefined}>
           {readFailed ? (
             <div data-testid="calendar-failed" style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.md }}>
               <EmptyNote>The calendar could not be read just now</EmptyNote>
@@ -348,6 +386,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
           {view === 'month' && main.source === 'eventkit' && main.events.length === 0 && !main.loading && !(readFailed) && (
             <div style={{ marginTop: space.md }}><EmptyNote>No events {emptyWord}</EmptyNote></div>
           )}
+          </div>
         </div>
       )}
 

@@ -6,6 +6,7 @@ import { Button, sizeVars } from '../common/Button';
 import { TextArea as FieldTextArea, TextField } from '../common/Field';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
 import { listenOutsideClick } from '../../lib/outsideClick';
+import { Presence } from '../common/Presence';
 
 // ── WizardHeading / WizardSubhead ──────────────────────────────────────
 // One heading scale for every step, so the flow reads as one designed object.
@@ -309,8 +310,8 @@ export function Select({
         <span>{current ? current.label : placeholder}</span>
         <FiChevronDown size={12} aria-hidden style={{ opacity: 0.6, transform: open ? 'rotate(180deg)' : 'none', transition: `transform ${duration.base}ms ${ease.out}` }} />
       </button>
-      {open && (
-        <div id={listId} role="listbox" aria-label={ariaLabel} style={{
+      <Presence show={open} anchorRef={triggerRef} enterClass="pa-popover-in" exitClass="pa-popover-out">
+<div id={listId} role="listbox" aria-label={ariaLabel}  style={{
           position: 'absolute', top: `calc(100% + ${space.sm}px)`, left: 0, right: 0,
           maxHeight: 260, overflowY: 'auto',
           background: colors.surface, border: `1px solid ${colors.border}`,
@@ -352,7 +353,7 @@ export function Select({
             );
           })}
         </div>
-      )}
+</Presence>
     </div>
   );
 }
