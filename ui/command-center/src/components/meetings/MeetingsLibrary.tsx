@@ -20,6 +20,7 @@ import { StateBlock } from '../common/StateBlock';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
 import { dayGroup, parseTime, statusOf } from './format';
 import { MeetingRow } from './MeetingRow';
+import { onMeetingsEvent } from './meetingsBus';
 import { motionVars } from './motion';
 import { hasNewMeetingListener, requestNewMeeting, subscribeNewMeetingListener } from './newMeeting';
 import './meetings.css';
@@ -61,6 +62,12 @@ export function MeetingsLibrary({ onOpen, visible = true }: { onOpen: (meetingId
   const listRef = useRef<HTMLDivElement>(null);
   const gen = useRef(0);
   const canStart = useSyncExternalStore(subscribeNewMeetingListener, hasNewMeetingListener, () => false);
+
+  // A meeting deleted, renamed or re-written on its page is reflected here without a refetch.
+  useEffect(() => onMeetingsEvent(e => {
+    if (e.type === 'deleted') setItems(prev => prev.filter(m => m.id !== e.id));
+    else setItems(prev => prev.map(m => (m.id === e.id ? { ...m, ...e.patch } : m)));
+  }), []);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(query.trim()), SEARCH_DEBOUNCE_MS);

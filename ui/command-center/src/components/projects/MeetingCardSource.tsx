@@ -37,7 +37,7 @@ export function MeetingCardSource({ projectId, metadata, onNavigate }: {
   const label = known ? `From ${known.title}${known.startedAt ? `, ${dayWord(known.startedAt)}` : ''}` : 'From a meeting';
   const open = () => {
     const store = useCommandCenter.getState();
-    if (known && recordingId) store.openMeeting(recordingId, noteId, known.title);
+    if (known && recordingId) { store.closePersonDetail(); store.openMeeting(recordingId, noteId, known.title); }
     else if (noteId) store.focusProjectNote(projectId, noteId);
     else return;
     onNavigate();

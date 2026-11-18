@@ -447,7 +447,7 @@ export function PersonDetailModal({
       // The ticked row stays where it is until the modal closes (the list is not reloaded here).
       bumpPeople();
     } catch (e) {
-      setError("Couldn't update the follow-up. Try again.");
+      // The row shows why (one message); the panel's own error line stays out of it.
       throw e;
     }
   };

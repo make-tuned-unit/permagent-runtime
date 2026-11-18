@@ -13,14 +13,20 @@ import { MarkdownContent } from '../chat/MarkdownContent';
 import type { PersonMeeting } from '../projects/types';
 import { api, type OwedCard } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { dueLabel, lastMetLine, parseTime, shortDate } from './format';
+import { dayWord, dueLabel, lastMetLine, parseTime } from './format';
 import { TickBox } from './TickBox';
 
 const SHOWN = 3;
 const LONG_NOTE = 240;
 
+/** Open a meeting's page. A person panel docked over the app (a person opened from a project) is closed first, so it never sits over the page. */
+function goToMeeting(meetingId: string, noteId: string | null | undefined, title: string | null | undefined) {
+  const store = useCommandCenter.getState();
+  store.closePersonDetail();
+  store.openMeeting(meetingId, noteId ?? null, title ?? null);
+}
 function openMeeting(row: PersonMeeting) {
-  if (row.meeting_id) useCommandCenter.getState().openMeeting(row.meeting_id, row.note_id, row.title);
+  if (row.meeting_id) goToMeeting(row.meeting_id, row.note_id, row.title);
 }
 
 export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [], now }: {
@@ -79,7 +85,7 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
           {c.meetingTitle && (
             <div style={{ fontSize: textSize.caption, color: colors.textDim }}>
               {c.meetingId ? (
-                <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={() => useCommandCenter.getState().openMeeting(c.meetingId!, null, c.meetingTitle)}
+                <Button colors={colors} variant="bare" size="small" flashSuccess={false} onClick={() => goToMeeting(c.meetingId!, null, c.meetingTitle)}
                   style={{ '--pa-btn-fg': colors.textDim, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-pad': '0', fontSize: textSize.caption, fontWeight: 400 } as CSSProperties}>
                   {`from ${c.meetingTitle}`}
                 </Button>
@@ -150,7 +156,7 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, owed = [],
                   </Button>
                 ) : <span style={{ fontSize: textSize.body, fontWeight: 600, color: colors.text }}>{r.title}</span>}
               </span>
-              <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>{date ? shortDate(date, clock) : ''}</span>
+              <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>{date ? dayWord(r.starts_at, clock) : ''}</span>
             </div>
             {notes ? (
               <>

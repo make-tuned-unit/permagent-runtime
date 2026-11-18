@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const A = vi.hoisted(() => ({ listMeetings: vi.fn(), getMeeting: vi.fn(), getMeetingTriage: vi.fn(), getMeetingTranscript: vi.fn() }));
+const A = vi.hoisted(() => ({ listMeetings: vi.fn(), getMeeting: vi.fn(), getMeetingTriage: vi.fn(), getMeetingTranscript: vi.fn(), deleteMeeting: vi.fn() }));
 vi.mock('../../lib/api', () => ({ api: A, apiFetch: vi.fn(), getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
 
 import { MeetingsView } from './MeetingsView';
@@ -33,5 +33,20 @@ describe('MeetingsView', () => {
     await flush(2);
     expect(useCommandCenter.getState().activeMeeting).toBeNull();
     expect((m.container.querySelector('input[type="search"]') as HTMLInputElement).value).toBe('acme'); // survived Back
+  });
+
+  it('a meeting deleted on its page is gone from the library when you go Back', async () => {
+    A.getMeeting.mockReset().mockResolvedValue({ id: 'a', projectId: 'p1', title: 'Acme renewal sync', updatedAt: 't#1', summaryMarkdown: 'S', hasTranscript: false, attendees: [], cards: [], people: [], receipt: { status: 'completed' } });
+    A.deleteMeeting.mockResolvedValue({ deleted: true });
+    m = await mount(<MeetingsView />);
+    await flush(4);
+    await click(byLabel(m.container, /^Acme renewal sync, /));
+    await flush(4);
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(4);
+    expect(useCommandCenter.getState().activeMeeting).toBeNull();
+    expect(m.container.textContent).not.toContain('Acme renewal sync');
   });
 });

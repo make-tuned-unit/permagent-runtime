@@ -26,8 +26,9 @@ import { StateBlock } from '../common/StateBlock';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
 import { MarkdownContent } from '../chat/MarkdownContent';
 import { clearDraft, peekDraft } from './drafts';
+import { notifyMeetingDeleted, notifyMeetingPatched } from './meetingsBus';
 import { Expand } from './Expand';
-import { durationFromMs, durationLabel, linesLabel, pageWhen, statusOf, transcriptMeta, writtenCaption } from './format';
+import { clockTime, durationFromMs, durationLabel, linesLabel, pageWhen, parseTime, statusOf, transcriptMeta, writtenCaption } from './format';
 import { motionVars } from './motion';
 import { openCardOnBoard, openPersonPage } from './navigation';
 import { attendeeKind, PersonChip, PersonPicker } from './people';
@@ -83,13 +84,14 @@ function useWide(ref: React.RefObject<HTMLElement>): boolean {
   return wide;
 }
 
-const OPTIONAL_ROUTE = (e: unknown) => statusOf(e) === 404 || statusOf(e) === 405;
-
 export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: string; onBack: () => void; initialTitle?: string | null }) {
   const { colors } = useTheme();
   const { load, m, reload, merge } = useMeetingLoad(meetingId);
   const editor = useSummaryEdit({ meetingId, m, reload, merge });
-  const wa = useWriteAgain({ projectId: m?.projectId, meetingId, edited: !!m?.summaryEdited, onDone: () => { void reload(); } });
+  const wa = useWriteAgain({
+    projectId: m?.projectId, meetingId, edited: !!m?.summaryEdited,
+    onDone: () => { void reload().then(next => { if (next) notifyMeetingPatched(meetingId, { status: next.receipt?.status ?? 'completed', hasSummary: !!next.summaryMarkdown }); }); },
+  });
 
   const rootRef = useRef<HTMLDivElement>(null);
   const wide = useWide(rootRef);
@@ -114,8 +116,8 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
     if (wa.phase === 'idle') setLine(l => (l && l.text.startsWith('Still writing') ? null : l));
   }, [wa.phase]);
 
-  // An unsaved draft parked by an earlier visit is offered back.
-  const [parked, setParked] = useState(() => peekDraft(meetingId));
+  // An unsaved draft parked by an earlier visit is offered back (read each render: Save and Discard forget it).
+  const [, bump] = useState(0);
 
   // ── menus and popovers ─────────────────────────────────────────────────────
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -132,7 +134,9 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
 
   // ── leaving: unsaved words are never lost with one click ───────────────────
   const leave = useCallback((go: () => void) => {
-    if (editor.dirty) { editor.cancel(false); return; } // asks "Discard your changes?"
+    // A dirty draft asks "Discard your changes?" first. While that question is showing, leaving does nothing:
+    // only its Discard button discards (a double-click on Back must not).
+    if (editor.dirty) { if (!editor.edit?.confirmDiscard) editor.cancel(false); return; }
     go();
   }, [editor]);
 
@@ -145,6 +149,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
       const reply = await api.renameMeeting(meetingId, next);
       // The rename moved the version token: take it (or re-read), or the next summary save would conflict with the owner's own change.
       if (validMeeting(reply)) merge(reply as MeetingDetail); else { merge({ title: next, titleSource: 'user' }); await reload(); }
+      notifyMeetingPatched(meetingId, { title: next });
       setRenaming(null);
     } catch {
       say('Could not rename this meeting. The title is unchanged.', { error: true });
@@ -160,13 +165,25 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
     if (validMeeting(r)) { merge(r as MeetingDetail); return; }
     await reload();
   };
-  /** Try the single-row route; a service without it gets the corrected whole-list write. */
-  const viaRoute = async (single: () => Promise<unknown>, fallback: () => Promise<unknown>, failure: string) => {
+  /** Try the single-row route. Only a service that does not HAVE the route (405, or a 404 that is not a JSON error)
+   *  gets the whole-list write. A 404 with a JSON error means the thing is gone: re-read, never write a stale list. */
+  const viaRoute = async (single: () => Promise<unknown>, fallback: () => Promise<unknown>, failure: string, gone: 'person' | 'meeting' = 'person') => {
     try {
       let reply: unknown;
-      try { reply = await single(); } catch (e) { if (!OPTIONAL_ROUTE(e)) throw e; reply = await fallback(); }
+      try { reply = await single(); } catch (e) {
+        const st = statusOf(e);
+        const body = (e as { body?: unknown }).body;
+        if (st === 405 || (st === 404 && body == null)) reply = await fallback();
+        else if (st === 404) { await changedElsewhere(gone); return; }
+        else throw e;
+      }
       await takeReply(reply);
     } catch { say(failure, { error: true }); }
+  };
+  /** A 404 from a route that exists: the person (or the meeting) is gone. Re-read; a gone meeting becomes the deleted state. */
+  const changedElsewhere = async (what: 'person' | 'meeting') => {
+    await reload();
+    if (what === 'person') say('That person changed elsewhere. The page is up to date.');
   };
 
   const confirmSuggestion = async (a: MeetingAttendee) => {
@@ -177,8 +194,10 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
       const who = r?.attendee?.displayName || a.suggestedDisplayName || a.displayName;
       await takeReply(r);
       say(`Linked. ${who.split(/\s+/)[0]}'s page now has this meeting.`);
-    } catch { say('Could not link that person. Nothing was changed.', { error: true }); }
-    finally { setConfirming(null); }
+    } catch (e) {
+      if (statusOf(e) === 404 && (e as { body?: unknown }).body != null) await changedElsewhere('person');
+      else say('Could not link that person. Nothing was changed.', { error: true });
+    } finally { setConfirming(null); }
   };
   /** Say no to a suggestion: the name stays, as a typed-in one, and is not offered again. */
   const dismissSuggestion = async (a: MeetingAttendee) => {
@@ -203,7 +222,10 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
     if (attendeeId) {
       void (async () => {
         try { await takeReply(await api.confirmMeetingAttendee(meetingId, attendeeId, p.entityUuid)); }
-        catch { say('Could not link that person. Nothing was changed.', { error: true }); }
+        catch (e) {
+          if (statusOf(e) === 404 && (e as { body?: unknown }).body != null) await changedElsewhere('person');
+          else say('Could not link that person. Nothing was changed.', { error: true });
+        }
       })();
       return;
     }
@@ -212,6 +234,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
       () => api.addMeetingAttendee(meetingId, person),
       () => api.setMeetingAttendees(meetingId, writeList(attendees, () => null, [{ ...person, source: 'manual' }])),
       'Could not add that person. Nothing was changed.',
+      'meeting',
     );
   };
   const addName = (name: string, email?: string) => {
@@ -221,6 +244,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
       () => api.addMeetingAttendee(meetingId, person),
       () => api.setMeetingAttendees(meetingId, writeList(attendees, () => null, [{ ...person, source: 'manual' }])),
       'Could not add that name. Nothing was changed.',
+      'meeting',
     );
   };
 
@@ -403,9 +427,14 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
   const conflictServer = editor.edit?.conflict?.server ?? null;
 
   // The other version, read-only and selectable, so the owner can choose knowing what they are choosing.
+  const savedDate = parseTime(conflictServer?.at);
+  const savedAt = savedDate ? clockTime(savedDate) : null;
   const otherVersion = conflictServer && (
     <section aria-label="The other version" className="ms-enter" style={{ minWidth: 0 }}>
-      <ColumnHeading>The other version</ColumnHeading>
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md }}>
+        <ColumnHeading>The other version</ColumnHeading>
+        {savedAt && <span style={{ fontSize: textSize.caption, color: colors.textMuted, whiteSpace: 'nowrap' }}>{`saved ${savedAt}`}</span>}
+      </div>
       <div style={{ fontSize: textSize.body, lineHeight: 1.45, color: colors.textMuted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'text' }}>
         {conflictServer.text || '(empty)'}
       </div>
@@ -457,11 +486,12 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
     );
   }
 
-  const parkedOffer = parked && !editing && summary && (
+  const parked = editing ? null : peekDraft(meetingId);
+  const parkedOffer = parked && summary && (
     <div role="status" style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', fontSize: textSize.body, color: colors.text, marginBottom: space.xl }}>
       <span>You have an unsaved draft of these notes.</span>
-      <Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={() => { const d = parked; setParked(null); editor.start(d); }}>Continue editing</Button>
-      <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => { clearDraft(meetingId); setParked(null); }}
+      <Button colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={() => { editor.start(parked); }}>Continue editing</Button>
+      <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => { clearDraft(meetingId); bump(n => n + 1); }}
         style={{ '--pa-btn-fg': colors.textMuted } as CSSProperties}>Discard it</Button>
     </div>
   );
@@ -560,7 +590,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
                   if (e.key === 'Escape') { e.preventDefault(); setRenaming(null); }
                 }}
                 onBlur={() => { void saveTitle(); }}
-                style={{ ...type.display, fontFamily: font.display, height: 'auto', padding: 0, background: 'transparent' }}
+                style={{ ...type.display, fontFamily: font.display, height: 'auto', padding: `0 ${space.md}px`, margin: `0 -${space.md}px`, background: 'transparent' }}
               />
             ) : (
               <h1 style={{ ...type.display, fontFamily: font.display, margin: 0, color: colors.text, overflowWrap: 'anywhere' }}>{m.title}</h1>
@@ -600,11 +630,15 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
           onConfirm={async () => {
             let reply: Awaited<ReturnType<typeof api.deleteMeeting>>;
             try { reply = await api.deleteMeeting(meetingId); } catch (e) {
-              // Only our own sentences reach the screen, never the server's text.
-              throw new Error(statusOf(e) === 409 ? 'The notes are still being written. Try again when they are done.' : '');
+              // Only our own sentences reach the screen, never the server's text. A 500 means some stores
+              // were removed and some were not (a repeat finishes the job).
+              const st = statusOf(e);
+              throw new Error(st === 409 ? 'The notes are still being written. Try again when they are done.' : st === 500 ? 'Some parts could not be removed. Try again.' : '');
             }
+            // `pending` stores are not handled yet and are not an error; `failed` ones are.
             if (Array.isArray(reply?.failed) && reply!.failed.length > 0) throw new Error('Some parts could not be removed. Try again.');
             clearDraft(meetingId);
+            notifyMeetingDeleted(meetingId);
             setConfirmDelete(false);
             onBack();
           }}

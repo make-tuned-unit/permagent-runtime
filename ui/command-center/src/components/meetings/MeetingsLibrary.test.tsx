@@ -12,6 +12,7 @@ vi.mock('../../lib/api', () => ({ api: { listMeetings }, apiFetch: vi.fn(), getA
 
 import { MeetingsLibrary } from './MeetingsLibrary';
 import { NEW_MEETING_EVENT, onNewMeeting } from './newMeeting';
+import { notifyMeetingDeleted, notifyMeetingPatched } from './meetingsBus';
 import type { MeetingListItem } from '../../lib/api';
 import { byLabel, byText, click, flush, httpError, key, mount, type, type Mounted } from './testUtils';
 
@@ -149,6 +150,25 @@ describe('MeetingsLibrary', () => {
     off();
     expect(handler).toHaveBeenCalled();
     expect(NEW_MEETING_EVENT).toBe('permagent:new-meeting');
+  });
+
+  it('is exactly one filled button, New meeting, once something can answer it', async () => {
+    listMeetings.mockResolvedValue({ meetings: [item('a')] });
+    const off = onNewMeeting(() => {});
+    await render();
+    off();
+    const buttons = [...m.container.querySelectorAll('button')];
+    expect(buttons.filter(b => /New meeting/.test(b.textContent ?? ''))).toHaveLength(1);
+  });
+
+  it('drops a deleted meeting and updates a renamed one without refetching', async () => {
+    listMeetings.mockResolvedValue({ meetings: [item('a', { title: 'First' }), item('b', { title: 'Second' })] });
+    await render();
+    const calls = listMeetings.mock.calls.length;
+    await act(async () => { notifyMeetingDeleted('a'); notifyMeetingPatched('b', { title: 'Renamed' }); });
+    expect(m.container.textContent).not.toContain('First');
+    expect(m.container.textContent).toContain('Renamed');
+    expect(listMeetings.mock.calls.length).toBe(calls);
   });
 
   it('shows no New meeting button until something can answer it (absent, not inert), and points first-run at Record', async () => {

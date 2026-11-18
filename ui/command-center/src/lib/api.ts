@@ -1040,6 +1040,16 @@ export function chooseReopenColumn(columns: BoardColumnLite[]): string | undefin
 /** Where a ticked card came from, so unticking can put it back (this session). */
 const cardCameFrom = new Map<string, string>();
 
+/** What `DELETE /api/meetings/{id}` answers: each store's outcome. `pending` stores are not handled yet (success);
+ *  `failed` stores are not removed (the owner may try again). */
+export interface MeetingDeleteAnswer {
+  deleted?: boolean;
+  removed?: Record<string, boolean | 'unavailable'>;
+  pending?: string[];
+  failed?: string[];
+  audio?: string;
+}
+
 /** One entry of `PUT /api/meetings/{id}/attendees`. */
 export interface MeetingAttendeeWrite {
   entityUuid?: string;
@@ -1164,14 +1174,18 @@ async function apiFetchOnce<T>(
   }
 
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ message: 'Unknown error' }));
+    let parsedBody = true;
+    const error = await response.json().catch(() => { parsedBody = false; return { message: 'Unknown error' }; });
     // Attach the HTTP status so callers can map specific failures (e.g. a 409
     // Conflict on goal cancel) to clear messages. Non-breaking: existing callers
     // read only `.message`.
     const err = new Error(
       error.message || error.error || `HTTP ${response.status}`,
-    ) as Error & { status?: number };
+    ) as Error & { status?: number; body?: unknown };
     err.status = response.status;
+    // The parsed JSON error body (`{ error, reason, ... }`), or null when the answer was not JSON
+    // (an older service without the route answers plain text): callers use it to tell "no such route" from "no such thing".
+    err.body = parsedBody ? error : null;
     throw err;
   }
 
@@ -3018,7 +3032,7 @@ export const api = {
 
   /** Delete a meeting (`DELETE /api/meetings/{id}?confirm={id}`); 409 while a write-up runs. */
   deleteMeeting: (meetingId: string) =>
-    apiFetch<{ deleted?: boolean; failed?: unknown[]; removed?: Record<string, unknown>; audio?: string } | undefined>(
+    apiFetch<MeetingDeleteAnswer | undefined>(
       `/api/meetings/${encodeURIComponent(meetingId)}?confirm=${encodeURIComponent(meetingId)}`,
       { method: 'DELETE' },
     ),

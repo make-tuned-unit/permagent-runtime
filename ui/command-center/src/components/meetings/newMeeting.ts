@@ -20,8 +20,11 @@ export function subscribeNewMeetingListener(cb: () => void): () => void {
 }
 
 /** Register the recorder's handler. Returns the unsubscribe function. */
-export function onNewMeeting(handler: (anchor: HTMLElement | null) => void): () => void {
-  const fn = (e: Event) => handler((e as CustomEvent<{ anchor?: HTMLElement | null }>).detail?.anchor ?? null);
+/** An element, or its rectangle (the rail's Record row gives a rectangle). */
+export type NewMeetingAnchor = HTMLElement | DOMRect | null;
+
+export function onNewMeeting(handler: (anchor: NewMeetingAnchor) => void): () => void {
+  const fn = (e: Event) => handler((e as CustomEvent<{ anchor?: NewMeetingAnchor }>).detail?.anchor ?? null);
   window.addEventListener(NEW_MEETING_EVENT, fn);
   listeners += 1;
   subscribers.forEach(cb => cb());
@@ -32,6 +35,6 @@ export function onNewMeeting(handler: (anchor: HTMLElement | null) => void): () 
   };
 }
 
-export function requestNewMeeting(anchor?: HTMLElement | null): void {
+export function requestNewMeeting(anchor?: NewMeetingAnchor): void {
   window.dispatchEvent(new CustomEvent(NEW_MEETING_EVENT, { detail: { anchor: anchor ?? null } }));
 }

@@ -16,7 +16,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type MeetingDetail, type MeetingTriageReceipt } from '../../lib/api';
-import { clearDraft, parkDraft, type ParkedDraft } from './drafts';
+import { clearDraft, parkDraft, peekDraft, type ParkedDraft } from './drafts';
 import { statusOf } from './format';
 
 export type MeetingLoad =
@@ -54,9 +54,9 @@ export function useMeetingLoad(meetingId: string) {
       return next;
     } catch (e) {
       if (g !== gen.current) return null;
-      // A refresh that fails must not tear down a page that is already showing.
-      if (shown.current) return null;
       const status = statusOf(e);
+      // A refresh that fails must not tear down a page that is already showing, unless the meeting is gone.
+      if (shown.current && status !== 404) return null;
       setLoad(status === 404 ? { kind: 'gone' } : status === 401 || status === 405 ? { kind: 'unavailable' } : { kind: 'error' });
       return null;
     }
@@ -110,7 +110,9 @@ export function useSummaryEdit(opts: {
   const start = useCallback((restore?: ParkedDraft) => {
     const cur = mRef.current;
     if (!cur || editRef.current) return;
-    clearDraft(meetingId);
+    // While a draft is parked, editing opens THAT draft; nothing is cleared here (only Save, Discard,
+    // Use the other one and delete forget a draft).
+    restore = restore ?? peekDraft(meetingId) ?? undefined;
     setEdit({
       draft: restore ? restore.draft : cur.summaryMarkdown ?? '',
       original: restore ? restore.original : cur.summaryMarkdown ?? '',
@@ -122,7 +124,7 @@ export function useSummaryEdit(opts: {
   // Leaving the page with unsaved words parks them; a restored draft is offered back on return.
   useEffect(() => () => {
     const e = editRef.current;
-    if (e && e.phase !== 'saving' && e.draft !== e.original) parkDraft(meetingId, { draft: e.draft, original: e.original, base: e.base });
+    if (e && e.draft !== e.original) parkDraft(meetingId, { draft: e.draft, original: e.original, base: e.base });
   }, [meetingId]);
 
   const setDraft = useCallback((draft: string) => {
@@ -173,7 +175,8 @@ export function useSummaryEdit(opts: {
     } catch (e) {
       const status = statusOf(e);
       if (status === 409) settle({ conflict: { server: null, loading: false, failed: false } });
-      else if (status === 404 || status === 405) settle({ error: 'Editing is not available in this version of Permagent yet. Your draft is still here.' });
+      else if (status === 404) settle({ error: 'This meeting was deleted elsewhere. Your draft is still here.' });
+      else if (status === 405) settle({ error: 'Editing is not available in this version of Permagent yet. Your draft is still here.' });
       else settle({ error: 'Could not save your changes. Your draft is still here.' });
     }
   }, [meetingId, merge, reload]);
@@ -185,7 +188,7 @@ export function useSummaryEdit(opts: {
       const next = await api.getMeeting(meetingId);
       if (!validMeeting(next)) throw new Error('invalid');
       merge(next);
-      setEdit(e => (e ? { ...e, conflict: { server: { text: next.summaryMarkdown ?? '', updatedAt: next.updatedAt ?? null }, loading: false, failed: false } } : e));
+      setEdit(e => (e ? { ...e, conflict: { server: { text: next.summaryMarkdown ?? '', updatedAt: next.updatedAt ?? null, at: next.updatedAtTime ?? undefined }, loading: false, failed: false } } : e));
     } catch {
       setEdit(e => (e ? { ...e, conflict: { server: null, loading: false, failed: true } } : e));
     }
@@ -352,7 +355,10 @@ export function useWriteAgain(opts: {
     }
   }, [meetingId, phase, poll, projectId, say]);
 
-  const checkAgain = useCallback(() => { setPhase('running'); say(null); poll(1); }, [poll, say]);
+  const checkAgain = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current); // never two chains
+    setPhase('running'); say(null); poll(1);
+  }, [poll, say]);
 
   return { phase, message, start, checkAgain, edited };
 }

@@ -81,6 +81,20 @@ describe('the person page meetings', () => {
     expect(useCommandCenter.getState().activeMeeting).toEqual({ meetingId: 'rec-a', noteId: 'n-a', title: 'Recorded one' });
   });
 
+  it('opening a meeting closes a person panel docked over the app, so it never covers the page', async () => {
+    useCommandCenter.setState({ activeMeeting: null, personDetail: { projectId: 'p1', person: { entity_uuid: 'e' } as never, association: null } });
+    await render([row({ id: 'a', meeting_id: 'rec-a', title: 'Recorded one' })]);
+    await click(byText(m.container, 'button', 'Recorded one'));
+    expect(useCommandCenter.getState().personDetail).toBeNull();
+    expect(useCommandCenter.getState().activeMeeting?.meetingId).toBe('rec-a');
+  });
+
+  it('dates today\'s meeting "Today"', async () => {
+    await render([row({ id: 'a', title: 'Now', starts_at: now.toISOString() })]);
+    expect(m.container.textContent).toContain('Today');
+    expect(m.container.textContent).not.toContain('Wed 18 Nov');
+  });
+
   it('shows three meetings, then the rest on request; long notes expand with More', async () => {
     const long = 'word '.repeat(80);
     const rows = [1, 2, 3, 4, 5].map(i => row({ id: `r${i}`, title: `Meeting ${i}`, starts_at: at(2026, 11, 18 - i), notes: i === 1 ? long : '' }));

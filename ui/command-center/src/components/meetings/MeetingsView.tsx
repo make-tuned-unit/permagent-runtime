@@ -6,30 +6,28 @@
  * filters, loaded pages and scroll position are where you left them on Back.
  * Reduced motion turns the slide into the 150ms fade (meetings.css).
  */
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { MeetingPage } from './MeetingPage';
 import { MeetingsLibrary } from './MeetingsLibrary';
-import { motionVars, type Travel } from './motion';
+import { motionVars } from './motion';
 import './meetings.css';
 
 export function MeetingsView() {
   const active = useCommandCenter(s => s.activeMeeting);
   const openMeeting = useCommandCenter(s => s.openMeeting);
   const closeMeeting = useCommandCenter(s => s.closeMeeting);
-  // Direction of travel, set by the action that moves.
-  const travel = useRef<Travel>('forward');
   const [libraryArrivals, setLibraryArrivals] = useState(0);
   return (
     <div style={{ ...motionVars, height: '100%', overflow: 'hidden' }}>
       <div className={libraryArrivals > 0 && !active ? 'ms-slide-back' : undefined}
         style={{ height: '100%', display: active ? 'none' : 'block' }}>
-        <MeetingsLibrary visible={!active} onOpen={(id, noteId, title) => { travel.current = 'forward'; openMeeting(id, noteId, title); }} />
+        <MeetingsLibrary visible={!active} onOpen={(id, noteId, title) => openMeeting(id, noteId, title)} />
       </div>
       {active && (
         <div key={`page:${active.meetingId}`} className="ms-slide-forward" style={{ height: '100%' }}>
           <MeetingPage meetingId={active.meetingId} initialTitle={active.title}
-            onBack={() => { travel.current = 'back'; setLibraryArrivals(n => n + 1); closeMeeting(); }} />
+            onBack={() => { setLibraryArrivals(n => n + 1); closeMeeting(); }} />
         </div>
       )}
     </div>

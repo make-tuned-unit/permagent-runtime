@@ -13,7 +13,7 @@ import { TickBox } from './TickBox';
 
 export function ColumnHeading({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
-  return <h3 style={{ ...type.heading, margin: 0, marginBottom: space.md, color: colors.text }}>{children}</h3>;
+  return <h3 style={{ ...type.heading, margin: 0, marginBottom: space.md, color: colors.text, whiteSpace: 'nowrap' }}>{children}</h3>;
 }
 
 export function TodoRow({ card, done, pending, error, onToggle, onOpen }: {

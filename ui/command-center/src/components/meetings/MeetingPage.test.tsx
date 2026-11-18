@@ -127,9 +127,38 @@ describe('people chips', () => {
     expect(byLabel(m.container, 'Dana Whitfield, typed in, not in your contacts')).toBeTruthy();
   });
 
-  it('on a service without the single-row route, unlink falls back to the list write WITHOUT the entity (an entry with both keeps the link)', async () => {
+  it('a 404 with a JSON error from unlink means the person changed elsewhere: re-read, and NEVER write a stale list', async () => {
     await render();
-    A.unlinkMeetingAttendee.mockRejectedValue(httpError(404));
+    A.unlinkMeetingAttendee.mockRejectedValue(Object.assign(httpError(404), { body: { error: 'attendee not found' } }));
+    A.getMeeting.mockClear();
+    await click(byLabel(m.container, 'Dana Whitfield, in your contacts'));
+    await click(byText(document.body, 'button', 'Unlink'));
+    await flush(3);
+    expect(A.setMeetingAttendees).not.toHaveBeenCalled();
+    expect(A.getMeeting).toHaveBeenCalled();
+    expect(m.container.textContent).toContain('That person changed elsewhere. The page is up to date.');
+  });
+
+  it('a 404 with a JSON error from add means the meeting is gone: re-read (the deleted state), never a list write', async () => {
+    await render();
+    A.addMeetingAttendee.mockRejectedValue(Object.assign(httpError(404), { body: { error: 'no such meeting' } }));
+    A.searchPeople.mockResolvedValue([]);
+    await click(byLabel(m.container, 'Add a person'));
+    vi.useFakeTimers();
+    await type(document.querySelector('[data-popover] input[type="search"]') as HTMLInputElement, 'Pat');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    vi.useRealTimers();
+    await flush(3);
+    A.getMeeting.mockRejectedValue(Object.assign(httpError(404), { body: { error: 'no such meeting' } }));
+    await click(byText(document.body, 'button', 'Add "Pat" as a new name'));
+    await flush(4);
+    expect(A.setMeetingAttendees).not.toHaveBeenCalled();
+    expect(m.container.textContent).toContain('This meeting was deleted.');
+  });
+
+  it('on a service without the single-row route (405, or a 404 that is not a JSON error), unlink falls back to the list write WITHOUT the entity (an entry with both keeps the link)', async () => {
+    await render();
+    A.unlinkMeetingAttendee.mockRejectedValue(httpError(405));
     A.setMeetingAttendees.mockResolvedValue(undefined);
     await click(byLabel(m.container, 'Dana Whitfield, in your contacts'));
     await click(byText(document.body, 'button', 'Unlink'));
@@ -527,7 +556,7 @@ describe('typed-in people: link, add, remove', () => {
   it('adding by name uses the add-one route, and falls back to the list write (keeping each row\'s source)', async () => {
     await render(base({ attendees: [{ id: 'a1', displayName: 'Dana Whitfield', entityUuid: 'e-dana', matchKind: 'manual', confirmed: true, source: 'calendar' }] }));
     A.searchPeople.mockResolvedValue([]);
-    A.addMeetingAttendee.mockRejectedValue(httpError(405));
+    A.addMeetingAttendee.mockRejectedValue(httpError(404)); // a plain-text 404: an older service without the route
     A.setMeetingAttendees.mockResolvedValue(undefined);
     await click(byLabel(m.container, 'Add a person'));
     vi.useFakeTimers();
@@ -652,6 +681,32 @@ describe('rename, the delete dialog, and the stall', () => {
     expect(back).not.toHaveBeenCalled();
   });
 
+  it('stores still "pending" are not an error: the delete counts as done', async () => {
+    await render();
+    A.deleteMeeting.mockResolvedValue({ deleted: true, removed: { meeting: true, audio: 'unavailable' }, pending: ['audio'], failed: [] });
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(back).toHaveBeenCalled();
+  });
+
+  it('a 500 (some rows already gone) says some parts could not be removed, and a repeat is allowed', async () => {
+    await render();
+    A.deleteMeeting.mockRejectedValueOnce(Object.assign(httpError(500), { body: { deleted: false } }));
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(document.body.textContent).toContain('Some parts could not be removed. Try again.');
+    expect(back).not.toHaveBeenCalled();
+    A.deleteMeeting.mockResolvedValue({ deleted: true });
+    await act(async () => { await new Promise(r => setTimeout(r, 2500)); }); // the button's own failure flash
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(back).toHaveBeenCalled();
+  });
+
   it('a delete that left parts behind keeps the page and says so; a plain failure shows no raw server text', async () => {
     await render();
     A.deleteMeeting.mockResolvedValueOnce({ deleted: true, failed: [{ store: 'record' }] });
@@ -699,9 +754,13 @@ describe('rename, the delete dialog, and the stall', () => {
     expect(byText(m.container, 'button', 'Check again')).toBeTruthy();
     // It finishes later: the state ends by itself.
     A.getMeetingTriage.mockResolvedValue({ status: 'completed' });
-    await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
-    await flush(3);
-    // The state ended by itself: Check again is gone and the header button is usable again.
+    // The slow poll fires within 15 s; the line is on screen for a few seconds after it, so look each second.
+    let seen = false;
+    for (let i = 0; i < 16 && !seen; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      seen = (m.container.textContent ?? '').includes('Written again.');
+    }
+    expect(seen).toBe(true);
     expect(byText(m.container, 'button', 'Check again')).toBeUndefined();
     expect(byText(m.container, 'button', 'Write again')).toBeTruthy();
   });
@@ -736,5 +795,44 @@ describe('the title while loading', () => {
     A.getMeeting.mockReset().mockReturnValue(new Promise(() => {}));
     m = await mount(<MeetingPage meetingId="rec-1" onBack={back} initialTitle="Acme renewal sync" />);
     expect(m.container.querySelector('h1')?.textContent).toBe('Acme renewal sync');
+  });
+});
+
+describe('leaving and editing with a draft', () => {
+  const startEdit = async () => { await key(document, 'e', { metaKey: true }); await flush(1); return m.container.querySelector('textarea[aria-label="Edit the notes"]') as HTMLTextAreaElement; };
+
+  it('clicking Back twice does NOT discard the draft: only the Discard button does', async () => {
+    await render();
+    await type(await startEdit(), 'precious words');
+    await click(byText(m.container, 'button', 'Meetings'));
+    await click(byText(m.container, 'button', 'Meetings')); // a double-click
+    expect(back).not.toHaveBeenCalled();
+    expect((m.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('precious words');
+    expect(m.container.textContent).toContain('Discard your changes?');
+    m.unmount();
+    await render();
+    expect(m.container.textContent).toContain('You have an unsaved draft of these notes.'); // still parked
+  });
+
+  it('Edit notes while a draft is offered opens THAT draft and forgets nothing; it is still offered after leaving', async () => {
+    await render();
+    await type(await startEdit(), 'first draft');
+    m.unmount();
+    await render();
+    expect(m.container.textContent).toContain('You have an unsaved draft of these notes.');
+    const ta = await startEdit(); // ⌘E, not "Continue editing"
+    expect(ta.value).toBe('first draft');
+    m.unmount(); // leave again without saving or discarding
+    await render();
+    expect(m.container.textContent).toContain('You have an unsaved draft of these notes.');
+  });
+
+  it('a refresh that finds the meeting gone shows the deleted state; a save after that says so', async () => {
+    await render();
+    A.updateMeetingSummary.mockRejectedValue(httpError(404));
+    await type(await startEdit(), 'words');
+    await click(byText(m.container, 'button', 'Save'));
+    await flush(3);
+    expect(m.container.textContent).toContain('This meeting was deleted elsewhere. Your draft is still here.');
   });
 });
