@@ -23,6 +23,9 @@ const noApps = async () => [];
 const yes = async () => true;
 const addYes = () => true;
 const EMPTY: never[] = [];
+const APPS = [{ bundleId: 'us.zoom.xos', name: 'Zoom' }, { bundleId: 'com.microsoft.teams2', name: 'Microsoft Teams' }];
+const someApps = async () => APPS;
+const MANY = ['Dana Whitfield', 'Priya Raman', 'Marcus Lee', 'Ines Okafor', 'Samir Patel', 'Tomas Berg', 'Hana Ito', 'Olu Adeyemi'].map((n, i) => ({ entityUuid: `ent-${i}`, displayName: n, source: 'manual' }));
 const DRAFT = { projectId: 'acme', projectName: 'Acme renewal', startedAt: '2026-11-16T09:00:00.000Z', parts: ['x'], farParts: [], attendees: [{ displayName: 'Ines Okafor', source: 'manual' as const }] };
 
 type Over = Record<string, unknown>;
@@ -72,6 +75,9 @@ export const SCENARIOS: Record<string, Over> = {
   'hint-other-failed': { state: 'recording', elapsedSeconds: 724, systemAudioErrorCode: 'other-side-failed', systemAudioError: RAW, farChunksHeard: 0 },
   'recovered-slots-full': { state: 'idle', recoveredDrafts: [DRAFT], error: RAW, errorCode: 'recovery-slots-full' },
   'recovered-save-failed': { state: 'idle', recoveredDrafts: [DRAFT], error: RAW, errorCode: 'recovered-save-failed' },
+  'hint-paused-other-refused': { state: 'paused', elapsedSeconds: 724, systemAudioErrorCode: 'other-side-refused', systemAudioError: RAW },
+  'start-tall': { state: 'idle', listSystemAudioApps: someApps, attendees: MANY },
+  'start-local': { state: 'idle' },
   dock: { state: 'recording', elapsedSeconds: 724 },
   start: { state: 'idle' },
   'start-options': { state: 'idle' },
