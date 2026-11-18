@@ -8,6 +8,17 @@
 //!
 //! One meeting at a time. A recording belongs to the app, not to a window: it carries on
 //! if the webview reloads (ask `meeting_status` on mount), and stops when the app quits.
+//! A recording that ended on its own (`meeting_state: failed`) stays the active meeting
+//! until `meeting_stop` collects its receipt, `meeting_discard` deletes it, or the next
+//! `meeting_start` replaces it. An id is recorded once: `meeting_start` with an id whose
+//! folder already holds a recording rejects with `meeting-exists` (continuing a meeting
+//! after an app crash is not implemented here).
+//!
+//! NOT IN THIS NODE: listing microphones (nothing in the shell or the helper lists
+//! Core Audio input UIDs yet, so `micDevice` and `meeting_set_mic` need a UID from
+//! elsewhere), transcribing the backfill list, the audio retention setting, wiring the
+//! sound players to `meeting_is_recording`, and hiding far-side lines that overlap the
+//! app's own playback.
 //!
 //! COMMANDS (argument names as the webview sends them)
 //!   meeting_capabilities {} -> { recorder, systemAudio, reason? }
