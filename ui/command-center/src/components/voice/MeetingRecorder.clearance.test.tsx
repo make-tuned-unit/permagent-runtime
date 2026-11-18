@@ -10,7 +10,7 @@ const { mockDictation } = vi.hoisted(() => ({
     target: { projectId: 'fixture', projectName: 'Synthetic review' } as { projectId: string; projectName: string } | null, hasUnsavedTranscript: false, stopRequested: false,
     dictationReadiness: { status: 'ready', retry: vi.fn() }, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), retrySave: vi.fn(async () => null), discard: vi.fn(),
     systemAudio: false, setSystemAudio: vi.fn(), setRecordMic: vi.fn(), setSystemAudioApp: vi.fn(), systemAudioApp: null, listSystemAudioApps: async () => [],
-    systemAudioError: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
+    systemAudioError: null as string | null, errorCode: null as string | null, systemAudioErrorCode: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
     recoveredDrafts: [] as Array<Record<string, unknown>>,
     triage: null as unknown, userNotes: 'Synthetic notes', setUserNotes: vi.fn(),
     meetingTitle: '', setMeetingTitle: vi.fn(), attendees: [] as never[], addAttendee: vi.fn(), removeAttendee: vi.fn(), clearMeetingFields: vi.fn(),
@@ -30,7 +30,7 @@ import { setTheme } from '../../styles/tokens';
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(mockDictation, { meetingTitle: 'Acme renewal sync', state: 'recording', error: null, stopRequested: false, systemAudioError: null, liveTranscript: '', recoveredDrafts: [], triage: null, hasUnsavedTranscript: false, unsavedRecovery: null, target: { projectId: 'fixture', projectName: 'Synthetic review' } });
+  Object.assign(mockDictation, { meetingTitle: 'Acme renewal sync', state: 'recording', error: null, errorCode: null, systemAudioErrorCode: null, stopRequested: false, systemAudioError: null, liveTranscript: '', recoveredDrafts: [], triage: null, hasUnsavedTranscript: false, unsavedRecovery: null, target: { projectId: 'fixture', projectName: 'Synthetic review' } });
   localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true');
   act(() => useCommandCenter.setState({ chatDockOpen: false }));
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -178,10 +178,12 @@ describe('Could not save and could not start', () => {
   });
 
   it('could not start (microphone refused): the cause in plain words, and the buttons shake once', async () => {
-    mockDictation.error = 'NotAllowedError: Permission denied';
+    Object.assign(mockDictation, { error: 'Microphone access was blocked', errorCode: 'mic-refused' });
     await render();
     expect(body()).toContain('Could not start the meeting');
-    expect(body()).toContain('Permagent cannot use the microphone. Allow it in System Settings, Privacy & Security, Microphone.');
+    expect(body()).toContain('Permagent cannot use the microphone. Allow it in System Settings › Privacy & Security › Microphone.');
+    // No dead button: nothing in the webview can open the pane, so the path is in words.
+    expect(btn('Open Settings')).toBeUndefined();
     expect(document.querySelector('.pa-mtg-shake')).not.toBeNull();
     expect(btn('Try again').className).toContain('pa-btn--primary');
   });

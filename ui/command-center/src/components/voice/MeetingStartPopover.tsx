@@ -70,13 +70,21 @@ export function startBlocker(p: Pick<MeetingStartPopoverProps, 'projectId' | 'pr
 /** The caption under Start. Always shown; it carries what the owner is told
  *  before recording: the sound stays here, the text may go to a cloud model
  *  (and how to keep it here), and tell people. Pure; tested. */
-export function startCaption(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean }): string {
+export function startCaptionParagraphs(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean }): [string, string] {
   const first = o.checking ? 'Getting ready…'
     : !o.canHearOtherSide ? 'Listens to your side on this Mac, and the sound stays here. Hearing the other side needs macOS 14.4 or later.'
     : o.you && o.them ? 'Listens to both sides on this Mac, and the sound stays here.'
     : o.them ? 'Listens to the other side on this Mac, and the sound stays here.'
     : 'Listens to your side on this Mac, and the sound stays here.';
-  return `${first} No bot joins the call. Afterwards the transcript text is sent to your model to write the notes, and that model may be in the cloud. To keep the text here too, choose a model on this Mac in Settings. Let people know you are recording.`;
+  return [
+    `${first} No bot joins the call.`,
+    'Afterwards the transcript text is sent to your model to write the notes, and that model may be in the cloud. To keep the text here too, choose a model on this Mac in Settings. Let people know you are recording.',
+  ];
+}
+
+/** The whole caption as one string (tests, accessible name). */
+export function startCaption(o: { you: boolean; them: boolean; canHearOtherSide: boolean; checking: boolean }): string {
+  return startCaptionParagraphs(o).join(' ');
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -169,7 +177,11 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
           {blocker === 'app-missing' && <div role="status" style={caption}>{p.appProblem}</div>}
         </div>
 
-        <div style={caption}>{startCaption({ you: p.listenYou, them: p.listenThem, canHearOtherSide: p.canHearOtherSide, checking: blocker === 'checking' })}</div>
+        {/* Two paragraphs: the consent sentence stands apart. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
+          {startCaptionParagraphs({ you: p.listenYou, them: p.listenThem, canHearOtherSide: p.canHearOtherSide, checking: blocker === 'checking' })
+            .map((t, i) => <div key={i} style={caption}>{t}</div>)}
+        </div>
 
         <div style={{ display: 'flex', alignItems: 'center' }}>
           <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => setOptions(o => !o)}

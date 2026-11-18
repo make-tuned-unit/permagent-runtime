@@ -15,7 +15,7 @@ const { mockDictation } = vi.hoisted(() => ({
     target: { projectId: 'fixture', projectName: 'Synthetic review' }, hasUnsavedTranscript: false, stopRequested: false,
     dictationReadiness: { status: 'ready', retry: vi.fn() }, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn(async () => ({ projectId: 'fixture', noteId: 'n' })), retrySave: vi.fn(), discard: vi.fn(),
     systemAudio: false, setSystemAudio: vi.fn(), setRecordMic: vi.fn(), setSystemAudioApp: vi.fn(), systemAudioApp: null, listSystemAudioApps: async () => [],
-    systemAudioError: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
+    systemAudioError: null as string | null, errorCode: null as string | null, systemAudioErrorCode: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
     recoveredDrafts: [], triage: null, userNotes: '', setUserNotes: vi.fn(),
     meetingTitle: 'Planning', setMeetingTitle: vi.fn(),
     attendees: [{ entityUuid: 'ent-ada', displayName: 'Ada Lovelace', source: 'manual' as const }],
@@ -36,7 +36,7 @@ import { MeetingRecorder } from './MeetingRecorder';
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(mockDictation, { state: 'recording', error: null, systemAudioError: null, stopRequested: false, draftPersistenceError: null, captureRecoveryWriteFailed: false, elapsedSeconds: 12,
+  Object.assign(mockDictation, { state: 'recording', error: null, errorCode: null, systemAudioErrorCode: null, systemAudioError: null, stopRequested: false, draftPersistenceError: null, captureRecoveryWriteFailed: false, elapsedSeconds: 12,
     activeSources: { mic: true, system: false, app: null }, nearChunksHeard: 1, farChunksHeard: 0 });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
@@ -89,6 +89,8 @@ describe('resting', () => {
     expect(panel().textContent).toContain('Not hearing the other side yet. This clears as soon as someone speaks.');
     Object.assign(mockDictation, { farChunksHeard: 1 });
     await render();
+    // The line clears with the same 200ms fade it arrived with.
+    await act(async () => { await new Promise(r => setTimeout(r, 260)); });
     expect(panel().textContent).not.toContain('Not hearing the other side yet');
     expect(panel().textContent).toContain('Hearing both sides');
   });
@@ -161,6 +163,99 @@ describe('behind More', () => {
   });
 });
 
+describe('Sound, discard wording, hearing after Resume, the rail row', () => {
+  it('Sound holds no promise about pausing: nothing in it is editable, so it says nothing of the kind', async () => {
+    await render();
+    await choose('Sound…');
+    expect(panel().textContent).toContain('You');
+    expect(panel().textContent).not.toMatch(/pause first|To change what is recorded/);
+  });
+
+  it('while paused the discard confirm says Keep meeting, not Keep recording', async () => {
+    mockDictation.state = 'paused';
+    await render();
+    await choose('Discard meeting…');
+    expect(btn('Keep meeting')).toBeDefined();
+    expect(btn('Keep recording')).toBeUndefined();
+  });
+
+  it('"Hearing both sides" counts from the last Resume: after resuming, nothing is claimed until each side is heard again', async () => {
+    Object.assign(mockDictation, { activeSources: { mic: true, system: true, app: null }, nearChunksHeard: 1, farChunksHeard: 1 });
+    await render();
+    // Counts since Start are 1 and 1, but the baseline is taken when recording began: still 0, so both are heard.
+    mockDictation.state = 'paused';
+    await render();
+    mockDictation.state = 'recording';
+    await render();
+    expect(panel().textContent).toContain('Listening…');
+    expect(panel().textContent).not.toContain('Hearing both sides');
+    Object.assign(mockDictation, { nearChunksHeard: 2 });
+    await render();
+    expect(panel().textContent).toContain('Hearing you');
+    Object.assign(mockDictation, { farChunksHeard: 2 });
+    await render();
+    expect(panel().textContent).toContain('Hearing both sides');
+  });
+
+  const rail = () => host.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!;
+  const railVar = (name: string) => rail().style.getPropertyValue(name);
+
+  it('the rail row is neutral while recording: no red text, fill or border; only an 8px dot on the icon', async () => {
+    await render();
+    expect(rail().textContent).toContain('Recording 0:12');
+    for (const v of ['--pa-btn-bg', '--pa-btn-fg', '--pa-btn-border', '--pa-btn-bg-hover', '--pa-btn-fg-hover']) {
+      expect(railVar(v), v).not.toMatch(/239|EF4444|ef4444|red/i);
+    }
+    expect(railVar('--pa-btn-bg')).toBe('transparent');
+    expect(railVar('--pa-btn-border')).toBe('transparent');
+    const dot = rail().querySelector<HTMLElement>('[data-rec-dot]')!;
+    expect(dot.style.width).toBe('8px');
+    expect(dot.style.height).toBe('8px');
+  });
+
+  it('while paused the row reads "Paused 0:12", with a grey dot, never "Record"', async () => {
+    mockDictation.state = 'paused';
+    await render();
+    expect(rail().textContent).toContain('Paused 0:12');
+    expect(rail().textContent).not.toContain('Record ');
+    expect(rail().querySelector('[data-rec-dot]')).not.toBeNull();
+  });
+
+  it('the dot shows in the collapsed rail too', async () => {
+    await act(async () => root.render(<MeetingRecorder open={false} />));
+    expect(rail().querySelector('[data-rec-dot]')).not.toBeNull();
+  });
+});
+
+describe('failure codes in the live panel', () => {
+  it('the other side refused: the exact spec line, naming Screen Recording, with no raw recorder text', async () => {
+    Object.assign(mockDictation, { activeSources: { mic: true, system: true, app: null }, systemAudioError: 'Screen Recording permission is off, so the other participants are not being recorded. Grant it…', systemAudioErrorCode: 'other-side-refused' });
+    await render();
+    expect(panel().textContent).toContain('Cannot hear the other side. Turn on Screen Recording for Permagent in System Settings. Your side is still being recorded.');
+    expect(panel().textContent).not.toContain('other participants');
+  });
+
+  it('the other side failed while your side is live: one plain line, never the helper\'s words', async () => {
+    Object.assign(mockDictation, { activeSources: { mic: true, system: true, app: null }, systemAudioError: 'System audio capture failed (code 7). Your microphone is still recording.', systemAudioErrorCode: 'other-side-failed' });
+    await render();
+    expect(panel().textContent).toContain('Cannot hear the other side right now. Your side is still being recorded.');
+    expect(panel().textContent).not.toMatch(/System audio|capture|code 7/i);
+  });
+
+  it('a single piece that could not be transcribed is not mentioned during the call', async () => {
+    Object.assign(mockDictation, { error: "Couldn't transcribe a system audio segment: boom. Stop and resolve…", errorCode: 'piece-failed', failedChunks: 1 });
+    await render();
+    expect(panel().textContent).not.toMatch(/transcribe|segment|boom/i);
+  });
+
+  it('a failed pause or resume keeps what was recorded and says so in plain words', async () => {
+    Object.assign(mockDictation, { error: "Couldn't resume system audio capture: x", errorCode: 'pause-resume-failed' });
+    await render();
+    expect(panel().textContent).toContain('Could not pause or resume the recording. What was recorded so far and your notes are kept.');
+    expect(panel().textContent).not.toMatch(/system audio capture/i);
+  });
+});
+
 describe('paused and in-between', () => {
   it.each([
     ['pausing', 'Pausing…'],
@@ -220,3 +315,66 @@ describe('the rail row', () => {
     expect(mockDictation.clearMeetingFields).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('"New meeting" from the library (permagent:new-meeting)', () => {
+  const fire = (anchor: unknown) => act(() => { window.dispatchEvent(new CustomEvent('permagent:new-meeting', { detail: { anchor } })); });
+  const popover = () => document.querySelector('[role="dialog"][aria-label="New meeting"]');
+
+  it('with no meeting in hand it opens Start anchored to the named element, and says a recorder is listening', async () => {
+    mockDictation.state = 'idle';
+    await render();
+    expect(window.__permagentNewMeetingListener).toBe(true);
+    const button = document.createElement('button');
+    button.getBoundingClientRect = () => ({ top: 20, bottom: 52, left: 900, right: 1000, width: 100, height: 32, x: 900, y: 20, toJSON() {} }) as DOMRect;
+    document.body.append(button);
+    fire(button);
+    await flush();
+    expect(popover()).not.toBeNull();
+    button.remove();
+  });
+
+  it('a bare rectangle works as an anchor too, and no anchor falls back to the Record row', async () => {
+    mockDictation.state = 'idle';
+    await render();
+    fire(new DOMRect(900, 20, 100, 32));
+    await flush();
+    expect(popover()).not.toBeNull();
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await act(async () => { await new Promise(r => setTimeout(r, 250)); });
+    expect(popover()).toBeNull();
+    fire(null);
+    await flush();
+    expect(popover()).not.toBeNull();
+  });
+
+  it('with a meeting in hand it surfaces the panel and never opens a second Start', async () => {
+    await render(); // recording
+    fire(null);
+    await flush();
+    expect(popover()).toBeNull();
+  });
+
+  it('stops listening when the recorder goes away', async () => {
+    await render();
+    act(() => root.unmount());
+    expect(window.__permagentNewMeetingListener).toBe(false);
+    root = createRoot(host);
+  });
+});
+
+describe('leaving', () => {
+  it('a panel that goes away fades out (class pa-mtg-out, inert) before it is removed, and never vanishes in one frame', async () => {
+    await render();
+    expect(panel().className).toContain('pa-mtg-in');
+    mockDictation.state = 'idle';
+    await render();
+    const leaving = document.querySelector<HTMLElement>('[aria-label="Meeting in progress"]')!;
+    expect(leaving).not.toBeNull();
+    expect(leaving.className).toContain('pa-mtg-out');
+    expect(leaving.getAttribute('aria-hidden')).toBe('true');
+    expect(leaving.style.pointerEvents).toBe('none');
+    await act(async () => { await new Promise(r => setTimeout(r, 260)); });
+    expect(document.querySelector('[aria-label="Meeting in progress"]')).toBeNull();
+  });
+});
+

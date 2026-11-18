@@ -86,6 +86,7 @@ export function LivePanel(p: LivePanelProps) {
   const keepRef = useRef<HTMLButtonElement>(null);
   const ownNotepad = useRef<HTMLTextAreaElement | null>(null);
   const sectionRef = useRef<HTMLDivElement>(null);
+  const titleRowRef = useRef<HTMLDivElement>(null);
 
   // A paused/live meeting that left recording takes the confirm with it.
   useEffect(() => { if (p.state !== 'recording' && p.state !== 'paused' && p.state !== 'stop-unconfirmed') setConfirming(false); }, [p.state]);
@@ -117,7 +118,7 @@ export function LivePanel(p: LivePanelProps) {
   return (
     <div onKeyDown={onKeyDown} style={{ display: 'flex', flexDirection: 'column', gap: space.xl, fontFamily: font.body }}>
       {/* Title row: static dot (it does not pulse), the title (click to rename), the time. */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
+      <div ref={titleRowRef} style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
         <span aria-hidden style={{ width: 8, height: 8, borderRadius: radius.pill, flexShrink: 0, background: paused ? colors.textMutedOnGlass : colors.dangerStrong }} />
         {renaming ? (
           <TextField
@@ -172,9 +173,6 @@ export function LivePanel(p: LivePanelProps) {
             {p.sides !== 'system' && <Chip kind="static">You</Chip>}
             {p.sides !== 'mic' && <Chip kind="static">{p.appName ? `The other side, from ${p.appName}` : 'The other side'}</Chip>}
           </div>
-          <div style={{ fontSize: textSize.caption, lineHeight: 1.45, color: colors.textMutedOnGlass }}>
-            To change what is recorded, pause first.
-          </div>
         </div>
       </Expand>
 
@@ -191,7 +189,7 @@ export function LivePanel(p: LivePanelProps) {
         <div role="group" aria-label="Discard this meeting?" style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           <div style={{ ...type.body, color: colors.text }}>Discard this meeting? Nothing will be kept.</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-            <Button ref={keepRef} colors={colors} variant="ghost" size="large" onClick={() => { setConfirming(false); requestAnimationFrame(() => ownNotepad.current?.focus()); }}>Keep recording</Button>
+            <Button ref={keepRef} colors={colors} variant="ghost" size="large" onClick={() => { setConfirming(false); requestAnimationFrame(() => ownNotepad.current?.focus()); }}>{p.state === 'recording' ? 'Keep recording' : 'Keep meeting'}</Button>
             <span style={{ flex: 1 }} />
             <Button colors={colors} variant="ghost" size="large" flashSuccess={false} onClick={() => p.onDiscard()}
               style={{ '--pa-btn-fg': colors.danger } as CSSProperties}>Discard</Button>
@@ -215,7 +213,7 @@ export function LivePanel(p: LivePanelProps) {
         </div>
       )}
 
-      <Menu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={moreRef} placement="top-end" minWidth={220} label="More" zIndex={z.recorder + 1}>
+      <Menu open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={moreRef} stopBelowRef={titleRowRef} placement="top-end" minWidth={220} label="More" zIndex={z.recorder + 1}>
         {p.state === 'recording' && <MenuItem onSelect={() => { void p.onPause(); }}>Pause</MenuItem>}
         <MenuItem onSelect={() => toggle('people')}>
           <span style={{ display: 'flex', justifyContent: 'space-between', gap: space.xl }}>
@@ -262,11 +260,17 @@ function TranscriptPeek({ lines }: { lines: TranscriptLine[] }) {
   );
 }
 
-/** B12: could not start, or stopped by itself. Props only. */
-export function CouldNotStartBody({ title = 'Could not start the meeting', body, onTryAgain, onOpenSettings, onDismiss }: {
-  title?: string; body: string; onTryAgain: () => unknown; onOpenSettings?: () => void; onDismiss: () => unknown;
+/** Failure events whose shake has already played, so a card that merely
+ *  remounts (the chat dock opening or closing) does not shake again. */
+const shaken = new Set<string>();
+
+/** B12: could not start, or stopped by itself. Props only. The cause is in
+ *  `body` (one sentence per failure code, written by the container). */
+export function CouldNotStartBody({ title = 'Could not start the meeting', body, shakeKey, onTryAgain, onDismiss }: {
+  title?: string; body: string; shakeKey?: string; onTryAgain?: () => unknown; onDismiss: () => unknown;
 }) {
   const { colors } = useTheme();
+  const [shake] = useState(() => (shakeKey === undefined || shaken.has(shakeKey) ? false : (shaken.add(shakeKey), true)));
   return (
     <>
       <div role="alert" style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
@@ -275,10 +279,10 @@ export function CouldNotStartBody({ title = 'Could not start the meeting', body,
         </div>
         <div style={{ ...type.body, lineHeight: 1.4, color: colors.text }}>{body}</div>
       </div>
-      {/* Shakes once on arrival, with the text above (never the shake alone). */}
-      <div className="pa-mtg-shake" style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
-        <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => onTryAgain()}>Try again</Button>
-        {onOpenSettings && <Button colors={colors} variant="ghost" size="large" onClick={onOpenSettings}>Open Settings</Button>}
+      {/* Shakes once when the failure happens, with the text above (never the shake alone). */}
+      <div className={shake ? 'pa-mtg-shake' : undefined} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+        {onTryAgain && <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => onTryAgain()}>Try again</Button>}
+        <span style={{ flex: 1 }} />
         <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => onDismiss()} style={{ '--pa-btn-fg': colors.textMutedOnGlass } as CSSProperties}>Dismiss</Button>
       </div>
     </>

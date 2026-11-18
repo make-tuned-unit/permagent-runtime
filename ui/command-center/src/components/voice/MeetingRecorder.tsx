@@ -21,15 +21,15 @@ import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/ap
  * portals so the collapsed sidebar never clips them.
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { api, apiFetch, type MeetingTriageReceipt } from '../../lib/api';
-import { font, radius, shape, space, textSize, alpha } from '../../styles/tokens';
+import { font, radius, shape, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, appAvailability, meetingNoteTitle, meetingSidesOf,
-  type MeetingDictationState, type MeetingDraft, type MeetingTriageView, type RecordingSources,
+  type MeetingDictationState, type MeetingDraft, type MeetingFailureCode, type MeetingTriageView, type RecordingSources,
 } from '../../hooks/useMeetingDictation';
 import type { SystemAudioApp } from '../../lib/systemAudio';
 import { FiMic } from 'react-icons/fi';
@@ -39,10 +39,13 @@ import type { Project } from '../projects/types';
 import { AfterCardBody, type AfterStatus } from './AfterCard';
 import { type LiveHintValue } from './LiveHint';
 import { CouldNotStartBody, LivePanel } from './LivePanel';
+import { recoveredNotice, startFailureCopy } from './meetingFailureCopy';
+import { useExitFrame } from './meetingMotion';
 import { MeetingStartPopover } from './MeetingStartPopover';
 import { PanelFrame } from './PanelFrame';
 import { RecoveredMeetingCardBody, recoveredSummary } from './RecoveredMeetingCard';
 import { openMeeting } from './openMeeting';
+import { anchorFromRect, onNewMeetingRequest, type NewMeetingAnchor } from './newMeetingBridge';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
@@ -66,18 +69,23 @@ export function unsavedMeetingExportJson(draft: { title: string; body: string; r
 export const INTERIM_SILENCE_SECONDS = 60;
 
 /**
- * The hint line the recorder can truly justify today. No words from a side is a
- * useful nudge, not proof of silence: transcription may still be pending, so the
- * line says "yet" and clears itself when words arrive. First match wins.
- * Pure; tested.
+ * The hint line the recorder can truly justify today. Driven by typed failure
+ * codes and the per-side counts, never by the recorder's prose. No words from a
+ * side is a useful nudge, not proof of silence: transcription may still be
+ * pending, so the line says "yet" and clears itself when words arrive. A single
+ * piece that could not be transcribed is not mentioned during the call (spec).
+ * First match wins. Pure; tested.
  */
 export function interimHint(o: {
   state: MeetingDictationState; sources: RecordingSources | null; seconds: number; near: number; far: number;
-  draftPersistenceError: string | null; audioError: string | null;
+  draftPersistenceError: string | null; systemAudioCode: MeetingFailureCode | null; errorCode: MeetingFailureCode | null;
 }): LiveHintValue | null {
   if (o.state === 'stop-unconfirmed') return { code: 'stop-unconfirmed' };
   if (o.draftPersistenceError) return { code: 'save-failing' };
-  if (o.audioError) return { code: 'audio-error', detail: o.audioError };
+  // Today's helper needs Screen Recording; the new helper will say System Audio Recording.
+  if (o.systemAudioCode === 'other-side-refused') return { code: 'no-system-audio', detail: 'Screen Recording' };
+  if (o.systemAudioCode) return { code: 'other-side-lost' };
+  if (o.errorCode === 'pause-resume-failed') return { code: 'pause-resume-failed' };
   if (o.state !== 'recording' || !o.sources || o.seconds < INTERIM_SILENCE_SECONDS) return null;
   if (o.sources.system && o.far === 0) return { code: 'far-silent' };
   if (o.sources.mic && o.near === 0) return { code: 'near-silent' };
@@ -151,18 +159,26 @@ function useSummaryLines(view: MeetingTriageView | null): { lines: string[]; sta
   return { lines: res.lines, state: res.ok ? 'done' : 'failed' };
 }
 
-export function MeetingRecorder({ open }: { open: boolean }) {
+/** Counts failure events across the app's life, so each one has its own shake key. */
+let failureEvents = 0;
+
+/** The recorder hook, or a stand-in for it (tests and the design harness mount the
+ *  real container over a mocked recorder). */
+export type DictationSource = typeof useMeetingDictation;
+
+export function MeetingRecorder({ open, dictation = useMeetingDictation }: { open: boolean; dictation?: DictationSource }) {
   const { colors } = useTheme();
+  const useDictation = dictation;
   const {
-    state, error, elapsedSeconds, target, hasUnsavedTranscript, unsavedRecovery, stopRequested, dictationReadiness,
-    start, pause, resume, stop, retrySave, discard,
-    systemAudio, setSystemAudio, recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, systemAudioError, systemAudioAvailable, listSystemAudioApps, activeSources,
+    state, elapsedSeconds, target, hasUnsavedTranscript, unsavedRecovery, stopRequested, dictationReadiness,
+    start, pause, resume, stop, retrySave, discard, errorCode, systemAudioErrorCode,
+    systemAudio, setSystemAudio, recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, systemAudioAvailable, listSystemAudioApps, activeSources,
     farChunksHeard, nearChunksHeard, liveTranscript,
     recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError, captureRecoveryWriteFailed,
     userNotes, setUserNotes,
     meetingTitle, setMeetingTitle, attendees, addAttendee, removeAttendee, clearMeetingFields,
     triage, retryTriage, refreshTriage, dismissTriage,
-  } = useMeetingDictation();
+  } = useDictation();
   const [recovering, setRecovering] = useState<string | null>(null);
   // Whether this build carries the capture helper at all. Checked rather than
   // assumed so the other side is never offered where it cannot work.
@@ -170,6 +186,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => { void systemAudioAvailable().then(setCanCaptureSystem); }, [systemAudioAvailable]);
 
   const recordRef = useRef<HTMLButtonElement>(null);
+  /** What the Start popover anchors to: the Record row, or the library's New meeting button. */
+  const popoverAnchor = useRef<HTMLElement | null>(null);
   const notepadRef = useRef<HTMLTextAreaElement | null>(null);
   const [startOpen, setStartOpen] = useState(false);
   // Closing the popover without starting abandons that session: the title and
@@ -187,14 +205,29 @@ export function MeetingRecorder({ open }: { open: boolean }) {
 
   const live = LIVE_STATES.includes(state);
   const busy = live || state === 'finishing';
+  /** Open Start beside the Record row, or beside `anchor` when a caller names one. */
+  const openStart = useCallback((anchor?: NewMeetingAnchor) => {
+    popoverAnchor.current = anchor instanceof HTMLElement ? anchor : anchor ? anchorFromRect(anchor) : recordRef.current;
+    setStartOpen(true);
+  }, []);
+  // "New meeting" from the library: with no meeting in hand, open Start there;
+  // with one in hand, surface the panel instead (never start a second meeting).
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const finishingRef = useRef(state === 'finishing');
+  finishingRef.current = state === 'finishing';
+  useEffect(() => onNewMeetingRequest(anchor => {
+    if (liveRef.current) useCommandCenter.getState().openChatDock();
+    else if (!finishingRef.current) openStart(anchor);
+  }), [openStart]);
   const recordOpenRequest = useAppNavigationRequests(s => s.recordOpen);
   useEffect(() => {
     if (!recordOpenRequest) return;
     // Match the rail's navigation behavior. Never call start/stop or acquire media.
     if (live) useCommandCenter.getState().openChatDock();
-    else if (state !== 'finishing') setStartOpen(true);
+    else if (state !== 'finishing') openStart();
     consumeNavigationRequest('recordOpen', recordOpenRequest);
-  }, [recordOpenRequest, state, live]);
+  }, [recordOpenRequest, state, live, openStart]);
 
   // The native browser webview composites above ALL DOM (the corner-cede
   // trap) — without this, the popover opens BEHIND an open web call.
@@ -299,7 +332,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
       return;
     }
     if (state === 'finishing') return; // saving — let it finish
-    if (startOpen) closeStart(); else setStartOpen(true);
+    if (startOpen) closeStart(); else openStart();
   };
 
   // Both resolve to whether a note actually landed: `stop`/`retrySave` report
@@ -309,10 +342,25 @@ export function MeetingRecorder({ open }: { open: boolean }) {
 
   const summary = useSummaryLines(triage);
   const title = meetingTitle || autoTitle;
+  // "Heard" means since Start or the last Resume: remember the counts when the
+  // state returns to recording, and treat a side as heard once its count moved.
+  const lastState = useRef(state);
+  const baseline = useRef({ near: 0, far: 0 });
+  if (lastState.current !== state) {
+    if (state === 'recording') baseline.current = { near: nearChunksHeard, far: farChunksHeard };
+    lastState.current = state;
+  }
+  const youHeard = nearChunksHeard > baseline.current.near;
+  const themHeard = farChunksHeard > baseline.current.far;
   const hint = interimHint({
     state, sources: activeSources, seconds: elapsedSeconds, near: nearChunksHeard, far: farChunksHeard,
-    draftPersistenceError, audioError: live ? (systemAudioError ?? error) : null,
+    draftPersistenceError, systemAudioCode: live ? systemAudioErrorCode : null, errorCode: live ? errorCode : null,
   });
+
+  // One shake per failure: a card that merely remounts (the dock opening) stays still.
+  const failureSeq = useRef(0);
+  const lastWasError = useRef(false);
+  if (lastWasError.current !== (state === 'error')) { if (state === 'error') failureSeq.current = ++failureEvents; lastWasError.current = state === 'error'; }
 
   const settings = () => useCommandCenter.getState().setActivePanel('settings');
   const openLast = () => {
@@ -322,12 +370,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     dismissTriage();
   };
 
-  const startFailureBody = /microphone|permission|denied|not allowed/i.test(error ?? '')
-    ? 'Permagent cannot use the microphone. Allow it in System Settings, Privacy & Security, Microphone.'
-    : (error || 'Something stopped the meeting from starting.');
-
   /** The surface content for whichever meeting surface is due. */
-  const panel = (() => {
+  const panel: ReactElement | null = (() => {
     if (live) {
       return (
         <PanelFrame docked={docked} label="Meeting in progress">
@@ -337,7 +381,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             elapsed={formatElapsed(elapsedSeconds)}
             notes={userNotes} onNotes={setUserNotes} notepadRef={notepadRef}
             sides={meetingSidesOf(activeSources) ?? 'mic'}
-            youHeard={nearChunksHeard > 0} themHeard={farChunksHeard > 0}
+            youHeard={youHeard} themHeard={themHeard}
             hint={hint}
             transcript={liveTranscript}
             attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
@@ -356,23 +400,34 @@ export function MeetingRecorder({ open }: { open: boolean }) {
       );
     }
     if (state === 'error') {
-      return (
-        <PanelFrame docked={docked} label={hasUnsavedTranscript ? 'The meeting could not be saved' : 'Could not start the meeting'}>
-          {hasUnsavedTranscript ? (
+      if (hasUnsavedTranscript) {
+        return (
+          <PanelFrame docked={docked} label="The meeting could not be saved">
             <AfterCardBody
               meeting={{ title: target ? title : 'Meeting', durationSeconds: elapsedSeconds }} status="save-failed"
               onRetry={handleRetry}
               onSaveCopy={unsavedRecovery ? () => download(`meeting-transcript-${unsavedRecovery.recordingId}.json`, unsavedMeetingExportJson(unsavedRecovery)) : undefined}
               onDelete={() => { void discard(); }}
             />
-          ) : (
-            <CouldNotStartBody
-              body={startFailureBody}
-              onTryAgain={() => { void discard(); setStartOpen(true); }}
-              onOpenSettings={/microphone/i.test(startFailureBody) ? () => { window.open('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'); } : undefined}
-              onDismiss={discard}
-            />
-          )}
+          </PanelFrame>
+        );
+      }
+      if (errorCode === 'nothing-said') {
+        // The meeting ran and ended with nothing to write: an after-card outcome, not a failed start.
+        return (
+          <PanelFrame docked={docked} label="Nothing was said">
+            <AfterCardBody meeting={{ title, durationSeconds: elapsedSeconds }} status="nothing-said" onDismiss={() => { void discard(); }} />
+          </PanelFrame>
+        );
+      }
+      const failure = startFailureCopy(errorCode, elapsedSeconds);
+      return (
+        <PanelFrame docked={docked} label={failure.title}>
+          <CouldNotStartBody
+            title={failure.title} body={failure.body} shakeKey={`failure-${failureSeq.current}`}
+            onTryAgain={() => { void discard(); openStart(); }}
+            onDismiss={discard}
+          />
         </PanelFrame>
       );
     }
@@ -382,7 +437,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
         <PanelFrame docked={docked} label="A meeting ended before it was saved">
           <RecoveredMeetingCardBody
             title={name} summary={recoveredSummary(newestDraft)} index={1} count={recoveredDrafts.length}
-            saving={recovering === newestDraft.startedAt} error={error}
+            saving={recovering === newestDraft.startedAt} notice={recoveredNotice(errorCode)}
             onSave={async () => { setRecovering(newestDraft.startedAt); const saved = await recoverDraft(newestDraft); setRecovering(null); return saved !== null; }}
             onSaveCopy={() => download(`meeting-draft-${newestDraft.startedAt.replace(/[:.]/g, '-')}.json`, meetingDraftExportJson(newestDraft))}
             onDelete={() => dismissDraft(newestDraft)}
@@ -410,11 +465,15 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   })();
 
   const recording = state === 'recording';
+  const paused = state === 'paused' || state === 'pausing' || state === 'stop-unconfirmed' || state === 'resuming';
+  const frame = useExitFrame(panel);
   return (
     <>
-      {/* The rail's Record row. Red text while recording (a static dot — nothing
-          pulses). Mirrors SidebarRow styling; it declares NO inline transition,
-          so it snaps with the rail like every other nav row. */}
+      {/* The rail's Record row. Neutral in every state: the only red is the 8px
+          dot on the icon while a meeting is running (nothing pulses). The accent
+          fill marks the row only while its Start popover is open. Mirrors
+          SidebarRow; it declares NO inline transition, so it snaps with the
+          rail like every other nav row. */}
       <Tooltip content={recordButtonTooltip(state)} placement="right">
         <Button size="legacy"
           ref={recordRef}
@@ -425,13 +484,13 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           aria-haspopup="dialog"
           aria-expanded={startOpen}
           style={{
-            '--pa-btn-bg': recording ? alpha(colors.danger, 0.141) : busy || startOpen ? colors.cyanSoft : 'transparent',
-            '--pa-btn-fg': recording ? colors.danger : busy || startOpen ? colors.accentText : colors.textMuted,
-            '--pa-btn-border': recording ? colors.danger : busy || startOpen ? colors.borderHi : 'transparent',
-            '--pa-btn-bg-hover': recording ? alpha(colors.danger, 0.141) : busy || startOpen ? colors.cyanSoft : colors.borderHi,
-            '--pa-btn-border-hover': recording ? colors.danger : busy || startOpen ? colors.borderHi : 'transparent',
-            '--pa-btn-fg-hover': recording ? colors.danger : colors.accentText,
-            '--pa-btn-bg-active': recording ? alpha(colors.danger, 0.141) : busy || startOpen ? colors.cyanSoft : colors.borderHi,
+            '--pa-btn-bg': startOpen ? colors.cyanSoft : 'transparent',
+            '--pa-btn-fg': startOpen ? colors.accentText : colors.textMuted,
+            '--pa-btn-border': startOpen ? colors.borderHi : 'transparent',
+            '--pa-btn-bg-hover': startOpen ? colors.cyanSoft : colors.borderHi,
+            '--pa-btn-border-hover': startOpen ? colors.borderHi : 'transparent',
+            '--pa-btn-fg-hover': colors.accentText,
+            '--pa-btn-bg-active': startOpen ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
             '--pa-btn-radius': `${shape.selection}px`,
             '--pa-btn-weight': busy ? 600 : 500,
@@ -446,28 +505,30 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             textAlign: 'left',
           } as CSSProperties}
         >
-          <FiMic size={18} style={{ flexShrink: 0 }} />
+          <span style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
+            <FiMic size={18} />
+            {(recording || paused) && (
+              <span aria-hidden data-rec-dot="" style={{
+                position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
+                background: recording ? colors.dangerStrong : colors.textMutedOnGlass,
+              }} />
+            )}
+          </span>
           {open && (
             <span style={{ whiteSpace: 'nowrap' }}>
-              {recording ? `Recording ${formatElapsed(elapsedSeconds)}` : state === 'finishing' ? 'Saving…' : 'Record'}
+              {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
+                : paused ? `Paused ${formatElapsed(elapsedSeconds)}`
+                : state === 'finishing' ? 'Saving…' : 'Record'}
             </span>
-          )}
-          {/* Collapsed-rail beacon: the rail is real DOM outside <main>, so
-              unlike a floating chip it can never be buried by the browser. */}
-          {!open && recording && (
-            <span aria-hidden style={{
-              position: 'absolute', top: space.xs, right: space.xs, width: 7, height: 7,
-              borderRadius: radius.pill, background: colors.dangerStrong,
-            }} />
           )}
         </Button>
       </Tooltip>
 
       <MeetingStartPopover
-        anchorRef={recordRef} open={startOpen} onClose={closeStart}
+        anchorRef={popoverAnchor} open={startOpen} onClose={closeStart}
         projects={projects ? projects.map(p => ({ id: p.id, name: p.name })) : null}
         projectsState={projectsState} onRetryProjects={loadProjects}
-        onNewProject={() => { setStartOpen(false); navigateToTool('projects'); }}
+        onNewProject={() => { closeStart(); navigateToTool('projects'); }}
         projectId={selectedId} onProjectId={setSelectedId}
         readiness={dictationReadiness.status === 'ready' ? 'ready' : dictationReadiness.status === 'checking' ? 'checking' : 'unavailable'}
         onSetUp={() => { void dictationReadiness.retry(); settings(); }}
@@ -480,7 +541,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
         onStart={handleStart}
       />
 
-      {panel && createPortal(panel, dockSlot ?? document.body)}
+      {frame && createPortal(frame, dockSlot ?? document.body)}
     </>
   );
 }

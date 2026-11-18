@@ -17,7 +17,7 @@ import { appAvailability, describeSources, unavailableAppMessage, type MeetingTr
 import { sidesLabel } from './SidesIndicator';
 import { hintText } from './LiveHint';
 import { transcriptLines } from './LivePanel';
-import { startBlocker, startCaption } from './MeetingStartPopover';
+import { startBlocker, startCaption, startCaptionParagraphs } from './MeetingStartPopover';
 import { OUTCOME_COPY, durationLabel } from './AfterCard';
 import { recoveredSummary } from './RecoveredMeetingCard';
 import { MAX_DRAFTS } from '../../hooks/useMeetingDictation';
@@ -70,6 +70,10 @@ describe('source labels name what is actually recording', () => {
     expect(startCaption({ you: false, them: true, canHearOtherSide: true, checking: false })).toMatch(/^Listens to the other side/);
     expect(startCaption({ you: true, them: true, canHearOtherSide: false, checking: false })).toContain('Hearing the other side needs macOS 14.4 or later.');
     expect(startCaption({ you: true, them: true, canHearOtherSide: true, checking: true })).toMatch(/^Getting ready…/);
+    // Two paragraphs: the consent sentence stands apart, after "No bot joins the call."
+    const [one, two] = startCaptionParagraphs({ you: true, them: true, canHearOtherSide: true, checking: false });
+    expect(one.endsWith('No bot joins the call.')).toBe(true);
+    expect(two.startsWith('Afterwards the transcript text')).toBe(true);
     for (const c of [both, startCaption({ you: true, them: false, canHearOtherSide: false, checking: true })]) {
       expect(c).toContain('that model may be in the cloud');
       expect(c).toContain('choose a model on this Mac in Settings');
@@ -139,7 +143,7 @@ describe('recovery export', () => {
 });
 
 describe('interimHint (what the recorder can justify today)', () => {
-  const live = { state: 'recording' as const, sources: { mic: true, system: true, app: null }, seconds: INTERIM_SILENCE_SECONDS, near: 1, far: 0, draftPersistenceError: null, audioError: null };
+  const live = { state: 'recording' as const, sources: { mic: true, system: true, app: null }, seconds: INTERIM_SILENCE_SECONDS, near: 1, far: 0, draftPersistenceError: null, systemAudioCode: null, errorCode: null };
   it('waits a minute, names only the side without words, and says "yet"', () => {
     expect(interimHint({ ...live, seconds: INTERIM_SILENCE_SECONDS - 1 })).toBeNull();
     expect(interimHint(live)).toEqual({ code: 'far-silent' });
@@ -150,11 +154,19 @@ describe('interimHint (what the recorder can justify today)', () => {
     expect(interimHint({ ...live, sources: { mic: false, system: true, app: null }, far: 1, near: 0 })).toBeNull();
     expect(interimHint({ ...live, sources: { mic: true, system: false, app: null }, far: 0 })).toBeNull();
   });
-  it('a failing safety copy and an audio error show at once, in that order; a lost stop shows its own line', () => {
+  it('a failing safety copy, a refused or lost other side, and a failed pause show at once, in that order; a lost stop shows its own line', () => {
     expect(interimHint({ ...live, seconds: 1, draftPersistenceError: 'disk' })).toEqual({ code: 'save-failing' });
-    expect(interimHint({ ...live, seconds: 1, audioError: 'x' })).toEqual({ code: 'audio-error', detail: 'x' });
-    expect(interimHint({ ...live, seconds: 1, draftPersistenceError: 'disk', audioError: 'x' })).toEqual({ code: 'save-failing' });
+    // Today's helper needs Screen Recording, and the line says so.
+    expect(interimHint({ ...live, seconds: 1, systemAudioCode: 'other-side-refused' })).toEqual({ code: 'no-system-audio', detail: 'Screen Recording' });
+    expect(hintText({ code: 'no-system-audio', detail: 'Screen Recording' })).toBe('Cannot hear the other side. Turn on Screen Recording for Permagent in System Settings. Your side is still being recorded.');
+    expect(interimHint({ ...live, seconds: 1, systemAudioCode: 'other-side-failed' })).toEqual({ code: 'other-side-lost' });
+    expect(interimHint({ ...live, seconds: 1, errorCode: 'pause-resume-failed' })).toEqual({ code: 'pause-resume-failed' });
+    expect(interimHint({ ...live, seconds: 1, draftPersistenceError: 'disk', systemAudioCode: 'other-side-failed' })).toEqual({ code: 'save-failing' });
     expect(interimHint({ ...live, state: 'stop-unconfirmed' })).toEqual({ code: 'stop-unconfirmed' });
+  });
+  it('a single piece that could not be transcribed is never shown during the call', () => {
+    expect(interimHint({ ...live, seconds: 1, errorCode: 'piece-failed' })).toBeNull();
+    expect(interimHint({ ...live, seconds: 1, errorCode: 'unknown' })).toBeNull();
   });
   it('is silent outside a live recording', () => {
     expect(interimHint({ ...live, state: 'paused' })).toBeNull();
@@ -191,7 +203,7 @@ describe('afterStatusOf', () => {
 describe('after card copy', () => {
   it('every outcome says what is saved before anything else could be read as loss, with no machinery words', () => {
     for (const [status, copy] of Object.entries(OUTCOME_COPY)) {
-      expect(copy!.body, status).toMatch(/saved|safe|notes will be on the meeting|Open the meeting/i);
+      expect(copy!.body, status).toMatch(/saved|safe|notes will be on the meeting|Open the meeting|nothing to keep/i);
       expect(`${copy!.line} ${copy!.body}`, status).not.toMatch(/triage|orchestrator|daemon|provenance|receipt|queued|regenerate/i);
     }
     expect(durationLabel(1920)).toBe('32 min');

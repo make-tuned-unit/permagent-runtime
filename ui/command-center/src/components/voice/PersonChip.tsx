@@ -12,6 +12,7 @@ import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
+import { Tooltip } from '../common/Tooltip';
 
 export interface PersonChipProps {
   kind: 'linked' | 'suggested' | 'typed';
@@ -23,6 +24,8 @@ export interface PersonChipProps {
   onRemove?: () => void;
   /** Accessible name of the remove button (defaults to "Remove {name}"). */
   removeLabel?: string;
+  /** The email, as a tooltip: two people with one name differ only by this. */
+  detail?: string;
   size?: 'regular' | 'small';
 }
 
@@ -30,7 +33,7 @@ export function initialsOf(name: string): string {
   return name.split(/\s+/).filter(Boolean).map(p => p[0]).slice(0, 2).join('').toUpperCase();
 }
 
-export function PersonChip({ kind, name, suggestion, onOpen, onConfirm, onDismissSuggestion, onRemove, removeLabel, size = 'regular' }: PersonChipProps) {
+export function PersonChip({ kind, name, suggestion, onOpen, onConfirm, onDismissSuggestion, onRemove, removeLabel, detail, size = 'regular' }: PersonChipProps) {
   const { colors } = useTheme();
   const height = size === 'small' ? 20 : 24;
   const base: CSSProperties = {
@@ -63,7 +66,7 @@ export function PersonChip({ kind, name, suggestion, onOpen, onConfirm, onDismis
       fontSize: textSize.micro, fontWeight: 600, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
     }}>{initialsOf(name)}</span>
   );
-  return (
+  const chip = (
     <span style={style}>
       {onOpen ? (
         <Button colors={colors} variant="bare" size="small" onClick={onOpen} aria-label={`${label}. Open their page`}
@@ -74,4 +77,6 @@ export function PersonChip({ kind, name, suggestion, onOpen, onConfirm, onDismis
       {remove}
     </span>
   );
+  // The email as a Tooltip (never a native title): two people with one name differ only by it.
+  return detail ? <Tooltip content={detail}>{chip}</Tooltip> : chip;
 }

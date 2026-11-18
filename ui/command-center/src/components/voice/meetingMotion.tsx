@@ -14,7 +14,7 @@
  * Reduced motion (media query and the app's own data attribute): a 150ms fade,
  * no shake, no height travel.
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { cloneElement, useEffect, useInsertionEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { duration, ease } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
@@ -50,7 +50,9 @@ const CSS = `
 
 /** Puts the block in <head> once (not in the surface, so it is never read as text). */
 export function MeetingMotionStyles() {
-  useEffect(() => {
+  // Before the first paint, so a card that is the first surface of a session
+  // never shows one frame at full opacity before its entrance starts.
+  useInsertionEffect(() => {
     if (document.head.querySelector('style[data-meeting-motion]')) return;
     const el = document.createElement('style');
     el.setAttribute('data-meeting-motion', '');
@@ -87,4 +89,25 @@ export function Expand({ open, children }: { open: boolean; children: ReactNode 
       <div style={settled ? { overflow: 'visible' } : undefined}>{children}</div>
     </div>
   );
+}
+
+/**
+ * Keeps the last surface on screen while it leaves (fade + scale to 0.98), then
+ * drops it. `surface` is a PanelFrame element (or null); while leaving the
+ * clone gets `leaving`. Reduced motion (the app setting) drops it at once.
+ */
+export function useExitFrame(surface: ReactElement | null): ReactElement | null {
+  const { reduceMotion } = useTheme();
+  const last = useRef<ReactElement | null>(null);
+  const [, bump] = useState(0);
+  if (surface) last.current = surface;
+  const leaving = surface === null && last.current !== null;
+  useEffect(() => {
+    if (!leaving) return;
+    if (reduceMotion) { last.current = null; bump(n => n + 1); return; }
+    const t = setTimeout(() => { last.current = null; bump(n => n + 1); }, duration.exit);
+    return () => clearTimeout(t);
+  }, [leaving, reduceMotion]);
+  if (surface) return surface;
+  return last.current && !reduceMotion ? cloneElement(last.current, { leaving: true }) : null;
 }

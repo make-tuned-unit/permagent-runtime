@@ -220,4 +220,31 @@ describe('MeetingAttendeesField', () => {
     act(() => button('Add “sam” as a new name').click());
     expect(host.textContent).toContain('A person named sam with no email is already listed.');
   });
+
+  const enter = () => act(() => { field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+
+  it('Enter NEVER links the one directory match: it moves to that person\'s row, and only Enter or a click there links', async () => {
+    apiFetch.mockResolvedValue([person(1, { display_name: 'Samantha Lee', email: 's@x.com' })]);
+    render();
+    await search('Sam');
+    enter();
+    expect(latest).toEqual([]);
+    const row = personRows()[0];
+    expect(document.activeElement).toBe(row);
+    act(() => row.click());
+    expect(latest).toEqual([{ entityUuid: 'ent-1', displayName: 'Samantha Lee', email: 's@x.com', source: 'manual' }]);
+  });
+
+  it('Enter adds the typed name only when no contact matches (three names in a row stay typed-in)', async () => {
+    apiFetch.mockResolvedValue([]);
+    render();
+    for (const n of ['Ann', 'Bo', 'Cy']) { await search(n); enter(); }
+    expect(latest).toEqual([{ displayName: 'Ann', source: 'manual' }, { displayName: 'Bo', source: 'manual' }, { displayName: 'Cy', source: 'manual' }]);
+    expect(latest.every(a => !('entityUuid' in a))).toBe(true);
+  });
+
+  it('the placeholder says a name or a name and email are accepted', () => {
+    render();
+    expect(field().placeholder).toBe('Name, or name and email');
+  });
 });

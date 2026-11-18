@@ -11,7 +11,7 @@ import { Button } from '../common/Button';
 import { Skeleton } from '../common/Skeleton';
 
 export type AfterStatus =
-  | 'finishing' | 'writing' | 'ready' | 'empty' | 'failed' | 'no-model' | 'local-unreachable' | 'slow' | 'unknown' | 'save-failed';
+  | 'finishing' | 'writing' | 'ready' | 'empty' | 'nothing-said' | 'failed' | 'no-model' | 'local-unreachable' | 'slow' | 'unknown' | 'save-failed';
 
 export interface AfterTodo { title: string; owner: string; due: string }
 
@@ -50,6 +50,7 @@ interface Copy { line?: string; body?: string }
 /** The sentence pairs for every outcome that is not a result (spec §4c table). Exported for tests. */
 export const OUTCOME_COPY: Partial<Record<AfterStatus, Copy>> = {
   empty: { line: 'Nothing was said that could be written up.', body: 'The recording is saved.' },
+  'nothing-said': { line: 'Nothing was said, so no notes were saved.', body: 'There was nothing to keep.' },
   failed: { line: 'The notes could not be written.', body: 'Your recording, transcript and typed notes are saved.' },
   'no-model': { line: 'The notes were not written, because no model is set up for this.', body: 'Your recording and transcript are saved.' },
   'local-unreachable': { line: 'The notes were not written. The model on this Mac did not answer.', body: 'Nothing was sent anywhere. Your recording and transcript are saved.' },
@@ -88,13 +89,11 @@ export function AfterCardBody(p: AfterCardProps) {
         <div role="status" style={{ fontSize: textSize.body, color: colors.text }}>
           {p.status === 'finishing' ? 'Finishing the transcript…' : 'Writing your notes…'}
         </div>
-        <div aria-hidden style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-          <Skeleton width="34%" height={10} />
+        {/* The shape of the interim result: two lines, then a short one (the to-do count). */}
+        <div aria-hidden style={{ display: 'flex', flexDirection: 'column', gap: space.md, '--pa-skel-base': colors.fillActive, '--pa-skel-shine': colors.borderHi } as CSSProperties}>
           <Skeleton width="92%" height={10} />
           <Skeleton width="78%" height={10} />
-          <Skeleton width="28%" height={10} style={{ marginTop: space.sm }} />
-          <Skeleton width="86%" height={10} />
-          <Skeleton width="64%" height={10} />
+          <Skeleton width="42%" height={10} style={{ marginTop: space.sm }} />
         </div>
         <div style={small}>
           {p.status === 'finishing'
@@ -135,7 +134,7 @@ export function AfterCardBody(p: AfterCardProps) {
                   <span style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, flexShrink: 0 }}>{t.owner}, {t.due}</span>
                 </div>
               ))}
-              {todos.length === 0 && total > 0 && <div style={line}>{total === 1 ? '1 to-do came out of this.' : `${total} to-dos came out of this.`}{follow > 0 ? ` Plus ${follow} follow-up${follow === 1 ? '' : 's'}.` : ''}</div>}
+              {todos.length === 0 && total > 0 && <div style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass }}>{total === 1 ? '1 to-do came out of this.' : `${total} to-dos came out of this.`}{follow > 0 ? ` Plus ${follow} follow-up${follow === 1 ? '' : 's'}.` : ''}</div>}
               {todos.length > 0 && extra.length > 0 && <div style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass }}>and {extra.join(', plus ')}</div>}
               {noTodos && <div style={line}>No to-dos came out of this one.</div>}
             </div>
@@ -155,6 +154,7 @@ export function AfterCardBody(p: AfterCardProps) {
   // Every other outcome: a line, what is saved, and the way forward.
   const copy = OUTCOME_COPY[p.status]!;
   const saveFailed = p.status === 'save-failed';
+  const dismissOnly = p.status === 'nothing-said';
   let actions: ReactNode;
   if (saveFailed && confirmDelete) {
     actions = (
@@ -188,6 +188,7 @@ export function AfterCardBody(p: AfterCardProps) {
       </>}
       {p.status === 'unknown' && open?.(true)}
       {p.status === 'empty' && open?.(false)}
+      {dismissOnly && null}
       <span style={{ flex: 1 }} />
       {dismiss}
     </>);

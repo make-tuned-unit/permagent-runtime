@@ -20,8 +20,8 @@ export function recoveredSummary(d: MeetingDraft): string {
   return parts.join(', ');
 }
 
-export function RecoveredMeetingCardBody({ title, summary, index, count, saving, error, onSave, onSaveCopy, onDelete }: {
-  title: string; summary: string; index: number; count: number; saving?: boolean; error?: string | null;
+export function RecoveredMeetingCardBody({ title, summary, index, count, saving, notice, onSave, onSaveCopy, onDelete }: {
+  title: string; summary: string; index: number; count: number; saving?: boolean; notice?: string | null;
   onSave: () => unknown; onSaveCopy: () => void; onDelete: () => void;
 }) {
   const { colors } = useTheme();
@@ -37,7 +37,7 @@ export function RecoveredMeetingCardBody({ title, summary, index, count, saving,
       <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
         <div style={{ ...line, fontWeight: 600 }}>This meeting ended before it was saved.</div>
         <div style={line}>{summary}. Some of the end may be missing.</div>
-        {error && <div role="alert" style={{ ...line, color: colors.danger }}>Could not save it. Your words are still here.</div>}
+        {notice && <div role="alert" style={{ ...line, color: colors.danger }}>{notice}</div>}
       </div>
       {confirming ? (
         <div role="group" aria-label="Delete this meeting's words?" style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>

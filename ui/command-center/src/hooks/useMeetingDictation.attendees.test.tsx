@@ -588,6 +588,7 @@ describe('abandoned picker session (review B1)', () => {
     await run(() => r.h.start(PROJECT_A));
     expect(r.h.state).toBe('idle');
     expect(r.h.error).toMatch(/recovery slots/);
+    expect(r.h.errorCode).toBe('recovery-slots-full');
     expect(r.h.attendees).toEqual([]);
     expect(r.h.meetingTitle).toBe('');
   });

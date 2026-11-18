@@ -17,8 +17,10 @@ import { MeetingMotionStyles } from './meetingMotion';
 
 export const PANEL_WIDTH = 360;
 
-export function PanelFrame({ docked, label, children, role = 'group', style }: {
+export function PanelFrame({ docked, label, children, role = 'group', style, leaving }: {
   docked: boolean; label: string; children: ReactNode; role?: 'group' | 'status'; style?: CSSProperties;
+  /** Set by useExitFrame while the surface fades out. */
+  leaving?: boolean;
 }) {
   const { colors } = useTheme();
   const glass = useGlass('panel');
@@ -34,7 +36,8 @@ export function PanelFrame({ docked, label, children, role = 'group', style }: {
       };
   return (
     <div data-surface="" data-pa-launcher-footer={docked ? undefined : ''} data-docked={docked ? 'true' : 'false'}
-      role={role} aria-label={label} className="pa-mtg-in" style={{ ...frame, ...style }}>
+      role={role} aria-label={label} aria-hidden={leaving ? true : undefined}
+      className={leaving ? 'pa-mtg-out' : 'pa-mtg-in'} style={{ ...frame, ...style, ...(leaving ? { pointerEvents: 'none' } : null) }}>
       <MeetingMotionStyles />
       {children}
     </div>

@@ -42,6 +42,16 @@ import {
 import { getDictationReadiness, useDictationReadiness } from '../lib/dictationReadiness';
 import { encodeWav } from './useDictation';
 
+/** What failed, as a code the UI maps to its own sentence — never parse the
+ *  prose in `error` / `systemAudioError`. Additive: those strings are unchanged. */
+export type MeetingFailureCode =
+  | 'mic-refused' | 'no-mic' | 'mic-busy'
+  | 'other-side-refused' | 'other-side-failed'
+  | 'nothing-said' | 'recovery-slots-full' | 'recovered-save-failed'
+  | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
+  | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed'
+  | 'unknown';
+
 export type MeetingDictationState =
   | 'idle'
   | 'recording'
@@ -512,13 +522,27 @@ export async function micStartErrorWithDeviceCheck(e: unknown): Promise<string> 
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       if (Array.isArray(devices) && !devices.some(device => device.kind === 'audioinput')) {
-        return 'No microphone input device is available';
+        return NO_INPUT_DEVICE;
       }
     } catch {
       // Enumeration can be unavailable or denied; keep the original error.
     }
   }
   return micStartError(e);
+}
+
+const NO_INPUT_DEVICE = 'No microphone input device is available';
+
+/** The same message `micStartErrorWithDeviceCheck` gives, with a typed code:
+ *  a refusal is `mic-refused`, a missing device `no-mic`, anything else (a busy
+ *  or unreadable device) `mic-busy`. */
+export async function micStartFailure(e: unknown): Promise<{ message: string; code: MeetingFailureCode }> {
+  const message = await micStartErrorWithDeviceCheck(e);
+  const name = (e as { name?: string } | null)?.name;
+  const code: MeetingFailureCode = name === 'NotAllowedError' || name === 'SecurityError' ? 'mic-refused'
+    : name === 'NotFoundError' || message === NO_INPUT_DEVICE ? 'no-mic'
+    : 'mic-busy';
+  return { message, code };
 }
 
 /** Preserve the setup/provider reason while making the missing segment explicit. */
@@ -633,7 +657,13 @@ export function useMeetingDictation() {
   const captureAcceptingRef = useRef(false);
   const micCaptureGenerationRef = useRef(0);
   const lifecycleGenerationRef = useRef(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorText] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<MeetingFailureCode | null>(null);
+  /** Sets `error` with the code of what failed; `null` clears both. */
+  const setError = useCallback((message: string | null, code: MeetingFailureCode = 'unknown') => {
+    setErrorText(message);
+    setErrorCode(message === null ? null : code);
+  }, []);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [pendingTranscriptions, setPendingTranscriptions] = useState(0);
   const [transcriptRevision, setTranscriptRevision] = useState(0);
@@ -644,7 +674,12 @@ export function useMeetingDictation() {
   // interleaved and labelled; `farQueueRef` serialises its transcription for
   // the same reason the mic queue does (one local Whisper, ordering matters).
   const [systemAudio, setSystemAudio] = useState(false);
-  const [systemAudioError, setSystemAudioError] = useState<string | null>(null);
+  const [systemAudioError, setSystemAudioErrorText] = useState<string | null>(null);
+  const [systemAudioErrorCode, setSystemAudioErrorCode] = useState<MeetingFailureCode | null>(null);
+  const setSystemAudioError = useCallback((message: string | null, code: MeetingFailureCode = 'other-side-failed') => {
+    setSystemAudioErrorText(message);
+    setSystemAudioErrorCode(message === null ? null : code);
+  }, []);
   /** Record this machine's microphone. On by default — the original
    *  behaviour; off makes a system-audio-only recording (no mic is opened). */
   const [recordMic, setRecordMic] = useState(true);
@@ -866,7 +901,7 @@ export function useMeetingDictation() {
   }, []);
   /** Ends a system-audio-only recording whose helper failed after Start.
    *  Assigned below, once the stop machinery it needs exists. */
-  const systemOnlyFailRef = useRef<((recordingId: number, message: string) => Promise<void>) | null>(null);
+  const systemOnlyFailRef = useRef<((recordingId: number, message: string, code?: MeetingFailureCode) => Promise<void>) | null>(null);
   /** Set when a failed recording's draft was handed to the recovery card, so
    *  dismissing the error panel does not delete it. Cleared by Start. */
   const draftKeptRef = useRef(false);
@@ -941,7 +976,7 @@ export function useMeetingDictation() {
           stash.pending!.delete(slot);
           setTranscriptRevision(n => n + 1);
           setFailedChunks(n => n + 1);
-          setError(transcriptionError(e, 'system audio'));
+          setError(transcriptionError(e, 'system audio'), 'piece-failed');
         } finally {
           if (recordingIdRef.current === recordingId) {
             setPendingTranscriptions(n => Math.max(0, n - 1));
@@ -988,7 +1023,8 @@ export function useMeetingDictation() {
           // "Recording" indicator over nothing. End the recording instead.
           void systemOnlyFailRef.current?.(recordingId, payload.kind === 'permission'
             ? 'Screen Recording permission is off, and system audio was the only source, so recording stopped. Grant it to Permagent in System Settings → Privacy & Security → Screen Recording, then start again.'
-            : `System audio capture failed (${payload.detail}), and it was the only source, so recording stopped.`);
+            : `System audio capture failed (${payload.detail}), and it was the only source, so recording stopped.`,
+          payload.kind === 'permission' ? 'other-side-refused' : 'other-side-failed');
           return;
         }
         // A helper write/stream failure may never produce a WAV. Preserve
@@ -1000,6 +1036,7 @@ export function useMeetingDictation() {
           payload.kind === 'permission'
             ? 'Screen Recording permission is off, so the other participants are not being recorded. Grant it to Permagent in System Settings → Privacy & Security → Screen Recording, then restart the recording.'
             : `System audio capture failed (${payload.detail}).${stillRecording}`,
+          payload.kind === 'permission' ? 'other-side-refused' : 'other-side-failed',
         );
       }, () => {
         // The helper reported it is capturing (not merely spawned).
@@ -1097,7 +1134,7 @@ export function useMeetingDictation() {
     void stopSystemAudio(false);
     const message = 'Recording stopped because its recovery draft could not be updated on this device. The last saved draft is kept; free storage before recording again.';
     setDraftPersistenceError(message);
-    setError(message);
+    setError(message, 'draft-unwritable');
     // Capture has stopped, but keep Stop & save available so the user can
     // explicitly preserve transcript text already held in memory. Resume is
     // separately blocked while draft writes are failing.
@@ -1113,7 +1150,7 @@ export function useMeetingDictation() {
    * with a clear error. Nothing is auto-saved: a meeting cut off by a
    * permission prompt is the user's to save or let go, not ours to file.
    */
-  systemOnlyFailRef.current = async (recordingId: number, message: string) => {
+  systemOnlyFailRef.current = async (recordingId: number, message: string, code: MeetingFailureCode = 'other-side-failed') => {
     // Already ended (or ending) — the stop path owns it.
     if (recordingIdRef.current !== recordingId || stoppingRef.current) return;
     lifecycleGenerationRef.current += 1;
@@ -1154,7 +1191,7 @@ export function useMeetingDictation() {
         : '';
       setError(`${shutdownMessage}${message} ${recoverable
         ? 'The recording draft is kept — save it from the recovered-recording card. It may contain transcript segments, your notes, or capture-gap details.'
-        : 'Nothing had been captured yet, so there is nothing to save.'}`);
+        : 'Nothing had been captured yet, so there is nothing to save.'}`, code);
       setState('error');
     } finally {
       stoppingRef.current = false;
@@ -1217,7 +1254,7 @@ export function useMeetingDictation() {
         pendingMicSlotsRef.current.delete(slot);
         setTranscriptRevision(n => n + 1);
         setFailedChunks(n => n + 1);
-        setError(transcriptionError(e, 'microphone'));
+        setError(transcriptionError(e, 'microphone'), 'piece-failed');
       } finally {
         if (recordingIdRef.current === recordingId) {
           setPendingTranscriptions(n => Math.max(0, n - 1));
@@ -1239,7 +1276,7 @@ export function useMeetingDictation() {
     const existingDrafts = readDrafts();
     setRecoveredDrafts(existingDrafts);
     if (existingDrafts.length >= MAX_DRAFTS) {
-      setError(`All ${MAX_DRAFTS} recovery slots are in use. Save or discard a recovered recording before starting another.`);
+      setError(`All ${MAX_DRAFTS} recovery slots are in use. Save or discard a recovered recording before starting another.`, 'recovery-slots-full');
       // The picker already closed on Start: what was chosen in it must not
       // ride into some later session.
       resetMeetingFields();
@@ -1248,7 +1285,7 @@ export function useMeetingDictation() {
     }
     const readiness = getDictationReadiness();
     if (readiness.status !== 'ready') {
-      setError(readiness.message || 'Local transcription is not ready. Check recording setup and retry.');
+      setError(readiness.message || 'Local transcription is not ready. Check recording setup and retry.', 'transcription-not-ready');
       resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
@@ -1258,7 +1295,7 @@ export function useMeetingDictation() {
     if (!micWanted && !systemAudio) {
       // Nothing to record. The picker disables Start for this; the hook
       // refuses too rather than "recording" silence into an empty note.
-      setError('Choose at least one source to record.');
+      setError('Choose at least one source to record.', 'no-side-chosen');
       resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
@@ -1275,7 +1312,7 @@ export function useMeetingDictation() {
       }
       if (nativeStopUnresolvedRef.current) {
         const reason = stopError || 'the native helper still has not confirmed shutdown';
-        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`);
+        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`, 'other-side-failed');
         stateRef.current = 'error';
         resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');
@@ -1342,7 +1379,7 @@ export function useMeetingDictation() {
       targetRef.current = null;
       const message = 'A recovery draft could not be saved on this device, so recording did not start. Save or discard an existing recovered draft, or free device storage, then try again.';
       setDraftPersistenceError(message);
-      setError(message);
+      setError(message, 'draft-unwritable');
       resetMeetingFields();
       setState(existingDrafts.length > 0 ? 'idle' : 'error');
       startingRef.current = false;
@@ -1412,7 +1449,7 @@ export function useMeetingDictation() {
         settleCanceledStart();
         recordingIdRef.current += 1;
         setTarget(null);
-        setError(unavailableAppMessage(app, running));
+        setError(unavailableAppMessage(app, running), 'single-app-unavailable');
         resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
         setState('error');
         startingRef.current = false;
@@ -1425,7 +1462,7 @@ export function useMeetingDictation() {
       settleCanceledStart();
       recordingIdRef.current += 1;
       setTarget(null);
-      setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.");
+      setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.", 'other-side-failed');
       resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       startingRef.current = false;
@@ -1494,13 +1531,13 @@ export function useMeetingDictation() {
       const failedStartIdentity = recordingIdRef.current;
       const failedStartGeneration = lifecycleGenerationRef.current;
       setTarget(null);
-      const message = await micStartErrorWithDeviceCheck(e);
+      const { message, code: micCode } = await micStartFailure(e);
       if (!mountedRef.current || recordingIdRef.current !== failedStartIdentity
         || lifecycleGenerationRef.current !== failedStartGeneration) {
         startingRef.current = false;
         return;
       }
-      setError(message);
+      setError(message, micCode);
       resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       startingRef.current = false;
@@ -1543,7 +1580,7 @@ export function useMeetingDictation() {
       recordingIdRef.current += 1;
       setTarget(null);
       setActiveSources(null);
-      setError(farError);
+      setError(farError, 'other-side-failed');
       resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
       setState('error');
       return;
@@ -1587,7 +1624,7 @@ export function useMeetingDictation() {
             farStashRef.current.parts.push(GAP_MARKER);
             setFailedChunks(n => n + 1);
           }
-          setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
+          setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`, 'pause-resume-failed');
         }
         if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
         captureInFlightRef.current = {
@@ -1615,7 +1652,7 @@ export function useMeetingDictation() {
           draftWriteFailureRef.current();
           return false;
         }
-        setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`);
+        setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`, 'pause-resume-failed');
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
         stateRef.current = nextState;
         setState(nextState);
@@ -1661,8 +1698,8 @@ export function useMeetingDictation() {
           || !resumingRef.current) return false;
         if (nativeStopUnresolvedRef.current) {
           const message = stopError || 'The native capture helper has not confirmed shutdown.';
-          setSystemAudioError(`System audio capture is still unconfirmed: ${message}`);
-          setError(`Couldn't resume while system audio shutdown is unconfirmed: ${message}`);
+          setSystemAudioError(`System audio capture is still unconfirmed: ${message}`, 'pause-resume-failed');
+          setError(`Couldn't resume while system audio shutdown is unconfirmed: ${message}`, 'pause-resume-failed');
           stateRef.current = 'stop-unconfirmed';
           setState('stop-unconfirmed');
           return false;
@@ -1739,7 +1776,7 @@ export function useMeetingDictation() {
           if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
             || !resumingRef.current) return false;
           setSystemAudioError(farError);
-          setError(`Couldn't resume system audio capture: ${farError}`);
+          setError(`Couldn't resume system audio capture: ${farError}`, 'pause-resume-failed');
           const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
           stateRef.current = nextState;
           setState(nextState);
@@ -1771,7 +1808,7 @@ export function useMeetingDictation() {
         }
       } else teardownAudio();
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return false;
-      setError(`Couldn't resume recording: ${(e as Error).message || 'capture could not restart'}. Your earlier transcript and notes are still saved as a draft.`);
+      setError(`Couldn't resume recording: ${(e as Error).message || 'capture could not restart'}. Your earlier transcript and notes are still saved as a draft.`, 'pause-resume-failed');
       const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
       stateRef.current = nextState;
       setState(nextState);
@@ -1931,7 +1968,7 @@ export function useMeetingDictation() {
         setTarget(null);
         return { projectId, noteId };
       } catch (e) {
-        setError(`Couldn't save the meeting note: ${(e as Error).message || 'request failed'}. Your transcript is kept — retry the save.`);
+        setError(`Couldn't save the meeting note: ${(e as Error).message || 'request failed'}. Your transcript is kept — retry the save.`, 'save-failed');
         setState('error');
         return null;
       } finally {
@@ -1988,7 +2025,7 @@ export function useMeetingDictation() {
       const composed = meetingNoteBody(transcript, userNotesRef.current);
       if (!composed) {
         if (farStopError && nativeStopUnresolvedRef.current) {
-          setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`);
+          setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`, 'other-side-failed');
           stateRef.current = 'stop-unconfirmed';
           setState('stop-unconfirmed');
           return null;
@@ -1996,7 +2033,7 @@ export function useMeetingDictation() {
         // Nothing heard and nothing typed — honest outcome, no empty note.
         clearDraft(startedAtRef.current.toISOString());
         targetRef.current = null;
-        setError('No speech was transcribed — no note was saved.');
+        setError('No speech was transcribed — no note was saved.', 'nothing-said');
         setState('error');
         return null;
       }
@@ -2029,7 +2066,7 @@ export function useMeetingDictation() {
       }
       unsavedRef.current = { title, body: composed, recordingId: noteRecordingId, meeting };
       if (farStopError && nativeStopUnresolvedRef.current) {
-        setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
+        setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`, 'other-side-failed');
         stateRef.current = 'stop-unconfirmed';
         setState('stop-unconfirmed');
         return null;
@@ -2109,7 +2146,7 @@ export function useMeetingDictation() {
       }, created.triage);
       return { projectId: d.projectId, noteId: created.id };
     } catch (e) {
-      setError(`Couldn't save the recovered transcript: ${(e as Error).message || 'request failed'}.`);
+      setError(`Couldn't save the recovered transcript: ${(e as Error).message || 'request failed'}.`, 'recovered-save-failed');
       return null;
     }
   }, [clearDraft, noteSaved]);
@@ -2129,6 +2166,9 @@ export function useMeetingDictation() {
     dictationReadiness,
     state,
     error,
+    /** What failed, for `error`; map this, not the prose. */
+    errorCode,
+    systemAudioErrorCode,
     elapsedSeconds,
     failedChunks,
     target,

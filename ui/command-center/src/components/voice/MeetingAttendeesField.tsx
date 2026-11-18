@@ -10,7 +10,7 @@
  * results, never a block: adding a typed name works without the directory.
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { FiSearch } from 'react-icons/fi';
 import { apiFetch } from '../../lib/api';
 import { font, shape, space, textSize } from '../../styles/tokens';
@@ -53,7 +53,7 @@ export interface MeetingAttendeesFieldProps {
   placeholder?: string;
 }
 
-export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, placeholder = 'Add a person' }: MeetingAttendeesFieldProps) {
+export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, placeholder = 'Name, or name and email' }: MeetingAttendeesFieldProps) {
   const { colors, gradient } = useTheme();
   const listId = useId();
   const [query, setQuery] = useState('');
@@ -119,10 +119,13 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
     if (e.key === 'ArrowDown') { e.preventDefault(); rows()[0]?.focus(); }
     else if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); reset(); setNote(null); }
     else if (e.key === 'Enter') {
-      // Enter here belongs to the field: never the popover's Start.
+      // Enter here belongs to the field: never the popover's Start. It adds the
+      // typed name only when no contact matches; otherwise it moves to the first
+      // row. A link to a contact is only ever Enter or a click on THAT person's
+      // own row — never a guess from a name that happens to match one contact.
       e.preventDefault(); e.stopPropagation();
-      if (candidates.length === 1 && status === 'ready') pick(candidates[0]);
-      else if (typed && !typed.badEmail && status !== 'loading' && candidates.length === 0) addTyped();
+      if (candidates.length > 0) rows()[0]?.focus();
+      else if (typed && !typed.badEmail && status !== 'loading') addTyped();
     }
   };
   const onRowKey = (e: KeyboardEvent<HTMLElement>) => {
@@ -135,6 +138,20 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
   const small: CSSProperties = { fontSize: textSize.micro, lineHeight: 1.5 };
   const rowStyle = { '--pa-btn-fg': colors.text, '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-weight': 'inherit', alignItems: 'center', justifyContent: 'flex-start', gap: space.md, textAlign: 'left', width: '100%', fontFamily: font.body } as CSSProperties;
   const open = query.trim().length > 0;
+  // The results open downward; when the window leaves no room below the field
+  // they open upward, so every row can be reached with the mouse.
+  const [up, setUp] = useState(false);
+  const [maxList, setMaxList] = useState(220);
+  useLayoutEffect(() => {
+    const el = searchRef.current;
+    if (!open || !el) return;
+    const r = el.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - space.xxl;
+    const above = r.top - space.xxl;
+    const goUp = below < 160 && above > below;
+    setUp(goUp);
+    setMaxList(Math.max(96, Math.min(220, goUp ? above : below)));
+  }, [open, status, candidates.length, attendees.length]);
 
   return (
     <div role="group" aria-label="People in this meeting" style={{ display: 'flex', flexDirection: 'column', gap: space.md, position: 'relative' }}>
@@ -145,6 +162,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
               <PersonChip
                 kind={a.entityUuid ? 'linked' : 'typed'}
                 name={a.displayName}
+                detail={a.email}
                 removeLabel={`Remove ${a.displayName}${a.email ? ` (${a.email})` : ''}`}
                 onRemove={() => { onRemove(attendeeKey(a)); searchRef.current?.focus(); }}
               />
@@ -152,6 +170,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
           ))}
         </ul>
       )}
+      <div style={{ position: 'relative' }}>
       <TextField
         ref={searchRef}
         value={query}
@@ -166,9 +185,9 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
       {/* Results float under the field (not portalled, so the popover that holds
           the field does not see a click outside it) and never resize the panel. */}
       {open && (
-        <ul id={listId} aria-label="People found" onKeyDown={onRowKey} style={{
-          listStyle: 'none', margin: 0, padding: space.xs, position: 'absolute', left: 0, right: 0, top: '100%', zIndex: 2,
-          marginTop: space.xs, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: space.xxs,
+        <ul id={listId} ref={listRef} aria-label="People found" onKeyDown={onRowKey} style={{
+          listStyle: 'none', margin: 0, padding: space.xs, position: 'absolute', left: 0, right: 0, zIndex: 2,
+          ...(up ? { bottom: '100%', marginBottom: space.xs } : { top: '100%', marginTop: space.xs }), maxHeight: maxList, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: space.xxs,
           background: gradient.dropdownSolid, border: `1px solid ${colors.borderHi}`, borderRadius: shape.menu, boxShadow: colors.elevationFloating,
         }}>
           {status === 'loading' && <li role="status" style={{ ...small, color: colors.textMuted, padding: `${space.sm}px ${space.md}px` }}>Searching…</li>}
@@ -200,6 +219,7 @@ export function MeetingAttendeesField({ attendees, onAdd, onRemove, helper, plac
           {typed?.badEmail && <li role="alert" style={{ ...small, color: colors.danger, padding: `${space.sm}px ${space.md}px` }}>That email does not look right.</li>}
         </ul>
       )}
+      </div>
       <div role="status" aria-live="polite" style={{ ...small, color: colors.textMutedOnGlass, display: note ? 'block' : 'none' }}>{note}</div>
       {helper && <div style={{ ...small, color: colors.textMutedOnGlass }}>{helper}</div>}
     </div>
