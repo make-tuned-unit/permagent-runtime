@@ -43,7 +43,7 @@ import { RelationshipBreakdown } from '../people/RelationshipSignal';
  */
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { FiBookOpen, FiCalendar, FiCheck, FiCheckSquare, FiExternalLink, FiFileText, FiPlus, FiTrash2 } from 'react-icons/fi';
+import { FiBookOpen, FiCalendar, FiCheckSquare, FiExternalLink, FiFileText, FiPlus, FiTrash2 } from 'react-icons/fi';
 import { apiFetch } from '../../lib/api';
 import { hapticSuccess } from '../../lib/haptic';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
@@ -60,6 +60,9 @@ import { PersonFace } from '../people/PersonFace';
 import { MergePersonPanel } from '../people/MergePersonPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { Toggle } from '../common/Toggle';
+import { SkeletonText } from '../common/Skeleton';
+import { PersonMeetingsList } from '../meetings/PersonMeetings';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -273,7 +276,7 @@ export function PersonDetailModal({
   const [meetingNotes, setMeetingNotes] = useState('');
   const [meetingProjectId, setMeetingProjectId] = useState(projectId ?? '');
   const [syncCalendar, setSyncCalendar] = useState(false);
-  const [followUp, setFollowUp] = useState(true);
+  const [followUp, setFollowUp] = useState(false);
   const [followUpAt, setFollowUpAt] = useState(() => plusDaysLocal(localDateTimeValue(), 7));
   const [followUpNote, setFollowUpNote] = useState('');
   const [personProjects, setPersonProjects] = useState<PersonProject[]>([]);
@@ -411,7 +414,7 @@ export function PersonDetailModal({
       setMeetingNotes('');
       setMeetingProjectId('');
       setSyncCalendar(false);
-      setFollowUp(true);
+      setFollowUp(false);
       setFollowUpNote('');
       setMeetingStarts(localDateTimeValue());
       setFollowUpAt(plusDaysLocal(localDateTimeValue(), 7));
@@ -424,17 +427,18 @@ export function PersonDetailModal({
     }
   };
 
-  const markFollowUpDone = async (meeting: PersonMeeting) => {
+  const markFollowUpDone = async (meeting: PersonMeeting, done = true) => {
     setError(null);
     try {
       await apiFetch(`/api/people/${encodeURIComponent(view.entity_uuid)}/meetings/${encodeURIComponent(meeting.id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ follow_up_done: true }),
+        body: JSON.stringify({ follow_up_done: done }),
       });
+      // The ticked row stays where it is until the modal closes (the list is not reloaded here).
       bumpPeople();
-      await loadMeetings();
     } catch (e) {
-      setError(`Couldn't close follow-up: ${(e as Error).message}`);
+      setError(`Couldn't update the follow-up: ${(e as Error).message}`);
+      throw e;
     }
   };
 
@@ -1038,30 +1042,18 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
   onStart: () => void; onCancel: () => void; onTitle: (v: string) => void; onStarts: (v: string) => void;
   onNotes: (v: string) => void; onProject: (v: string) => void; onSyncCalendar: (v: boolean) => void; onFollowUp: (v: boolean) => void;
   onFollowUpAt: (v: string) => void; onFollowUpNote: (v: string) => void;
-  onAdd: () => void; onRetry: () => void; onFollowUpDone: (m: PersonMeeting) => void;
+  onAdd: () => void; onRetry: () => void; onFollowUpDone: (m: PersonMeeting, done: boolean) => void | Promise<unknown>;
 }) {
+  const first = personName.trim().split(/\s+/)[0] || personName;
   return <section>
     <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.sm }}>
       <SectionLabel colors={colors}>Meetings</SectionLabel><span style={{ flex: 1 }} />
-      {!adding && <Button size="regular" colors={colors} aria-label="Log a meeting" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
+      {!adding && <Button size="regular" colors={colors} variant="ghost" aria-label="Log a meeting" onClick={onStart}>Log a meeting</Button>}
     </div>
-    {status === 'loading' && <Small colors={colors}>Loading meetings…</Small>}
-    {status === 'error' && <Small colors={colors}>Couldn't load meetings. <Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
-    {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>No meetings logged yet. Add one to their profile; calendar is optional.</Small>}
-    {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}>
-      <span style={{ color: colors.accentText, marginTop: space.xxs }}><FiCalendar size={12} /></span>
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div>
-        <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>{fmtTime(row.starts_at)}{row.calendar_synced ? ' · Calendar' : ''}{row.calendar_uid ? ' · from iCal' : ''}</div>
-        {row.notes ? <div style={{ fontSize: textSize.micro, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.notes}</div> : null}
-        {row.follow_up_at && !row.follow_up_done && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginTop: space.xs }}>
-            <span style={{ fontSize: textSize.micro, color: colors.accentText }}>Follow up {fmtTime(row.follow_up_at)}{row.follow_up_note ? ` · ${row.follow_up_note}` : ''}</span>
-            <Button size="regular" colors={colors} aria-label="Mark follow-up done" onClick={() => onFollowUpDone(row)} style={miniVars(colors)}><FiCheck size={12} />Done</Button>
-          </div>
-        )}
-      </div>
-    </div>)}
+    {status === 'loading' && <SkeletonText lines={3} />}
+    {status === 'error' && <Small colors={colors}>{`Could not load meetings with ${first}.`} <Button size="regular" colors={colors} variant="bare" onClick={onRetry} style={linkVars(colors)}>Try again</Button></Small>}
+    {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>{`No meetings with ${first} yet. When ${first} is in a meeting you record, what was said and what you owe each other shows up here.`}</Small>}
+    {status === 'ready' && rows.length > 0 && <PersonMeetingsList rows={rows} firstName={first} onFollowUpDone={onFollowUpDone} />}
     {adding && <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginTop: space.md }}>
       <TextField aria-label="Meeting title" value={title} onChange={e => onTitle(e.target.value)} placeholder={`Meeting with ${personName}`} style={fieldFill} />
       <TextField aria-label="Meeting time" type="datetime-local" value={starts} onChange={e => onStarts(e.target.value)} style={fieldFill} />
@@ -1072,10 +1064,10 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
         </Select>
       )}
       <TextArea aria-label="Meeting notes" value={notes} onChange={e => onNotes(e.target.value)} placeholder="What you covered" rows={3} style={fieldFill} />
-      <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
-        <input aria-label="Also add to Apple Calendar" type="checkbox" checked={syncCalendar} onChange={e => onSyncCalendar(e.target.checked)} />
-        Also add this meeting to Apple Calendar
-      </label>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: textSize.caption, color: colors.text }}>
+        <span>Add to Calendar</span>
+        <Toggle on={syncCalendar} onChange={onSyncCalendar} label="Add to Calendar" />
+      </div>
       <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
         <input aria-label="Schedule a follow-up" type="checkbox" checked={followUp} onChange={e => onFollowUp(e.target.checked)} />
         Follow up in a week

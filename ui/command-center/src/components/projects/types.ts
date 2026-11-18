@@ -184,6 +184,9 @@ export interface PersonMeeting {
   follow_up_note: string;
   follow_up_done: boolean;
   calendar_uid: string | null;
+  /** Set when the row came from a recorded meeting (contract: person_meetings.meeting_id). */
+  meeting_id?: string | null;
+  note_id?: string | null;
   created_at: string;
   updated_at: string;
 }

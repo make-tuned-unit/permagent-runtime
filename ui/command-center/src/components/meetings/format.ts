@@ -155,3 +155,20 @@ export function transcriptMeta(duration: string | null, sides: string | null | u
 export function statusOf(e: unknown): number | undefined {
   return (e as { status?: number } | null)?.status;
 }
+
+/** "Last met today." / "Last met Thu 12 Nov." / "Last met 3 months ago." + "6 meetings since March." */
+export function lastMetLine(startsAt: string[], now: Date = new Date()): string {
+  const dates = startsAt.map(parseTime).filter((d): d is Date => d !== null).sort((a, b) => b.getTime() - a.getTime());
+  if (dates.length === 0) return '';
+  const newest = dates[0]!;
+  const diff = dayDiff(newest, now);
+  let last: string;
+  if (diff <= 0) last = 'today';
+  else if (diff === 1) last = 'yesterday';
+  else if (diff < 30) last = shortDate(newest, now);
+  else if (diff < 365) last = `${Math.floor(diff / 30)} months ago`;
+  else last = `${Math.floor(diff / 365)} ${Math.floor(diff / 365) === 1 ? 'year' : 'years'} ago`;
+  const oldest = dates[dates.length - 1]!;
+  const since = dates.length > 1 ? ` ${dates.length} meetings since ${MONTH_NAMES[oldest.getMonth()]}.` : '';
+  return `Last met ${last}.${since}`;
+}
