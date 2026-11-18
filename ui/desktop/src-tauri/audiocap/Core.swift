@@ -778,6 +778,33 @@ enum Message {
 struct TapLayout: Equatable {
     let channelsPerBuffer: [Int]
     let tap: Range<Int>
+    /// Only for `declared`: the other shape the same tap-only audio may arrive in.
+    var alternative: [Int]? = nil
+
+    /// For a clock device that has NO input streams of its own, when the capture device did
+    /// not list its streams: nothing but the tap can then be in a cycle, so the shape the
+    /// tap's own format declares is accepted, interleaved or one buffer per channel.
+    static func declared(tapChannels: Int, interleaved: Bool) -> TapLayout? {
+        guard tapChannels > 0 else { return nil }
+        let together = [tapChannels]
+        let apart = [Int](repeating: 1, count: tapChannels)
+        let first = interleaved || tapChannels == 1 ? together : apart
+        let second = interleaved || tapChannels == 1 ? apart : together
+        return TapLayout(channelsPerBuffer: first, tap: 0..<first.count, alternative: second == first ? nil : second)
+    }
+
+    /// Which buffers of a cycle are the tap's, given how many buffers it has and the channel
+    /// count of each; nil when the cycle does not have the expected shape.
+    func range(bufferCount: Int, channelsAt: (Int) -> Int) -> Range<Int>? {
+        func fits(_ shape: [Int]) -> Bool {
+            guard shape.count == bufferCount else { return false }
+            for index in 0..<bufferCount where channelsAt(index) != shape[index] { return false }
+            return true
+        }
+        if fits(channelsPerBuffer) { return tap }
+        if let alternative, fits(alternative) { return 0..<bufferCount }
+        return nil
+    }
 
     /// nil unless the channel counts say where the tap is without a doubt. Two shapes do:
     ///   - everything the clock device has as input, plus the tap, and nothing else: the tap
@@ -804,7 +831,7 @@ struct TapLayout: Equatable {
     }
 
     func matches(_ cycle: [Int]) -> Bool {
-        cycle == channelsPerBuffer
+        range(bufferCount: cycle.count, channelsAt: { cycle[$0] }) != nil
     }
 }
 

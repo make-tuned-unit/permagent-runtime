@@ -424,6 +424,18 @@ enum SelfTest {
             && TapLayout.plan(captureInput: [2], clockDeviceInput: [], tapChannels: 0) == nil)
         let shape = TapLayout(channelsPerBuffer: [2, 2], tap: 1..<2)
         c.check("layout: a cycle must have exactly this shape", shape.matches([2, 2]) && !shape.matches([2]) && !shape.matches([2, 1, 1]))
+        c.check("layout: which buffers are the tap's", shape.range(bufferCount: 2, channelsAt: { [2, 2][$0] }) == 1..<2)
+        // an output with no inputs of its own: only the tap can be there, in either of its two shapes
+        let declared = TapLayout.declared(tapChannels: 2, interleaved: true)
+        c.check("layout: declared shape, interleaved first", declared?.channelsPerBuffer == [2] && declared?.alternative == [1, 1])
+        c.check("layout: declared shape accepts both forms of the tap and nothing else",
+                declared?.range(bufferCount: 1, channelsAt: { _ in 2 }) == 0..<1
+                    && declared?.range(bufferCount: 2, channelsAt: { _ in 1 }) == 0..<2
+                    && declared?.matches([2, 2]) == false && declared?.matches([1]) == false && declared?.matches([4]) == false)
+        c.check("layout: declared shape, one buffer per channel first",
+                TapLayout.declared(tapChannels: 2, interleaved: false)?.channelsPerBuffer == [1, 1])
+        c.check("layout: a mono tap has one shape", TapLayout.declared(tapChannels: 1, interleaved: false)?.alternative == nil
+            && TapLayout.declared(tapChannels: 0, interleaved: true) == nil)
 
         func matches(_ mixed: (samples: [Float], silent: Bool)?, _ expected: [Float], silent: Bool) -> Bool {
             guard let mixed, mixed.samples.count == expected.count, mixed.silent == silent else { return false }

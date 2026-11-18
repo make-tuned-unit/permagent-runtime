@@ -123,13 +123,10 @@ enum TapBuffers {
     /// exactly the shape the capture device declared when it was built: a stale or partial
     /// cycle is dropped, never read as something it is not.
     static func mono(_ list: UnsafeMutableAudioBufferListPointer, layout: TapLayout) -> (samples: [Float], silent: Bool)? {
-        guard list.count == layout.channelsPerBuffer.count else { return nil }
-        for index in 0..<list.count where Int(list[index].mNumberChannels) != layout.channelsPerBuffer[index] {
-            return nil
-        }
+        guard let range = layout.range(bufferCount: list.count, channelsAt: { Int(list[$0].mNumberChannels) }) else { return nil }
         var parts: [(samples: UnsafeBufferPointer<Float>, channels: Int)] = []
-        parts.reserveCapacity(layout.tap.count)
-        for index in layout.tap {
+        parts.reserveCapacity(range.count)
+        for index in range {
             let buffer = list[index]
             let channels = Int(buffer.mNumberChannels)
             let bytes = Int(buffer.mDataByteSize)
@@ -198,16 +195,33 @@ enum TapPlumbing {
 
     /// Which input streams of the capture device are the tap's. The device is asked a few
     /// times, 100 ms apart: its tap stream may not be listed in the instant after creation.
-    static func layout(capture: AudioObjectID, clock: AudioObjectID, tapChannels: Int) -> TapLayout? {
+    /// UNVERIFIED until a real run: that the capture device lists the tap's stream before IO
+    /// starts. If it does not, and the clock device has no input streams at all (built-in
+    /// speakers, most displays), nothing but the tap can be in a cycle and the shape the
+    /// tap's own format declares is used. With a clock device that has inputs (a headset)
+    /// there is no such fallback: an unexplained layout is refused (`tap-layout-unknown`).
+    static func layout(capture: AudioObjectID, clock: AudioObjectID, format: AudioStreamBasicDescription) -> TapLayout? {
+        let tapChannels = Int(format.mChannelsPerFrame)
         let clockInput = HAL.streamChannels(clock, kAudioObjectPropertyScopeInput) ?? []
+        var lastSeen: [Int]?
         for attempt in 0..<5 {
             if attempt > 0 { usleep(100_000) }
-            if let captureInput = HAL.streamChannels(capture, kAudioObjectPropertyScopeInput),
+            lastSeen = HAL.streamChannels(capture, kAudioObjectPropertyScopeInput)
+            if let captureInput = lastSeen,
                let layout = TapLayout.plan(captureInput: captureInput, clockDeviceInput: clockInput, tapChannels: tapChannels) {
                 return layout
             }
         }
-        return nil
+        let clockHasNoInput = HAL.isAlive(clock) && clockInput.isEmpty
+            && HAL.objectIDs(clock, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput).isEmpty
+        let seen = lastSeen.map { "\($0)" } ?? "unreadable"
+        guard clockHasNoInput else {
+            Log.warn("the capture device's input streams (\(seen)) do not say where the tap is, and the output device has inputs of its own (\(clockInput)): refusing to guess")
+            return nil
+        }
+        Log.info("the capture device's input streams (\(seen)) do not list the tap; the output device has no inputs, so the tap's declared shape is used")
+        return TapLayout.declared(tapChannels: tapChannels,
+                                  interleaved: format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0)
     }
 }
 
@@ -546,7 +560,7 @@ final class SystemTap {
         aggregateID = aggregate
         tapFormatRate = format.mSampleRate
         tapChannels = Int(format.mChannelsPerFrame)
-        guard let layout = TapPlumbing.layout(capture: aggregate, clock: clockSource.device, tapChannels: tapChannels) else {
+        guard let layout = TapPlumbing.layout(capture: aggregate, clock: clockSource.device, format: format) else {
             teardown()
             return .failed("tap-layout-unknown", retry: true)
         }

@@ -147,8 +147,7 @@ enum SystemAudioProbe {
         guard made.status == noErr, made.device != HAL.unknown else { return failed("aggregate-create-\(made.status)") }
         let capture = made.device
         defer { _ = AudioHardwareDestroyAggregateDevice(capture) }
-        guard let layout = TapPlumbing.layout(capture: capture, clock: clockSource.device,
-                                              tapChannels: Int(format.mChannelsPerFrame)) else {
+        guard let layout = TapPlumbing.layout(capture: capture, clock: clockSource.device, format: format) else {
             return failed("tap-layout-unknown")
         }
 
