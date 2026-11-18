@@ -30,16 +30,8 @@
 //!     is migrated and the v1 commands can be deleted together.
 
 use std::collections::{BTreeSet, HashMap};
-#[cfg(test)]
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-#[cfg(any(test, unix))]
-use std::process::Command;
-#[cfg(test)]
-use std::process::Stdio;
-#[cfg(all(test, unix))]
-use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use tauri::{AppHandle, Manager};
@@ -580,7 +572,10 @@ fn create_capture_directory(requested: &str) -> Result<PathBuf, String> {
 /// flag after fork, so unrelated commands cannot inherit capture ownership.
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(dead_code))]
-fn inherit_capture_owner_lock(command: &mut Command, lock_fd: std::os::fd::RawFd) {
+fn inherit_capture_owner_lock(
+    command: &mut std::process::Command,
+    lock_fd: std::os::fd::RawFd,
+) {
     use std::os::unix::process::CommandExt;
 
     // SAFETY: the child hook only changes FD_CLOEXEC on the already-open lock
@@ -808,7 +803,12 @@ pub fn discard_system_audio_chunks(app: AppHandle, paths: Vec<String>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    // What only the tests use is imported here, not at the top of the file: the v1
+    // spawn that used these is gone.
+    use std::io::{BufRead, BufReader, Read};
+    #[cfg(unix)]
+    use std::os::fd::AsRawFd;
+    use std::process::{Command, Stdio};
 
     #[cfg(unix)]
     fn private_test_dir(path: &Path) {

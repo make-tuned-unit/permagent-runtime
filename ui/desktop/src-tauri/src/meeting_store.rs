@@ -201,6 +201,11 @@ pub struct ManifestPart {
     /// (ms since 1970) at this part's meeting-time zero. `None` if it never got ready.
     pub host_time_ns: Option<u64>,
     pub wall_clock_ms: Option<i64>,
+    /// How long after the shell chose `--start-ms` this part said `ready` (0 for the
+    /// first part). The helper counts the part's time from `ready`, so the meeting time
+    /// of this part's file time 0 is `startMs + readyDelayMs`; the shell has already
+    /// added it to every time it took from this part. `None` if it never got ready.
+    pub ready_delay_ms: Option<u64>,
     /// Meeting time at which this part ended: `stopped.durationMs` when the helper said
     /// so, otherwise the shell's own count of where its audio ended.
     pub end_ms: Option<u64>,
@@ -238,7 +243,7 @@ pub struct BackfillEntry {
     pub offset_ms: u64,
     pub duration_ms: u64,
     pub clear_ms: u64,
-    /// `busy` | `not-set-up` | `unreachable` | `unauthorized` | `rejected` |
+    /// `busy` | `not-set-up` | `unreachable` | `unauthorized` | `rejected` | `failed` |
     /// `falling-behind` | `stopped`.
     pub reason: String,
 }
@@ -332,6 +337,62 @@ pub fn write_manifest(dir: &Path, manifest: &Manifest) -> std::io::Result<()> {
 pub fn read_manifest(dir: &Path) -> Option<Manifest> {
     let bytes = std::fs::read(dir.join(MANIFEST_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// A new part needs at least this much room. An hour of both sides is about 29 MB.
+pub const MIN_FREE_BYTES: u64 = 16 * 1024 * 1024;
+/// The file the write check creates and removes. Named like a helper lock, so a
+/// leftover one is ignored by everything here and removed by a discard.
+const WRITE_PROBE_FILE: &str = ".permagent-audiocap.write-probe.lock";
+
+/// Bytes a normal user may still write on the volume that holds `dir`.
+#[cfg(unix)]
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stats` is writable; it is read only after
+    // statvfs reported success, which means it filled the structure in.
+    let stats = unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    Some((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+}
+
+#[cfg(not(unix))]
+pub fn free_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// Whether a new part's files could be written into `dir` now: a file can be created,
+/// written, flushed to the disk and removed there, and the volume has room for more
+/// than a few minutes of audio. The recorder asks this before it stops a working helper
+/// because one of its files failed: on a full disk the next helper could not start at
+/// all, and the meeting would lose its transcript as well as its audio.
+pub fn can_write_new_part(dir: &Path) -> bool {
+    let probe = dir.join(WRITE_PROBE_FILE);
+    let _ = std::fs::remove_file(&probe);
+    let written = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(&probe)?;
+        file.write_all(&[0_u8; 64 * 1024])?;
+        file.sync_all()
+    })();
+    let _ = std::fs::remove_file(&probe);
+    if written.is_err() {
+        return false;
+    }
+    // A volume whose free space cannot be read is not held against it.
+    free_bytes(dir).map_or(true, |free| free >= MIN_FREE_BYTES)
 }
 
 /// What `meeting_discard` did.
@@ -558,6 +619,56 @@ mod tests {
         manifest.state = "stopped".into();
         write_manifest(&base, &manifest).unwrap();
         assert_eq!(read_manifest(&base).unwrap().state, "stopped");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_new_part_is_only_started_where_it_can_be_written() {
+        let base = test_root();
+        let root = meetings_root(&base);
+        let dir = create_meeting_dir(&root, "rec-1").unwrap();
+        std::fs::write(dir.join("me.m4a"), b"audio").unwrap();
+        // An ordinary folder on a volume with room.
+        #[cfg(unix)]
+        assert!(free_bytes(&dir).is_some_and(|free| free > 0));
+        assert_eq!(
+            can_write_new_part(&dir),
+            free_bytes(&dir).map_or(true, |free| free >= MIN_FREE_BYTES)
+        );
+        // The check leaves nothing behind and touches nothing that was there.
+        let contents = read_folder(&dir).unwrap();
+        assert_eq!(contents.audio.len(), 1);
+        assert!(contents.other.is_empty());
+        assert!(!dir.join(WRITE_PROBE_FILE).exists());
+        assert_eq!(std::fs::read(dir.join("me.m4a")).unwrap(), b"audio");
+        // A leftover probe (a kill in the middle of the check) is no obstacle, and its
+        // name is one the folder listing and the discard already know.
+        std::fs::write(dir.join(WRITE_PROBE_FILE), b"left over").unwrap();
+        assert!(is_helper_lock_name(WRITE_PROBE_FILE));
+        assert!(read_folder(&dir).unwrap().other.is_empty());
+        let _ = can_write_new_part(&dir);
+        assert!(!dir.join(WRITE_PROBE_FILE).exists());
+
+        // Nowhere to write: no folder, or a file where the folder should be.
+        assert!(!can_write_new_part(&root.join("never-made")));
+        assert!(!can_write_new_part(&dir.join("me.m4a")));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_stops_a_new_part() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = test_root();
+        let dir = create_meeting_dir(&meetings_root(&base), "rec-1").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Root may write anywhere; for everyone else a read-only folder is the answer a
+        // full disk gives, without needing one.
+        let is_root = unsafe { libc::geteuid() } == 0;
+        if !is_root {
+            assert!(!can_write_new_part(&dir));
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::remove_dir_all(base).unwrap();
     }
 

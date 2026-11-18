@@ -295,6 +295,32 @@ pub fn parse_line(line: &str) -> ParsedLine {
     ParsedLine::Message(message)
 }
 
+/// Move every meeting time in a message later by `shift_ms`. A restarted helper counts
+/// its part's time from its own `ready`, a little after the shell chose `--start-ms`;
+/// the shell adds that difference so the part's audio, warnings and end are not early.
+/// `part` is left as the helper sent it (it is compared with what the helper was told).
+pub fn shift_message(message: HelperMessage, shift_ms: u64) -> HelperMessage {
+    if shift_ms == 0 {
+        return message;
+    }
+    match message {
+        HelperMessage::Pcm { track, ms, samples } => HelperMessage::Pcm {
+            track,
+            ms: ms.saturating_add(shift_ms),
+            samples,
+        },
+        HelperMessage::Warn(mut warn) => {
+            warn.ms = warn.ms.map(|ms| ms.saturating_add(shift_ms));
+            HelperMessage::Warn(warn)
+        }
+        HelperMessage::Stopped(mut stopped) => {
+            stopped.duration_ms = stopped.duration_ms.saturating_add(shift_ms);
+            HelperMessage::Stopped(stopped)
+        }
+        other => other,
+    }
+}
+
 /// Whether a frame holds anything but digital silence. A tap that runs without the
 /// permission delivers exact zeros, so this (and the helper's `cleared`) is what confirms
 /// the far side; the level line cannot, its floor is -60 dB.
@@ -770,6 +796,61 @@ mod tests {
         ] {
             assert_eq!(parse_audio_file_name(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_restarted_parts_times_are_all_moved_together() {
+        let pcm = HelperMessage::Pcm {
+            track: Track::Them,
+            ms: 61_000,
+            samples: vec![0.5; FRAME_SAMPLES],
+        };
+        assert_eq!(
+            shift_message(pcm.clone(), 420),
+            HelperMessage::Pcm {
+                track: Track::Them,
+                ms: 61_420,
+                samples: vec![0.5; FRAME_SAMPLES],
+            }
+        );
+        // Nothing to add: the message is untouched (part 0, always).
+        assert_eq!(shift_message(pcm.clone(), 0), pcm);
+
+        let gap = HelperWarn {
+            track: Some(Track::Me),
+            ms: Some(70_000),
+            ..warn("gap", None)
+        };
+        match shift_message(HelperMessage::Warn(gap), 420) {
+            HelperMessage::Warn(moved) => {
+                assert_eq!(moved.ms, Some(70_420));
+                assert_eq!(moved.track, Some(Track::Me));
+            }
+            other => panic!("not a warning: {other:?}"),
+        }
+        // A warning without a time has none afterwards either.
+        let timeless = shift_message(HelperMessage::Warn(warn("mic-gone", None)), 420);
+        assert_eq!(timeless, HelperMessage::Warn(warn("mic-gone", None)));
+
+        let stopped = HelperStopped {
+            duration_ms: 900_000,
+            files: vec![(Track::Me, "me.1.m4a".into())],
+            captured_me: true,
+            captured_them: false,
+        };
+        match shift_message(HelperMessage::Stopped(stopped), 420) {
+            HelperMessage::Stopped(moved) => {
+                assert_eq!(moved.duration_ms, 900_420);
+                assert_eq!(moved.files, vec![(Track::Me, "me.1.m4a".to_string())]);
+            }
+            other => panic!("not stopped: {other:?}"),
+        }
+        // What the helper says about its own part is compared as it was sent, and
+        // levels and `ready` carry no meeting time.
+        let part = HelperMessage::Part { n: 1, ms: 61_000 };
+        assert_eq!(shift_message(part.clone(), 420), part);
+        let level = HelperMessage::Level { me: 0.5, them: 0.0 };
+        assert_eq!(shift_message(level.clone(), 420), level);
     }
 
     #[test]

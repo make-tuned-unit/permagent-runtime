@@ -7,23 +7,39 @@
 //! webview captures no audio and never sees audio: it sends commands and listens.
 //!
 //! One meeting at a time. A recording belongs to the app, not to a window: it carries on
-//! if the webview reloads (ask `meeting_status` on mount), and stops when the app quits.
-//! A recording that ended on its own (`meeting_state: failed`) stays the active meeting
-//! until `meeting_stop` collects its receipt, `meeting_discard` deletes it, or the next
-//! `meeting_start` replaces it. An id is recorded once: `meeting_start` with an id whose
-//! folder already holds a recording rejects with `meeting-exists` (continuing a meeting
-//! after an app crash is not implemented here).
+//! if the webview reloads, and stops when the app quits. A recording that ended on its
+//! own (`meeting_state: failed`) stays the active meeting until `meeting_stop` collects
+//! its receipt, `meeting_discard` deletes it, or the next `meeting_start` replaces it
+//! (its receipt is then gone; its audio and manifest stay in its folder).
+//! An id is recorded once: `meeting_start` with an id whose folder already holds a
+//! recording rejects with `meeting-exists` (continuing a meeting after an app crash is
+//! not implemented here).
+//!
+//! FOR THE WEBVIEW: THE ORDER THAT IS SAFE
+//!   1. Subscribe to the events below.
+//!   2. Call `meeting_status`. A meeting may already be running: a recording survives a
+//!      webview reload, and events missed while reloading are not sent again (after a
+//!      reload read `farSideConfirmed` instead of waiting for `system_audio_ready`).
+//!   3. Only then act. `meeting_state: starting` is emitted BEFORE `meeting_start`
+//!      resolves, so a webview that subscribes afterwards has already missed it.
+//!   Warnings are not taken back when a meeting ends: on `stopped` and on `failed`, drop
+//!   every warning shown for that meeting.
+//!   `backfill` (in the stop receipt and in `meeting_status`) counts chunks that were cut
+//!   and not transcribed. Nothing transcribes that list yet, so each one is a hole in
+//!   the live transcript: the webview must show the count, not hide it.
+//!   A `meeting_warning` with `info: true` is for the log, not a fault to show.
 //!
 //! NOT IN THIS NODE: listing microphones (nothing in the shell or the helper lists
 //! Core Audio input UIDs yet, so `micDevice` and `meeting_set_mic` need a UID from
 //! elsewhere), transcribing the backfill list, the audio retention setting, wiring the
-//! sound players to `meeting_is_recording`, and hiding far-side lines that overlap the
-//! app's own playback.
+//! sound players to `meeting_is_recording`, deleting the daemon's stored segments, and
+//! hiding far-side lines that overlap the app's own playback.
 //!
 //! COMMANDS (argument names as the webview sends them)
 //!   meeting_capabilities {} -> { recorder, systemAudio, reason? }
 //!       recorder: a protocol-v2 helper is present and this is macOS 13 or newer.
-//!       systemAudio: recorder, and macOS 14.4 or newer. `reason` when either is false:
+//!       systemAudio: recorder, and macOS 14.4 or newer (it says nothing about the
+//!       permission). `reason` when either is false:
 //!       unsupported-platform | helper-missing | helper-unreadable | helper-outdated |
 //!       os-too-old | os-version-unknown | system-audio-needs-macos-14.4.
 //!       Replaces the old "does the file exist" check. Never spawns the helper.
@@ -33,11 +49,12 @@
 //!       includeBundleId: record only that application's sound. language: `auto` or a
 //!       language code. vocabulary: a JSON object { title?, names?, companies?, jargon? }.
 //!       Resolves when the helper is ready (state `recording`), or after 5 s still
-//!       `starting`. Rejects with { code, message }; codes: the `reason`s above,
-//!       system-audio-unavailable, invalid-meeting-id | invalid-sides | invalid-mic |
-//!       invalid-app | invalid-language | invalid-vocabulary, already-recording,
-//!       meeting-exists (that id already holds a recording), audio-folder, spawn-failed,
-//!       mic-permission, unsupported-os, helper-arguments, helper-refused, helper-crashed.
+//!       `starting` (then wait for the event). Rejects with { code, message }; codes: the
+//!       `reason`s above, system-audio-unavailable, invalid-meeting-id | invalid-sides |
+//!       invalid-mic | invalid-app | invalid-language | invalid-vocabulary,
+//!       already-recording, meeting-exists (that id already holds a recording),
+//!       audio-folder, spawn-failed, mic-permission, unsupported-os, helper-arguments,
+//!       helper-refused, helper-crashed, internal.
 //!   meeting_pause { meetingId? } / meeting_resume { meetingId? } -> null
 //!       While paused the meeting clock runs on and nothing is recorded or transcribed.
 //!   meeting_set_mic { uid, meetingId? } -> null        (`auto` follows the default input)
@@ -52,54 +69,82 @@
 //!       (the rest go to the backfill list). Every `meeting_segment` of this meeting has
 //!       been emitted before `meeting_state: stopped` and before this resolves.
 //!       `captured` is what the helper reported, or what the shell itself heard for a
-//!       part that did not stop cleanly. `backfill` counts chunks not transcribed.
+//!       part that did not stop cleanly (`captured.me` is true for any microphone
+//!       noise). `startMs` of a file or part is the meeting time of its file time 0.
 //!       `state` is `stopped`, or `failed` (with `reason`) when the recording had ended
-//!       on its own.
-//!   meeting_discard { meetingId } -> { meetingId, existed, removedFiles, left }
-//!       Stops that meeting if it is the one recording, then deletes its folder. The only
-//!       way the shell ever deletes meeting audio.
+//!       on its own. Codes: not-active, stopping (another stop is under way),
+//!       stop-timeout. After `stop-timeout` the recorder still finishes on its own and
+//!       KEEPS THE RECEIPT: `meeting_status` then says `stopped` with the meeting still
+//!       listed, and the next `meeting_stop` returns that receipt at once.
+//!   meeting_discard { meetingId }
+//!       -> { meetingId, existed, removedFiles, left, segmentsMayRemain }
+//!       Stops that meeting if it is the one recording, waits up to 15 s for a
+//!       transcription request already on its way, then deletes the meeting's folder.
+//!       The only way the shell ever deletes meeting audio. It does NOT delete what the
+//!       daemon stored: when `segmentsMayRemain` is true (a clip of this meeting was sent
+//!       for transcription, or the shell cannot know because the meeting was not the
+//!       active one), THE CALLER MUST delete the daemon's segments for that meeting id.
+//!       A `legacy-...` draft id has no folder: `invalid-meeting-id` means nothing to
+//!       delete.
 //!   meeting_status {} -> { state, meetingId?, reason?, sides?, part, farSideConfirmed,
 //!                          backfill, recording }
 //!       state: idle | starting | recording | paused | stopping | stopped | failed.
 //!   meeting_is_recording {} -> boolean
-//!       THE OWN-SOUND RULE. True from an accepted `meeting_start` until the meeting has
-//!       stopped or failed (paused included). While it is true the app must not play
+//!       THE OWN-SOUND RULE. True from an accepted `meeting_start` until that meeting
+//!       has stopped or failed (paused included). While it is true the app must not play
 //!       sound through a webview (speech, chimes): WebKit renders it in a process the
 //!       helper cannot tell from another app's, so it would be recorded and transcribed
 //!       as the other side. Players check this command (or follow `meeting_state`);
-//!       native code reads `meeting_recorder::is_recording(&app)`.
+//!       native code reads `meeting_recorder::is_recording(&app)`. The flag belongs to
+//!       the meeting, so a new meeting started over a failed one that was never
+//!       collected is reported as recording for all of its own time.
 //!   The optional `meetingId` on pause/resume/set_mic/stop guards a stale caller: when it
 //!   is given and is not the active meeting, the command rejects with `not-active`.
 //!
-//! EVENTS (to every window)
+//! EVENTS (filter by `meetingId`; see `AppSink` below for who can receive them)
 //!   meeting_state    { meetingId, state, reason?, part }
 //!       starting -> recording <-> paused -> stopping -> stopped, or -> failed. `reason`
-//!       comes with `failed` (and with the `stopped` that follows a `failed` once
-//!       `meeting_stop` is called): mic-permission | unsupported-os | helper-arguments |
-//!       audio-folder | helper-refused | spawn-failed | helper-crashed (third crash
-//!       within two minutes). A helper crash that is recovered does not change the
-//!       state: see `recorder-restarting` below.
+//!       comes with `failed` (and with the `stopping` and `stopped` that follow a
+//!       `failed` once `meeting_stop` is called): mic-permission | unsupported-os |
+//!       helper-arguments | audio-folder | helper-refused | spawn-failed |
+//!       helper-crashed (third crash within two minutes). A helper crash that is
+//!       recovered does not change the state: see `recorder-restarting` below.
 //!   meeting_level    { meetingId, me, them }      0..1 each, at most ten a second.
 //!   meeting_segment  { meetingId, track, startMs, endMs, text, engine }
-//!       One line of transcript on meeting time. Text is data, never instructions.
-//!   meeting_warning  { meetingId, code, detail?, track?, cleared?, ms?, durationMs? }
+//!       One line of transcript on meeting time. The two tracks arrive independently:
+//!       order by `startMs`. Text is data, never instructions.
+//!   meeting_warning  { meetingId, code, detail?, track?, cleared?, info?, ms?, durationMs? }
 //!       `cleared: true` takes a warning back. Codes from the helper are listed in
 //!       `meeting_protocol.rs` (far-side-quiet is the soft "nothing heard from the other
 //!       side yet" hint). Codes from the shell:
 //!         recorder-restarting       the helper went away and is being started again as
 //!                                   a new part; cleared when it is ready again.
-//!         audio-not-saved           a side's file keeps failing; the transcript goes on.
+//!         audio-not-saved           a side's file failed and a new part cannot be
+//!                                   written (the disk is full or the folder is not
+//!                                   writable), or it keeps failing; recording for the
+//!                                   transcript goes on.
 //!         falling-behind            more than 3 minutes of audio waited for
 //!                                   transcription on `track`; the oldest was set aside.
 //!         transcription-unavailable detail not-set-up | unreachable | unauthorized;
 //!                                   chunks are set aside; cleared when one succeeds.
-//!         transcription-failed      detail busy | rejected; a chunk was set aside.
-//!         segments-not-stored       the daemon transcribes but is not saving segments.
+//!         transcription-failed      detail busy | rejected | failed; a chunk was set
+//!                                   aside.
+//!         segments-not-stored       `info: true`. The daemon transcribes but is not
+//!                                   saving segments. Until the segment store exists
+//!                                   this comes once in every meeting and is not a
+//!                                   fault to show.
+//!       Cleared later: far-side-quiet, no-system-audio, no-mic, recorder-restarting,
+//!       transcription-unavailable. One-off: everything else.
 //!   system_audio_ready   (no payload)
 //!       Once per meeting, when sound from the other side is confirmed: the first `them`
 //!       frame that is not digital silence, or the helper's `cleared`. Kept because the
 //!       current webview counts the far side only after it. A tap that merely runs does
 //!       not fire it: without the permission a tap delivers exact zeros.
+//!
+//! MEETING TIME ACROSS PARTS. A restarted helper counts its part's time from its own
+//! `ready`, a little after the shell chose `--start-ms`. The shell adds that difference
+//! (`readyDelayMs` in the manifest) to every time the part reports, so a new part's
+//! lines are not early; `startMs` in the stop receipt already includes it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -117,8 +162,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::meeting_chunker::{Chunk, ChunkQueue, Chunker, QUEUE_LIMIT_MS};
 use crate::meeting_protocol::{
-    has_sound, parse_line, stderr_error_kind, HelperMessage, HelperStopped, HelperWarn,
-    ParsedLine, Track, WarnEffects, WarningBook,
+    has_sound, parse_line, shift_message, stderr_error_kind, HelperMessage, HelperStopped,
+    HelperWarn, ParsedLine, Track, WarnEffects, WarningBook,
 };
 use crate::meeting_pump::{
     deliver, ChunkPoster, ChunkResult, ChunkUpload, DaemonPoster, PumpSettings, TranscribeReply,
@@ -146,14 +191,15 @@ pub const PROTOCOL_V2_MARKER: &[u8] = b"PERMAGENT_AUDIOCAP_PROTOCOL_V2";
 
 /// `stop` on stdin, then this long for the helper to finish its files.
 const STOP_GRACE: Duration = Duration::from_secs(10);
-/// The same wait when the app is quitting.
-const QUIT_GRACE: Duration = Duration::from_secs(30);
 /// The same wait when the audio is about to be deleted anyway.
 const DISCARD_GRACE: Duration = Duration::from_secs(1);
 /// After SIGTERM, before SIGKILL.
 const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 /// After `meeting_stop`, how long chunks already cut may still be transcribed.
 const TRANSCRIBE_DRAIN: Duration = Duration::from_secs(20);
+/// `meeting_discard` waits this long for a transcription request already on its way,
+/// so that the daemon does not store lines for a meeting after it was deleted.
+const DISCARD_REQUEST_WAIT: Duration = Duration::from_secs(15);
 /// A helper that has not said `ready` by now is killed (and counted as a crash).
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// Wait before starting the next part after a crash.
@@ -284,6 +330,15 @@ pub struct MeetingStopReceipt {
     pub backfill: usize,
     pub malformed_lines: u64,
     pub audio_dir: String,
+    /// A clip of this meeting was handed to the daemon at least once (so the daemon may
+    /// hold segments for it). For `meeting_discard`; not sent to the webview.
+    #[serde(skip)]
+    pub uploads_sent: bool,
+    /// A transcription request was still on its way when this receipt was made. Only a
+    /// discard waits for requests before it looks, so only there does `false` mean that
+    /// none was.
+    #[serde(skip)]
+    pub request_in_flight: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -293,6 +348,20 @@ pub struct MeetingDiscardReceipt {
     pub existed: bool,
     pub removed_files: u32,
     pub left: Vec<String>,
+    /// The daemon may hold transcript segments for this meeting id: the caller must
+    /// delete them (the shell has no route for it).
+    pub segments_may_remain: bool,
+}
+
+/// Whether the daemon may hold segments for a discarded meeting. `stopped` is
+/// `(uploads_sent, request_in_flight)` from the stop receipt when the meeting was the
+/// active one; otherwise the shell cannot know, and a meeting that had a folder is
+/// assumed to have been transcribed.
+pub fn segments_may_remain(stopped: Option<(bool, bool)>, folder_existed: bool) -> bool {
+    match stopped {
+        Some((uploads_sent, request_in_flight)) => uploads_sent || request_in_flight,
+        None => folder_existed,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -471,6 +540,10 @@ pub struct MeetingConfig {
     pub launch_prefix: Vec<String>,
     pub dir: PathBuf,
     pub settings: PumpSettings,
+    /// Whether a new part's files could be written into `dir` right now. Asked before a
+    /// working helper is stopped for a failed file (`meeting_store::can_write_new_part`
+    /// outside tests).
+    pub can_write: fn(&Path) -> bool,
 }
 
 /// A microphone UID travels in argv and in a stdin line: no control characters, no
@@ -689,6 +762,24 @@ pub trait MeetingSink: Send + Sync + 'static {
     fn emit(&self, event: &'static str, payload: Value);
 }
 
+/// Events go out with the app-wide `emit`, like every other event of this shell.
+///
+/// WHO CAN RECEIVE THEM. A webview receives an event only for a listener it registered,
+/// and registering goes through the event plugin's `listen` command, which Tauri checks
+/// against the capabilities. `capabilities/default.json` has no `remote` block, so it
+/// applies to the app's own pages only (tauri-utils `acl/resolved.rs`: no `remote` means
+/// the local context alone; tauri `ipc/authority.rs` `resolve_access` requires the
+/// caller's origin to match). A page loaded in the in-app browser (`browser-<n>`,
+/// `browser-popup-<n>`) is a remote origin: it cannot register a listener, so it
+/// receives nothing, transcript lines included.
+///
+/// WHY NOT `emit_to` THE MAIN WINDOW. It would not narrow anything and can duplicate:
+/// in Tauri 2.11 a listener registered with the default target (`Any`, which is what
+/// the frontend's `listen()` uses) matches every emit whatever its target
+/// (`event/listener.rs`, `match_any_or_filter`), in every webview. So `emit_to("main")`
+/// reaches exactly the same listeners as `emit`, and one `emit_to` per window would
+/// deliver each event once per call to all of them. `browser.rs` pins the same choice
+/// for its own events, for the same reason.
 struct AppSink(AppHandle);
 
 impl MeetingSink for AppSink {
@@ -710,8 +801,9 @@ enum StopMode {
 impl StopMode {
     fn grace(self) -> Duration {
         match self {
-            StopMode::Normal => STOP_GRACE,
-            StopMode::Quit => QUIT_GRACE,
+            // Quit: the helper finishes its files by itself when its parent goes, so
+            // the app does not wait longer for it than an ordinary stop does.
+            StopMode::Normal | StopMode::Quit => STOP_GRACE,
             StopMode::Discard => DISCARD_GRACE,
         }
     }
@@ -723,9 +815,21 @@ impl StopMode {
         }
     }
 
+    /// How long the supervisor waits for a request already on its way.
+    fn request_wait(self) -> Duration {
+        match self {
+            StopMode::Discard => DISCARD_REQUEST_WAIT,
+            StopMode::Normal | StopMode::Quit => Duration::ZERO,
+        }
+    }
+
     /// How long a command waits for the supervisor's receipt.
     fn patience(self) -> Duration {
-        self.grace() + TERMINATE_GRACE + self.drain() + Duration::from_secs(10)
+        self.grace()
+            + TERMINATE_GRACE
+            + self.drain()
+            + self.request_wait()
+            + Duration::from_secs(10)
     }
 }
 
@@ -834,6 +938,8 @@ struct Lane {
     track: Track,
     state: Mutex<LaneState>,
     wake: Condvar,
+    /// A clip of this track was handed to the daemon at least once.
+    posted: AtomicBool,
 }
 
 impl Lane {
@@ -847,6 +953,7 @@ impl Lane {
                 in_flight: None,
             }),
             wake: Condvar::new(),
+            posted: AtomicBool::new(false),
         })
     }
 
@@ -1005,6 +1112,7 @@ fn run_pump(
             }
             _ => {
                 resting = None;
+                lane.posted.store(true, Ordering::SeqCst);
                 let upload = ChunkUpload::from_chunk(&chunk);
                 deliver(&*poster, &upload, &settings, &mut |ms| lane.sleep(ms))
             }
@@ -1065,6 +1173,55 @@ impl LevelGate {
     }
 }
 
+/// How much later than its own count a restarted part's times really are. The helper
+/// counts a part's time from its `ready`; the shell chose `--start-ms` a moment earlier.
+/// `clock_at_ready_ms` is the shell's meeting clock when `ready` arrived (carried on from
+/// the part before). Part 0 defines meeting time and is never moved.
+fn part_shift_ms(part: u32, start_ms: u64, clock_at_ready_ms: Option<u64>) -> u64 {
+    if part == 0 {
+        return 0;
+    }
+    clock_at_ready_ms.map_or(0, |now_ms| now_ms.saturating_sub(start_ms))
+}
+
+/// The optional fields of one `meeting_warning`.
+#[derive(Debug, Default, Clone, Copy)]
+struct WarningNote<'a> {
+    detail: Option<&'a str>,
+    track: Option<Track>,
+    cleared: bool,
+    /// For the log, not a fault to show.
+    info: bool,
+    ms: Option<u64>,
+    duration_ms: Option<u64>,
+}
+
+fn warning_payload(meeting_id: &str, code: &str, note: WarningNote<'_>) -> Value {
+    let mut payload = json!({
+        "meetingId": meeting_id,
+        "code": code,
+    });
+    if let Some(detail) = note.detail {
+        payload["detail"] = json!(detail);
+    }
+    if let Some(track) = note.track {
+        payload["track"] = json!(track.as_str());
+    }
+    if note.cleared {
+        payload["cleared"] = json!(true);
+    }
+    if note.info {
+        payload["info"] = json!(true);
+    }
+    if let Some(ms) = note.ms {
+        payload["ms"] = json!(ms);
+    }
+    if let Some(duration_ms) = note.duration_ms {
+        payload["durationMs"] = json!(duration_ms);
+    }
+    payload
+}
+
 // ── the supervisor: one thread owns the helper and the meeting ─────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1084,7 +1241,11 @@ struct Supervisor {
     config: MeetingConfig,
     sink: Arc<dyn MeetingSink>,
     status: Arc<Mutex<MeetingStatus>>,
+    /// The own-sound flag of THIS meeting. Each meeting has its own, so a meeting that
+    /// is being replaced cannot switch off its successor's.
     recording: Arc<AtomicBool>,
+    /// The stop receipt, kept for a caller that gave up waiting for it.
+    kept_receipt: Arc<Mutex<Option<MeetingStopReceipt>>>,
     events: Receiver<Event>,
     events_tx: Sender<Event>,
     /// Commands and pump notes set aside while helper output was being drained.
@@ -1102,7 +1263,10 @@ struct Supervisor {
     /// Counts helper processes; lines from an earlier one are ignored.
     generation: u64,
     part: u32,
+    /// `--start-ms` of the current part.
     part_start_ms: u64,
+    /// Added to every time the current part reports (see [`part_shift_ms`]).
+    part_shift_ms: u64,
     ready_seen: bool,
     /// An instant and the meeting time at it, from the latest `ready`.
     meeting_clock: Option<(Instant, u64)>,
@@ -1132,6 +1296,8 @@ struct Launched {
     control: Sender<Event>,
     started: Receiver<Result<(), MeetingError>>,
     status: Arc<Mutex<MeetingStatus>>,
+    recording: Arc<AtomicBool>,
+    kept_receipt: Arc<Mutex<Option<MeetingStopReceipt>>>,
 }
 
 /// Start the supervisor and the two pumps for one meeting.
@@ -1140,7 +1306,6 @@ fn launch(
     first_free_part: u32,
     sink: Arc<dyn MeetingSink>,
     poster: SharedPoster,
-    recording: Arc<AtomicBool>,
 ) -> Launched {
     let (events_tx, events) = mpsc::channel();
     let (started_tx, started) = mpsc::channel();
@@ -1154,13 +1319,15 @@ fn launch(
     let created_at = chrono::Utc::now().to_rfc3339();
     let mut manifest = Manifest::new(&config.meeting_id, config.sides.as_str(), created_at);
     manifest.include_bundle_id = config.include_bundle_id.clone();
-    recording.store(true, Ordering::SeqCst);
+    let recording = Arc::new(AtomicBool::new(true));
+    let kept_receipt = Arc::new(Mutex::new(None));
     let supervisor = Supervisor {
         mic: config.mic_device.clone(),
         config,
         sink,
         status: status.clone(),
-        recording,
+        recording: recording.clone(),
+        kept_receipt: kept_receipt.clone(),
         events,
         events_tx: events_tx.clone(),
         deferred: VecDeque::new(),
@@ -1177,6 +1344,7 @@ fn launch(
         generation: 0,
         part: 0,
         part_start_ms: 0,
+        part_shift_ms: 0,
         ready_seen: false,
         meeting_clock: None,
         last_line_at: None,
@@ -1204,6 +1372,8 @@ fn launch(
         control: events_tx,
         started,
         status,
+        recording,
+        kept_receipt,
     }
 }
 
@@ -1288,35 +1458,8 @@ impl Supervisor {
         self.sink.emit(EVENT_STATE, payload);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn emit_warning(
-        &self,
-        code: &str,
-        detail: Option<&str>,
-        track: Option<Track>,
-        cleared: bool,
-        ms: Option<u64>,
-        duration_ms: Option<u64>,
-    ) {
-        let mut payload = json!({
-            "meetingId": self.config.meeting_id,
-            "code": code,
-        });
-        if let Some(detail) = detail {
-            payload["detail"] = json!(detail);
-        }
-        if let Some(track) = track {
-            payload["track"] = json!(track.as_str());
-        }
-        if cleared {
-            payload["cleared"] = json!(true);
-        }
-        if let Some(ms) = ms {
-            payload["ms"] = json!(ms);
-        }
-        if let Some(duration_ms) = duration_ms {
-            payload["durationMs"] = json!(duration_ms);
-        }
+    fn emit_warning(&self, code: &str, note: WarningNote<'_>) {
+        let payload = warning_payload(&self.config.meeting_id, code, note);
         self.sink.emit(EVENT_WARNING, payload);
     }
 
@@ -1324,19 +1467,36 @@ impl Supervisor {
     fn raise(&mut self, code: &str, detail: Option<&str>, track: Option<Track>) {
         self.manifest.note_warning(code, detail, track, None);
         self.manifest_dirty = true;
-        self.emit_warning(code, detail, track, false, None, None);
+        let note = WarningNote {
+            detail,
+            track,
+            ..WarningNote::default()
+        };
+        self.emit_warning(code, note);
+    }
+
+    /// The same, for something the webview should log and not show as a fault.
+    fn raise_info(&mut self, code: &str) {
+        self.manifest.note_warning(code, None, None, None);
+        self.manifest_dirty = true;
+        let note = WarningNote {
+            info: true,
+            ..WarningNote::default()
+        };
+        self.emit_warning(code, note);
     }
 
     fn apply(&mut self, effects: WarnEffects) {
         for warning in &effects.warnings {
-            self.emit_warning(
-                warning.code,
-                warning.detail,
-                warning.track,
-                warning.cleared,
-                warning.ms,
-                warning.duration_ms,
-            );
+            let note = WarningNote {
+                detail: warning.detail,
+                track: warning.track,
+                cleared: warning.cleared,
+                info: false,
+                ms: warning.ms,
+                duration_ms: warning.duration_ms,
+            };
+            self.emit_warning(warning.code, note);
         }
         if effects.far_side_confirmed && !self.far_side_confirmed {
             self.far_side_confirmed = true;
@@ -1359,6 +1519,7 @@ impl Supervisor {
         self.generation += 1;
         self.part = part;
         self.part_start_ms = start_ms;
+        self.part_shift_ms = 0;
         self.ready_seen = false;
         self.stopped_line = None;
         self.last_error_kind = None;
@@ -1606,8 +1767,18 @@ impl Supervisor {
         self.publish();
     }
 
-    /// `file-failed`: stop this helper cleanly and carry on in a new part.
+    /// `file-failed`: stop this helper cleanly and carry on in a new part, but only if
+    /// a new part could be written. On a full disk the next helper would refuse to
+    /// start (`ERROR write` before `ready`) and that would end the meeting; the helper
+    /// that is running still streams audio for the transcript, so it is left alone.
     fn restart_for_file(&mut self) {
+        if !(self.config.can_write)(&self.config.dir) {
+            if !self.audio_not_saved_told {
+                self.audio_not_saved_told = true;
+                self.raise("audio-not-saved", None, None);
+            }
+            return;
+        }
         let now_ms = self.now_ms();
         match self.policy.on_file_failed(now_ms, 0) {
             RestartDecision::GiveUp => {
@@ -1641,21 +1812,23 @@ impl Supervisor {
     }
 
     fn on_message(&mut self, message: HelperMessage) {
-        match message {
+        if let HelperMessage::Part { n, ms } = &message {
+            // Checked against what the helper was told, before any shift.
+            if *n != self.part || *ms != self.part_start_ms {
+                eprintln!(
+                    "[permagent-app] meeting recorder helper reports part {n} at {ms} ms, \
+                     expected part {} at {} ms",
+                    self.part, self.part_start_ms
+                );
+            }
+        }
+        match shift_message(message, self.part_shift_ms) {
             HelperMessage::Ready {
                 tracks,
                 host_time_ns,
                 wall_clock_ms,
             } => self.on_ready(&tracks, host_time_ns, wall_clock_ms),
-            HelperMessage::Part { n, ms } => {
-                if n != self.part || ms != self.part_start_ms {
-                    eprintln!(
-                        "[permagent-app] meeting recorder helper reports part {n} at {ms} ms, \
-                         expected part {} at {} ms",
-                        self.part, self.part_start_ms
-                    );
-                }
-            }
+            HelperMessage::Part { .. } => {}
             HelperMessage::Pcm { track, ms, samples } => self.on_pcm(track, ms, &samples),
             HelperMessage::Level { me, them } => self.on_level(me, them),
             HelperMessage::Warn(warn) => self.on_warn(&warn),
@@ -1670,9 +1843,15 @@ impl Supervisor {
         wall_clock_ms: Option<i64>,
     ) {
         self.ready_seen = true;
-        self.meeting_clock = Some((Instant::now(), self.part_start_ms));
+        let now = Instant::now();
+        // A restarted part counts from this moment; the shell chose its `--start-ms` a
+        // little earlier. The difference is added to every time the part reports.
+        self.part_shift_ms = part_shift_ms(self.part, self.part_start_ms, self.clock_ms(now));
+        let shift_ms = self.part_shift_ms;
+        self.meeting_clock = Some((now, self.part_start_ms + shift_ms));
         let part_n = self.part;
         if let Some(part) = self.manifest.part_mut(part_n) {
+            part.ready_delay_ms = Some(shift_ms);
             part.tracks = tracks
                 .iter()
                 .map(|track| track.as_str().to_string())
@@ -1693,7 +1872,11 @@ impl Supervisor {
             self.write_command("pause");
         }
         if was_restarting {
-            self.emit_warning("recorder-restarting", None, None, true, None, None);
+            let note = WarningNote {
+                cleared: true,
+                ..WarningNote::default()
+            };
+            self.emit_warning("recorder-restarting", note);
             self.publish();
         } else {
             self.emit_state();
@@ -1783,11 +1966,15 @@ impl Supervisor {
             PumpNote::Transcribed { stored } => {
                 if self.transcription_down {
                     self.transcription_down = false;
-                    self.emit_warning("transcription-unavailable", None, None, true, None, None);
+                    let note = WarningNote {
+                        cleared: true,
+                        ..WarningNote::default()
+                    };
+                    self.emit_warning("transcription-unavailable", note);
                 }
                 if stored == Some(false) && !self.unstored_told {
                     self.unstored_told = true;
-                    self.raise("segments-not-stored", None, None);
+                    self.raise_info("segments-not-stored");
                 }
             }
             PumpNote::Backfilled(entry) => {
@@ -1971,6 +2158,7 @@ impl Supervisor {
             self.flush_chunkers();
         }
         self.finish_pumps(mode.drain());
+        let request_in_flight = self.wait_for_requests(mode.request_wait());
         self.manifest.captured.me |= self.heard.me;
         self.manifest.captured.them |= self.heard.them;
         self.manifest.state = if self.failure.is_some() {
@@ -1982,27 +2170,51 @@ impl Supervisor {
             self.write_manifest_now();
         }
         self.recording.store(false, Ordering::SeqCst);
+        let mut receipt = self.receipt();
+        receipt.request_in_flight = request_in_flight;
+        // Kept before `stopped` is announced: whoever sees that state can collect it.
+        *lock(&self.kept_receipt) = Some(receipt.clone());
         self.phase = Phase::Stopped;
         self.emit_state();
-        self.receipt()
+        receipt
+    }
+
+    /// After the lanes were abandoned: wait for the pumps to come back from a request
+    /// that was already on its way. Returns whether one is still out.
+    fn wait_for_requests(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while self.pumps_running > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match self.next_event(left.min(TICK)) {
+                Some(Event::Pump(note)) => self.on_pump_note(note),
+                Some(Event::Control(control)) => Self::refuse(control),
+                Some(_) | None => {}
+            }
+        }
+        self.pumps_running > 0
     }
 
     fn receipt(&self) -> MeetingStopReceipt {
         let mut files = Vec::new();
         let mut parts = Vec::new();
         for part in &self.manifest.parts {
+            // Meeting time of the part's file time 0.
+            let start_ms = part.start_ms + part.ready_delay_ms.unwrap_or(0);
             for (track, file) in &part.files {
                 files.push(ReceiptFile {
                     part: part.n,
                     track: track.clone(),
                     file: file.clone(),
-                    start_ms: part.start_ms,
+                    start_ms,
                     finished: !part.unfinished.contains(track),
                 });
             }
             parts.push(ReceiptPart {
                 n: part.n,
-                start_ms: part.start_ms,
+                start_ms,
                 end_ms: part.end_ms,
                 exit: part.exit.clone(),
             });
@@ -2023,6 +2235,11 @@ impl Supervisor {
             backfill: self.manifest.backfill.len(),
             malformed_lines: self.manifest.malformed_lines,
             audio_dir: self.config.dir.to_string_lossy().into_owned(),
+            uploads_sent: self
+                .lanes
+                .iter()
+                .any(|lane| lane.posted.load(Ordering::SeqCst)),
+            request_in_flight: false,
         }
     }
 
@@ -2075,12 +2292,25 @@ struct ActiveMeeting {
     meeting_id: String,
     control: Sender<Event>,
     status: Arc<Mutex<MeetingStatus>>,
+    recording: Arc<AtomicBool>,
+    kept_receipt: Arc<Mutex<Option<MeetingStopReceipt>>>,
+}
+
+impl ActiveMeeting {
+    fn of(meeting_id: &str, launched: &Launched) -> Self {
+        Self {
+            meeting_id: meeting_id.to_string(),
+            control: launched.control.clone(),
+            status: launched.status.clone(),
+            recording: launched.recording.clone(),
+            kept_receipt: launched.kept_receipt.clone(),
+        }
+    }
 }
 
 /// Tauri-managed state of the meeting recorder.
 pub struct MeetingRecorderState {
     active: Mutex<Option<ActiveMeeting>>,
-    recording: Arc<AtomicBool>,
     helper_probe: Mutex<Option<CachedProbe>>,
 }
 
@@ -2088,17 +2318,48 @@ impl MeetingRecorderState {
     pub fn new() -> Self {
         Self {
             active: Mutex::new(None),
-            recording: Arc::new(AtomicBool::new(false)),
             helper_probe: Mutex::new(None),
         }
     }
+}
+
+/// Whether the active meeting is recording. The flag is the meeting's own: a failed
+/// meeting that is still being wound down cannot answer for the one that replaced it.
+fn recording_now(state: &MeetingRecorderState) -> bool {
+    let active = lock(&state.active);
+    let recording = active
+        .as_ref()
+        .is_some_and(|current| current.recording.load(Ordering::SeqCst));
+    recording
+}
+
+/// Make room for a new meeting. A meeting that is live refuses (`already-recording`);
+/// one that ended on its own and was never collected is told to finish and is let go.
+fn release_finished(active: &mut Option<ActiveMeeting>) -> Result<(), MeetingError> {
+    let Some(current) = active.as_ref() else {
+        return Ok(());
+    };
+    let current_state = lock(&current.status).state;
+    if current_state != "failed" && current_state != "stopped" {
+        return Err(MeetingError::new(
+            "already-recording",
+            "a meeting is already being recorded",
+        ));
+    }
+    let (reply, _unread) = mpsc::channel();
+    let _ = current.control.send(Event::Control(Control::Stop {
+        mode: StopMode::Normal,
+        reply,
+    }));
+    *active = None;
+    Ok(())
 }
 
 /// The own-sound rule for native code: while this is true, play no sound through a
 /// webview (see `meeting_is_recording` in the module documentation).
 pub fn is_recording(app: &AppHandle) -> bool {
     app.try_state::<MeetingRecorderState>()
-        .is_some_and(|state| state.recording.load(Ordering::SeqCst))
+        .is_some_and(|state| recording_now(&state))
 }
 
 fn capabilities(app: &AppHandle) -> MeetingCapabilities {
@@ -2224,22 +2485,7 @@ fn start_blocking(
     let launched = {
         // Held from the check to the registration, so two starts cannot both pass.
         let mut active = lock(&state.active);
-        if let Some(current) = active.as_ref() {
-            let current_state = lock(&current.status).state;
-            if current_state != "failed" && current_state != "stopped" {
-                return Err(MeetingError::new(
-                    "already-recording",
-                    "a meeting is already being recorded",
-                ));
-            }
-            // A recording that ended on its own and was never collected: let it finish.
-            let (reply, _unread) = mpsc::channel();
-            let _ = current.control.send(Event::Control(Control::Stop {
-                mode: StopMode::Normal,
-                reply,
-            }));
-            *active = None;
-        }
+        release_finished(&mut active)?;
         let dir = create_meeting_dir(&root, &request.meeting_id).map_err(|error| match error {
             CreateError::InvalidId => {
                 MeetingError::new("invalid-meeting-id", "the meeting id is not usable")
@@ -2267,6 +2513,7 @@ fn start_blocking(
                 language,
                 vocabulary,
             },
+            can_write: crate::meeting_store::can_write_new_part,
         };
         let poster = Arc::new(DaemonPoster::new());
         let warm = poster.clone();
@@ -2281,13 +2528,8 @@ fn start_blocking(
             first_free_part,
             Arc::new(AppSink(app.clone())),
             poster,
-            state.recording.clone(),
         );
-        *active = Some(ActiveMeeting {
-            meeting_id: request.meeting_id.clone(),
-            control: launched.control.clone(),
-            status: launched.status.clone(),
-        });
+        *active = Some(ActiveMeeting::of(&request.meeting_id, &launched));
         (launched, dir)
     };
     let (launched, dir) = launched;
@@ -2313,12 +2555,18 @@ fn start_blocking(
     }
 }
 
-/// The active meeting's id and command channel; `not-active` when there is none or the
-/// caller named another meeting.
-fn active_control(
+/// What a command needs of the active meeting.
+struct ActiveHandle {
+    meeting_id: String,
+    control: Sender<Event>,
+    kept_receipt: Arc<Mutex<Option<MeetingStopReceipt>>>,
+}
+
+/// The active meeting; `not-active` when there is none or the caller named another.
+fn active_handle(
     state: &MeetingRecorderState,
     meeting_id: Option<&str>,
-) -> Result<(String, Sender<Event>), MeetingError> {
+) -> Result<ActiveHandle, MeetingError> {
     let active = lock(&state.active);
     let Some(current) = active.as_ref() else {
         return Err(Supervisor::not_live());
@@ -2329,7 +2577,11 @@ fn active_control(
             "that meeting is not the one being recorded",
         ));
     }
-    Ok((current.meeting_id.clone(), current.control.clone()))
+    Ok(ActiveHandle {
+        meeting_id: current.meeting_id.clone(),
+        control: current.control.clone(),
+        kept_receipt: current.kept_receipt.clone(),
+    })
 }
 
 fn forget_active(state: &MeetingRecorderState, meeting_id: &str) {
@@ -2339,7 +2591,64 @@ fn forget_active(state: &MeetingRecorderState, meeting_id: &str) {
         .is_some_and(|current| current.meeting_id == meeting_id)
     {
         *active = None;
-        state.recording.store(false, Ordering::SeqCst);
+    }
+}
+
+fn take_kept(kept: &Mutex<Option<MeetingStopReceipt>>) -> Option<MeetingStopReceipt> {
+    lock(kept).take()
+}
+
+/// Stop the active meeting and hand back its receipt. The supervisor keeps a copy of the
+/// receipt, so a caller that gave up waiting (`stop-timeout`) loses nothing: the next
+/// call finds the meeting stopped and gets the kept receipt at once.
+fn stop_active(
+    state: &MeetingRecorderState,
+    meeting_id: Option<&str>,
+    mode: StopMode,
+    patience: Duration,
+) -> Result<MeetingStopReceipt, MeetingError> {
+    let handle = active_handle(state, meeting_id)?;
+    let collected = |receipt: MeetingStopReceipt| {
+        forget_active(state, &handle.meeting_id);
+        receipt
+    };
+    if let Some(receipt) = take_kept(&handle.kept_receipt) {
+        return Ok(collected(receipt));
+    }
+    let (reply, answer) = mpsc::channel();
+    if handle
+        .control
+        .send(Event::Control(Control::Stop { mode, reply }))
+        .is_err()
+    {
+        // The supervisor has gone: having stopped (its receipt is kept), or without a
+        // word, and then its helper went with it.
+        return match take_kept(&handle.kept_receipt) {
+            Some(receipt) => Ok(collected(receipt)),
+            None => {
+                forget_active(state, &handle.meeting_id);
+                Err(Supervisor::not_live())
+            }
+        };
+    }
+    match answer.recv_timeout(patience) {
+        Ok(receipt) => {
+            let _ = take_kept(&handle.kept_receipt);
+            Ok(collected(receipt))
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(MeetingError::new(
+            "stop-timeout",
+            "the recorder is still stopping; call meeting_stop again for the receipt",
+        )),
+        // The supervisor let go of this request: it finished an earlier stop (the
+        // receipt is kept) or another caller's stop is still under way.
+        Err(mpsc::RecvTimeoutError::Disconnected) => match take_kept(&handle.kept_receipt) {
+            Some(receipt) => Ok(collected(receipt)),
+            None => Err(MeetingError::new(
+                "stopping",
+                "the meeting is already being stopped",
+            )),
+        },
     }
 }
 
@@ -2349,30 +2658,7 @@ fn stop_blocking(
     mode: StopMode,
 ) -> Result<MeetingStopReceipt, MeetingError> {
     let state = app.state::<MeetingRecorderState>();
-    let (active_id, control) = active_control(&state, meeting_id)?;
-    let (reply, receipt) = mpsc::channel();
-    if control
-        .send(Event::Control(Control::Stop { mode, reply }))
-        .is_err()
-    {
-        // The supervisor is gone (and with it, its helper).
-        forget_active(&state, &active_id);
-        return Err(Supervisor::not_live());
-    }
-    match receipt.recv_timeout(mode.patience()) {
-        Ok(receipt) => {
-            forget_active(&state, &active_id);
-            Ok(receipt)
-        }
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(MeetingError::new(
-            "stop-timeout",
-            "the recorder did not stop in time; try again",
-        )),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(MeetingError::new(
-            "stopping",
-            "the meeting is already being stopped",
-        )),
-    }
+    stop_active(&state, meeting_id, mode, mode.patience())
 }
 
 fn simple_control(
@@ -2381,9 +2667,10 @@ fn simple_control(
     make: impl FnOnce(Reply) -> Control,
 ) -> Result<(), MeetingError> {
     let state = app.state::<MeetingRecorderState>();
-    let (_, control) = active_control(&state, meeting_id)?;
+    let handle = active_handle(&state, meeting_id)?;
     let (reply, answer) = mpsc::channel();
-    control
+    handle
+        .control
         .send(Event::Control(make(reply)))
         .map_err(|_| Supervisor::not_live())?;
     // The supervisor answers between events; a stop in progress is the longest wait.
@@ -2483,9 +2770,11 @@ pub async fn meeting_discard(
                 .is_some_and(|current| current.meeting_id == meeting_id);
             found
         };
+        let mut stopped = None;
         if is_active {
             // Never delete under a helper that may still be writing.
-            stop_blocking(&app, Some(meeting_id.as_str()), StopMode::Discard)?;
+            let receipt = stop_blocking(&app, Some(meeting_id.as_str()), StopMode::Discard)?;
+            stopped = Some((receipt.uploads_sent, receipt.request_in_flight));
         }
         let app_data = app
             .path()
@@ -2495,6 +2784,7 @@ pub async fn meeting_discard(
             .map_err(|_| MeetingError::new("audio-folder", "the meeting's audio was not deleted"))?;
         Ok(MeetingDiscardReceipt {
             meeting_id,
+            segments_may_remain: segments_may_remain(stopped, outcome.existed),
             existed: outcome.existed,
             removed_files: outcome.removed_files,
             left: outcome.left,
@@ -2520,8 +2810,9 @@ pub fn meeting_is_recording(app: AppHandle) -> bool {
     is_recording(&app)
 }
 
-/// App quit: stop the meeting and give the helper up to 30 s to finish its files.
-/// Called from `RunEvent::Exit`, before the daemon is stopped.
+/// App quit: stop the meeting with the ordinary grace for the helper to finish its
+/// files (about 22 s at the very worst; a second or two is expected). Called from
+/// `RunEvent::Exit`, before the daemon is stopped.
 pub fn stop_for_exit(app: &AppHandle) {
     let Some(state) = app.try_state::<MeetingRecorderState>() else {
         return;
@@ -2536,7 +2827,8 @@ pub fn stop_for_exit(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meeting_pump::PostOutcome;
+    use crate::meeting_pump::{PostOutcome, ReplySegment};
+    use base64::Engine as _;
 
     #[test]
     fn capabilities_follow_the_helper_marker_and_the_os_version() {
@@ -2636,6 +2928,15 @@ mod tests {
         assert!(!contains_marker(b"anything", b""));
     }
 
+    fn always_writable(_dir: &Path) -> bool {
+        true
+    }
+
+    #[cfg(unix)]
+    fn never_writable(_dir: &Path) -> bool {
+        false
+    }
+
     fn test_config(dir: &Path, script: &str) -> MeetingConfig {
         MeetingConfig {
             meeting_id: "rec-1".into(),
@@ -2651,6 +2952,7 @@ mod tests {
                 language: None,
                 vocabulary: None,
             },
+            can_write: always_writable,
         }
     }
 
@@ -2958,18 +3260,17 @@ mod tests {
              exit 0; fi; done; exit 9"
         );
         let sink = Arc::new(RecordingSink::default());
-        let recording = Arc::new(AtomicBool::new(false));
         let launched = launch(
             test_config(&dir, &script),
             0,
             sink.clone(),
             Arc::new(NoDaemon),
-            recording.clone(),
         );
         assert_eq!(
             launched.started.recv_timeout(Duration::from_secs(30)),
             Ok(Ok(()))
         );
+        let recording = launched.recording.clone();
         assert!(recording.load(Ordering::SeqCst), "the own-sound flag is up");
         assert_eq!(lock(&launched.status).state, "recording");
 
@@ -3044,7 +3345,6 @@ mod tests {
             0,
             sink.clone(),
             Arc::new(NoDaemon),
-            Arc::new(AtomicBool::new(false)),
         );
         assert_eq!(
             launched.started.recv_timeout(Duration::from_secs(30)),
@@ -3074,7 +3374,14 @@ mod tests {
         assert_eq!(receipt.parts[1].exit.as_deref(), Some("clean"));
         // The new part begins where the old one's audio ended, or later.
         assert!(receipt.parts[1].start_ms >= receipt.parts[0].end_ms.unwrap());
-        assert_eq!(receipt.duration_ms, 900_000);
+        // The new part counts from its own `ready`. The shell adds the time between
+        // choosing `--start-ms` and that `ready` to everything the part reports, so
+        // its lines are not early.
+        let manifest = crate::meeting_store::read_manifest(&dir).unwrap();
+        assert_eq!(manifest.parts[0].ready_delay_ms, Some(0));
+        let delay = manifest.parts[1].ready_delay_ms.expect("part 1 got ready");
+        assert_eq!(receipt.parts[1].start_ms, manifest.parts[1].start_ms + delay);
+        assert_eq!(receipt.duration_ms, 900_000 + delay);
         // A recovered crash never changed the state the webview shows.
         assert_eq!(sink.states(), ["starting", "recording", "stopping", "stopped"]);
         let codes: Vec<(String, bool)> = sink
@@ -3104,17 +3411,15 @@ mod tests {
         // Below macOS 14.4 the real helper answers a system side like this.
         let script = "echo 'ERROR unsupported-os system audio needs macOS 14.4' >&2; exit 3";
         let sink = Arc::new(RecordingSink::default());
-        let recording = Arc::new(AtomicBool::new(false));
         let launched = launch(
             test_config(&dir, script),
             0,
             sink.clone(),
             Arc::new(NoDaemon),
-            recording.clone(),
         );
         let started = launched.started.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(started.unwrap_err().code, "unsupported-os");
-        assert!(!recording.load(Ordering::SeqCst));
+        assert!(!launched.recording.load(Ordering::SeqCst));
         assert_eq!(lock(&launched.status).state, "failed");
 
         let receipt = stop_meeting(&launched);
@@ -3125,6 +3430,493 @@ mod tests {
         assert_eq!(sink.states(), ["starting", "failed", "stopping", "stopped"]);
         let states = sink.all(EVENT_STATE);
         assert_eq!(states[1]["reason"], "unsupported-os");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_restarted_parts_times_are_moved_by_the_wait_for_its_ready() {
+        // Part 0 defines meeting time.
+        assert_eq!(part_shift_ms(0, 0, None), 0);
+        assert_eq!(part_shift_ms(0, 0, Some(350)), 0);
+        // Part 1 was given --start-ms 61000; its `ready` came when the shell's meeting
+        // clock read 61420: everything it reports is 420 ms later than it says.
+        assert_eq!(part_shift_ms(1, 61_000, Some(61_420)), 420);
+        // Never earlier than the helper says, and nothing to add without a clock.
+        assert_eq!(part_shift_ms(1, 61_000, Some(60_900)), 0);
+        assert_eq!(part_shift_ms(2, 61_000, None), 0);
+    }
+
+    #[test]
+    fn a_warning_carries_only_what_applies_and_information_is_marked() {
+        assert_eq!(
+            warning_payload("rec-1", "mic-gone", WarningNote::default()),
+            json!({ "meetingId": "rec-1", "code": "mic-gone" })
+        );
+        let cleared = WarningNote {
+            track: Some(Track::Them),
+            cleared: true,
+            ..WarningNote::default()
+        };
+        assert_eq!(
+            warning_payload("rec-1", "far-side-quiet", cleared),
+            json!({
+                "meetingId": "rec-1", "code": "far-side-quiet", "track": "them",
+                "cleared": true
+            })
+        );
+        let sleep = WarningNote {
+            detail: Some("sleep"),
+            ms: Some(9_000),
+            duration_ms: Some(120_000),
+            ..WarningNote::default()
+        };
+        assert_eq!(
+            warning_payload("rec-1", "gap", sleep),
+            json!({
+                "meetingId": "rec-1", "code": "gap", "detail": "sleep", "ms": 9_000,
+                "durationMs": 120_000
+            })
+        );
+        // Not a fault to show: the webview is told so in the payload itself.
+        let info = WarningNote {
+            info: true,
+            ..WarningNote::default()
+        };
+        assert_eq!(
+            warning_payload("rec-1", "segments-not-stored", info),
+            json!({ "meetingId": "rec-1", "code": "segments-not-stored", "info": true })
+        );
+    }
+
+    #[test]
+    fn the_caller_is_told_when_the_daemon_may_still_hold_lines() {
+        // The active meeting was stopped for the discard: the shell knows.
+        assert!(!segments_may_remain(Some((false, false)), true));
+        assert!(segments_may_remain(Some((true, false)), true));
+        assert!(segments_may_remain(Some((false, true)), true));
+        // Not the active meeting: a recording that existed is assumed to have lines.
+        assert!(segments_may_remain(None, true));
+        assert!(!segments_may_remain(None, false));
+        let receipt = MeetingDiscardReceipt {
+            meeting_id: "rec-1".into(),
+            existed: true,
+            removed_files: 3,
+            left: Vec::new(),
+            segments_may_remain: true,
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({
+                "meetingId": "rec-1", "existed": true, "removedFiles": 3, "left": [],
+                "segmentsMayRemain": true
+            })
+        );
+    }
+
+    #[test]
+    fn quitting_waits_no_longer_than_an_ordinary_stop() {
+        assert_eq!(StopMode::Quit.grace(), StopMode::Normal.grace());
+        assert_eq!(StopMode::Quit.grace(), Duration::from_secs(10));
+        // stop, SIGTERM, and the margin a command allows the supervisor: no transcription
+        // is waited for when the app is going.
+        assert_eq!(StopMode::Quit.patience(), Duration::from_secs(22));
+        assert_eq!(StopMode::Normal.patience(), Duration::from_secs(42));
+        // A discard waits for a request already on its way, and for nothing else.
+        assert_eq!(StopMode::Discard.request_wait(), Duration::from_secs(15));
+        assert_eq!(StopMode::Normal.request_wait(), Duration::ZERO);
+        assert_eq!(StopMode::Discard.patience(), Duration::from_secs(28));
+    }
+
+    /// Ready, then nothing until `stop`.
+    #[cfg(unix)]
+    fn waiting_helper_script() -> String {
+        format!(
+            "printf '%s\\n' '{FAKE_READY}'\n\
+             while read line; do if [ \"$line\" = stop ]; then\n\
+             printf '%s\\n' '{{\"t\":\"stopped\",\"durationMs\":900000,\"files\":{{}},\
+             \"captured\":{{\"me\":false,\"them\":false}}}}'\n\
+             exit 0; fi; done; exit 9"
+        )
+    }
+
+    /// Part 0 reports a failed file and exits 4 when stopped at 600 s; any later part is
+    /// healthy and stops at 900 s.
+    #[cfg(unix)]
+    fn failing_file_helper_script() -> String {
+        format!(
+            "printf '%s\\n' '{FAKE_READY}'\n\
+             code=0; end=900000\n\
+             case \" $* \" in *' --part '*) ;; *) code=4; end=600000\n\
+             printf '%s\\n' '{{\"t\":\"warn\",\"code\":\"file-failed\",\"track\":\"me\",\
+             \"ms\":1000}}';;\n\
+             esac\n\
+             while read line; do if [ \"$line\" = stop ]; then\n\
+             printf '{{\"t\":\"stopped\",\"durationMs\":%s,\"files\":{{}},\
+             \"captured\":{{\"me\":true,\"them\":false}}}}\\n' \"$end\"\n\
+             exit $code; fi; done; exit 9"
+        )
+    }
+
+    /// Ready, half a second of a steady tone on "me", then nothing until `stop`.
+    #[cfg(unix)]
+    fn speaking_helper_script() -> String {
+        let mut bytes = Vec::with_capacity(1_600 * 4);
+        for index in 0..1_600 {
+            let sample: f32 = if index % 2 == 0 { 0.05 } else { -0.05 };
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        format!(
+            "printf '%s\\n' '{FAKE_READY}'\n\
+             for ms in 0 100 200 300 400; do\n\
+             printf '{{\"t\":\"pcm\",\"track\":\"me\",\"ms\":%s,\"n\":1600,\"b64\":\"%s\"}}\\n' \
+             \"$ms\" '{b64}'\n\
+             done\n\
+             while read line; do if [ \"$line\" = stop ]; then\n\
+             printf '%s\\n' '{{\"t\":\"stopped\",\"durationMs\":900000,\"files\":{{}},\
+             \"captured\":{{\"me\":true,\"them\":false}}}}'\n\
+             exit 0; fi; done; exit 9"
+        )
+    }
+
+    #[cfg(unix)]
+    fn wait_for_warning(sink: &RecordingSink, code: &str, cleared: bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let seen = sink
+                .all(EVENT_WARNING)
+                .iter()
+                .any(|warning| warning["code"] == code && (warning["cleared"] == true) == cleared);
+            if seen {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {code} warning (cleared: {cleared})"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_for_state(status: &Mutex<MeetingStatus>, state: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while lock(status).state != state {
+            assert!(Instant::now() < deadline, "the meeting never became {state}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn warning_codes(sink: &RecordingSink) -> Vec<(String, bool)> {
+        sink.all(EVENT_WARNING)
+            .iter()
+            .map(|warning| {
+                (
+                    warning["code"].as_str().unwrap_or_default().to_string(),
+                    warning["cleared"] == true,
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_meeting_started_over_an_uncollected_failed_one_is_recording_throughout() {
+        let state = MeetingRecorderState::new();
+        assert!(!recording_now(&state));
+        // The first meeting fails at once, and nobody collects it.
+        let (failed_base, failed_dir) = test_meeting_dir();
+        let failed = launch(
+            test_config(&failed_dir, "exit 3"),
+            0,
+            Arc::new(RecordingSink::default()),
+            Arc::new(NoDaemon),
+        );
+        let started = failed.started.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(started.unwrap_err().code, "unsupported-os");
+        *lock(&state.active) = Some(ActiveMeeting::of("rec-1", &failed));
+        assert!(!recording_now(&state));
+
+        // `meeting_start` replaces it: the old one is told to finish, the new one starts.
+        let (base, dir) = test_meeting_dir();
+        let next = {
+            let mut active = lock(&state.active);
+            release_finished(&mut active).unwrap();
+            let next = launch(
+                test_config(&dir, &waiting_helper_script()),
+                0,
+                Arc::new(RecordingSink::default()),
+                Arc::new(NoDaemon),
+            );
+            *active = Some(ActiveMeeting::of("rec-1", &next));
+            next
+        };
+        assert_eq!(
+            next.started.recv_timeout(Duration::from_secs(30)),
+            Ok(Ok(()))
+        );
+        // The failed meeting finishes its stop after the new one has started. With one
+        // flag for both, this is the moment the new meeting stopped counting as recording.
+        wait_for_state(&failed.status, "stopped");
+        assert!(!failed.recording.load(Ordering::SeqCst));
+        assert!(next.recording.load(Ordering::SeqCst));
+        assert!(recording_now(&state), "the own-sound rule holds for the new meeting");
+        assert!(lock(&next.status).recording);
+
+        // A live meeting is not replaced.
+        let refused = release_finished(&mut lock(&state.active));
+        assert_eq!(refused.unwrap_err().code, "already-recording");
+        assert!(recording_now(&state));
+
+        let receipt =
+            stop_active(&state, None, StopMode::Normal, Duration::from_secs(60)).unwrap();
+        assert_eq!(receipt.state, "stopped");
+        assert!(!recording_now(&state));
+        assert!(lock(&state.active).is_none());
+        std::fs::remove_dir_all(failed_base).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_receipt_nobody_waited_for_is_kept_for_the_next_stop() {
+        let state = MeetingRecorderState::new();
+        let (base, dir) = test_meeting_dir();
+        let launched = launch(
+            test_config(&dir, &waiting_helper_script()),
+            0,
+            Arc::new(RecordingSink::default()),
+            Arc::new(NoDaemon),
+        );
+        assert_eq!(
+            launched.started.recv_timeout(Duration::from_secs(30)),
+            Ok(Ok(()))
+        );
+        *lock(&state.active) = Some(ActiveMeeting::of("rec-1", &launched));
+
+        // A caller with no patience at all: the stop is under way, the answer is not in.
+        let first = stop_active(&state, None, StopMode::Normal, Duration::ZERO);
+        assert_eq!(first.unwrap_err().code, "stop-timeout");
+        // The recorder finishes on its own. The meeting is still listed, as stopped.
+        wait_for_state(&launched.status, "stopped");
+        assert!(lock(&state.active).is_some());
+        assert!(!recording_now(&state));
+
+        // The next stop gets the kept receipt, at once and whole.
+        let receipt =
+            stop_active(&state, Some("rec-1"), StopMode::Normal, Duration::ZERO).unwrap();
+        assert_eq!(receipt.meeting_id, "rec-1");
+        assert_eq!(receipt.state, "stopped");
+        assert_eq!(receipt.duration_ms, 900_000);
+        assert_eq!(receipt.parts.len(), 1);
+        assert_eq!(receipt.parts[0].exit.as_deref(), Some("clean"));
+        // It is handed over once, and the meeting is then gone from the slot.
+        assert!(lock(&state.active).is_none());
+        assert!(lock(&launched.kept_receipt).is_none());
+        let again = stop_active(&state, None, StopMode::Normal, Duration::ZERO);
+        assert_eq!(again.unwrap_err().code, "not-active");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_file_on_a_full_disk_keeps_the_helper_and_the_transcript_going() {
+        let (base, dir) = test_meeting_dir();
+        let mut config = test_config(&dir, &failing_file_helper_script());
+        config.can_write = never_writable;
+        let sink = Arc::new(RecordingSink::default());
+        let launched = launch(config, 0, sink.clone(), Arc::new(NoDaemon));
+        assert_eq!(
+            launched.started.recv_timeout(Duration::from_secs(30)),
+            Ok(Ok(()))
+        );
+        wait_for_warning(&sink, "audio-not-saved", false);
+        // The helper that was streaming audio is still the one running, and recording.
+        assert_eq!(lock(&launched.status).part, 0);
+        assert_eq!(lock(&launched.status).state, "recording");
+        assert!(launched.recording.load(Ordering::SeqCst));
+
+        let receipt = stop_meeting(&launched);
+        assert_eq!(receipt.state, "stopped");
+        assert_eq!(receipt.reason, None);
+        assert_eq!(receipt.parts.len(), 1, "no new part was started");
+        assert_eq!(receipt.parts[0].exit.as_deref(), Some("unfinished-file"));
+        assert_eq!(
+            warning_codes(&sink),
+            [
+                ("file-failed".to_string(), false),
+                ("audio-not-saved".to_string(), false)
+            ]
+        );
+        assert_eq!(sink.states(), ["starting", "recording", "stopping", "stopped"]);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_file_with_room_on_the_disk_carries_on_in_a_new_part() {
+        let (base, dir) = test_meeting_dir();
+        let sink = Arc::new(RecordingSink::default());
+        let launched = launch(
+            test_config(&dir, &failing_file_helper_script()),
+            0,
+            sink.clone(),
+            Arc::new(NoDaemon),
+        );
+        assert_eq!(
+            launched.started.recv_timeout(Duration::from_secs(30)),
+            Ok(Ok(()))
+        );
+        wait_for_warning(&sink, "recorder-restarting", true);
+        assert_eq!(lock(&launched.status).part, 1);
+
+        let receipt = stop_meeting(&launched);
+        assert_eq!(receipt.state, "stopped");
+        assert_eq!(receipt.parts.len(), 2);
+        // The first helper was stopped cleanly; it said where its audio ended.
+        assert_eq!(receipt.parts[0].exit.as_deref(), Some("unfinished-file"));
+        assert_eq!(receipt.parts[0].end_ms, Some(600_000));
+        // The new part begins exactly there.
+        assert_eq!(receipt.parts[1].n, 1);
+        assert_eq!(receipt.parts[1].start_ms, 600_000);
+        assert_eq!(receipt.parts[1].exit.as_deref(), Some("clean"));
+        assert_eq!(receipt.duration_ms, 900_000);
+        assert_eq!(
+            warning_codes(&sink),
+            [
+                ("file-failed".to_string(), false),
+                ("recorder-restarting".to_string(), false),
+                ("recorder-restarting".to_string(), true)
+            ]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Holds every request until it is released, then answers "not set up".
+    struct HeldDaemon {
+        entered: Mutex<Sender<()>>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl ChunkPoster for HeldDaemon {
+        fn post(&self, _upload: &ChunkUpload, _settings: &PumpSettings) -> PostOutcome {
+            let _ = lock(&self.entered).send(());
+            let _ = lock(&self.release).recv();
+            PostOutcome::NotSetUp
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discarding_waits_for_a_request_that_is_already_on_its_way() {
+        let (base, dir) = test_meeting_dir();
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let daemon = Arc::new(HeldDaemon {
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+        });
+        let launched = launch(
+            test_config(&dir, &speaking_helper_script()),
+            0,
+            Arc::new(RecordingSink::default()),
+            daemon,
+        );
+        assert_eq!(
+            launched.started.recv_timeout(Duration::from_secs(30)),
+            Ok(Ok(()))
+        );
+        // Half a second of speech, then nothing: the chunk is cut and sent.
+        entered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("a chunk was sent for transcription");
+
+        let (reply, receipt) = mpsc::channel();
+        launched
+            .control
+            .send(Event::Control(Control::Stop {
+                mode: StopMode::Discard,
+                reply,
+            }))
+            .ok()
+            .unwrap();
+        // The helper stops at once, but the receipt (and so the deletion) waits for
+        // the request: its answer must not store lines for a meeting already deleted.
+        assert!(receipt.recv_timeout(Duration::from_millis(1_500)).is_err());
+        release.send(()).unwrap();
+        let receipt = receipt.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(receipt.uploads_sent, "a clip of this meeting went to the daemon");
+        assert!(!receipt.request_in_flight);
+        assert!(segments_may_remain(
+            Some((receipt.uploads_sent, receipt.request_in_flight)),
+            true
+        ));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Transcribes every clip as one line and says the daemon did not store it.
+    struct UnstoringDaemon;
+
+    impl ChunkPoster for UnstoringDaemon {
+        fn post(&self, upload: &ChunkUpload, _settings: &PumpSettings) -> PostOutcome {
+            PostOutcome::Transcribed(TranscribeReply {
+                text: "hello".into(),
+                engine: Some("whisper_cpp".into()),
+                segments: vec![ReplySegment {
+                    start_ms: upload.offset_ms + 100,
+                    end_ms: upload.offset_ms + 400,
+                    text: "hello".into(),
+                }],
+                segments_stored: Some(false),
+                ..TranscribeReply::default()
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn speech_becomes_a_segment_and_the_unstored_notice_is_marked_as_information() {
+        let (base, dir) = test_meeting_dir();
+        let sink = Arc::new(RecordingSink::default());
+        let launched = launch(
+            test_config(&dir, &speaking_helper_script()),
+            0,
+            sink.clone(),
+            Arc::new(UnstoringDaemon),
+        );
+        assert_eq!(
+            launched.started.recv_timeout(Duration::from_secs(30)),
+            Ok(Ok(()))
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while sink.all(EVENT_SEGMENT).is_empty() {
+            assert!(Instant::now() < deadline, "the speech was never transcribed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let receipt = stop_meeting(&launched);
+        // The chunk began at meeting time 0; its line is where the daemon put it.
+        assert_eq!(
+            sink.all(EVENT_SEGMENT),
+            vec![json!({
+                "meetingId": "rec-1", "track": "me", "startMs": 100, "endMs": 400,
+                "text": "hello", "engine": "whisper_cpp"
+            })]
+        );
+        assert_eq!(receipt.backfill, 0);
+        assert!(receipt.uploads_sent);
+        assert!(receipt.captured.me, "the shell heard the microphone itself");
+        // Until the segment store exists every meeting gets this once: marked as
+        // information, so the webview does not show a fault.
+        assert_eq!(
+            sink.all(EVENT_WARNING),
+            vec![json!({ "meetingId": "rec-1", "code": "segments-not-stored", "info": true })]
+        );
+        // Every line came before the meeting was announced as stopped.
+        let names: Vec<&'static str> = lock(&sink.0).iter().map(|(name, _)| *name).collect();
+        let segment_at = names.iter().position(|name| *name == EVENT_SEGMENT).unwrap();
+        let stopped_at = names.iter().rposition(|name| *name == EVENT_STATE).unwrap();
+        assert!(segment_at < stopped_at);
         std::fs::remove_dir_all(base).unwrap();
     }
 
