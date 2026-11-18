@@ -618,6 +618,9 @@ export function NotesPanel({ project }: { project: Project }) {
                     </IconButton>
                   </Tooltip>
                 </div>
+                {!isOpen && rowNotice?.id === note.id && (
+                  <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, padding: `0 ${space.lg}px ${space.md}px 29px` }}>{rowNotice.text}</div>
+                )}
                 {isOpen && (
                   <div id={`note-body-${note.id}`} hidden={!isOpen} style={{ padding: '0 10px 8px 29px' }}>
                     {editing?.id === note.id ? (

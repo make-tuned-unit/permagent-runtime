@@ -136,7 +136,11 @@ describe('NotesPanel collapsed notes', () => {
     await act(async () => { copy?.click(); });
     expect(disclosure.getAttribute('aria-expanded')).toBe('false');
 
+    // Delete asks first (a confirmation dialog), and only its confirm deletes.
     await act(async () => { remove?.click(); });
+    expect(deleteProjectNote).not.toHaveBeenCalled();
+    const confirm = Array.from(document.querySelectorAll<HTMLElement>('button')).find(b => b.textContent?.trim() === 'Delete note');
+    await act(async () => { confirm?.click(); });
     expect(deleteProjectNote).toHaveBeenCalledWith('p1', 'n1');
     expect(container.querySelector('[aria-label="Expand note: Design decisions"]')).toBeNull();
   });
