@@ -560,6 +560,232 @@ pub async fn set_follow_up_done(
     fetch_meeting(pool, meeting_id).await
 }
 
+/// Input for [`upsert_for_meeting`]: the per-person row written for one
+/// attendee of one recorded meeting.
+#[derive(Debug, Clone, Default)]
+pub struct NewMeetingLink {
+    pub entity_uuid: String,
+    /// `meetings.id` (the recording id). With `entity_uuid` this is the
+    /// idempotency key.
+    pub meeting_id: String,
+    pub note_id: Option<String>,
+    pub title: String,
+    pub starts_at: String,
+    pub ends_at: Option<String>,
+    pub notes: String,
+    pub project_id: Option<String>,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: Option<String>,
+}
+
+/// Create or update the per-person row for a recorded meeting. Idempotent on
+/// `(entity_uuid, meeting_id)`; returns the row id. Validation matches
+/// [`create_meeting`]. No Calendar.app write-through and no Brain feed (the
+/// caller records the meeting once, not once per attendee), and `calendar_uid`
+/// is left empty because it is unique across the table.
+///
+/// Follow-ups are conservative: a row whose follow-up is marked done, or that
+/// already carries any follow-up (date or text), keeps it untouched, so a
+/// regenerate never resurrects a finished follow-up or overwrites one the
+/// owner edited by hand. There is no marker for "edited by hand", so any
+/// existing follow-up is treated as possibly edited. Title, times, notes,
+/// project and note id are refreshed.
+pub async fn upsert_for_meeting(
+    pool: &Pool<Sqlite>,
+    new: &NewMeetingLink,
+) -> Result<String, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    match upsert_for_meeting_conn(&mut tx, new).await {
+        Ok(id) => {
+            tx.commit().await.map_err(|e| e.to_string())?;
+            Ok(id)
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+/// [`upsert_for_meeting`] inside the caller's transaction.
+pub async fn upsert_for_meeting_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    new: &NewMeetingLink,
+) -> Result<String, String> {
+    upsert_for_meeting_conn(&mut **tx, new).await
+}
+
+async fn upsert_for_meeting_conn(
+    conn: &mut sqlx::SqliteConnection,
+    new: &NewMeetingLink,
+) -> Result<String, String> {
+    let title = new.title.trim();
+    if title.is_empty() {
+        return Err("title must not be empty".into());
+    }
+    let meeting_id = new.meeting_id.trim();
+    if meeting_id.is_empty() {
+        return Err("meeting_id must not be empty".into());
+    }
+    let start = parse_rfc3339(&new.starts_at)?;
+    let end = match new
+        .ends_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => parse_rfc3339(raw)?,
+        None => start + Duration::hours(1),
+    };
+    if end <= start {
+        return Err("ends_at must be after starts_at".into());
+    }
+
+    let exists: Option<String> =
+        sqlx::query_scalar("SELECT entity_uuid FROM people WHERE entity_uuid = ?")
+            .bind(&new.entity_uuid)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+    if exists.is_none() {
+        return Err("Person not found".into());
+    }
+
+    let project_id = match new
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(pid) => {
+            let found: Option<String> = sqlx::query_scalar("SELECT id FROM projects WHERE id = ?")
+                .bind(pid)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            if found.is_none() {
+                return Err("Project not found".into());
+            }
+            Some(pid.to_string())
+        }
+        None => None,
+    };
+
+    let follow_up_at = match new
+        .follow_up_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(parse_rfc3339_or_date(raw)?.to_rfc3339()),
+        None => None,
+    };
+    let follow_up_note = new
+        .follow_up_note
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let note_id = new
+        .note_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let notes = new.notes.trim().to_string();
+
+    let existing = sqlx::query(
+        "SELECT id, follow_up_at, follow_up_note, follow_up_done FROM person_meetings \
+         WHERE entity_uuid = ? AND meeting_id = ?",
+    )
+    .bind(&new.entity_uuid)
+    .bind(meeting_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let id = match existing {
+        Some(row) => {
+            let id: String = row.get("id");
+            let done = row.get::<i64, _>("follow_up_done") != 0;
+            let current_at: Option<String> = row.get("follow_up_at");
+            let current_note: String = row.get("follow_up_note");
+            let has_follow_up = current_at.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || !current_note.trim().is_empty();
+            sqlx::query(
+                "UPDATE person_meetings SET title = ?, starts_at = ?, ends_at = ?, notes = ?, \
+                 project_id = ?, note_id = COALESCE(?, note_id) WHERE id = ?",
+            )
+            .bind(title)
+            .bind(start.to_rfc3339())
+            .bind(end.to_rfc3339())
+            .bind(&notes)
+            .bind(&project_id)
+            .bind(&note_id)
+            .bind(&id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+            if !done && !has_follow_up {
+                sqlx::query(
+                    "UPDATE person_meetings SET follow_up_at = ?, follow_up_note = ? \
+                     WHERE id = ?",
+                )
+                .bind(&follow_up_at)
+                .bind(&follow_up_note)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+            id
+        }
+        None => {
+            let id = Uuid::now_v7().to_string();
+            sqlx::query(
+                "INSERT INTO person_meetings \
+                 (id, entity_uuid, title, starts_at, ends_at, notes, calendar_synced, \
+                  project_id, follow_up_at, follow_up_note, follow_up_done, meeting_id, note_id) \
+                 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&new.entity_uuid)
+            .bind(title)
+            .bind(start.to_rfc3339())
+            .bind(end.to_rfc3339())
+            .bind(&notes)
+            .bind(&project_id)
+            .bind(&follow_up_at)
+            .bind(&follow_up_note)
+            .bind(meeting_id)
+            .bind(&note_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+            id
+        }
+    };
+
+    // Same last-contact bump as `create_meeting`: only ever moves it forward.
+    let at = start.to_rfc3339();
+    sqlx::query(
+        "UPDATE people SET last_contact_at = ? \
+         WHERE entity_uuid = ? \
+           AND (last_contact_at IS NULL OR last_contact_at < ?)",
+    )
+    .bind(&at)
+    .bind(&new.entity_uuid)
+    .bind(&at)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(id)
+}
+
 async fn bump_last_contact(
     pool: &Pool<Sqlite>,
     entity_uuid: &str,
@@ -1149,5 +1375,113 @@ mod tests {
         assert!(is_quiet(None, now));
         assert!(is_quiet(Some("2026-07-01T12:00:00Z"), now));
         assert!(!is_quiet(Some("2026-08-18T12:00:00Z"), now));
+    }
+
+    fn link(
+        entity_uuid: &str,
+        follow_up_at: Option<&str>,
+        follow_up_note: Option<&str>,
+    ) -> NewMeetingLink {
+        NewMeetingLink {
+            entity_uuid: entity_uuid.to_string(),
+            meeting_id: "rec-1".to_string(),
+            note_id: Some("note-1".to_string()),
+            title: "Standup".to_string(),
+            starts_at: "2026-08-20T15:00:00Z".to_string(),
+            notes: "Discussed the graph".to_string(),
+            follow_up_at: follow_up_at.map(str::to_string),
+            follow_up_note: follow_up_note.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn upsert_for_meeting_is_idempotent_on_person_and_meeting() {
+        let pool = fresh().await;
+        let person = ada(&pool).await;
+        let first = upsert_for_meeting(&pool, &link(&person.entity_uuid, None, None))
+            .await
+            .unwrap();
+        let mut changed = link(&person.entity_uuid, None, None);
+        changed.notes = "Updated notes".to_string();
+        let second = upsert_for_meeting(&pool, &changed).await.unwrap();
+        assert_eq!(first, second);
+
+        let rows = list_for_person(&pool, &person.entity_uuid).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].notes, "Updated notes");
+        assert!(rows[0].calendar_uid.is_none());
+        let stored: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT meeting_id, note_id FROM person_meetings WHERE id = ?",
+        )
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored.0.as_deref(), Some("rec-1"));
+        assert_eq!(stored.1.as_deref(), Some("note-1"));
+
+        let other_meeting = NewMeetingLink {
+            meeting_id: "rec-2".to_string(),
+            ..link(&person.entity_uuid, None, None)
+        };
+        let third = upsert_for_meeting(&pool, &other_meeting).await.unwrap();
+        assert_ne!(first, third);
+    }
+
+    #[tokio::test]
+    async fn upsert_for_meeting_keeps_finished_and_existing_follow_ups() {
+        let pool = fresh().await;
+        let person = ada(&pool).await;
+        let id = upsert_for_meeting(
+            &pool,
+            &link(&person.entity_uuid, Some("2026-08-27"), Some("Send recap")),
+        )
+        .await
+        .unwrap();
+        let row = list_for_person(&pool, &person.entity_uuid).await.unwrap();
+        assert_eq!(row[0].follow_up_note, "Send recap");
+
+        // The owner edits the follow-up by hand, then the write-up runs again.
+        sqlx::query("UPDATE person_meetings SET follow_up_note = 'My own wording' WHERE id = ?")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        upsert_for_meeting(
+            &pool,
+            &link(&person.entity_uuid, Some("2026-09-01"), Some("Generated again")),
+        )
+        .await
+        .unwrap();
+        let row = list_for_person(&pool, &person.entity_uuid).await.unwrap();
+        assert_eq!(row[0].follow_up_note, "My own wording");
+
+        // A finished follow-up is never reopened or replaced.
+        set_follow_up_done(&pool, &id, &person.entity_uuid, true)
+            .await
+            .unwrap();
+        upsert_for_meeting(
+            &pool,
+            &link(&person.entity_uuid, Some("2026-09-05"), Some("Again")),
+        )
+        .await
+        .unwrap();
+        let row = list_for_person(&pool, &person.entity_uuid).await.unwrap();
+        assert!(row[0].follow_up_done);
+        assert_eq!(row[0].follow_up_note, "My own wording");
+    }
+
+    #[tokio::test]
+    async fn upsert_for_meeting_rejects_unknown_people_and_bad_times() {
+        let pool = fresh().await;
+        let ghost = link("00000000-0000-0000-0000-000000000000", None, None);
+        let err = upsert_for_meeting(&pool, &ghost).await.unwrap_err();
+        assert!(err.contains("Person not found"), "{err}");
+        let person = ada(&pool).await;
+        let mut bad = link(&person.entity_uuid, None, None);
+        bad.ends_at = Some("2026-08-20T14:00:00Z".to_string());
+        let err = upsert_for_meeting(&pool, &bad).await.unwrap_err();
+        assert!(err.contains("ends_at"), "{err}");
     }
 }

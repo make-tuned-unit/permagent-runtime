@@ -539,6 +539,32 @@ pub async fn save_meeting_note(
     title: Option<&str>,
     body: &str,
 ) -> Result<MeetingSaveResult, MeetingSaveError> {
+    save_meeting_note_with_meta(
+        pool,
+        brain,
+        project_id,
+        recording_id,
+        idempotent_recording,
+        title,
+        body,
+        None,
+    )
+    .await
+}
+
+/// [`save_meeting_note`] plus the optional `meeting` meta of the save request
+/// (title, times, attendees). The `meetings` row is created or updated in the
+/// same transaction as the note; a replayed save refreshes it too.
+pub async fn save_meeting_note_with_meta(
+    pool: &Pool<Sqlite>,
+    brain: Option<&crate::brain_handle::SafeBrain>,
+    project_id: &str,
+    recording_id: &str,
+    idempotent_recording: bool,
+    title: Option<&str>,
+    body: &str,
+    meeting: Option<&crate::meetings::NewMeetingMeta>,
+) -> Result<MeetingSaveResult, MeetingSaveError> {
     let body = body.trim();
     if body.is_empty() {
         return Err(MeetingSaveError::EmptyBody);
@@ -554,6 +580,8 @@ pub async fn save_meeting_note(
             });
         }
         let note = repair_note_catalogue(pool, brain, project_id, &existing.note_id).await?;
+        crate::meetings::ensure_meeting_for_note(pool, project_id, recording_id, &note, meeting)
+            .await;
         return Ok(MeetingSaveResult {
             note,
             triage: row_to_receipt(&existing, false),
@@ -623,6 +651,26 @@ pub async fn save_meeting_note(
             let _ = tx.rollback().await;
             return Err(MeetingSaveError::Database(e.to_string()));
         }
+    }
+
+    // The meeting row is derived data: a failure here is logged and must not
+    // fail the note save (old clients and retries behave exactly as before).
+    if let Err(e) = crate::meetings::upsert_meeting_on_save_tx(
+        &mut tx,
+        project_id,
+        recording_id,
+        Some(&note_id),
+        title,
+        meeting,
+    )
+    .await
+    {
+        tracing::warn!(
+            target: "permagent::meetings",
+            recording = %recording_id,
+            error = %e,
+            "could not record the meeting row for a saved note"
+        );
     }
 
     tx.commit()
