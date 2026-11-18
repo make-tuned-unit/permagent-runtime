@@ -142,7 +142,6 @@ describe('no layout animation (rule 6)', () => {
     // The dock pushes the page aside, so its open/close must move the layout; guarded off under
     // Reduce Motion and while the pointer owns the width. (Narrow: transform.)
     'components/chat/ChatDock.tsx': 'pane width pushes sibling layout; off while dragging and under Reduce Motion',
-    // Owned by the meetings rebuild in flight on another branch; converted there.
   };
   const LAYOUT_WORD = /(?:^|['"`\s,(])(width|height|left|top|right|bottom|margin[\w-]*|padding[\w-]*|max-height|max-width|min-width|min-height|inset|flex-basis|grid-template-rows)(?=[\s,'"`)]|$)/;
   /** The statement a `transition...:` key starts: up to the first later line indented no deeper than the key. */

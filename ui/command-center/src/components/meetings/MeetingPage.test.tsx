@@ -852,3 +852,39 @@ describe('leaving and editing with a draft', () => {
     expect(m.container.textContent).toContain('This meeting was deleted elsewhere. Your draft is still here.');
   });
 });
+
+describe('narrow layout: the transcript is fetched lazily, once', () => {
+  const realRO = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  beforeEach(() => {
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
+      constructor(private cb: (e: unknown[]) => void) {}
+      observe() { this.cb([{ contentRect: { width: 700 } }]); }
+      disconnect() {}
+    };
+  });
+  afterEach(() => { (globalThis as { ResizeObserver?: unknown }).ResizeObserver = realRO; });
+
+  it('fetches once on first open, keeps it across close and reopen', async () => {
+    await render();
+    A.getMeetingTranscript.mockResolvedValue({ transcript: '**You:** hi there' });
+    expect(A.getMeetingTranscript).not.toHaveBeenCalled();
+    expect(document.getElementById('ms-transcript')).toBeNull();
+    const btn = () => byText(m.container, 'button', /Transcript/)!;
+    await click(btn());
+    await flush(3);
+    await act(async () => { await new Promise(r => setTimeout(r, 400)); });
+    expect(A.getMeetingTranscript).toHaveBeenCalledTimes(1);
+    expect(m.container.textContent).toContain('hi there');
+    await click(btn());
+    await act(async () => { await new Promise(r => setTimeout(r, 400)); });
+    const el = document.getElementById('ms-transcript')!;
+    expect(el).not.toBeNull();
+    expect(el.getAttribute('aria-hidden')).toBe('true');
+    expect(el.hasAttribute('inert')).toBe(true);
+    await click(btn());
+    await flush(3);
+    await act(async () => { await new Promise(r => setTimeout(r, 400)); });
+    expect(A.getMeetingTranscript).toHaveBeenCalledTimes(1);
+    expect(m.container.textContent).toContain('hi there');
+  });
+});

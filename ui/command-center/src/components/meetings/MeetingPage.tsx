@@ -410,7 +410,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
 
   const disclosure = (label: string, meta: string, open: boolean, controls: string, onToggle: () => void) => (
     <button
-      type="button" className="pa-btn pa-btn--row" aria-expanded={open} aria-controls={controls} onClick={onToggle}
+      type="button" className="pa-btn pa-btn--row" aria-expanded={open} aria-controls={open ? controls : undefined} onClick={onToggle}
       style={{
         appearance: 'none', background: 'transparent', border: 0, borderTop: `1px solid ${colors.border}`, borderRadius: 0,
         width: '100%', padding: `${space.xl}px 0`, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: space.md, cursor: 'pointer',
