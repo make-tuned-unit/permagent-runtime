@@ -41,7 +41,7 @@ enum Sides: String, Equatable {
 }
 
 enum Mode: Equatable {
-    case record, selfTest, version, listSourceScope
+    case record, selfTest, version, listSourceScope, probeSystemAudio
 }
 
 struct ArgsError: Error, Equatable {
@@ -92,6 +92,9 @@ struct Args: Equatable {
             case "--list-source-scope":
                 args.mode = .listSourceScope
                 modes += 1
+            case "--probe-system-audio":
+                args.mode = .probeSystemAudio
+                modes += 1
             case "--out", "--parent-pid", "--sides", "--mic-device", "--exclude-bundle-id",
                  "--include-bundle-id", "--part", "--start-ms":
                 guard index < argv.count, !argv[index].isEmpty, !argv[index].hasPrefix("--") else {
@@ -130,12 +133,14 @@ struct Args: Equatable {
                 return fail("unknown argument \(flag)")
             }
         }
-        guard modes <= 1 else { return fail("only one of --self-test, --version and --list-source-scope may be given") }
+        guard modes <= 1 else {
+            return fail("only one of --self-test, --version, --list-source-scope and --probe-system-audio may be given")
+        }
         if let include = args.includeBundleID, include == args.excludeBundleID {
             return fail("--include-bundle-id must name an application other than the excluded one")
         }
         switch args.mode {
-        case .selfTest, .version:
+        case .selfTest, .version, .probeSystemAudio:
             break
         case .listSourceScope:
             guard args.includeBundleID != nil else { return fail("--list-source-scope requires --include-bundle-id") }
@@ -148,6 +153,29 @@ struct Args: Equatable {
             }
         }
         return .success(args)
+    }
+}
+
+// MARK: commands on stdin
+
+enum Command: Equatable {
+    case pause, resume, stop
+    /// nil is Auto.
+    case mic(uid: String?)
+
+    /// One line from the shell. nil for anything that is not a command (it is ignored, never echoed).
+    static func parse(_ line: String) -> Command? {
+        let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch text {
+        case "pause": return .pause
+        case "resume": return .resume
+        case "stop": return .stop
+        default: break
+        }
+        guard text.hasPrefix("mic ") else { return nil }
+        let value = String(text.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return nil }
+        return .mic(uid: value == "auto" ? nil : value)
     }
 }
 
@@ -177,10 +205,38 @@ struct LevelWindow {
         count = 0
     }
 
-    mutating func take() -> Double {
+    /// nil when nothing arrived in the window (which is not the same as silence arriving).
+    mutating func take() -> Double? {
         defer { clear() }
-        guard count > 0 else { return 0 }
+        guard count > 0 else { return nil }
         return Level.fromRMS((sumSquares / Double(count)).squareRoot())
+    }
+}
+
+/// The microphone delivers about one buffer per level tick, so now and then a tick falls
+/// between two buffers. The last value is shown for that one tick instead of a flicker to 0;
+/// a second empty tick in a row reads 0.
+struct LevelHold {
+    private var last: Double = 0
+    private var holding = false
+
+    mutating func next(_ window: Double?) -> Double {
+        if let value = window {
+            last = value
+            holding = false
+            return value
+        }
+        if !holding {
+            holding = true
+            return last
+        }
+        last = 0
+        return 0
+    }
+
+    mutating func reset() {
+        last = 0
+        holding = false
     }
 }
 
@@ -239,6 +295,30 @@ struct MeetingClock {
 
     func meetingMs(partMs: Double) -> Int64 {
         startOffsetMs + Int64(partMs.rounded())
+    }
+
+    /// Host ticks as nanoseconds, in whole numbers and without overflowing on the way.
+    static func nanos(ticks: UInt64, numer: UInt32, denom: UInt32) -> UInt64 {
+        let d = UInt64(max(denom, 1))
+        let n = UInt64(numer)
+        return (ticks / d) * n + (ticks % d) * n / d
+    }
+}
+
+/// Meeting time is awake time: the host clock behind it stops while the Mac sleeps. This
+/// compares it with the clock that keeps counting, so a sleep in the middle of a recording
+/// is reported (`warn gap`, detail `sleep`) with how long it lasted.
+struct SleepWatch {
+    static let thresholdMs: Double = 1_000
+    private var lastAsleepMs: Double?
+
+    /// Both clocks in ms since boot. Returns the ms slept since the previous call, when it was at least a second.
+    mutating func check(awakeMs: Double, continuousMs: Double) -> Double? {
+        let asleepMs = continuousMs - awakeMs
+        defer { lastAsleepMs = asleepMs }
+        guard let last = lastAsleepMs else { return nil }
+        let slept = asleepMs - last
+        return slept >= SleepWatch.thresholdMs ? slept : nil
     }
 }
 
@@ -430,28 +510,113 @@ struct RateEstimator {
 
 /// There is no public call that says whether "System Audio Recording" was allowed: a tap
 /// that was refused still starts and delivers zeros. This is the public-API substitute, and
-/// it is a hint, not a verdict: the tap has never delivered a non-zero sample, and for ten
-/// seconds running some process it listens to has been playing. An app that holds its
-/// output open on true digital silence looks exactly the same.
+/// it is a hint, not a verdict. The condition: the tap has never delivered a non-zero
+/// sample, and for ten seconds running some process it listens to has been playing. An app
+/// that holds its output open on true digital silence (a call nobody is speaking in) looks
+/// exactly the same, so the steps are careful:
+///   1. the first time, only rebuild the tap (one made before the person answered the
+///      permission prompt may stay silent after they allow it);
+///   2. if the new tap is silent for another ten seconds, say so (`silent-so-far`);
+///   3. after that, rebuild every 30 s for as long as nothing has been heard and something plays.
 struct SilenceWatch {
     static let thresholdMs: Double = 10_000
+    static let rebuildEveryMs: Double = 30_000
+
+    enum Action: Equatable {
+        case none
+        /// Build the tap again, quietly.
+        case rebuild
+        /// Raise the soft hint.
+        case warn
+    }
+
+    private enum Stage {
+        case watching, rebuiltOnce, warned
+    }
 
     private(set) var playingSinceMs: Double?
-    private(set) var warned = false
+    private var stage = Stage.watching
+    private var lastRebuildMs: Double = 0
 
-    /// true once, when the warning should be raised.
-    mutating func check(nowMs: Double, silentSinceMs: Double?, tappedProcessPlaying: Bool) -> Bool {
+    var warned: Bool { stage == .warned }
+
+    /// Call once a second while nothing has ever been heard. `silentSinceMs` restarts with every rebuilt tap.
+    mutating func check(nowMs: Double, silentSinceMs: Double?, tappedProcessPlaying: Bool) -> Action {
         guard tappedProcessPlaying else {
             playingSinceMs = nil
-            return false
+            return .none
         }
         let playingSince = playingSinceMs ?? nowMs
         playingSinceMs = playingSince
-        guard !warned, let silentSince = silentSinceMs,
+        guard let silentSince = silentSinceMs,
               nowMs - silentSince >= SilenceWatch.thresholdMs,
-              nowMs - playingSince >= SilenceWatch.thresholdMs else { return false }
-        warned = true
-        return true
+              nowMs - playingSince >= SilenceWatch.thresholdMs else { return .none }
+        switch stage {
+        case .watching:
+            stage = .rebuiltOnce
+            lastRebuildMs = nowMs
+            return .rebuild
+        case .rebuiltOnce:
+            stage = .warned
+            return .warn
+        case .warned:
+            guard nowMs - lastRebuildMs >= SilenceWatch.rebuildEveryMs else { return .none }
+            lastRebuildMs = nowMs
+            return .rebuild
+        }
+    }
+}
+
+// MARK: bounded queue for diagnostics
+
+/// What waits to be written to stderr. When the reader stops reading, the oldest lines go
+/// and are counted; nothing that records audio ever waits on a diagnostic.
+struct DropOldestQueue<Item> {
+    let limit: Int
+    private var items: [Item] = []
+    private(set) var dropped = 0
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+    }
+
+    var isEmpty: Bool { items.isEmpty }
+    var count: Int { items.count }
+
+    mutating func push(_ item: Item) {
+        items.append(item)
+        if items.count > limit {
+            items.removeFirst()
+            dropped += 1
+        }
+    }
+
+    mutating func pop() -> Item? {
+        items.isEmpty ? nil : items.removeFirst()
+    }
+
+    /// How many were dropped since this was last asked.
+    mutating func takeDropped() -> Int {
+        defer { dropped = 0 }
+        return dropped
+    }
+}
+
+/// Did a file operation fail because the file is already there? Looked for through the
+/// chain of underlying errors: AVFoundation's own code (-11823, AVError.fileAlreadyExists),
+/// Cocoa's NSFileWriteFileExistsError, or POSIX EEXIST.
+enum FileExists {
+    static func isCause(_ error: Error?) -> Bool {
+        var current = error as NSError?
+        var depth = 0
+        while let candidate = current, depth < 6 {
+            if candidate.domain == "AVFoundationErrorDomain", candidate.code == -11_823 { return true }
+            if candidate.domain == NSCocoaErrorDomain, candidate.code == NSFileWriteFileExistsError { return true }
+            if candidate.domain == NSPOSIXErrorDomain, candidate.code == Int(EEXIST) { return true }
+            current = candidate.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
     }
 }
 
@@ -555,9 +720,11 @@ enum JSONText {
 
 /// Every line the helper writes to stdout. Field order follows Node 0b.
 enum Message {
-    static func ready(tracks: [String]) -> String {
+    /// `hostTimeNs` and `wallClockMs` are additions to Node 0b: the host clock (mach absolute
+    /// time, in ns) and the wall clock (ms since 1970) at meeting-time zero of this part.
+    static func ready(tracks: [String], hostTimeNs: UInt64, wallClockMs: Int64) -> String {
         let list = tracks.map(JSONText.quote).joined(separator: ",")
-        return #"{"t":"ready","sampleRate":\#(Int(Wire.pcmRate)),"tracks":[\#(list)]}"#
+        return #"{"t":"ready","sampleRate":\#(Int(Wire.pcmRate)),"tracks":[\#(list)],"hostTimeNs":\#(hostTimeNs),"wallClockMs":\#(wallClockMs)}"#
     }
 
     /// float32 samples as little-endian bytes, base64.
@@ -574,12 +741,14 @@ enum Message {
         #"{"t":"level","me":\#(JSONText.unit(me)),"them":\#(JSONText.unit(them))}"#
     }
 
-    /// `track`, `ms` and `detail` are additions to Node 0b, present only when they apply.
-    static func warn(code: String, track: String? = nil, ms: Int64? = nil, detail: String? = nil) -> String {
+    /// `track`, `ms`, `detail` and `durationMs` are additions to Node 0b, present only when they apply.
+    static func warn(code: String, track: String? = nil, ms: Int64? = nil, detail: String? = nil,
+                     durationMs: Int64? = nil) -> String {
         var line = #"{"t":"warn","code":\#(JSONText.quote(code))"#
         if let track { line += #","track":\#(JSONText.quote(track))"# }
         if let ms { line += #","ms":\#(ms)"# }
         if let detail { line += #","detail":\#(JSONText.quote(detail))"# }
+        if let durationMs { line += #","durationMs":\#(durationMs)"# }
         return line + "}"
     }
 
@@ -587,29 +756,61 @@ enum Message {
         #"{"t":"part","n":\#(n),"ms":\#(ms)}"#
     }
 
-    static func stopped(durationMs: Int64, files: [(track: String, file: String)]) -> String {
+    /// `captured` is an addition to Node 0b: whether any non-silent audio was recorded on each side.
+    static func stopped(durationMs: Int64, files: [(track: String, file: String)], capturedMe: Bool, capturedThem: Bool) -> String {
         let list = files.map { "\(JSONText.quote($0.track)):\(JSONText.quote($0.file))" }.joined(separator: ",")
-        return #"{"t":"stopped","durationMs":\#(durationMs),"files":{\#(list)}}"#
+        return #"{"t":"stopped","durationMs":\#(durationMs),"files":{\#(list)},"captured":{"me":\#(capturedMe),"them":\#(capturedThem)}}"#
+    }
+
+    /// `--probe-system-audio`: the only line that mode prints.
+    static func probe(systemAudio: String, detail: String) -> String {
+        #"{"t":"probe","systemAudio":\#(JSONText.quote(systemAudio)),"detail":\#(JSONText.quote(detail))}"#
+    }
+}
+
+// MARK: where the tap's audio is in an IO cycle
+
+/// The channel count of every input stream of the capture device, and which of them are
+/// the tap's. Worked out once when the device is built, from what the device itself says:
+/// the output device's own input streams (a headset's microphone, say) come first, the tap's
+/// stream after them. A cycle whose buffers do not have exactly this shape is refused, so
+/// the output device's own two-channel input can never be recorded as the other side.
+struct TapLayout: Equatable {
+    let channelsPerBuffer: [Int]
+    let tap: Range<Int>
+
+    /// nil unless the channel counts say where the tap is without a doubt. Two shapes do:
+    ///   - everything the clock device has as input, plus the tap, and nothing else: the tap
+    ///     is the streams at the end;
+    ///   - exactly the tap's channels and nothing else, in a shape that is NOT the clock
+    ///     device's own input (the capture device did not take that input in at all).
+    /// A capture device that shows exactly the clock device's own input shape is refused:
+    /// that could be the headset's microphone with the tap's stream missing.
+    static func plan(captureInput: [Int], clockDeviceInput: [Int], tapChannels: Int) -> TapLayout? {
+        guard tapChannels > 0, !captureInput.isEmpty, captureInput.allSatisfy({ $0 > 0 }) else { return nil }
+        let total = captureInput.reduce(0, +)
+        if total == tapChannels, captureInput != clockDeviceInput, !clockDeviceInput.isEmpty {
+            return TapLayout(channelsPerBuffer: captureInput, tap: 0..<captureInput.count)
+        }
+        guard total == clockDeviceInput.reduce(0, +) + tapChannels else { return nil }
+        var sum = 0
+        var first = captureInput.count
+        while first > 0, sum < tapChannels {
+            first -= 1
+            sum += captureInput[first]
+        }
+        guard sum == tapChannels else { return nil }
+        return TapLayout(channelsPerBuffer: captureInput, tap: first..<captureInput.count)
+    }
+
+    func matches(_ cycle: [Int]) -> Bool {
+        cycle == channelsPerBuffer
     }
 }
 
 // MARK: downmix
 
 enum Downmix {
-    /// Which buffers of an IOProc's input list belong to the tap. The tap's stream comes
-    /// after any input streams the output device itself has, so it is always last: one
-    /// interleaved buffer, or one buffer per channel.
-    static func tapBuffers(channelsPerBuffer: [Int], tapChannels: Int) -> Range<Int>? {
-        guard tapChannels > 0, let last = channelsPerBuffer.last else { return nil }
-        let count = channelsPerBuffer.count
-        if last == tapChannels { return (count - 1)..<count }
-        if tapChannels > 1, count >= tapChannels,
-           channelsPerBuffer[(count - tapChannels)...].allSatisfy({ $0 == 1 }) {
-            return (count - tapChannels)..<count
-        }
-        return nil
-    }
-
     /// Every channel of interleaved or planar float32 buffers averaged into one. nil when the
     /// buffers do not agree on a frame count: a stale layout is refused, never reinterpreted.
     /// `silent` is true when every raw sample was exactly zero (two channels that cancel are not silence).

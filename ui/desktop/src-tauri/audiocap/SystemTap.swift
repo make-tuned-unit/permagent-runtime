@@ -6,14 +6,15 @@
 // can see it. Tap auto-start is off: with it on, IO only runs while something is playing,
 // and the meeting clock needs a steady stream of (silent) buffers too.
 //
-// The shape of this setup, and the two failures it is built around, come from the yogurt
-// recorder (MIT, © 2026 Frigade; see THIRD_PARTY_NOTICES.md):
-//   - the buffers arrive at the aggregate device's rate. With a Bluetooth headset's
-//     microphone on, the output runs at 16 kHz while the tap's own format can still say 48:
-//     the device's nominal rate is used, and Track's RateEstimator checks even that against
-//     what really arrives;
-//   - the tap's stream comes after any input streams the output device has, so the tap's
-//     buffers are taken from the END of the IOProc's input list.
+// The shape of this setup, and the failure it is built around, come from the yogurt
+// recorder (MIT, © 2026 Frigade; see THIRD_PARTY_NOTICES.md): the buffers arrive at the
+// aggregate device's rate. With a Bluetooth headset's microphone on, the output runs at
+// 16 kHz while the tap's own format can still say 48: the device's nominal rate is used,
+// and Track's RateEstimator checks even that against what really arrives.
+//
+// WHERE THE TAP'S AUDIO IS. The capture device's input streams are read once when it is
+// built (TapLayout): the output device's own inputs first, the tap's stream after them. A
+// cycle with any other shape is refused. Nothing is guessed from the end of the list.
 //
 // WHICH PROCESSES. One resolver (`resolveScope`) decides, on every build and every time the
 // list of audio processes changes:
@@ -21,8 +22,14 @@
 //   - with `--include-bundle-id`: only that application and the helper processes verified
 //     as its own (ancestry AND executable inside the app bundle). If none can be verified
 //     there is NO tap: never a global one, never an empty mixdown.
-// A tap's process list is fixed when it is created, so a change in the resolved set means
-// a rebuild.
+// When only Permagent's own list changes, the running tap's description is updated in place
+// (kAudioTapPropertyDescription) and read back; anything else, or a failed update, is a rebuild.
+//
+// A DEFAULT OUTPUT THAT IS ITSELF AN AGGREGATE (a Multi-Output Device) cannot be a
+// sub-device of ours. The clock is then taken from its first real sub-device, else from the
+// built-in output; the tap itself listens to processes, not to a device, so what it hears
+// does not change. If no real device can be found: `no-system-audio`, detail
+// `aggregate-output`, once, and no retries until the default output changes.
 
 import AVFoundation
 import AppKit
@@ -41,6 +48,45 @@ func readScopedProcess(_ pid: Int32) -> ScopedProcess? {
     }
     guard length > 0 else { return nil }
     return ScopedProcess(parent: Int32(info.pbi_ppid), executablePath: String(cString: path))
+}
+
+extension HAL {
+    /// The channel count of each stream of a device in one direction, in IO order. nil when it cannot be read.
+    static func streamChannels(_ device: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [Int]? {
+        var propertyAddress = address(kAudioDevicePropertyStreamConfiguration, scope)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &propertyAddress, 0, nil, &size) == noErr else { return nil }
+        let bytes = max(Int(size), MemoryLayout<AudioBufferList>.size)
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { storage.deallocate() }
+        storage.initializeMemory(as: UInt8.self, repeating: 0, count: bytes)
+        guard AudioObjectGetPropertyData(device, &propertyAddress, 0, nil, &size, storage) == noErr else { return nil }
+        let list = UnsafeMutableAudioBufferListPointer(storage.bindMemory(to: AudioBufferList.self, capacity: 1))
+        return list.map { Int($0.mNumberChannels) }
+    }
+
+    static func isAggregate(_ device: AudioObjectID) -> Bool {
+        var transport: UInt32 = 0
+        if read(device, kAudioDevicePropertyTransportType, into: &transport), transport == kAudioDeviceTransportTypeAggregate {
+            return true
+        }
+        var classID: AudioClassID = 0
+        return read(device, kAudioObjectPropertyClass, into: &classID) && classID == kAudioAggregateDeviceClassID
+    }
+
+    static func isBuiltIn(_ device: AudioObjectID) -> Bool {
+        var transport: UInt32 = 0
+        return read(device, kAudioDevicePropertyTransportType, into: &transport) && transport == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    static func hasOutput(_ device: AudioObjectID) -> Bool {
+        !(streamChannels(device, kAudioObjectPropertyScopeOutput) ?? []).isEmpty
+    }
+
+    static func isRunningSomewhere(_ device: AudioObjectID) -> Bool {
+        var running: UInt32 = 0
+        return read(device, kAudioDevicePropertyDeviceIsRunningSomewhere, into: &running) && running != 0
+    }
 }
 
 @available(macOS 14.4, *)
@@ -73,14 +119,17 @@ extension HAL {
 }
 
 enum TapBuffers {
-    /// The tap's audio out of an IOProc input list, as one channel. nil when the list does
-    /// not look like the format the tap was built with (a stale format is dropped, not read).
-    static func mono(_ list: UnsafeMutableAudioBufferListPointer, tapChannels: Int) -> (samples: [Float], silent: Bool)? {
-        let channelCounts = list.map { Int($0.mNumberChannels) }
-        guard let range = Downmix.tapBuffers(channelsPerBuffer: channelCounts, tapChannels: tapChannels) else { return nil }
+    /// The tap's audio out of an IOProc input list, as one channel. nil unless the list has
+    /// exactly the shape the capture device declared when it was built: a stale or partial
+    /// cycle is dropped, never read as something it is not.
+    static func mono(_ list: UnsafeMutableAudioBufferListPointer, layout: TapLayout) -> (samples: [Float], silent: Bool)? {
+        guard list.count == layout.channelsPerBuffer.count else { return nil }
+        for index in 0..<list.count where Int(list[index].mNumberChannels) != layout.channelsPerBuffer[index] {
+            return nil
+        }
         var parts: [(samples: UnsafeBufferPointer<Float>, channels: Int)] = []
-        parts.reserveCapacity(range.count)
-        for index in range {
+        parts.reserveCapacity(layout.tap.count)
+        for index in layout.tap {
             let buffer = list[index]
             let channels = Int(buffer.mNumberChannels)
             let bytes = Int(buffer.mDataByteSize)
@@ -88,9 +137,77 @@ enum TapBuffers {
                   bytes % (MemoryLayout<Float>.size * channels) == 0 else { return nil }
             let samples = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self),
                                               count: bytes / MemoryLayout<Float>.size)
-            parts.append((samples, channels))
+            parts.append((samples: samples, channels: channels))
         }
         return Downmix.mono(parts)
+    }
+}
+
+/// The pieces a tap needs around it, shared by the recorder's tap and the permission probe.
+@available(macOS 14.4, *)
+enum TapPlumbing {
+    /// The tap's format, when it is 32-bit float PCM with a sane shape; nil otherwise.
+    static func format(of tap: AudioObjectID) -> AudioStreamBasicDescription? {
+        var format = AudioStreamBasicDescription()
+        guard HAL.read(tap, kAudioTapPropertyFormat, into: &format),
+              format.mFormatID == kAudioFormatLinearPCM,
+              format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+              format.mBitsPerChannel == 32,
+              (1...8).contains(Int(format.mChannelsPerFrame)),
+              format.mSampleRate >= 4_000 else { return nil }
+        return format
+    }
+
+    /// The device that clocks our capture device: the default output itself, or, when that
+    /// is an aggregate (a Multi-Output Device), its first real sub-device with output, else
+    /// the built-in output. nil when there is no real output device to be found.
+    static func clockDevice(for output: AudioObjectID) -> (device: AudioObjectID, uid: String)? {
+        if !HAL.isAggregate(output) {
+            guard let uid = HAL.uid(of: output) else { return nil }
+            return (output, uid)
+        }
+        let members = HAL.objectIDs(output, kAudioAggregateDevicePropertyActiveSubDeviceList)
+        let everything = HAL.objectIDs(HAL.system, kAudioHardwarePropertyDevices)
+        let candidates = members + everything.filter { HAL.isBuiltIn($0) }
+        for device in candidates where !HAL.isAggregate(device) && HAL.hasOutput(device) {
+            if let uid = HAL.uid(of: device) { return (device, uid) }
+        }
+        return nil
+    }
+
+    /// A private aggregate device holding one tap, clocked by `clockUID`.
+    static func makeCaptureDevice(name: String, tapUUID: String, clockUID: String) -> (device: AudioObjectID, status: OSStatus) {
+        let subTap: [String: Any] = [
+            kAudioSubTapUIDKey: tapUUID,
+            kAudioSubTapDriftCompensationKey: true,
+        ]
+        let composition: [String: Any] = [
+            kAudioAggregateDeviceNameKey: name,
+            kAudioAggregateDeviceUIDKey: "ai.permagent.audiocap." + UUID().uuidString,
+            kAudioAggregateDeviceMainSubDeviceKey: clockUID,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: clockUID]],
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: false,
+            kAudioAggregateDeviceTapListKey: [subTap],
+        ]
+        var device = HAL.unknown
+        let status = AudioHardwareCreateAggregateDevice(composition as CFDictionary, &device)
+        return (device, status)
+    }
+
+    /// Which input streams of the capture device are the tap's. The device is asked a few
+    /// times, 100 ms apart: its tap stream may not be listed in the instant after creation.
+    static func layout(capture: AudioObjectID, clock: AudioObjectID, tapChannels: Int) -> TapLayout? {
+        let clockInput = HAL.streamChannels(clock, kAudioObjectPropertyScopeInput) ?? []
+        for attempt in 0..<5 {
+            if attempt > 0 { usleep(100_000) }
+            if let captureInput = HAL.streamChannels(capture, kAudioObjectPropertyScopeInput),
+               let layout = TapLayout.plan(captureInput: captureInput, clockDeviceInput: clockInput, tapChannels: tapChannels) {
+                return layout
+            }
+        }
+        return nil
     }
 }
 
@@ -104,16 +221,20 @@ final class SystemTap {
     }
 
     enum Event {
-        /// Capture stopped for a rebuild: the time until `running` is silence in the file.
-        case interrupted(reason: String)
+        /// Capture stopped for a rebuild (the device is already down): the time until
+        /// `running` is silence in the file. `quiet`: nothing but digital silence has ever
+        /// arrived, so there is no hole worth reporting.
+        case interrupted(reason: String, quiet: Bool)
         case running(rate: Double, previousRate: Double?)
-        /// No system audio is being captured (or, for "silent", none has been heard). Detail says why.
+        /// No system audio is being captured, or none has been heard yet. Detail says which.
         case unavailable(detail: String)
+        /// The first non-zero sample after an `unavailable`.
+        case cleared
     }
 
     private enum Outcome {
         case running
-        case failed(String)
+        case failed(String, retry: Bool)
     }
 
     private let config: Config
@@ -127,6 +248,7 @@ final class SystemTap {
 
     private var tapID = HAL.unknown
     private var aggregateID = HAL.unknown
+    private var tapDescription: CATapDescription?
     private var ioProc: AudioDeviceIOProcID?
     private var deviceListeners: [PropertyListener] = []
     private var systemListeners: [PropertyListener] = []
@@ -140,11 +262,13 @@ final class SystemTap {
     private var stopped = false
     private var failures = 0
     private var reportedUnavailable: String?
+    /// An `unavailable` has been sent and no non-zero sample has arrived since.
+    private var clearPending = false
     private var pending: DispatchWorkItem?
     private var pendingScope: DispatchWorkItem?
     private var builtAtMs: Double = 0
     private var lastWatchdogMs: Double = -.infinity
-    /// A non-zero sample has been captured at some point: the permission is proven for this run.
+    /// A non-zero sample has been captured at some point in this run of the helper.
     private var audible = false
     private var silence = SilenceWatch()
 
@@ -181,7 +305,7 @@ final class SystemTap {
             if quietMs > 3_000 {
                 guard nowMs - lastWatchdogMs > 10_000 else { return }
                 lastWatchdogMs = nowMs
-                Log.warn("system audio delivered nothing for \(Int(quietMs)) ms (\(seen.rejected) buffers refused): building the tap again")
+                Log.warn("system audio delivered nothing for \(Int(quietMs)) ms (\(seen.rejected) cycles refused): building the tap again")
                 schedule(reason: "stalled", after: 0)
                 return
             }
@@ -190,12 +314,23 @@ final class SystemTap {
                     audible = true
                     Log.info("system audio is arriving (non-zero samples captured)")
                 }
+                if clearPending {
+                    clearPending = false
+                    onEvent(.cleared)
+                }
                 return
             }
+            // heard earlier in this run: the permission is proven and a quiet stretch is only quiet
             guard !audible else { return }
-            if silence.check(nowMs: nowMs, silentSinceMs: seen.silentSinceMs, tappedProcessPlaying: tappedProcessPlaying()) {
-                Log.warn("system audio has been exact digital silence for \(Int(SilenceWatch.thresholdMs / 1000)) s while another app is playing: System Audio Recording may not be allowed for Permagent (or that app is playing silence)")
-                onEvent(.unavailable(detail: "silent"))
+            switch silence.check(nowMs: nowMs, silentSinceMs: seen.silentSinceMs, tappedProcessPlaying: tappedProcessPlaying()) {
+            case .none:
+                break
+            case .rebuild:
+                // a tap made before the permission was given may stay silent after it is
+                Log.info("system audio: only digital silence while another app plays; building the tap again")
+                rebuild(reason: "silent-recheck", quiet: true)
+            case .warn:
+                raiseSilenceHint()
             }
         }
     }
@@ -216,12 +351,29 @@ final class SystemTap {
         }
     }
 
+    // MARK: the silence hint
+
+    /// Two rebuilt taps have delivered only zeros while something was playing. That is what
+    /// a refused permission looks like, and also what a silent call looks like, so the hint
+    /// is `silent-so-far` and the shell must show it as a hint that clears itself. The probe
+    /// (Probe.swift) is asked first; only if it also hears nothing of our own sound while the
+    /// output device is running does the detail become `permission`. UNVERIFIED until a real
+    /// run: whether a refused permission silences a tap on our own process as well.
+    private func raiseSilenceHint() {
+        var detail = "silent-so-far"
+        let probe = SystemAudioProbe.run()
+        Log.info("system audio probe: \(probe.verdict.rawValue) (\(probe.detail))")
+        if probe.verdict == .silent, probe.outputRunning { detail = "permission" }
+        Log.warn("system audio has been digital silence since the recording began while another app is playing (\(detail)): System Audio Recording may not be allowed for Permagent, or that app is playing silence")
+        clearPending = true
+        onEvent(.unavailable(detail: detail))
+    }
+
     // MARK: scope
 
     static func resolveScope(config: Config, report: Bool) -> TapScope {
         var processes = HAL.audioProcesses()
-        // this helper is named explicitly, so the resolved set does not change (and force a
-        // rebuild) the moment Core Audio lists it
+        // this helper is named explicitly, so the resolved set does not change the moment Core Audio lists it
         if !processes.contains(where: { $0.pid == config.helperPID }),
            let own = HAL.processObject(forPID: config.helperPID) {
             processes.append(AudioProcessInfo(object: own, pid: config.helperPID, bundleID: ""))
@@ -283,6 +435,24 @@ final class SystemTap {
         }
     }
 
+    /// Permagent's own list changed and nothing else: tell the running tap, and read the
+    /// answer back. false means "not applied": the caller rebuilds instead.
+    private func updateExclusions(_ exclude: [AudioObjectID]) -> Bool {
+        guard running, tapID != HAL.unknown, let description = tapDescription else { return false }
+        description.processes = exclude
+        var propertyAddress = HAL.address(kAudioTapPropertyDescription)
+        var object: CATapDescription = description
+        let size = UInt32(MemoryLayout<CATapDescription>.size)
+        guard AudioObjectSetPropertyData(tapID, &propertyAddress, 0, nil, size, &object) == noErr else { return false }
+        var current: Unmanaged<CATapDescription>?
+        var currentSize = UInt32(MemoryLayout<Unmanaged<CATapDescription>?>.size)
+        guard AudioObjectGetPropertyData(tapID, &propertyAddress, 0, nil, &currentSize, &current) == noErr,
+              let current else { return false }
+        // taken unretained: if the system handed over a reference, one small object leaks per
+        // change, which is better than releasing one that was not ours
+        return current.takeUnretainedValue().processes.sorted() == exclude.sorted()
+    }
+
     // MARK: build and teardown (on the tap queue)
 
     private func schedule(reason: String, after delay: Double) {
@@ -293,12 +463,22 @@ final class SystemTap {
         queue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    private func rebuild(reason: String) {
+    private func report(unavailable detail: String) {
+        // said once per cause; the retries that follow are quiet
+        guard reportedUnavailable != detail else { return }
+        reportedUnavailable = detail
+        clearPending = true
+        onEvent(.unavailable(detail: detail))
+    }
+
+    private func rebuild(reason: String, quiet: Bool = false) {
         guard !stopped else { return }
         pending?.cancel()
         pending = nil
-        if running { onEvent(.interrupted(reason: reason)) }
+        // the device goes down first, so no late cycle can start a run after the track was told
+        let wasRunning = running
         teardown()
+        if wasRunning { onEvent(.interrupted(reason: reason, quiet: quiet)) }
         switch build() {
         case .running:
             failures = 0
@@ -308,14 +488,10 @@ final class SystemTap {
             builtAtMs = clock.partMs(host: mach_absolute_time())
             onEvent(.running(rate: rate, previousRate: lastRate))
             lastRate = rate
-        case .failed(let detail):
+        case .failed(let detail, let retry):
             failures += 1
-            // said once per cause; the retries that follow are quiet
-            if reportedUnavailable != detail {
-                reportedUnavailable = detail
-                onEvent(.unavailable(detail: detail))
-            }
-            schedule(reason: "retry", after: RetryLadder.tapDelay(failures: failures))
+            report(unavailable: detail)
+            if retry { schedule(reason: "retry", after: RetryLadder.tapDelay(failures: failures)) }
         }
     }
 
@@ -326,7 +502,7 @@ final class SystemTap {
         let description: CATapDescription
         switch resolved {
         case .unresolved:
-            return .failed("scope-unresolved")
+            return .failed("scope-unresolved", retry: true)
         case .global(let exclude):
             description = CATapDescription(stereoGlobalTapButExcludeProcesses: exclude)
         case .application(let include):
@@ -337,54 +513,43 @@ final class SystemTap {
         description.isPrivate = true
         description.muteBehavior = .unmuted
 
-        var tap = HAL.unknown
-        var status = AudioHardwareCreateProcessTap(description, &tap)
-        guard status == noErr, tap != HAL.unknown else { return .failed("tap-create-\(status)") }
-        tapID = tap
-
-        var format = AudioStreamBasicDescription()
-        guard HAL.read(tap, kAudioTapPropertyFormat, into: &format) else {
-            teardown()
-            return .failed("tap-format-unreadable")
-        }
-        guard format.mFormatID == kAudioFormatLinearPCM,
-              format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
-              format.mBitsPerChannel == 32,
-              (1...8).contains(Int(format.mChannelsPerFrame)),
-              format.mSampleRate >= 4_000 else {
-            teardown()
-            return .failed("tap-format-unsupported")
-        }
         guard let output = HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice),
               let uid = HAL.uid(of: output) else {
-            teardown()
-            return .failed("no-output-device")
+            return .failed("no-output-device", retry: true)
+        }
+        outputUID = uid
+        guard let clockSource = TapPlumbing.clockDevice(for: output) else {
+            Log.warn("the default output (\(HAL.name(of: output))) is an aggregate device with no real output device in it to take a clock from")
+            return .failed("aggregate-output", retry: false)
+        }
+        if clockSource.device != output {
+            Log.info("the default output (\(HAL.name(of: output))) is an aggregate device: clocked by \(HAL.name(of: clockSource.device)) instead")
         }
 
-        let subTap: [String: Any] = [
-            kAudioSubTapUIDKey: description.uuid.uuidString,
-            kAudioSubTapDriftCompensationKey: true,
-        ]
-        let composition: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Permagent meeting capture",
-            kAudioAggregateDeviceUIDKey: "ai.permagent.audiocap." + UUID().uuidString,
-            kAudioAggregateDeviceMainSubDeviceKey: uid,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: uid]],
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: false,
-            kAudioAggregateDeviceTapListKey: [subTap],
-        ]
-        var aggregate = HAL.unknown
-        status = AudioHardwareCreateAggregateDevice(composition as CFDictionary, &aggregate)
-        guard status == noErr, aggregate != HAL.unknown else {
+        var tap = HAL.unknown
+        var status = AudioHardwareCreateProcessTap(description, &tap)
+        guard status == noErr, tap != HAL.unknown else { return .failed("tap-create-\(status)", retry: true) }
+        tapID = tap
+        tapDescription = description
+
+        guard let format = TapPlumbing.format(of: tap) else {
             teardown()
-            return .failed("aggregate-create-\(status)")
+            return .failed("tap-format-unsupported", retry: true)
         }
+        let made = TapPlumbing.makeCaptureDevice(name: "Permagent meeting capture",
+                                                 tapUUID: description.uuid.uuidString, clockUID: clockSource.uid)
+        guard made.status == noErr, made.device != HAL.unknown else {
+            teardown()
+            return .failed("aggregate-create-\(made.status)", retry: true)
+        }
+        let aggregate = made.device
         aggregateID = aggregate
-        outputUID = uid
         tapFormatRate = format.mSampleRate
         tapChannels = Int(format.mChannelsPerFrame)
+        guard let layout = TapPlumbing.layout(capture: aggregate, clock: clockSource.device, tapChannels: tapChannels) else {
+            teardown()
+            return .failed("tap-layout-unknown", retry: true)
+        }
         var effective = format.mSampleRate
         if let nominal = HAL.nominalRate(aggregate), nominal != effective {
             Log.info("the tap says \(Int(effective)) Hz, the device runs at \(Int(nominal)) Hz: using the device's rate")
@@ -392,7 +557,6 @@ final class SystemTap {
         }
         rate = effective
 
-        let channels = tapChannels
         let labelled = effective
         let clock = self.clock
         let monitor = self.monitor
@@ -402,7 +566,7 @@ final class SystemTap {
             let arrivalMs = clock.partMs(host: mach_absolute_time())
             let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             // the downmix copies: the system reuses this memory as soon as the block returns
-            guard let mono = TapBuffers.mono(list, tapChannels: channels) else {
+            guard let mono = TapBuffers.mono(list, layout: layout) else {
                 monitor.reject()
                 return
             }
@@ -415,7 +579,7 @@ final class SystemTap {
         }
         guard status == noErr, let proc else {
             teardown()
-            return .failed("ioproc-\(status)")
+            return .failed("ioproc-\(status)", retry: true)
         }
         ioProc = proc
 
@@ -441,9 +605,9 @@ final class SystemTap {
         status = AudioDeviceStart(aggregate, proc)
         guard status == noErr else {
             teardown()
-            return .failed("device-start-\(status)")
+            return .failed("device-start-\(status)", retry: true)
         }
-        Log.info("system audio tap running: \(Int(effective)) Hz, \(channels) channel(s), clocked by \(HAL.name(of: output))")
+        Log.info("system audio tap running: \(Int(effective)) Hz, \(tapChannels) channel(s), input streams \(layout.channelsPerBuffer) with the tap at \(layout.tap.lowerBound)..<\(layout.tap.upperBound), clocked by \(HAL.name(of: clockSource.device))")
         return .running
     }
 
@@ -461,6 +625,7 @@ final class SystemTap {
         ioProc = nil
         aggregateID = HAL.unknown
         tapID = HAL.unknown
+        tapDescription = nil
         running = false
     }
 
@@ -503,6 +668,12 @@ final class SystemTap {
             self.pendingScope = nil
             let resolved = SystemTap.resolveScope(config: self.config, report: false)
             guard resolved != self.scope else { return }
+            // one of Permagent's own audio processes came or went: no need to stop listening
+            if case .global(let exclude) = resolved, case .global(_)? = self.scope, self.updateExclusions(exclude) {
+                self.scope = resolved
+                Log.info("tap scope updated in place: every process except \(exclude.count) of Permagent's own audio process(es)")
+                return
+            }
             self.rebuild(reason: "audio-processes-changed")
         }
         pendingScope = item

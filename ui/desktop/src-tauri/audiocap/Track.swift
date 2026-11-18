@@ -11,8 +11,9 @@
 // stretch of padding on one side never holds up the other side or the commands.
 //
 // The file-writing technique (AVAssetWriter fed LPCM sample buffers, HE-AAC first, movie
-// fragments, silence written out rather than left as a timestamp gap) follows the yogurt
-// recorder, MIT, © 2026 Frigade; see THIRD_PARTY_NOTICES.md.
+// fragments, silence written out rather than left as a timestamp gap, waiting for the
+// encoder rather than losing time) follows the yogurt recorder, MIT, © 2026 Frigade; see
+// THIRD_PARTY_NOTICES.md.
 
 import AVFoundation
 import CoreMedia
@@ -25,11 +26,12 @@ struct EncoderCandidate {
     let bitRate: Int
 
     /// Tried in order; the first one AVAssetWriter accepts and starts is used, and the choice
-    /// is logged. HE-AAC at 16 kb/s keeps an hour of speech near 7 MB a side; some encoders
-    /// only offer it at 32 kHz. AAC-LC is the fallback every Mac has.
+    /// is logged. 32 kb/s, because these files are what a later, better transcription reads:
+    /// about 14 MB an hour a side. HE-AAC where the Mac's encoder takes it at that rate (some
+    /// only offer it at 32 kHz), else AAC-LC, which every Mac has.
     static let ladder: [EncoderCandidate] = [
-        EncoderCandidate(label: "he-aac", formatID: kAudioFormatMPEG4AAC_HE, sampleRate: 48_000, bitRate: 16_000),
-        EncoderCandidate(label: "he-aac", formatID: kAudioFormatMPEG4AAC_HE, sampleRate: 32_000, bitRate: 16_000),
+        EncoderCandidate(label: "he-aac", formatID: kAudioFormatMPEG4AAC_HE, sampleRate: 48_000, bitRate: 32_000),
+        EncoderCandidate(label: "he-aac", formatID: kAudioFormatMPEG4AAC_HE, sampleRate: 32_000, bitRate: 32_000),
         EncoderCandidate(label: "aac-lc", formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, bitRate: 32_000),
         EncoderCandidate(label: "aac-lc", formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, bitRate: 48_000),
         EncoderCandidate(label: "aac-lc", formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, bitRate: 64_000),
@@ -86,6 +88,8 @@ final class Track {
     private var finished = false
     /// The source was rebuilt after audio had been flowing: report the hole when audio comes back.
     private var gapPending = false
+    /// A non-zero sample has been recorded on this side.
+    private var heardSound = false
 
     // counts for stderr
     private var buffers = 0
@@ -98,6 +102,11 @@ final class Track {
 
     private let levelLock = NSLock()
     private var levelWindow = LevelWindow()
+    private var levelHold = LevelHold()
+
+    private enum OpenResult {
+        case opened, exists, noEncoder
+    }
 
     init(name: String, fileName: String, directory: URL, startOffsetMs: Int64, output: Output) {
         self.name = name
@@ -110,19 +119,28 @@ final class Track {
 
     // MARK: lifecycle (called by the recorder)
 
-    /// Opens the file. Called once, before `ready`.
+    /// Opens the file. Called once, before `ready`. A file that is already there is never
+    /// touched: AVAssetWriter refuses to write over one, and when it refuses for that reason
+    /// nothing is deleted (see `openWriter`).
     func open() throws {
-        guard !FileManager.default.fileExists(atPath: url.path) else { throw TrackError.exists(fileName) }
-        guard openWriter(from: 0) else { throw TrackError.noEncoder(fileName) }
+        switch openWriter(from: 0) {
+        case .opened: return
+        case .exists: throw TrackError.exists(fileName)
+        case .noEncoder: throw TrackError.noEncoder(fileName)
+        }
     }
 
-    /// Startup failed after this file was opened: remove the empty file again.
+    /// This side will not be kept (startup failed after the file was opened, or the only
+    /// side asked for was refused): stop, and remove the file this run created.
     func discard() {
         queue.sync {
+            finished = true
+            let created = writer != nil
             writer?.cancelWriting()
             writer = nil
             input = nil
             fileDead = true
+            if created { try? FileManager.default.removeItem(at: url) }
         }
     }
 
@@ -139,16 +157,18 @@ final class Track {
             self.timeline.invalidate()
             self.levelLock.lock()
             self.levelWindow.clear()
+            self.levelHold.reset()
             self.levelLock.unlock()
         }
     }
 
     /// The source stopped and will be rebuilt: the next buffer starts a new run, and the
-    /// time until then is silence in the file.
-    func resync() {
+    /// time until then is silence in the file. `reportGap` false is for a rebuild made while
+    /// nothing but digital silence has ever arrived: there is no audio for a hole to be in.
+    func resync(reportGap: Bool = true) {
         queue.async {
             guard !self.finished else { return }
-            if self.timeline.hasRun { self.gapPending = true }
+            if self.timeline.hasRun, reportGap { self.gapPending = true }
             self.endRun()
             self.timeline.invalidate()
             self.estimator.reset()
@@ -163,17 +183,20 @@ final class Track {
     /// never has to encode a whole meeting of silence in one go.
     func keepUp(nowMs: Double) {
         queue.async {
-            guard !self.finished, !self.fileDead, !self.fileReopened, !self.timeline.hasRun else { return }
+            guard !self.finished, !self.fileDead, !self.timeline.hasRun else { return }
+            // no run is waiting to restart on a replaced file: the new file only needs its silence
+            self.fileReopened = false
             let target = Int64(((nowMs - 2_000) * self.fileRate / 1000).rounded())
             if target > self.filePts { self.pad(to: target) }
         }
     }
 
-    /// 0..1 over what arrived since the last call.
+    /// 0..1 over what arrived since the last call. A tick that falls between two buffers
+    /// shows the last value once instead of dropping to 0 (LevelHold).
     func takeLevel() -> Double {
         levelLock.lock()
         defer { levelLock.unlock() }
-        return levelWindow.take()
+        return levelHold.next(levelWindow.take())
     }
 
     func logCounts() {
@@ -183,16 +206,17 @@ final class Track {
         }
     }
 
-    /// Stops taking audio and sends what is left of the stream. Returns how long the file is, in part ms.
-    func settle() -> Double {
-        queue.sync { () -> Double in
+    /// Stops taking audio and sends what is left of the stream. Returns how long the file is,
+    /// in part ms, and whether any non-silent audio was recorded on this side.
+    func settle() -> (endMs: Double, captured: Bool) {
+        queue.sync { () -> (endMs: Double, captured: Bool) in
             if !finished {
                 finished = true
                 endRun()
                 timeline.invalidate()
-                fileReopened = false
             }
-            return Double(filePts) / fileRate * 1000
+            fileReopened = false
+            return (Double(filePts) / fileRate * 1000, heardSound)
         }
     }
 
@@ -224,11 +248,20 @@ final class Track {
 
     // MARK: the file writer
 
-    private func openWriter(from first: Int) -> Bool {
+    /// NEVER OVERWRITE. AVAssetWriter cannot write to a path that exists, so the file cannot
+    /// be created exclusively up front and handed to it. Instead: a path that is there before
+    /// a start is refused, and a start that fails BECAUSE the file is there (FileExists) is
+    /// refused without deleting anything. Only a start that failed for another reason has
+    /// its own leftover removed before the next encoder is tried. The window that remains:
+    /// a writer that failed for another reason without creating the file, and a second
+    /// helper creating that very path in the instant before the cleanup. That needs two
+    /// helpers started on the same folder and part within the same millisecond.
+    private func openWriter(from first: Int) -> OpenResult {
         var index = first
         while index < EncoderCandidate.ladder.count {
             let candidate = EncoderCandidate.ladder[index]
             index += 1
+            if FileManager.default.fileExists(atPath: url.path) { return .exists }
             guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: candidate.sampleRate,
                                              channels: 1, interleaved: false),
                   let writer = try? AVAssetWriter(outputURL: url, fileType: .m4a) else { continue }
@@ -241,6 +274,7 @@ final class Track {
             guard writer.canAdd(input) else { continue }
             writer.add(input)
             guard writer.startWriting() else {
+                if FileExists.isCause(writer.error) { return .exists }
                 Log.warn("\(name): \(candidate.label) at \(Int(candidate.sampleRate)) Hz would not start: \(describe(writer.error))")
                 try? FileManager.default.removeItem(at: url)
                 continue
@@ -262,9 +296,9 @@ final class Track {
             self.sourceFormat = nil
             self.toFile = nil
             Log.info("\(name): writing \(fileName) as \(candidate.label), \(Int(candidate.sampleRate)) Hz mono, \(candidate.bitRate) b/s, 5 s fragments")
-            return true
+            return .opened
         }
-        return false
+        return .noEncoder
     }
 
     /// The writer stopped. In the first ten seconds that is an encoder that accepted its
@@ -277,15 +311,19 @@ final class Track {
         let early = filePts < Int64(fileRate * 10)
         writer = nil
         input = nil
+        let stoppedAtMs = Double(filePts) / fileRate * 1000
         if early, candidateIndex + 1 < EncoderCandidate.ladder.count {
+            // this run created the file and has written under ten seconds to it
             try? FileManager.default.removeItem(at: url)
-            if openWriter(from: candidateIndex + 1) {
+            if case .opened = openWriter(from: candidateIndex + 1) {
                 fileReopened = true
                 Log.warn("\(name): the first encoder failed (\(reason)); started again with the next one")
                 return
             }
         }
         fileDead = true
+        // said at once, so the shell can restart the helper as a new part and keep retaining audio
+        output.send(Message.warn(code: "file-failed", track: name, ms: meetingMs(stoppedAtMs)))
         Log.warn("write \(name): the file writer stopped (\(reason)); \(fileName) keeps what was written and the pcm stream carries on")
     }
 
@@ -449,6 +487,7 @@ final class Track {
             Log.warn("\(name): the source says \(Int(labelled)) Hz but delivers about \(Int(actual)) Hz; using \(Int(actual)) Hz")
         }
         if paused { return }
+        if !heardSound, samples.contains(where: { $0 != 0 }) { heardSound = true }
 
         if fileReopened {
             fileReopened = false

@@ -181,24 +181,35 @@ final class SourceMonitor {
 
 enum MicBuffers {
     /// The first channel of a tap buffer as float32 (a many-channel interface's first input).
+    /// Read from the buffer list itself, which has one layout rule for every format: an
+    /// interleaved buffer holds all channels frame by frame, otherwise the first buffer is
+    /// the first channel.
     static func firstChannel(_ buffer: AVAudioPCMBuffer) -> [Float]? {
         let frames = Int(buffer.frameLength)
-        guard frames > 0 else { return nil }
-        let stride = max(1, buffer.stride)
+        let format = buffer.format
+        guard frames > 0, format.channelCount > 0 else { return nil }
+        let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        guard let first = list.first, let data = first.mData else { return nil }
+        let stride = format.isInterleaved ? Int(format.channelCount) : 1
+        let available = Int(first.mDataByteSize)
         var out = [Float](repeating: 0, count: frames)
-        if let channels = buffer.floatChannelData {
-            let source = channels[0]
+        switch format.commonFormat {
+        case .pcmFormatFloat32:
+            guard available >= frames * stride * MemoryLayout<Float>.size else { return nil }
+            let source = data.assumingMemoryBound(to: Float.self)
             for index in 0..<frames {
                 let value = source[index * stride]
                 out[index] = value.isFinite ? value : 0
             }
-        } else if let channels = buffer.int16ChannelData {
-            let source = channels[0]
+        case .pcmFormatInt16:
+            guard available >= frames * stride * MemoryLayout<Int16>.size else { return nil }
+            let source = data.assumingMemoryBound(to: Int16.self)
             for index in 0..<frames { out[index] = Float(source[index * stride]) / 32_768 }
-        } else if let channels = buffer.int32ChannelData {
-            let source = channels[0]
+        case .pcmFormatInt32:
+            guard available >= frames * stride * MemoryLayout<Int32>.size else { return nil }
+            let source = data.assumingMemoryBound(to: Int32.self)
             for index in 0..<frames { out[index] = Float(source[index * stride]) / 2_147_483_648 }
-        } else {
+        default:
             return nil
         }
         return out
@@ -297,6 +308,8 @@ final class Mic {
             pending?.cancel()
             pending = nil
             if let engine {
+                // stopped first, so no late buffer can start a run after the track was told
+                halt(engine)
                 onEvent(.interrupted(reason: "microphone-switch"))
                 // the same engine on another device loses far less than a new engine
                 let target = selectedUID.flatMap(HAL.inputDevice(forUID:))
@@ -360,15 +373,21 @@ final class Mic {
 
     private func rebuild(reason: String) {
         guard !stopped else { return }
-        if engine != nil { onEvent(.interrupted(reason: reason)) }
+        // the engine goes down first, so no late buffer can start a run after the track was told
+        let wasUp = engine != nil
         tearDown()
+        if wasUp { onEvent(.interrupted(reason: reason)) }
         bringUp()
+    }
+
+    private func halt(_ engine: AVAudioEngine) {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
     }
 
     private func tearDown() {
         guard let engine else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        halt(engine)
         self.engine = nil
     }
 
@@ -443,6 +462,12 @@ final class Mic {
     /// The engine stopped itself because a device or a format moved under it.
     private func configurationChanged() {
         guard !stopped, let engine else { return }
+        // still running: nothing was interrupted (our own device switch also posts this notice)
+        if engine.isRunning, selectedUID.map({ HAL.inputDevice(forUID: $0) != nil }) ?? true {
+            Log.info("microphone configuration changed; the engine is still running")
+            return
+        }
+        halt(engine)
         onEvent(.interrupted(reason: "configuration-changed"))
         // the chosen microphone was unplugged: never start the old engine on it again
         if let uid = selectedUID, HAL.inputDevice(forUID: uid) == nil {
@@ -450,11 +475,6 @@ final class Mic {
             bringUp()
             return
         }
-        if engine.isRunning {
-            cameUp(engine)
-            return
-        }
-        engine.inputNode.removeTap(onBus: 0)
         if installTap(on: engine) {
             engine.prepare()
             do {
@@ -470,9 +490,8 @@ final class Mic {
         bringUp()
     }
 
+    /// `engine` has been halted.
     private func move(_ engine: AVAudioEngine, to device: AudioObjectID) -> Bool {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
         guard point(engine.inputNode, at: device), installTap(on: engine) else { return false }
         engine.prepare()
         do {

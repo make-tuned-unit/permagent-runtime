@@ -1,4 +1,8 @@
 // Output.swift — the two channels back to the shell: stdout (protocol lines) and stderr (diagnostics).
+//
+// Neither can stall the recording. Both hand their lines to a bounded backlog that one
+// writer thread empties; a reader that stops reading costs the oldest pcm frames (stdout)
+// or the oldest diagnostics (stderr), never a blocked audio or track queue.
 
 import Darwin
 import Foundation
@@ -12,35 +16,106 @@ enum ExitCode: Int32 {
     case unfinished = 4
 }
 
-/// stderr. Counts, levels, rates, status codes and device names only: never audio content.
-/// Written with write(2) directly: a closed stderr must not raise the exception FileHandle raises.
-enum Log {
-    private static let lock = NSLock()
-
-    static func line(_ text: String) {
-        let bytes = Array((text + "\n").utf8)
-        lock.lock()
-        defer { lock.unlock() }
+/// Writes all of `data` to a file descriptor with write(2). false when the descriptor can no longer be written.
+private func writeFully(_ descriptor: Int32, _ data: Data) -> Bool {
+    data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
+        guard let base = bytes.baseAddress else { return true }
         var offset = 0
         while offset < bytes.count {
-            let written = bytes.withUnsafeBytes { Darwin.write(2, $0.baseAddress! + offset, bytes.count - offset) }
+            let written = Darwin.write(descriptor, base + offset, bytes.count - offset)
             if written < 0 {
                 if errno == EINTR { continue }
-                return
+                if errno == EAGAIN {
+                    usleep(1_000)
+                    continue
+                }
+                return false
             }
             offset += written
         }
+        return true
+    }
+}
+
+/// stderr. Counts, levels, rates, status codes and device names only: never audio content.
+/// `line` returns at once: the text waits in a bounded queue (the oldest lines are dropped
+/// and counted when the reader does not keep up) and a writer thread does the write(2).
+/// write(2) rather than FileHandle: a closed stderr must not raise FileHandle's exception.
+enum Log {
+    static let maxQueuedLines = 2_000
+
+    private final class Writer {
+        let condition = NSCondition()
+        var queue = DropOldestQueue<Data>(limit: Log.maxQueuedLines)
+        var started = false
+        var busy = false
+        var broken = false
+
+        func enqueue(_ text: String) {
+            var data = Data(text.utf8)
+            data.append(0x0A)
+            condition.lock()
+            if !broken {
+                queue.push(data)
+                if !started {
+                    started = true
+                    Thread.detachNewThread { [self] in run() }
+                }
+                condition.broadcast()
+            }
+            condition.unlock()
+        }
+
+        func run() {
+            while true {
+                condition.lock()
+                while queue.isEmpty { condition.wait() }
+                let dropped = queue.takeDropped()
+                let next = queue.pop()
+                busy = true
+                condition.unlock()
+                var ok = true
+                if dropped > 0 {
+                    ok = writeFully(2, Data("WARN log: \(dropped) diagnostic line(s) were dropped because stderr was not being read\n".utf8))
+                }
+                if ok, let next { ok = writeFully(2, next) }
+                condition.lock()
+                busy = false
+                if !ok { broken = true }
+                condition.broadcast()
+                condition.unlock()
+                if !ok { return }
+            }
+        }
+
+        /// Waits until everything queued has been written, the stream broke, or `timeout` passed.
+        func drain(timeout: Double) {
+            let deadline = Date(timeIntervalSinceNow: timeout)
+            condition.lock()
+            while !broken, started, !queue.isEmpty || busy {
+                if !condition.wait(until: deadline) { break }
+            }
+            condition.unlock()
+        }
     }
 
+    private static let writer = Writer()
+
+    static func line(_ text: String) { writer.enqueue(text) }
     static func info(_ text: String) { line("INFO " + text) }
     /// Something went wrong and the recording carries on.
     static func warn(_ text: String) { line("WARN " + text) }
     /// Fatal: the process exits non-zero right after an ERROR line.
     static func error(_ kind: String, _ text: String) { line("ERROR \(kind) \(text)") }
+
+    /// Before exiting: give what is queued a moment to be written. Never waits longer than `timeout`.
+    static func drain(timeout: Double = 1) { writer.drain(timeout: timeout) }
 }
 
+/// Says why on stderr and exits. Waits at most a second for stderr, so a reader that is gone cannot hold the exit.
 func die(_ kind: String, _ message: String, _ code: ExitCode) -> Never {
     Log.error(kind, message)
+    Log.drain()
     exit(code.rawValue)
 }
 
@@ -57,7 +132,6 @@ final class Output {
     private var backlog = StreamBacklog<Data>(maxPCM: Output.maxQueuedPCM)
     private var closing = false
     private var broken = false
-    private var overflowEpisodes = 0
     private let finished = DispatchSemaphore(value: 0)
     private var onBroken: (() -> Void)?
 
@@ -75,7 +149,6 @@ final class Output {
         if !broken && !closing {
             if backlog.push(kind, data) {
                 overflowed = true
-                overflowEpisodes += 1
                 var warning = Data(Message.warn(code: "gap", detail: "stream-overflow").utf8)
                 warning.append(0x0A)
                 _ = backlog.push(.control, warning)
@@ -104,7 +177,7 @@ final class Output {
                 break
             }
             condition.unlock()
-            if !Output.writeAll(next) {
+            if !writeFully(1, next) {
                 condition.lock()
                 broken = true
                 let dropped = backlog.droppedPCM
@@ -115,25 +188,5 @@ final class Output {
             }
         }
         finished.signal()
-    }
-
-    private static func writeAll(_ data: Data) -> Bool {
-        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
-            guard let base = bytes.baseAddress else { return true }
-            var offset = 0
-            while offset < bytes.count {
-                let written = Darwin.write(1, base + offset, bytes.count - offset)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    if errno == EAGAIN {
-                        usleep(1_000)
-                        continue
-                    }
-                    return false
-                }
-                offset += written
-            }
-            return true
-        }
     }
 }
