@@ -540,13 +540,11 @@ export function NotesPanel({ project }: { project: Project }) {
                   <button
                     type="button"
                     className="pa-btn pa-btn--row"
-                    {...(meetingRow && !legacyOpen.has(note.id)
-                      ? { 'aria-label': `Open meeting: ${note.title || firstLine(note.body)}` }
-                      : {
-                        'aria-expanded': isOpen,
-                        'aria-label': `${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`,
-                        'aria-controls': isOpen ? `note-body-${note.id}` : undefined,
-                      })}
+                    aria-expanded={meetingRow && !legacyOpen.has(note.id) ? undefined : isOpen}
+                    aria-label={meetingRow && !legacyOpen.has(note.id)
+                      ? `Open meeting: ${note.title || firstLine(note.body)}`
+                      : `${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
+                    aria-controls={!(meetingRow && !legacyOpen.has(note.id)) && isOpen ? `note-body-${note.id}` : undefined}
                     aria-busy={opening === note.id || undefined}
                     onClick={() => { if (meetingRow) { void openMeeting(note); } else toggleExpanded(note.id); }}
                     style={{

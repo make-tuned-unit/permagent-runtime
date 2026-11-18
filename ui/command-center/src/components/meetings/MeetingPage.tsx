@@ -270,7 +270,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
     return shell(
       <div style={{ padding: space.huge }}>
         <SkelBox>
-          <div style={{ maxWidth: 968, margin: '0 auto', display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) 300px' : '1fr', columnGap: 48, rowGap: space.huge }} role="status" aria-label="Loading the meeting">
+          <div style={{ maxWidth: 968, margin: '0 auto', display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) 300px' : '1fr', columnGap: 2 * space.huge, rowGap: space.huge }} role="status" aria-label="Loading the meeting">
             <div style={{ gridColumn: '1 / -1' }}><Skeleton width={320} height={32} /></div>
             <SkeletonText lines={8} />
             {wide && <SkeletonText lines={5} />}
@@ -403,7 +403,7 @@ export function MeetingPage({ meetingId, onBack }: { meetingId: string; onBack: 
         </div>
       )}
       <div style={{ maxWidth: 968 + 2 * space.huge, margin: '0 auto', padding: space.huge }}>
-        <div style={{ display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) 300px' : 'minmax(0, 1fr)', columnGap: 48, alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: wide ? 'minmax(0, 1fr) 300px' : 'minmax(0, 1fr)', columnGap: 2 * space.huge, alignItems: 'start' }}>
           <div style={{ gridColumn: '1 / -1', marginBottom: space.huge }}>
             {renaming !== null ? (
               <TextField

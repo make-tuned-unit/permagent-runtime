@@ -46,7 +46,7 @@ describe('the person page meetings', () => {
     await click(byLabel(m.container, 'Done: Send the quote'));
     await flush(2);
     expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), true);
-    expect((byLabel(m.container, 'Done: Send the quote') as HTMLInputElement).checked).toBe(true);
+    expect(byLabel(m.container, 'Done: Send the quote')?.getAttribute('aria-checked')).toBe('true');
   });
 
   it('a failed tick goes back', async () => {
@@ -54,7 +54,7 @@ describe('the person page meetings', () => {
     await render([row({ id: 'a', follow_up_note: 'Send the quote', follow_up_at: at(2026, 11, 20) })], onDone);
     await click(byLabel(m.container, 'Done: Send the quote'));
     await flush(3);
-    expect((byLabel(m.container, 'Done: Send the quote') as HTMLInputElement).checked).toBe(false);
+    expect(byLabel(m.container, 'Done: Send the quote')?.getAttribute('aria-checked')).toBe('false');
   });
 
   it('an overdue date reads "Was due", and done items hide behind Show done', async () => {

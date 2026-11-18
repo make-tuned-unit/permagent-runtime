@@ -21,8 +21,9 @@
 .ms-summary li { position: relative; padding-left: var(--ms-indent); margin: 0 0 var(--ms-gap-sm); white-space: pre-line; }
 .ms-summary ul > li::before {
   content: ''; position: absolute; left: 0; top: 0.62em; width: var(--ms-dot); height: var(--ms-dot);
-  border-radius: 50%; background: var(--ms-dim);
+  border-radius: var(--ms-dot-r); background: var(--ms-dim);
 }
+.ms-summary li > p { margin: 0; }
 .ms-summary ol > li { counter-increment: ms; }
 .ms-summary ol > li::before { content: counter(ms) '.'; position: absolute; left: 0; color: var(--ms-dim); }
 .ms-summary[data-dim='true'] { opacity: 0.6; }

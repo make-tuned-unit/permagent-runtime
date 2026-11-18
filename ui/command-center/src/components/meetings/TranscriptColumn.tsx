@@ -7,7 +7,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { FiX } from 'react-icons/fi';
 import { api } from '../../lib/api';
-import { readingLeading, space, textSize, type } from '../../styles/tokens';
+import { radius, readingLeading, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
@@ -65,7 +65,7 @@ export function TranscriptColumn({ meetingId, version, onClose, showHeader = tru
             {lines.map((l, i) => {
               const hit = needle && l.words.toLowerCase().includes(needle);
               return (
-                <div key={i} style={{ padding: `${space.md}px ${space.md}px`, margin: `0 -${space.md}px`, borderRadius: 6, background: hit ? colors.cyanSoft : 'transparent', fontSize: textSize.body, lineHeight: readingLeading, color: colors.text, overflowWrap: 'anywhere' }}>
+                <div key={i} style={{ padding: `${space.md}px ${space.md}px`, margin: `0 -${space.md}px`, borderRadius: radius.sm, background: hit ? colors.cyanSoft : 'transparent', fontSize: textSize.body, lineHeight: readingLeading, color: colors.text, overflowWrap: 'anywhere' }}>
                   {l.who ? <Fragment><span style={{ fontWeight: 600 }}>{l.who}</span>{' '}</Fragment> : null}{l.words}
                 </div>
               );

@@ -55,8 +55,8 @@ export function PersonMeetingsList({ rows, firstName, onFollowUpDone, now }: {
     const done = isDone(r);
     return (
       <div key={r.id} style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.sm}px 0` }}>
-        <span style={{ paddingTop: 1 }}><TickBox checked={done} pending={pending.has(r.id)} onChange={n => { void tick(r, n); }} label={`Done: ${r.follow_up_note || `follow up on ${r.title}`}`} /></span>
-        <span style={{ width: 76, flexShrink: 0, fontSize: textSize.caption, color: colors.textMuted, paddingTop: 1 }}>You owe</span>
+        <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={pending.has(r.id)} onChange={n => { void tick(r, n); }} label={`Done: ${r.follow_up_note || `follow up on ${r.title}`}`} /></span>
+        <span style={{ width: 76, flexShrink: 0, fontSize: textSize.caption, color: colors.textMuted, paddingTop: space.xxs }}>You owe</span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: textSize.body, lineHeight: 1.4, color: done ? colors.textMuted : colors.text, textDecoration: done ? 'line-through' : 'none' }}>{r.follow_up_note || 'Follow up'}</div>
           <div style={{ fontSize: textSize.caption, color: colors.textDim }}>

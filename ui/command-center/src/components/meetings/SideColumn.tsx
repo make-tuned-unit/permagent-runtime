@@ -27,7 +27,7 @@ export function TodoRow({ card, done, pending, onToggle, onOpen }: {
   const owner = card.ownerIsYou ? 'You' : card.ownerName || 'No owner';
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
-      <span style={{ paddingTop: 1 }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: ${card.title}`} /></span>
+      <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: ${card.title}`} /></span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={onOpen}
           style={{
@@ -57,7 +57,7 @@ export function FollowUpRow({ row, done, pending, onToggle, onOpenPerson }: {
   const f = row.followUp!;
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, padding: `${space.md}px 0`, borderTop: `1px solid ${colors.border}` }}>
-      <span style={{ paddingTop: 1 }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: follow up with ${row.displayName}`} /></span>
+      <span style={{ paddingTop: space.xxs }}><TickBox checked={done} pending={pending} onChange={onToggle} label={`Done: follow up with ${row.displayName}`} /></span>
       <div style={{ flex: 1, minWidth: 0 }}>
         <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={onOpenPerson}
           style={{ '--pa-btn-pad': '0', '--pa-btn-fg': colors.text, '--pa-btn-weight': 600, justifyContent: 'flex-start', height: 'auto', minHeight: 0, fontSize: textSize.body, lineHeight: 1.4 } as React.CSSProperties}>

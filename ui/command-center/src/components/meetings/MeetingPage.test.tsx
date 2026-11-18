@@ -324,7 +324,7 @@ describe('to-dos and follow-ups', () => {
     await click(byLabel(m.container, 'Done: Send the revised quote'));
     await flush(2);
     expect(A.setMeetingTodoDone).toHaveBeenCalledWith('rec-1', 'c1', true);
-    expect((byLabel(m.container, 'Done: Send the revised quote') as HTMLInputElement).checked).toBe(true);
+    expect(byLabel(m.container, 'Done: Send the revised quote')?.getAttribute('aria-checked')).toBe('true');
   });
 
   it('a failed tick goes back and says so', async () => {
@@ -332,7 +332,7 @@ describe('to-dos and follow-ups', () => {
     A.setMeetingTodoDone.mockRejectedValue(httpError(500));
     await click(byLabel(m.container, 'Done: Share seat usage'));
     await flush(3);
-    expect((byLabel(m.container, 'Done: Share seat usage') as HTMLInputElement).checked).toBe(false);
+    expect(byLabel(m.container, 'Done: Share seat usage')?.getAttribute('aria-checked')).toBe('false');
     expect(m.container.textContent).toContain('Could not update that to-do. Try again.');
   });
 

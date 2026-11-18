@@ -29,17 +29,17 @@ export function attendeeKind(a: MeetingAttendee): AttendeeKind {
   return 'typed';
 }
 
-const CHIP_BASE: CSSProperties = {
+const chipBase = (): CSSProperties => ({
   display: 'inline-flex', alignItems: 'center', gap: space.sm, height: 24, boxSizing: 'border-box',
   borderRadius: radius.pill, fontSize: textSize.caption, fontFamily: font.body, whiteSpace: 'nowrap',
-};
+});
 
 function Disc({ name }: { name: string }) {
   const { colors } = useTheme();
   return (
     <span aria-hidden style={{
       width: 18, height: 18, borderRadius: radius.pill, flexShrink: 0, background: colors.cyanSoft, color: colors.accentText,
-      fontSize: textSize.footnote, fontWeight: 600, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+      fontSize: textSize.micro, fontWeight: 600, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
     }}>{initials(name)}</span>
   );
 }
@@ -65,7 +65,7 @@ export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfi
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xxs }}>
         <Button colors={colors} size="regular" variant="bare" onClick={onOpen} flashSuccess={false}
           aria-label={`${name}, in your contacts. Open their page`}
-          style={{ ...CHIP_BASE, '--pa-btn-pad': `0 ${space.lg}px 0 3px`, '--pa-btn-bg': colors.fillHover, '--pa-btn-border': colors.border, '--pa-btn-fg': colors.text, '--pa-btn-radius': `${radius.pill}px`, border: `1px solid ${colors.border}` } as CSSProperties}>
+          style={{ ...chipBase(), '--pa-btn-pad': `0 ${space.lg}px 0 ${space.xxs}px`, '--pa-btn-bg': colors.fillHover, '--pa-btn-border': colors.border, '--pa-btn-fg': colors.text, '--pa-btn-radius': `${radius.pill}px`, border: `1px solid ${colors.border}` } as CSSProperties}>
           <Disc name={name} />{name}
         </Button>
         {onRemove && <span className="ms-unlink"><IconButton colors={colors} size="small" label={removeLabel ?? `Remove ${name} from this meeting`} onClick={onRemove}><FiX size={12} /></IconButton></span>}
@@ -86,7 +86,7 @@ export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfi
       <span style={{ color: colors.textMuted }}><span style={{ color: colors.text }}>{name}</span>, not linked</span>
     );
     return (
-      <span role="group" aria-label={`${name}, not linked`} style={{ ...CHIP_BASE, padding: `0 3px 0 ${space.lg}px`, border: `1px dashed ${colors.textDim}`, color: colors.text }}>
+      <span role="group" aria-label={`${name}, not linked`} style={{ ...chipBase(), padding: `0 ${space.xxs}px 0 ${space.lg}px`, border: `1px dashed ${colors.textDim}`, color: colors.text }}>
         {sName && suggestion?.detail ? <Tooltip content={suggestion.detail}>{body}</Tooltip> : body}
         <IconButton colors={colors} size="small" label={sName ? `No, ${name} is not ${sName}` : `Remove ${name} from this meeting`} onClick={onDismissSuggestion}><FiX size={12} /></IconButton>
       </span>
@@ -95,7 +95,7 @@ export function PersonChip({ kind, name, suggestion, confirming, onOpen, onConfi
   return (
     <Button colors={colors} size="regular" variant="bare" onClick={onClick} flashSuccess={false}
       aria-label={`${name}, typed in, not in your contacts`}
-      style={{ ...CHIP_BASE, '--pa-btn-pad': `0 ${space.lg}px`, '--pa-btn-fg': colors.textMuted, '--pa-btn-radius': `${radius.pill}px`, border: `1px solid ${colors.border}` } as CSSProperties}>
+      style={{ ...chipBase(), '--pa-btn-pad': `0 ${space.lg}px`, '--pa-btn-fg': colors.textMuted, '--pa-btn-radius': `${radius.pill}px`, border: `1px solid ${colors.border}` } as CSSProperties}>
       {name}
     </Button>
   );

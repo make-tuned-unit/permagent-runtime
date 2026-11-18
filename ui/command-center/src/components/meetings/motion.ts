@@ -4,7 +4,7 @@
  * swapped for src/lib/motion.ts when the shared utilities land.
  */
 import type { CSSProperties } from 'react';
-import { duration, ease, space, textSize, readingLeading } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, readingLeading } from '../../styles/tokens';
 
 export const motionVars = {
   '--ms-dur-enter': `${duration.enter}ms`,
@@ -25,6 +25,7 @@ export const motionVars = {
   '--ms-gap-section': `${space.huge}px`,
   '--ms-indent': `${space.xxxl - 3}px`,
   '--ms-dot': '5px',
+  '--ms-dot-r': `${radius.pill}px`,
 } as CSSProperties;
 
 /** Which way the user is travelling between the library and a page (rule 4). */

@@ -51,12 +51,12 @@ export function SummaryEditor({ edit, onDraft, onSave, onCancel, onKeepEditing, 
       />
       {edit.error && (
         <div role="alert" style={{ ...note, color: colors.danger }}>
-          <FiAlertCircle size={14} aria-hidden style={{ marginTop: 2, flexShrink: 0 }} />{edit.error}
+          <FiAlertCircle size={14} aria-hidden style={{ marginTop: space.xxs, flexShrink: 0 }} />{edit.error}
         </div>
       )}
       {c && (
         <div role="alert" style={note}>
-          <FiAlertCircle size={14} aria-hidden style={{ marginTop: 2, flexShrink: 0, color: colors.warning }} />
+          <FiAlertCircle size={14} aria-hidden style={{ marginTop: space.xxs, flexShrink: 0, color: colors.warning }} />
           <span>
             This changed somewhere else while you were editing. Your draft is safe.
             {c.failed && <span style={{ color: colors.danger }}> Could not load the other version.</span>}
