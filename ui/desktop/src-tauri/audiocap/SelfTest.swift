@@ -49,7 +49,7 @@ enum SelfTest {
         checkDiagnostics(c)
         checkScope(c)
         if c.failures.isEmpty {
-            print("PASS \(c.count) checks: arguments, commands, level mapping and hold, frame slicing, meeting clock, sleep watch, run and gap decisions, retry ladders, rate estimator, silence watch, stdout backlog, protocol lines, tap layout, downmix, buffer readers, diagnostics queue, file-exists errors, tap scope")
+            print("PASS \(c.count) checks: arguments, commands, level mapping and hold, frame slicing, meeting clock, sleep watch, run and gap decisions, retry ladders, rate estimator, silence watch, stdout backlog, protocol lines, tap layout, downmix, buffer readers, diagnostics queue, part lock rules, file-exists errors, tap scope")
             return 0
         }
         for name in c.failures { print("FAIL \(name)") }
@@ -426,16 +426,26 @@ enum SelfTest {
         c.check("layout: a cycle must have exactly this shape", shape.matches([2, 2]) && !shape.matches([2]) && !shape.matches([2, 1, 1]))
         c.check("layout: which buffers are the tap's", shape.range(bufferCount: 2, channelsAt: { [2, 2][$0] }) == 1..<2)
         // an output with no inputs of its own: only the tap can be there, in either of its two shapes
-        let declared = TapLayout.declared(tapChannels: 2, interleaved: true)
+        let declared = TapLayout.declared(clockDeviceInput: [], tapChannels: 2, interleaved: true)
         c.check("layout: declared shape, interleaved first", declared?.channelsPerBuffer == [2] && declared?.alternative == [1, 1])
         c.check("layout: declared shape accepts both forms of the tap and nothing else",
                 declared?.range(bufferCount: 1, channelsAt: { _ in 2 }) == 0..<1
                     && declared?.range(bufferCount: 2, channelsAt: { _ in 1 }) == 0..<2
                     && declared?.matches([2, 2]) == false && declared?.matches([1]) == false && declared?.matches([4]) == false)
         c.check("layout: declared shape, one buffer per channel first",
-                TapLayout.declared(tapChannels: 2, interleaved: false)?.channelsPerBuffer == [1, 1])
-        c.check("layout: a mono tap has one shape", TapLayout.declared(tapChannels: 1, interleaved: false)?.alternative == nil
-            && TapLayout.declared(tapChannels: 0, interleaved: true) == nil)
+                TapLayout.declared(clockDeviceInput: [], tapChannels: 2, interleaved: false)?.channelsPerBuffer == [1, 1])
+        c.check("layout: a mono tap has one shape", TapLayout.declared(clockDeviceInput: [], tapChannels: 1, interleaved: false)?.alternative == nil
+            && TapLayout.declared(clockDeviceInput: [], tapChannels: 0, interleaved: true) == nil)
+        // the fallback for an output device with a stereo input of its own: its input, then the tap
+        let behindInput = TapLayout.declared(clockDeviceInput: [2], tapChannels: 2, interleaved: true)
+        c.check("layout: declared after the device's inputs",
+                behindInput?.channelsPerBuffer == [2, 2] && behindInput?.tap == 1..<2
+                    && behindInput?.alternative == [2, 1, 1] && behindInput?.alternativeTap == 1..<3)
+        c.check("layout: declared fallback takes the tap from behind the inputs, in either shape",
+                behindInput?.range(bufferCount: 2, channelsAt: { _ in 2 }) == 1..<2
+                    && behindInput?.range(bufferCount: 3, channelsAt: { [2, 1, 1][$0] }) == 1..<3)
+        c.check("layout: declared fallback still refuses a cycle without the tap",
+                behindInput?.matches([2]) == false && behindInput?.matches([1, 1]) == false && behindInput?.matches([2, 2, 2]) == false)
 
         func matches(_ mixed: (samples: [Float], silent: Bool)?, _ expected: [Float], silent: Bool) -> Bool {
             guard let mixed, mixed.samples.count == expected.count, mixed.silent == silent else { return false }
@@ -579,6 +589,15 @@ enum SelfTest {
         c.check("log queue: bounded, oldest dropped", queue.count == 3 && queue.dropped == 2 && queue.pop() == 3)
         c.check("log queue: drops are counted once", queue.takeDropped() == 2 && queue.takeDropped() == 0)
         c.check("log queue: empties in order", queue.pop() == 4 && queue.pop() == 5 && queue.pop() == nil && queue.isEmpty)
+
+        c.check("lock: one name per part", PartLock.fileName(part: 0) == ".permagent-audiocap.part0.lock"
+            && PartLock.fileName(part: 12) == ".permagent-audiocap.part12.lock")
+        c.check("lock: recorded pid", PartLock.parsePID("4321\n") == 4_321 && PartLock.parsePID("") == nil
+            && PartLock.parsePID("abc") == nil && PartLock.parsePID("-5") == nil && PartLock.parsePID("0") == nil)
+        c.check("lock: a live owner keeps it", !PartLock.ownerIsGone(recorded: 77, own: 50, isAlive: { $0 == 77 }))
+        c.check("lock: a dead owner's lock may be taken over", PartLock.ownerIsGone(recorded: 77, own: 50, isAlive: { _ in false }))
+        c.check("lock: no recorded owner, or our own pid reused", PartLock.ownerIsGone(recorded: nil, own: 50, isAlive: { _ in true })
+            && PartLock.ownerIsGone(recorded: 50, own: 50, isAlive: { _ in true }))
 
         c.check("exists: AVFoundation's code is the one looked for",
                 AVError.Code.fileAlreadyExists.rawValue == -11_823 && AVFoundationErrorDomain == "AVFoundationErrorDomain")

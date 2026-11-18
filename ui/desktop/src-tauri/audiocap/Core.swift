@@ -602,6 +602,28 @@ struct DropOldestQueue<Item> {
     }
 }
 
+/// One lock file per output folder and part, so two helpers can never write the same
+/// part of the same meeting. The file itself is handled in PartLock.swift; these are the
+/// decisions.
+enum PartLock {
+    static func fileName(part: Int) -> String {
+        ".permagent-audiocap.part\(part).lock"
+    }
+
+    /// The pid a lock file records, when it holds one.
+    static func parsePID(_ text: String) -> Int32? {
+        guard let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return nil }
+        return pid
+    }
+
+    /// A lock left behind may be taken over only when the process that wrote it is gone
+    /// (or it records no process at all: its writer died before it could).
+    static func ownerIsGone(recorded: Int32?, own: Int32, isAlive: (Int32) -> Bool) -> Bool {
+        guard let recorded, recorded != own else { return true }
+        return !isAlive(recorded)
+    }
+}
+
 /// Did a file operation fail because the file is already there? Looked for through the
 /// chain of underlying errors: AVFoundation's own code (-11823, AVError.fileAlreadyExists),
 /// Cocoa's NSFileWriteFileExistsError, or POSIX EEXIST.
@@ -774,23 +796,35 @@ enum Message {
 /// the tap's. Worked out once when the device is built, from what the device itself says:
 /// the output device's own input streams (a headset's microphone, say) come first, the tap's
 /// stream after them. A cycle whose buffers do not have exactly this shape is refused, so
-/// the output device's own two-channel input can never be recorded as the other side.
+/// a cycle that arrives without the tap is never read as the other side. The device says
+/// how many streams it has and how wide each is, not which one is the tap's: that the
+/// tap's come last is assumed (see SystemTap.swift), and acceptance step B5 confirms it.
 struct TapLayout: Equatable {
     let channelsPerBuffer: [Int]
     let tap: Range<Int>
-    /// Only for `declared`: the other shape the same tap-only audio may arrive in.
+    /// Only for `declared`: the other shape the same audio may arrive in, and where the tap is in it.
     var alternative: [Int]? = nil
+    var alternativeTap: Range<Int>? = nil
 
-    /// For a clock device that has NO input streams of its own, when the capture device did
-    /// not list its streams: nothing but the tap can then be in a cycle, so the shape the
-    /// tap's own format declares is accepted, interleaved or one buffer per channel.
-    static func declared(tapChannels: Int, interleaved: Bool) -> TapLayout? {
-        guard tapChannels > 0 else { return nil }
+    /// The fallback for a capture device that did not list its streams in a way `plan`
+    /// could explain. Accepted at IO time is exactly this: the clock device's own input
+    /// buffers, followed by the tap in the shape its own format declares (interleaved, or
+    /// one buffer per channel). A cycle without the tap has fewer buffers and is still
+    /// refused. What stays ASSUMED, here as in `plan`, is the order: the tap's buffers come
+    /// after the device's inputs.
+    static func declared(clockDeviceInput: [Int], tapChannels: Int, interleaved: Bool) -> TapLayout? {
+        guard tapChannels > 0, clockDeviceInput.allSatisfy({ $0 > 0 }) else { return nil }
         let together = [tapChannels]
         let apart = [Int](repeating: 1, count: tapChannels)
         let first = interleaved || tapChannels == 1 ? together : apart
         let second = interleaved || tapChannels == 1 ? apart : together
-        return TapLayout(channelsPerBuffer: first, tap: 0..<first.count, alternative: second == first ? nil : second)
+        let start = clockDeviceInput.count
+        var layout = TapLayout(channelsPerBuffer: clockDeviceInput + first, tap: start..<(start + first.count))
+        if second != first {
+            layout.alternative = clockDeviceInput + second
+            layout.alternativeTap = start..<(start + second.count)
+        }
+        return layout
     }
 
     /// Which buffers of a cycle are the tap's, given how many buffers it has and the channel
@@ -802,7 +836,7 @@ struct TapLayout: Equatable {
             return true
         }
         if fits(channelsPerBuffer) { return tap }
-        if let alternative, fits(alternative) { return 0..<bufferCount }
+        if let alternative, let alternativeTap, fits(alternative) { return alternativeTap }
         return nil
     }
 

@@ -7,11 +7,14 @@
 # exist there, `system_audio_available` returns false, and the meeting recorder
 # offers what the platform has rather than a toggle that cannot work.
 #
-# NO STALE HELPER. Wherever this script does not build (not macOS, no swiftc),
-# it removes any helper already staged. An old binary left in place would be
-# bundled under a shell that speaks a newer protocol: the v1 helper ignores
-# --sides, raises the Screen Recording prompt and prints file paths where the
-# shell expects JSON. The binary is not tracked in git for the same reason.
+# NO STALE HELPER. Any helper already staged is removed before anything else
+# happens: on the paths where this script does not build (not macOS, no swiftc)
+# and before compiling, so a build that fails (compile, minimum-OS check,
+# self-test, signing) leaves no helper at all rather than an old one. An old
+# binary left in place would be bundled under a shell that speaks a newer
+# protocol: the v1 helper ignores --sides, raises the Screen Recording prompt
+# and prints file paths where the shell expects JSON. The binary is not tracked
+# in git for the same reason.
 #
 # DEPLOYMENT TARGET. Built for macOS 13.0 explicitly. The microphone side works
 # from 13.0; the system-audio side (process taps and their permission) needs
@@ -71,6 +74,9 @@ SWIFT_FLAGS=(
   -framework CoreMedia
   -framework AppKit
 )
+
+# From here on either a new helper is staged or none is.
+rm -f "$OUT"
 
 HOST_ARCH="$(uname -m)"
 ARCHS="${AUDIOCAP_ARCHS:-arm64 x86_64}"

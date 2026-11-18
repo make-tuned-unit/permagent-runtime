@@ -13,8 +13,14 @@
 // and Track's RateEstimator checks even that against what really arrives.
 //
 // WHERE THE TAP'S AUDIO IS. The capture device's input streams are read once when it is
-// built (TapLayout): the output device's own inputs first, the tap's stream after them. A
-// cycle with any other shape is refused. Nothing is guessed from the end of the list.
+// built (TapLayout), and every cycle must have exactly the shape worked out then. What the
+// device reports is how many streams there are and how many channels each has; it does not
+// say which stream is the tap's. ONE THING IS THEREFORE ASSUMED, as in the reference: the
+// tap's buffers come AFTER the output device's own inputs. A cycle with no tap in it is
+// always refused (it has too few buffers), but if macOS ever listed the tap first, an output
+// device with a two-channel input of its own would have that input recorded as "them".
+// Acceptance step B5 (an audio interface with its own stereo input as the output device)
+// is what confirms the order.
 //
 // WHICH PROCESSES. One resolver (`resolveScope`) decides, on every build and every time the
 // list of audio processes changes:
@@ -63,6 +69,15 @@ extension HAL {
         guard AudioObjectGetPropertyData(device, &propertyAddress, 0, nil, &size, storage) == noErr else { return nil }
         let list = UnsafeMutableAudioBufferListPointer(storage.bindMemory(to: AudioBufferList.self, capacity: 1))
         return list.map { Int($0.mNumberChannels) }
+    }
+
+    /// The device's own input streams: [] when it has none, nil when it has some and they
+    /// could not be read. The two are different answers and are never mixed up.
+    static func inputShape(_ device: AudioObjectID) -> [Int]? {
+        guard isAlive(device) else { return nil }
+        var propertyAddress = address(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput)
+        guard AudioObjectHasProperty(device, &propertyAddress) else { return [] }
+        return streamChannels(device, kAudioObjectPropertyScopeInput)
     }
 
     static func isAggregate(_ device: AudioObjectID) -> Bool {
@@ -196,13 +211,16 @@ enum TapPlumbing {
     /// Which input streams of the capture device are the tap's. The device is asked a few
     /// times, 100 ms apart: its tap stream may not be listed in the instant after creation.
     /// UNVERIFIED until a real run: that the capture device lists the tap's stream before IO
-    /// starts. If it does not, and the clock device has no input streams at all (built-in
-    /// speakers, most displays), nothing but the tap can be in a cycle and the shape the
-    /// tap's own format declares is used. With a clock device that has inputs (a headset)
-    /// there is no such fallback: an unexplained layout is refused (`tap-layout-unknown`).
+    /// starts. If what it lists cannot be explained, the fallback is the one shape that is
+    /// safe to accept at IO time: the output device's own input buffers followed by the tap
+    /// in the shape its format declares (TapLayout.declared). If the output device's own
+    /// inputs cannot be read at all, nothing is assumed and there is no tap (`tap-layout-unknown`).
     static func layout(capture: AudioObjectID, clock: AudioObjectID, format: AudioStreamBasicDescription) -> TapLayout? {
         let tapChannels = Int(format.mChannelsPerFrame)
-        let clockInput = HAL.streamChannels(clock, kAudioObjectPropertyScopeInput) ?? []
+        guard let clockInput = HAL.inputShape(clock) else {
+            Log.warn("the output device's own input streams could not be read: not guessing where the tap is")
+            return nil
+        }
         var lastSeen: [Int]?
         for attempt in 0..<5 {
             if attempt > 0 { usleep(100_000) }
@@ -212,15 +230,9 @@ enum TapPlumbing {
                 return layout
             }
         }
-        let clockHasNoInput = HAL.isAlive(clock) && clockInput.isEmpty
-            && HAL.objectIDs(clock, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput).isEmpty
         let seen = lastSeen.map { "\($0)" } ?? "unreadable"
-        guard clockHasNoInput else {
-            Log.warn("the capture device's input streams (\(seen)) do not say where the tap is, and the output device has inputs of its own (\(clockInput)): refusing to guess")
-            return nil
-        }
-        Log.info("the capture device's input streams (\(seen)) do not list the tap; the output device has no inputs, so the tap's declared shape is used")
-        return TapLayout.declared(tapChannels: tapChannels,
+        Log.info("the capture device's input streams (\(seen)) do not show where the tap is; accepting only the output device's inputs \(clockInput) followed by the tap's declared shape")
+        return TapLayout.declared(clockDeviceInput: clockInput, tapChannels: tapChannels,
                                   interleaved: format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0)
     }
 }
@@ -242,7 +254,9 @@ final class SystemTap {
         case running(rate: Double, previousRate: Double?)
         /// No system audio is being captured, or none has been heard yet. Detail says which.
         case unavailable(detail: String)
-        /// The first non-zero sample after an `unavailable`.
+        /// The tap was reported as not working and is delivering cycles again (sound or not).
+        case runningAgain
+        /// The first non-zero sample after the silence hint.
         case cleared
     }
 
@@ -275,9 +289,12 @@ final class SystemTap {
     private var running = false
     private var stopped = false
     private var failures = 0
+    /// The technical failure the shell was last told about; nil once the tap delivers cycles again.
     private var reportedUnavailable: String?
-    /// An `unavailable` has been sent and no non-zero sample has arrived since.
+    /// The silence hint has been sent and no non-zero sample has arrived since.
     private var clearPending = false
+    /// Watchdog rebuilds in a row that did not produce a single usable cycle.
+    private var stalledRebuilds = 0
     private var pending: DispatchWorkItem?
     private var pendingScope: DispatchWorkItem?
     private var builtAtMs: Double = 0
@@ -317,11 +334,23 @@ final class SystemTap {
             let seen = monitor.snapshot()
             let quietMs = nowMs - max(seen.lastArrivalMs, builtAtMs)
             if quietMs > 3_000 {
-                guard nowMs - lastWatchdogMs > 10_000 else { return }
+                // every 10 s at first; every 30 s once two rebuilds in a row have not helped
+                guard nowMs - lastWatchdogMs > (stalledRebuilds >= 2 ? 30_000 : 10_000) else { return }
                 lastWatchdogMs = nowMs
-                Log.warn("system audio delivered nothing for \(Int(quietMs)) ms (\(seen.rejected) cycles refused): building the tap again")
+                // the tap "runs" but two rebuilt taps delivered no usable cycle: the shell is told
+                if stalledRebuilds >= 2 { report(unavailable: "no-usable-cycles") }
+                stalledRebuilds += 1
+                Log.warn("system audio delivered no usable cycle for \(Int(quietMs)) ms (\(seen.rejected) cycles refused): building the tap again (\(stalledRebuilds) in a row)")
                 schedule(reason: "stalled", after: 0)
                 return
+            }
+            if seen.buffers > 0 {
+                stalledRebuilds = 0
+                if reportedUnavailable != nil {
+                    // a technical failure is over as soon as cycles arrive, whether or not anyone is speaking
+                    reportedUnavailable = nil
+                    onEvent(.runningAgain)
+                }
             }
             if seen.everHeard {
                 if !audible {
@@ -370,17 +399,13 @@ final class SystemTap {
     /// Two rebuilt taps have delivered only zeros while something was playing. That is what
     /// a refused permission looks like, and also what a silent call looks like, so the hint
     /// is `silent-so-far` and the shell must show it as a hint that clears itself. The probe
-    /// (Probe.swift) is asked first; only if it also hears nothing of our own sound while the
-    /// output device is running does the detail become `permission`. UNVERIFIED until a real
-    /// run: whether a refused permission silences a tap on our own process as well.
+    /// (Probe.swift) is NOT run here: what it proves is unverified, and starting an output
+    /// engine and a second tap in the middle of a call is not worth an answer that cannot be
+    /// trusted yet. It stays available as `--probe-system-audio` for the acceptance experiment.
     private func raiseSilenceHint() {
-        var detail = "silent-so-far"
-        let probe = SystemAudioProbe.run()
-        Log.info("system audio probe: \(probe.verdict.rawValue) (\(probe.detail))")
-        if probe.verdict == .silent, probe.outputRunning { detail = "permission" }
-        Log.warn("system audio has been digital silence since the recording began while another app is playing (\(detail)): System Audio Recording may not be allowed for Permagent, or that app is playing silence")
+        Log.warn("system audio has been digital silence since the recording began while another app is playing: System Audio Recording may not be allowed for Permagent, or that app is playing silence")
         clearPending = true
-        onEvent(.unavailable(detail: detail))
+        onEvent(.unavailable(detail: "silent-so-far"))
     }
 
     // MARK: scope
@@ -481,7 +506,6 @@ final class SystemTap {
         // said once per cause; the retries that follow are quiet
         guard reportedUnavailable != detail else { return }
         reportedUnavailable = detail
-        clearPending = true
         onEvent(.unavailable(detail: detail))
     }
 
@@ -496,7 +520,6 @@ final class SystemTap {
         switch build() {
         case .running:
             failures = 0
-            reportedUnavailable = nil
             running = true
             monitor.reset()
             builtAtMs = clock.partMs(host: mach_absolute_time())
@@ -562,7 +585,8 @@ final class SystemTap {
         tapChannels = Int(format.mChannelsPerFrame)
         guard let layout = TapPlumbing.layout(capture: aggregate, clock: clockSource.device, format: format) else {
             teardown()
-            return .failed("tap-layout-unknown", retry: true)
+            // nothing a timer could change: tried again when the output device changes
+            return .failed("tap-layout-unknown", retry: false)
         }
         var effective = format.mSampleRate
         if let nominal = HAL.nominalRate(aggregate), nominal != effective {

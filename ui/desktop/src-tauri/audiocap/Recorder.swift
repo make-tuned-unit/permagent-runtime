@@ -80,6 +80,14 @@ final class Recorder {
         } catch {
             die("write", "the output folder could not be created: \(describe(error))", .failure)
         }
+        // one helper per folder and part: held until this process exits, however it exits
+        do {
+            try PartLockFile.acquire(directory: directory, part: args.part)
+        } catch PartLockError.held {
+            die("exists", "another recorder is already writing part \(args.part) in this folder (\(PartLock.fileName(part: args.part)))", .failure)
+        } catch {
+            die("write", "the part lock \(PartLock.fileName(part: args.part)) could not be taken in the output folder", .failure)
+        }
         let suffix = args.part == 0 ? "" : ".\(args.part)"
         if args.sides.hasMic {
             me = Track(name: "me", fileName: "me\(suffix).m4a", directory: directory,
@@ -227,8 +235,11 @@ final class Recorder {
         case .unavailable(let detail):
             Log.warn("no system audio (\(detail)); the recording carries on with what is available")
             output.send(Message.warn(code: "no-system-audio", detail: detail))
+        case .runningAgain:
+            Log.info("the system audio tap is delivering again")
+            output.send(Message.warn(code: "no-system-audio", detail: "running"))
         case .cleared:
-            Log.info("system audio is being heard: the earlier warning no longer applies")
+            Log.info("system audio is being heard: the silence hint no longer applies")
             output.send(Message.warn(code: "no-system-audio", detail: "cleared"))
         }
     }

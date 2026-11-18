@@ -13,9 +13,12 @@
 // permission allowed and once with it refused before anything trusts the answer. Until
 // then the shell should treat `no-system-audio` detail `permission` like `silent-so-far`.
 //
-// The noise is about -66 dBFS for at most 0.8 s, and the tap is created "muted when
-// tapped", so while the probe reads it our process is muted at the hardware: nothing should
-// be audible. Creating a tap can itself raise the system's permission prompt.
+// The noise is about -66 dBFS for at most 0.8 s, and the tap is created muted (CATapMuted:
+// captured by the tap, not sent to the hardware), which is unconditional and safe because
+// this process plays nothing else: nothing should be audible. No noise is made at all if
+// the tap's device never ran an IO cycle. Creating a tap can itself raise the system's
+// permission prompt, so the shell must only run this on an explicit action by the person,
+// never at launch. It is NOT run inside a recording.
 //
 // Public API only: CATapDescription, AudioHardwareCreateProcessTap, an aggregate device,
 // AVAudioEngine with an AVAudioSourceNode.
@@ -128,12 +131,12 @@ enum SystemAudioProbe {
         }
         guard let ownObject else { return failed("no-process-object") }
 
-        // 3. a private tap on ourselves, muted at the hardware while it is read
+        // 3. a private tap on ourselves, muted at the hardware for as long as it exists
         let description = CATapDescription(stereoMixdownOfProcesses: [ownObject])
         description.uuid = UUID()
         description.name = "Permagent permission probe"
         description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
+        description.muteBehavior = .muted
         var tap = HAL.unknown
         var status = AudioHardwareCreateProcessTap(description, &tap)
         guard status == noErr, tap != HAL.unknown else { return failed("tap-create-\(status)") }
@@ -165,12 +168,14 @@ enum SystemAudioProbe {
         status = AudioDeviceStart(capture, proc)
         guard status == noErr else { return failed("device-start-\(status)") }
 
-        // 4. once the tap is being read (and we are muted), make the noise and listen for it
+        // 4. once the tap is being read, make the noise and listen for it
         var waited = 0
         while counters.snapshot().cycles < 3, waited < 50 {
             usleep(20_000)
             waited += 1
         }
+        // a device that never ran a cycle cannot answer: no noise is made for nothing
+        guard counters.snapshot().cycles > 0 else { return failed("no-io-cycles") }
         counters.arm(true)
         waited = 0
         while counters.snapshot().nonZeroCycles == 0, waited < 40 {
