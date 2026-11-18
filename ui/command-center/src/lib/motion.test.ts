@@ -116,6 +116,13 @@ describe('spring (rule 9)', () => {
       frame(); frame(); frame();
       expect(Math.max(...xs)).toBeGreaterThan(1);
     });
+    it('lands on the target at once under reduced motion', () => {
+      document.documentElement.setAttribute('data-reduce-motion', 'true');
+      const calls: Array<[number, boolean]> = [];
+      animateSpring(0, 50, 900, (x, d) => calls.push([x, d]));
+      expect(calls).toEqual([[50, true]]);
+      expect(queue.length).toBe(0);
+    });
     it('cancel stops further frames', () => {
       const xs: number[] = [];
       const h = animateSpring(0, 100, 0, x => xs.push(x));

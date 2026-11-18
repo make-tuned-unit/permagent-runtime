@@ -19,7 +19,7 @@ import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIn
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
 import { duration, ease, focusRing, font, radius, space, z, textSize } from '../../styles/tokens';
-import { animateSpring, releaseVelocity, rubberBandClamp } from '../../lib/motion';
+import { animateSpring, releaseVelocity, rubberBandClamp, type SpringHandle } from '../../lib/motion';
 
 import { Tooltip } from '../common/Tooltip';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
@@ -404,6 +404,8 @@ function ResizeEdge({
   const [focused, setFocused] = useState(false);
   // R2 (pre-existing): KEYBOARD focus has its own look, distinct from hover.
   const [focusVisible, setFocusVisible] = useState(false);
+  const spring = useRef<SpringHandle | null>(null);
+  useEffect(() => () => spring.current?.cancel(), []);
   const drag = useRef<{
     id: number; startX: number; startWidth: number;
     last?: { pos: number; t: number }; prev?: { pos: number; t: number };
@@ -412,6 +414,9 @@ function ResizeEdge({
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    // Grabbing it mid-spring takes over: the spring stops, its pending commit never fires.
+    spring.current?.cancel();
+    spring.current = null;
     drag.current = { id: e.pointerId, startX: e.clientX, startWidth: width };
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setDragging(true);
@@ -444,9 +449,10 @@ function ResizeEdge({
     // Rule 9: released past an end, it springs back carrying the release velocity
     // (the dock stays `dragging`, so no CSS transition fights the spring).
     const v = d.last ? releaseVelocity(d.prev ?? null, d.last) : 0;
-    animateSpring(from, target, v, (x, done) => {
+    spring.current?.cancel();
+    spring.current = animateSpring(from, target, v, (x, done) => {
       onWidth(Math.round(x));
-      if (done) { setDragging(false); onCommit(target); }
+      if (done) { spring.current = null; setDragging(false); onCommit(target); }
     });
   };
 

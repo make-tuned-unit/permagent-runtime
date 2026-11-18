@@ -1069,6 +1069,46 @@ a[href]:active,
 
 /* Rule 1 - leaving. `.pa-enter` (above) is the matching entrance; its origin
    is `--pa-origin`, which the trigger sets (default centre). */
+/* `--pa-origin` is set inline on a panel (Popover, DetailModal) as a point in
+   THAT panel's coordinates; it must not become the origin of every `.pa-enter`
+   inside it. Registered non-inheriting where @property exists, and reset on
+   the panel's descendants everywhere else. */
+@property --pa-origin {
+  syntax: '*';
+  inherits: false;
+}
+.pa-modal-in *,
+.pa-popover-in *,
+.pa-modal-out *,
+.pa-popover-out * {
+  --pa-origin: initial;
+}
+
+/* Rule 1, transition form for an element that is INSERTED into the DOM:
+   `.pa-start` enters from `@starting-style`, interruptible, no keyframe. Where
+   @starting-style is unsupported the element simply appears (it never
+   half-animates), so this is an opt-in utility; the keyframe classes above
+   stay the default because they run on every webview we ship to. */
+.pa-start {
+  opacity: 1;
+  transform: none;
+  transform-origin: var(--pa-origin, center);
+  transition:
+    opacity var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+@starting-style {
+  .pa-start {
+    opacity: 0;
+    transform: scale(var(--pa-enter-scale, 0.97));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  @starting-style { .pa-start { transform: none; } }
+  .pa-start { transition-duration: var(--pa-dur-fade, 150ms) !important; }
+}
+:root[data-reduce-motion='true'] .pa-start { transition-duration: var(--pa-dur-fade, 150ms) !important; }
+
 @keyframes pa-exit {
   from { opacity: 1; transform: scale(1); }
   to   { opacity: 0; transform: scale(var(--pa-exit-scale, 0.98)); }

@@ -338,6 +338,8 @@ export function DetailModal({
       ghost.classList.remove('pa-scrim-in');
       const ghostPanel = ghost.firstElementChild as HTMLElement | null;
       ghostPanel?.classList.remove('pa-modal-in');
+      // The exit keeps the entrance's origin (the class that applied it is gone).
+      if (ghostPanel) ghostPanel.style.transformOrigin = 'var(--pa-origin, center)';
       // StrictMode (main.tsx) runs this cleanup once at MOUNT in development
       // and re-runs the effect on the same nodes; only a real unmount leaves
       // the scrim detached, so the ghost is appended only then.

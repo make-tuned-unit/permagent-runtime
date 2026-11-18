@@ -90,6 +90,11 @@ export function animateSpring(
   onFrame: (x: number, done: boolean) => void,
   opts: SpringOptions = {},
 ): SpringHandle {
+  // Reduced motion (either mechanism): no travel, land on the target at once.
+  if (prefersReducedMotion()) {
+    onFrame(to, true);
+    return { cancel: () => {} };
+  }
   let state: SpringState = { x: from, v: velocity };
   let cancelled = false;
   let raf = 0;
@@ -213,7 +218,11 @@ export function switchThemeInstantly(apply: () => void): void {
     // transitions are still off.
     void root.offsetHeight;
   } finally {
-    const remove = () => root.classList.remove(NO_TRANSITIONS_CLASS);
+    // Reflow AGAIN before giving transitions back: in a React handler the
+    // re-render that writes the new colours commits after this function
+    // returns, so the style pass that sees them must happen while the class
+    // is still on.
+    const remove = () => { void root.offsetHeight; root.classList.remove(NO_TRANSITIONS_CLASS); };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(remove);
     else setTimeout(remove, 0);
   }

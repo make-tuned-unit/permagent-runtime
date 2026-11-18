@@ -218,3 +218,15 @@ describe('.pa-no-transitions (rule 7)', () => {
     expect(bare).toMatch(/\.pa-no-transitions,\s*\.pa-no-transitions \*,\s*\.pa-no-transitions \*::before,\s*\.pa-no-transitions \*::after\s*{\s*transition:\s*none !important;/);
   });
 });
+
+describe('.pa-start (rule 1, @starting-style form)', () => {
+  it('starts from the enter scale token and fades only; reduced motion drops the scale', () => {
+    expect(bare).toMatch(/@starting-style\s*{\s*\.pa-start\s*{\s*opacity:\s*0;\s*transform:\s*scale\(var\(--pa-enter-scale, 0\.97\)\)/);
+    expect(bare).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*{\s*@starting-style \{ \.pa-start \{ transform: none; \} \}/);
+    expect(bare).toMatch(/:root\[data-reduce-motion='true'\] \.pa-start \{ transition-duration: var\(--pa-dur-fade/);
+  });
+  it('--pa-origin does not leak into descendants', () => {
+    expect(bare).toMatch(/@property --pa-origin\s*{\s*syntax: '\*';\s*inherits: false;/);
+    expect(bare).toMatch(/\.pa-modal-in \*,\s*\.pa-popover-in \*,[\s\S]*?--pa-origin: initial;/);
+  });
+});
