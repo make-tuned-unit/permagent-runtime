@@ -2735,6 +2735,23 @@ export const api = {
       { method: 'POST' },
     ),
 
+  /** Replace a note's body (`PUT /api/projects/{pid}/notes/{nid}`). Older
+   *  daemons answer 404/405; the thrown error carries `.status`. The response
+   *  may be the saved note or empty. */
+  updateProjectNote: (projectId: string, noteId: string, body: string) =>
+    apiFetch<ProjectNote | undefined>(
+      `/api/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}`,
+      { method: 'PUT', body: JSON.stringify({ body }) },
+    ),
+
+  /** Re-run a meeting's write-up (`POST /api/meetings/{id}/regenerate`); the id
+   *  is the recording id. Progress is read from the triage receipt. */
+  regenerateMeeting: (meetingId: string, instruction?: string) =>
+    apiFetch<Partial<MeetingTriageReceipt> | undefined>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/regenerate`,
+      { method: 'POST', body: JSON.stringify(instruction ? { instruction } : {}) },
+    ),
+
   /** Delete a project note (and best-effort disassociate its Brain memory). */
   deleteProjectNote: (projectId: string, noteId: string) =>
     sendAuthed(

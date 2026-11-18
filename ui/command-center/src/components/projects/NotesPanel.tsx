@@ -21,7 +21,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, FiChevronRight } from 'react-icons/fi';
+import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, FiChevronRight, FiEdit2, FiRefreshCw } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { useDictation } from '../../hooks/useDictation';
@@ -31,6 +31,8 @@ import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
 import { TextArea, TextField } from '../common/Field';
 import { Panel } from './Panel';
+import { MarkdownContent } from '../chat/MarkdownContent';
+import { parseMeetingBody } from './meetingNote';
 import type { Project, ProjectNote } from './types';
 
 import { Tooltip } from '../common/Tooltip';
@@ -78,7 +80,61 @@ export function NotesPanel({ project }: { project: Project }) {
 
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
 
+  // Editing: one note at a time, raw markdown in a plain textarea.
+  const [editing, setEditing] = useState<{ id: string; draft: string; error: string | null } | null>(null);
+  // Meeting notes whose summary was edited by hand in this session (the list
+  // may also say so via `summary_edited`).
+  const [editedLocal, setEditedLocal] = useState<Set<string>>(new Set());
+  const editingDirty = !!editing && editing.draft !== (notes.find(n => n.id === editing.id)?.body ?? '');
+  const confirmDiscard = () => !editingDirty || window.confirm('Discard your unsaved changes to this note?');
+
+  // Closing the window or tab with unsaved edits asks first.
+  useEffect(() => {
+    if (!editingDirty) return;
+    const guard = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [editingDirty]);
+
+  const startEdit = (note: ProjectNote) => {
+    if (editing && editing.id !== note.id && !confirmDiscard()) return;
+    setExpanded(prev => new Set(prev).add(note.id));
+    setEditing({ id: note.id, draft: note.body, error: null });
+  };
+  const cancelEdit = () => { if (confirmDiscard()) setEditing(null); };
+
+  // Optimistic: the new body shows at once; a failure restores the old body and
+  // reopens the editor with the draft intact.
+  const saveEdit = async () => {
+    if (!editing) return;
+    const { id, draft } = editing;
+    const before = notes.find(n => n.id === id);
+    if (!before || draft === before.body) { setEditing(null); return; }
+    setNotes(prev => prev.map(n => (n.id === id ? { ...n, body: draft } : n)));
+    setEditing(null);
+    try {
+      const saved = await api.updateProjectNote(project.id, id, draft);
+      setNotes(prev => prev.map(n => (n.id === id
+        ? { ...n, body: draft, updated_at: saved && typeof saved === 'object' && saved.updated_at ? saved.updated_at : n.updated_at }
+        : n)));
+      setEditedLocal(prev => new Set(prev).add(id));
+    } catch (e) {
+      setNotes(prev => prev.map(n => (n.id === id ? { ...n, body: before.body } : n)));
+      const status = (e as { status?: number }).status;
+      setEditing({
+        id, draft,
+        error: status === 404 || status === 405
+          ? 'Editing needs a newer Permagent service'
+          : `Couldn't save changes: ${(e as Error).message || 'request failed'}`,
+      });
+    }
+  };
+
   const toggleExpanded = (id: string) => {
+    if (editing?.id === id && expanded.has(id)) {
+      if (!confirmDiscard()) return;
+      setEditing(null);
+    }
     setExpanded(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id); else next.add(id);
@@ -346,6 +402,17 @@ export function NotesPanel({ project }: { project: Project }) {
                     </span>
                     <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
                   </button>
+                  <Tooltip content="Edit note">
+                    <IconButton
+                      colors={colors}
+                      size="small"
+                      onClick={() => startEdit(note)}
+                      label="Edit note"
+                      style={{ '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
+                    >
+                      <FiEdit2 size={13} />
+                    </IconButton>
+                  </Tooltip>
                   <Tooltip content="Copy note">
                     <IconButton
                       colors={colors}
@@ -377,12 +444,44 @@ export function NotesPanel({ project }: { project: Project }) {
                 </div>
                 {isOpen && (
                   <div id={`note-body-${note.id}`} style={{ padding: '0 10px 8px 29px' }}>
-                    <div style={{
-                      fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, whiteSpace: 'pre-wrap',
-                      overflowWrap: 'anywhere',
-                    }}>
-                      {note.body}
-                    </div>
+                    {editing?.id === note.id ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+                        <TextArea
+                          value={editing.draft}
+                          onChange={e => setEditing({ ...editing, draft: e.target.value, error: null })}
+                          onKeyDown={e => {
+                            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); void saveEdit(); }
+                            if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+                          }}
+                          aria-label="Edit note content"
+                          rows={10}
+                          style={{ minHeight: 120, fontFamily: font.mono, fontSize: textSize.caption, lineHeight: 1.5 }}
+                        />
+                        {editing.error && (
+                          <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger }}>{editing.error}</div>
+                        )}
+                        <div style={{ display: 'flex', gap: space.sm }}>
+                          <Button size="regular" colors={colors} variant="ghostOn" onClick={() => { void saveEdit(); }}
+                            disabled={!editingDirty}
+                            style={{ '--pa-btn-bg': colors.cyanSoft, '--pa-btn-border': colors.borderHi, '--pa-btn-weight': 600, fontFamily: font.body } as CSSProperties}>
+                            Save changes
+                          </Button>
+                          <Button size="regular" colors={colors} variant="ghost" onClick={cancelEdit}>Cancel</Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <NoteContent note={note} />
+                        {parseMeetingBody(note.body) && (note.recording_id || null) && (
+                          <WriteAgain
+                            projectId={project.id}
+                            meetingId={note.recording_id as string}
+                            edited={!!note.summary_edited || editedLocal.has(note.id)}
+                            onDone={() => { void load(); }}
+                          />
+                        )}
+                      </>
+                    )}
                     {note.memory_key && (
                       <div style={{ marginTop: space.xs }}>
                         <Tooltip content="View this note in your Brain">
@@ -444,4 +543,162 @@ function relativeTime(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+/** A note body: markdown for ordinary notes; for a meeting note the summary,
+ *  a quiet provenance caption, the user's own notes, and the transcript behind
+ *  a disclosure that renders nothing until opened. */
+function NoteContent({ note }: { note: ProjectNote }) {
+  const { colors } = useTheme();
+  const [showTranscript, setShowTranscript] = useState(false);
+  const meeting = parseMeetingBody(note.body);
+  const text = { fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, overflowWrap: 'anywhere' as const };
+  if (!meeting) return <div style={text}><MarkdownContent content={note.body} /></div>;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+      {meeting.summary && <div style={text}><MarkdownContent content={meeting.summary} /></div>}
+      {meeting.provenance && (
+        <div style={{ fontSize: textSize.micro, color: colors.textDim }}>{meeting.provenance}</div>
+      )}
+      {meeting.userNotes && (
+        <section aria-label="Your notes" style={{
+          borderLeft: `2px solid ${colors.cyan}`, padding: `${space.xs}px ${space.md}px`,
+          background: colors.fillSubtle, borderRadius: radius.sm,
+        }}>
+          <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.accentText, marginBottom: space.xs }}>
+            Your notes · written by you
+          </div>
+          <div style={{ ...text, color: colors.text }}><MarkdownContent content={meeting.userNotes} /></div>
+        </section>
+      )}
+      <div>
+        <button
+          type="button"
+          className="pa-btn pa-btn--row"
+          aria-expanded={showTranscript}
+          onClick={() => setShowTranscript(v => !v)}
+          style={{
+            appearance: 'none', background: 'transparent', border: 0, padding: 0, cursor: 'pointer',
+            font: 'inherit', fontSize: textSize.micro, fontWeight: 600, color: colors.accentText,
+            display: 'inline-flex', alignItems: 'center', gap: space.xs,
+          }}
+        >
+          <FiChevronRight size={11} style={{ transform: showTranscript ? 'rotate(90deg)' : 'none' }} />
+          {showTranscript ? 'Hide transcript' : 'Show transcript'}
+        </button>
+        {showTranscript && (
+          <div
+            role="region"
+            aria-label="Transcript"
+            tabIndex={0}
+            style={{ ...text, marginTop: space.xs, whiteSpace: 'pre-wrap', maxHeight: 360, overflowY: 'auto' }}
+          >
+            {meeting.transcript}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const INSTRUCTION_MAX = 240;
+const POLL_MS = 2000;
+const POLL_MAX = 90; // ~3 minutes
+
+/** "Write again" for a meeting note: optional one-time instruction, then the
+ *  write-up re-runs for the same recording; progress comes from the triage
+ *  receipt and the note list refreshes when it settles. */
+function WriteAgain({ projectId, meetingId, edited, onDone }: {
+  projectId: string; meetingId: string; edited: boolean; onDone: () => void;
+}) {
+  const { colors } = useTheme();
+  const [open, setOpen] = useState(false);
+  const [instruction, setInstruction] = useState('');
+  const [phase, setPhase] = useState<'idle' | 'running'>('idle');
+  const [message, setMessage] = useState<string | null>(null);
+  const alive = useRef(true);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { alive.current = false; if (timer.current) clearTimeout(timer.current); }, []);
+
+  const tooLong = instruction.length > INSTRUCTION_MAX;
+
+  const poll = (attempt: number) => {
+    timer.current = setTimeout(async () => {
+      if (!alive.current) return;
+      try {
+        const r = await api.getMeetingTriage(projectId, meetingId);
+        if (!alive.current) return;
+        if (r.status === 'completed' || r.status === 'failed' || r.status === 'skipped') {
+          setPhase('idle');
+          setMessage(r.status === 'completed' ? 'Write-up updated.' : `Write-up ${r.status}${r.lastError ? `: ${r.lastError}` : '.'}`);
+          onDone();
+          return;
+        }
+      } catch { /* keep polling until the budget runs out */ }
+      if (attempt >= POLL_MAX) {
+        setPhase('idle');
+        setMessage('Still working — check back shortly.');
+        onDone();
+        return;
+      }
+      poll(attempt + 1);
+    }, POLL_MS);
+  };
+
+  const submit = async () => {
+    if (tooLong || phase === 'running') return;
+    if (edited && !window.confirm('This replaces your edits to the summary. Write again?')) return;
+    setMessage(null);
+    setPhase('running');
+    try {
+      const trimmed = instruction.trim();
+      await api.regenerateMeeting(meetingId, trimmed || undefined);
+      setOpen(false);
+      setInstruction('');
+      poll(1);
+    } catch (e) {
+      setPhase('idle');
+      const status = (e as { status?: number }).status;
+      setMessage(status === 404 || status === 405
+        ? 'Writing again needs a newer Permagent service'
+        : `Couldn't start the write-up: ${(e as Error).message || 'request failed'}`);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+        <Button size="legacy" colors={colors} variant="bare" className="hover:underline"
+          disabled={phase === 'running'}
+          aria-expanded={open}
+          onClick={() => setOpen(v => !v)}
+          style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0', '--pa-btn-weight': 600,
+            gap: space.xs, fontFamily: font.body, fontSize: textSize.micro } as CSSProperties}>
+          {phase === 'running' ? <FiLoader size={10} className="pa-spin" /> : <FiRefreshCw size={10} />}
+          {phase === 'running' ? 'Writing…' : 'Write again'}
+        </Button>
+        {message && <span role="status" style={{ fontSize: textSize.micro, color: colors.textMuted }}>{message}</span>}
+      </div>
+      {open && phase !== 'running' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
+          <TextField
+            value={instruction}
+            onChange={e => setInstruction(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void submit(); } }}
+            aria-label="Instruction for this write-up (optional)"
+            placeholder="Optional, one time: e.g. focus on decisions"
+            invalid={tooLong}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
+            <Button size="regular" colors={colors} variant="ghostOn" disabled={tooLong} onClick={() => { void submit(); }}>
+              Rewrite summary
+            </Button>
+            <span aria-live="polite" style={{ fontSize: textSize.micro, color: tooLong ? colors.danger : colors.textDim }}>
+              {instruction.length}/{INSTRUCTION_MAX}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }

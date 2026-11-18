@@ -324,6 +324,12 @@ export interface ProjectNote {
   export_path?: string | null;
   created_at: string;
   updated_at: string;
+  /** Optional, newer daemons only: `"meeting"` for a recorded-meeting note. */
+  kind?: string | null;
+  /** Optional, newer daemons only: the recording id, which is also the meeting id. */
+  recording_id?: string | null;
+  /** Optional, newer daemons only: true once the summary was edited by hand. */
+  summary_edited?: boolean;
 }
 
 /**
