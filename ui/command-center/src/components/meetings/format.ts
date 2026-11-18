@@ -11,6 +11,9 @@ const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'Ju
 /** The service stores ISO-8601 UTC, sometimes without the zone suffix. */
 export function parseTime(iso: string | null | undefined): Date | null {
   if (!iso) return null;
+  // A date with no time ("2026-11-20") is a calendar day, not a UTC instant: keep it on that day locally.
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (day) return new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
   const hasZone = /(Z|[+-]\d\d:?\d\d)$/.test(iso);
   const d = new Date(hasZone || !/T/.test(iso) ? iso : `${iso}Z`);
   return Number.isNaN(d.getTime()) ? null : d;

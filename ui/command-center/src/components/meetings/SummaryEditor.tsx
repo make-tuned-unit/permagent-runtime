@@ -74,15 +74,15 @@ export function SummaryEditor({ edit, onDraft, onSave, onCancel, onKeepEditing, 
         <div key={shakes} className={shakes > 0 ? 'ms-shake' : undefined} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
           {c?.server ? (
             <>
-              <Button size="regular" colors={colors} variant="primary" onClick={onKeepMine}>Keep mine</Button>
-              <Button size="regular" colors={colors} variant="ghost" onClick={onUseOther}>Use the other one</Button>
+              <Button key="keep" size="regular" colors={colors} variant="primary" onClick={onKeepMine}>Keep mine</Button>
+              <Button key="other" size="regular" colors={colors} variant="ghost" onClick={onUseOther}>Use the other one</Button>
             </>
           ) : c ? (
-            <Button size="regular" colors={colors} variant="ghost" disabled={c.loading} onClick={onShowOther}>
+            <Button key="show" size="regular" colors={colors} variant="ghost" disabled={c.loading} onClick={onShowOther}>
               {c.loading ? 'Loading…' : 'Show the other version'}
             </Button>
           ) : (
-            <Button size="regular" colors={colors} variant="primary" onClick={onSave} disabled={!dirty || saving} pending={saving} flashSuccess={false}>
+            <Button key="save" size="regular" colors={colors} variant="primary" onClick={onSave} disabled={!dirty || saving} pending={saving} flashSuccess={false}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
           )}
