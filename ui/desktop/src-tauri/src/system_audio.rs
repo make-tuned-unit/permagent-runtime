@@ -1,35 +1,52 @@
-//! System-audio capture for meeting transcripts — the OTHER side of the call.
+//! What is left of the v1 system-audio capture, and what the meeting recorder shares.
 //!
-//! The microphone hears only the user. A meeting transcript needs the people on
-//! the far end, which on macOS means ScreenCaptureKit. The capture itself lives
-//! in the `permagent-audiocap` Swift sidecar (see `audiocap/main.swift` for why
-//! it is not inline Rust); this module owns its lifecycle and turns its stdout
-//! into Tauri events.
+//! THE V1 PATH IS RETIRED. Until helper protocol v2 this module started the
+//! `permagent-audiocap` ScreenCaptureKit helper with `--chunk-seconds`, read WAV
+//! chunk paths from its stdout and emitted them as `system_audio_chunk` for the
+//! webview to transcribe. The helper is now protocol v2 (a Core Audio process tap
+//! and the microphone in one process, JSON lines on stdout) and is owned by
+//! `meeting_recorder.rs`: see that module for the commands and events, and
+//! `audiocap/main.swift` for the protocol. A v2 helper refuses the v1 flags by
+//! name, and the shell refuses a helper without the v2 marker, so nothing here
+//! starts a helper any more.
 //!
-//! Contract with the sidecar:
-//!   stdout — one absolute WAV path per completed chunk, 16 kHz mono 16-bit
-//!   stderr — `READY …` once capturing, `ERROR <kind> <detail>` on failure
-//!   exit 2 — Screen Recording permission missing (distinct from a crash)
-//!   SIGTERM — flush the partial chunk, then exit
-//!
-//! Each chunk path is emitted as `system_audio_chunk` so the renderer can POST
-//! it to `/api/dictation/transcribe` while the meeting is still running, rather
-//! than transcribing an hour of audio after the fact.
+//! What stays, and why:
+//!   - `start_system_audio` is still registered and always rejects with a clear
+//!     message, so a webview that has not been migrated fails visibly instead of
+//!     with "command not found". `system_audio_available` answers `false` for the
+//!     same reason: the far-side capture those commands offered cannot run. The
+//!     new availability check is `meeting_capabilities`.
+//!   - `stop_system_audio`, `read_audio_chunk` and `discard_system_audio_chunks`
+//!     keep working on whatever a v1 capture left registered (nothing, in a build
+//!     with this shell), so an old webview's stop and cleanup paths resolve.
+//!   - The startup reaper for stale `permagent-audiocap-*` chunk folders in the
+//!     temporary directories, so folders left by an older build are still removed.
+//!     It never looks anywhere else: the meeting recorder's audio lives under the
+//!     app data directory (`meeting_store.rs`) and is not its business.
+//!   - `list_system_audio_apps`, `validate_source_scope` and `sidecar_path`, which
+//!     the meeting recorder uses.
+//!   - The ownership helpers and their lifecycle tests. They are no longer reached
+//!     from a command and are marked as such; they are kept until the webview hook
+//!     is migrated and the v1 commands can be deleted together.
 
 use std::collections::{BTreeSet, HashMap};
+#[cfg(test)]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-#[cfg(unix)]
+use std::process::Child;
+#[cfg(any(test, unix))]
+use std::process::Command;
+#[cfg(test)]
+use std::process::Stdio;
+#[cfg(all(test, unix))]
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 #[path = "system_audio_lifecycle.rs"]
 mod lifecycle;
 
-const SCOPED_AUDIO_PROTOCOL: &[u8] = b"PERMAGENT_AUDIOCAP_SCOPED_SOURCE_V1";
 const CAPTURE_OWNER_FILE: &str = ".permagent-capture-owner";
 const CAPTURE_OWNER_PREFIX: &str = "PERMAGENT_AUDIOCAP_OWNER_V1";
 
@@ -48,7 +65,10 @@ fn valid_bundle_id(value: &str) -> bool {
         })
 }
 
-fn validate_source_scope(requested: Option<&str>, own_bundle_id: &str) -> Result<(), String> {
+pub(crate) fn validate_source_scope(
+    requested: Option<&str>,
+    own_bundle_id: &str,
+) -> Result<(), String> {
     if let Some(bundle_id) = requested {
         if !valid_bundle_id(bundle_id) {
             return Err("invalid system audio application bundle identifier".into());
@@ -381,11 +401,13 @@ mod capture_ownership {
 }
 
 #[cfg(unix)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn create_capture_lease(directory: &Path) -> Result<CaptureDirectoryLease, String> {
     capture_ownership::create_lease(directory)
 }
 
 #[cfg(not(unix))]
+#[cfg_attr(not(test), allow(dead_code))]
 fn create_capture_lease(directory: &Path) -> Result<CaptureDirectoryLease, String> {
     Ok(CaptureDirectoryLease { directory: directory.to_path_buf() })
 }
@@ -444,6 +466,14 @@ fn cleanup_stale_capture_directories() {
 #[cfg(not(unix))]
 fn cleanup_stale_capture_directories() {}
 
+/// The startup reaper on one directory, for the test in `meeting_store.rs` that shows
+/// it cannot touch a meeting's retained audio.
+#[cfg(all(test, unix))]
+pub(crate) fn reap_stale_captures_under(root: &Path) {
+    capture_ownership::cleanup_stale_under(root);
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 struct CaptureProcess {
     child: Child,
     readers: Vec<JoinHandle<()>>,
@@ -506,6 +536,7 @@ fn validate_chunk(path: &Path, directory: &Path) -> Result<(), String> {
 
 /// The renderer suggests a name only. Native code creates the directory exclusively
 /// with private permissions; pre-existing directories and non-temp parents are rejected.
+#[cfg_attr(not(test), allow(dead_code))]
 fn create_capture_directory(requested: &str) -> Result<PathBuf, String> {
     let requested = Path::new(requested);
     let name = requested
@@ -548,6 +579,7 @@ fn create_capture_directory(requested: &str) -> Result<PathBuf, String> {
 /// The parent descriptor remains close-on-exec; only this child clears the
 /// flag after fork, so unrelated commands cannot inherit capture ownership.
 #[cfg(unix)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn inherit_capture_owner_lock(command: &mut Command, lock_fd: std::os::fd::RawFd) {
     use std::os::unix::process::CommandExt;
 
@@ -570,7 +602,7 @@ fn inherit_capture_owner_lock(command: &mut Command, lock_fd: std::os::fd::RawFd
 
 /// Locate the sidecar. Bundled next to the executable in a packaged app; in a
 /// dev run it sits in the source tree where `build-audiocap.sh` compiled it.
-fn sidecar_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+pub(crate) fn sidecar_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let bundled = dir.join("permagent-audiocap");
@@ -590,7 +622,11 @@ fn sidecar_path(app: &AppHandle) -> Option<std::path::PathBuf> {
     dev.exists().then_some(dev)
 }
 
-/// Start is serialized through spawn/registration; two invocations cannot own two helpers.
+/// RETIRED: always rejects. This command started the v1 ScreenCaptureKit helper
+/// (`--chunk-seconds`, WAV chunk paths on stdout). The helper is protocol v2 now and
+/// only `meeting_recorder.rs` starts it (`meeting_start`). The command stays
+/// registered, with its old arguments, so a webview that has not been migrated gets
+/// this message instead of "command not found".
 #[tauri::command]
 pub async fn start_system_audio(
     app: AppHandle,
@@ -598,116 +634,13 @@ pub async fn start_system_audio(
     chunk_seconds: f64,
     include_app_bundle_id: Option<String>,
 ) -> Result<(), String> {
+    let _ = (out_dir, chunk_seconds);
     validate_source_scope(include_app_bundle_id.as_deref(), &app.config().identifier)?;
-    if !chunk_seconds.is_finite() || !(1.0..=300.0).contains(&chunk_seconds) {
-        return Err("capture chunk duration must be between 1 and 300 seconds".into());
-    }
-    let state = app.state::<SystemAudioState>();
-    let mut guard = state.capture.lock().map_err(|e| e.to_string())?;
-    if let Some(capture) = guard.as_mut() {
-        if capture
-            .child
-            .try_wait()
-            .map_err(|e| e.to_string())?
-            .is_none()
-        {
-            return Err("system audio capture is already running".into());
-        }
-        // Reap a helper that failed after startup before permitting a new recording.
-        drop(guard.take());
-    }
-    let bin = sidecar_path(&app).ok_or("system audio capture helper not found in this build")?;
-    if include_app_bundle_id.is_some() {
-        // Old helpers ignore unknown CLI flags. Never let a mixed-version app
-        // silently turn an explicit application choice into all-system capture.
-        let bytes =
-            std::fs::read(&bin).map_err(|e| format!("cannot inspect capture helper: {e}"))?;
-        if !bytes
-            .windows(SCOPED_AUDIO_PROTOCOL.len())
-            .any(|part| part == SCOPED_AUDIO_PROTOCOL)
-        {
-            return Err("this audio helper does not support application-scoped capture; rebuild or update the app".into());
-        }
-    }
-    let directory = create_capture_directory(&out_dir)?;
-    let owner = match create_capture_lease(&directory) {
-        Ok(owner) => owner,
-        Err(error) => {
-            let _ = std::fs::remove_dir(&directory);
-            return Err(format!("cannot establish private capture ownership: {error}"));
-        }
-    };
-    #[cfg(unix)]
-    let owner_lock_fd = owner.lock_fd.as_raw_fd();
-    state.owners.lock().map_err(|e| e.to_string())?.insert(directory.clone(), owner);
-    let mut command = Command::new(bin);
-    #[cfg(unix)]
-    inherit_capture_owner_lock(&mut command, owner_lock_fd);
-    command.args([
-        "--out",
-        &directory.to_string_lossy(),
-        "--chunk-seconds",
-        &chunk_seconds.to_string(),
-        "--parent-pid",
-        &std::process::id().to_string(),
-        "--exclude-bundle-id",
-        &app.config().identifier,
-    ]);
-    if let Some(bundle_id) = &include_app_bundle_id {
-        command.args(["--include-bundle-id", bundle_id]);
-    }
-    let mut child = match command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => {
-            if let Ok(mut owners) = state.owners.lock() {
-                if let Some(owner) = owners.remove(&directory) { let _ = cleanup_owned_capture(&owner); }
-            }
-            return Err(format!("failed to start system audio capture: {e}"));
-        }
-    };
-    let mut readers = Vec::new();
-    if let Some(out) = child.stdout.take() {
-        let app_out = app.clone();
-        let owned_chunks = state.chunks.clone();
-        let owned_directory = directory.clone();
-        readers.push(std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let path = PathBuf::from(line.trim());
-                if validate_chunk(&path, &owned_directory).is_err() {
-                    continue;
-                }
-                if let Ok(mut chunks) = owned_chunks.lock() {
-                    chunks.insert(path.clone());
-                }
-                let _ = app_out.emit("system_audio_chunk", path.to_string_lossy().as_ref());
-            }
-        }));
-    }
-    if let Some(err) = child.stderr.take() {
-        let app_err = app.clone();
-        readers.push(std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if let Some(rest) = line.strip_prefix("ERROR ") {
-                    let _ = app_err.emit("system_audio_error", serde_json::json!({
-                        "kind": rest.split_whitespace().next().unwrap_or("unknown"), "detail": rest,
-                    }));
-                } else if line.starts_with("READY") {
-                    let _ = app_err.emit("system_audio_ready", ());
-                }
-                eprintln!("[permagent-audiocap] {line}");
-            }
-        }));
-    }
-    *guard = Some(CaptureProcess {
-        child,
-        readers,
-        directory,
-    });
-    Ok(())
+    Err(
+        "system audio is recorded by the meeting recorder now (meeting_start); \
+         start_system_audio is retired"
+            .into(),
+    )
 }
 
 /// Even a failed final flush may have produced a valid unread tail. Keep paths
@@ -796,9 +729,15 @@ pub async fn stop_system_audio(app: AppHandle) -> Result<SystemAudioStopReceipt,
     result
 }
 
+/// Whether the far-side capture behind `start_system_audio` can run. It cannot: that
+/// command is retired (see the module documentation), so the truthful answer for a
+/// webview that still asks is `false`, and it then does not offer a toggle that could
+/// only fail. Whether THIS build can record a meeting, and its system audio, is
+/// `meeting_capabilities` (`meeting_recorder.rs`): helper v2 present and macOS 14.4+.
 #[tauri::command]
 pub fn system_audio_available(app: AppHandle) -> bool {
-    sidecar_path(&app).is_some()
+    let _ = app;
+    false
 }
 
 /// Only paths emitted by an owned helper may be read, once. No-follow open
