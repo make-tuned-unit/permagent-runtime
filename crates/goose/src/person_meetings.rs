@@ -306,6 +306,116 @@ pub async fn list_follow_ups_in_range(
     Ok(rows.iter().map(row_to_named).collect())
 }
 
+/// A follow-up the owner owes someone, with the meeting it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpRow {
+    pub person_meeting_id: String,
+    pub entity_uuid: String,
+    pub display_name: String,
+    /// Title of the meeting the follow-up belongs to.
+    pub title: String,
+    pub starts_at: String,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_done: bool,
+    /// The recorded meeting (`meetings.id`), when the row came from a recording.
+    pub meeting_id: Option<String>,
+    pub note_id: Option<String>,
+    pub project_id: Option<String>,
+}
+
+/// Follow-ups across all people. `from`/`to` bound `follow_up_at` (`[from, to)`);
+/// a bound drops follow-ups without a date. `open_only` leaves out finished ones.
+/// Dated ones first (soonest first), then undated, newest meeting first. Returns at
+/// most `limit` rows (1 to 500); ask for one more than you will show to learn
+/// whether there are more.
+pub async fn list_follow_ups(
+    pool: &Pool<Sqlite>,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    open_only: bool,
+    limit: usize,
+) -> Result<Vec<FollowUpRow>, String> {
+    let mut sql = String::from(
+        "SELECT m.id AS id, m.entity_uuid AS entity_uuid, p.display_name AS display_name, \
+                m.title AS title, m.starts_at AS starts_at, m.follow_up_at AS follow_up_at, \
+                m.follow_up_note AS follow_up_note, m.follow_up_done AS follow_up_done, \
+                m.meeting_id AS meeting_id, m.note_id AS note_id, m.project_id AS project_id \
+         FROM person_meetings m JOIN people p ON p.entity_uuid = m.entity_uuid \
+         WHERE (TRIM(m.follow_up_note) != '' OR COALESCE(m.follow_up_at, '') != '')",
+    );
+    if open_only {
+        sql.push_str(" AND m.follow_up_done = 0");
+    }
+    if from.is_some() {
+        sql.push_str(" AND m.follow_up_at >= ?");
+    }
+    if to.is_some() {
+        sql.push_str(" AND m.follow_up_at < ?");
+    }
+    sql.push_str(
+        " ORDER BY (COALESCE(m.follow_up_at, '') = ''), m.follow_up_at ASC, \
+          m.starts_at DESC, m.id ASC LIMIT ?",
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if let Some(from) = from {
+        query = query.bind(from.to_rfc3339());
+    }
+    if let Some(to) = to {
+        query = query.bind(to.to_rfc3339());
+    }
+    let rows = query
+        .bind(limit.clamp(1, 500) as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| FollowUpRow {
+            person_meeting_id: r.get("id"),
+            entity_uuid: r.get("entity_uuid"),
+            display_name: r.get("display_name"),
+            title: r.get("title"),
+            starts_at: r.get("starts_at"),
+            follow_up_at: r.get("follow_up_at"),
+            follow_up_note: r.get("follow_up_note"),
+            follow_up_done: r.get::<i64, _>("follow_up_done") != 0,
+            meeting_id: r.get("meeting_id"),
+            note_id: r.get("note_id"),
+            project_id: r.get("project_id"),
+        })
+        .collect())
+}
+
+/// `person_meetings.id -> (meeting id, note id)` for a person's rows that came
+/// from a recording, so the person page can link a row to its meeting.
+pub async fn recording_links_for_person(
+    pool: &Pool<Sqlite>,
+    entity_uuid: &str,
+) -> Result<HashMap<String, (Option<String>, Option<String>)>, String> {
+    let rows = sqlx::query(
+        "SELECT id, meeting_id, note_id FROM person_meetings \
+         WHERE entity_uuid = ? AND meeting_id IS NOT NULL",
+    )
+    .bind(entity_uuid)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<String, _>("id"),
+                (
+                    r.get::<Option<String>, _>("meeting_id"),
+                    r.get::<Option<String>, _>("note_id"),
+                ),
+            )
+        })
+        .collect())
+}
+
 /// Next open follow-up per person (soonest). Used by the directory chips.
 pub async fn next_follow_up_by_person(
     pool: &Pool<Sqlite>,

@@ -3163,6 +3163,171 @@ async fn refresh_people_in_tx(
     Ok(people.person_meeting_ids)
 }
 
+/// How the summary on file was produced, for display: `local_only`,
+/// `trusted_pool`, `cloud_session` or `unknown`. The meeting row names the model
+/// that wrote the text; the triage row's privacy tag counts only while it names
+/// the same provider and model (same rule as the note's attribution line).
+pub async fn meeting_route_tag(
+    pool: &Pool<Sqlite>,
+    meeting: &Meeting,
+) -> Result<&'static str, String> {
+    let (Some(provider), Some(model)) = (
+        meeting.writeup_provider.as_deref(),
+        meeting.writeup_model.as_deref(),
+    ) else {
+        return Ok("unknown");
+    };
+    let row = fetch_by_recording(pool, &meeting.project_id, &meeting.id).await?;
+    Ok(row
+        .filter(|row| {
+            row.writeup_provider.as_deref() == Some(provider)
+                && row.writeup_model.as_deref() == Some(model)
+        })
+        .map_or("unknown", |row| {
+            meeting_writeup::writeup_privacy_tag(provenance_from_row(&row).privacy)
+        }))
+}
+
+/// The typed notes and transcript of a meeting. A recording saved before parts
+/// were stored has them recovered from its note ONCE and stored here (as a
+/// write-up run does). `None` when the meeting, its triage row or its note is
+/// missing.
+pub async fn ensure_meeting_parts(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+) -> Result<Option<(Option<String>, String)>, String> {
+    let Some(meeting) = meetings::get_meeting(pool, meeting_id).await? else {
+        return Ok(None);
+    };
+    if let Some(parts) = meetings::get_parts(pool, &meeting.id).await? {
+        return Ok(Some((parts.user_notes, parts.transcript)));
+    }
+    let Some(row) = fetch_by_recording(pool, &meeting.project_id, &meeting.id).await? else {
+        return Ok(None);
+    };
+    let Some(note) = project_notes::get_note(pool, &meeting.project_id, &row.note_id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(load_parts(pool, &row, &note, Some(&meeting)).await))
+}
+
+/// Why a meeting could not be deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteMeetingError {
+    NotFound,
+    /// A write-up is queued or running; delete when it has finished.
+    InProgress,
+    Database(String),
+}
+
+/// What [`delete_meeting`] removed and kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedMeeting {
+    pub project_id: String,
+    /// The meeting's note; the caller deletes it through the note delete path.
+    pub note_id: Option<String>,
+    /// Per-person rows removed (generated only) and detached (the owner's own
+    /// follow-up kept, cut loose from the meeting).
+    pub released: ReleasedPersonRows,
+}
+
+/// Delete a meeting's own records in one transaction: its attendees, its triage
+/// row (which unlinks its cards: the cards themselves are untouched) and the
+/// meeting row. Per-person rows follow the release rule (generated-only rows are
+/// deleted, rows carrying the owner's follow-up are detached). The triage row goes
+/// too, so neither a read nor the boot backfill can bring the meeting back. The
+/// note is NOT deleted here: the route removes it through the note delete path so
+/// the export and the Brain memory are cleaned the usual way.
+pub async fn delete_meeting(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+) -> Result<DeletedMeeting, DeleteMeetingError> {
+    let meeting = meetings::get_meeting(pool, meeting_id)
+        .await
+        .map_err(DeleteMeetingError::Database)?
+        .ok_or(DeleteMeetingError::NotFound)?;
+    let row = fetch_by_recording(pool, &meeting.project_id, &meeting.id)
+        .await
+        .map_err(DeleteMeetingError::Database)?;
+    let running = row.as_ref().is_some_and(|row| {
+        matches!(row.status, TriageStatus::Pending | TriageStatus::Running)
+    });
+    if running {
+        return Err(DeleteMeetingError::InProgress);
+    }
+    let stored = stored_writeup(row.as_ref());
+    let generated = generated_follow_ups(stored.as_ref().map(|(_, writeup)| writeup));
+    let note_id = row
+        .as_ref()
+        .map(|row| row.note_id.clone())
+        .or_else(|| meeting.note_id.clone());
+
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| DeleteMeetingError::Database(e.to_string()))?;
+    let result = delete_meeting_in_tx(&mut tx, &meeting, &generated).await;
+    match result {
+        Ok(released) => {
+            tx.commit()
+                .await
+                .map_err(|e| DeleteMeetingError::Database(e.to_string()))?;
+            Ok(DeletedMeeting {
+                project_id: meeting.project_id,
+                note_id,
+                released,
+            })
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(DeleteMeetingError::Database(error))
+        }
+    }
+}
+
+async fn delete_meeting_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    meeting: &Meeting,
+    generated: &[String],
+) -> Result<ReleasedPersonRows, String> {
+    let mut released = ReleasedPersonRows::default();
+    for (row_id, _) in person_meetings::rows_for_meeting_tx(tx, &meeting.id).await? {
+        let outcome =
+            person_meetings::release_from_meeting_tx(tx, &meeting.id, &row_id, generated).await?;
+        match outcome {
+            person_meetings::ReleasedRow::Deleted => released.deleted.push(row_id),
+            person_meetings::ReleasedRow::Detached => released.detached.push(row_id),
+            person_meetings::ReleasedRow::NotFromMeeting => {}
+        }
+    }
+    // The items go with the triage row: that is what unlinks the cards.
+    for statement in [
+        "DELETE FROM meeting_triage_items WHERE triage_id IN \
+         (SELECT id FROM meeting_triage WHERE project_id = ? AND recording_id = ?)",
+        "DELETE FROM meeting_triage WHERE project_id = ? AND recording_id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&meeting.project_id)
+            .bind(&meeting.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    for statement in [
+        "DELETE FROM meeting_attendees WHERE meeting_id = ?",
+        "DELETE FROM meetings WHERE id = ?",
+    ] {
+        sqlx::query(statement)
+            .bind(&meeting.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(released)
+}
+
 /// What became of the per-person rows an attendee change orphaned.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

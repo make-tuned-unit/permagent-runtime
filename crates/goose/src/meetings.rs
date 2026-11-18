@@ -146,7 +146,7 @@ pub struct MeetingFilter {
     /// Only meetings where this person is a CONFIRMED attendee.
     #[serde(default, alias = "person")]
     pub person_entity_uuid: Option<String>,
-    /// Case-insensitive substring over title and summary.
+    /// Case-insensitive substring over title, attendee names and summary.
     #[serde(default)]
     pub q: Option<String>,
     /// Only meetings that started (or, with no start, were created) before this instant.
@@ -499,6 +499,9 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
         .await?;
     }
     collapse_duplicate_attendees_and_index(pool).await?;
+    // The note PUT compares a version token; notes get their change counter here
+    // because this is the one schema step that already runs after `project_notes`.
+    crate::project_notes::apply_version_column(pool).await?;
     Ok(())
 }
 
@@ -994,8 +997,13 @@ pub async fn list_meetings(
         binds.push(person);
     }
     if let Some(q) = clean(filter.q.as_deref()) {
-        conds.push("(m.title LIKE ? ESCAPE '\\' OR m.summary_markdown LIKE ? ESCAPE '\\')");
+        conds.push(
+            "(m.title LIKE ? ESCAPE '\\' OR m.summary_markdown LIKE ? ESCAPE '\\' \
+             OR EXISTS (SELECT 1 FROM meeting_attendees qa WHERE qa.meeting_id = m.id \
+                        AND qa.display_name LIKE ? ESCAPE '\\'))",
+        );
         let pattern = format!("%{}%", escape_like(&q));
+        binds.push(pattern.clone());
         binds.push(pattern.clone());
         binds.push(pattern);
     }
@@ -2235,6 +2243,379 @@ pub async fn set_owner_summary_tx(
     .await
     .map_err(|e| e.to_string())?;
     Ok(result.rows_affected() > 0)
+}
+
+// ── Reads and small writes for the routes ──────────────────────────────────
+
+/// Card columns that mean a to-do is finished (lower case). The same list as the
+/// due-date dashboard uses for "not a to-do any more".
+const DONE_COLUMN_NAMES: &[&str] = &["done", "complete", "completed", "cancelled", "canceled"];
+const DONE_COLUMNS_SQL: &str = "'done','complete','completed','cancelled','canceled'";
+
+/// The meeting of a recording id. When the meetings table has no row yet (a
+/// recording saved before meetings existed that the boot backfill has not
+/// reached) it is created from the recording's triage row, so a recording the
+/// notes list shows as a meeting is never "not found". With `project_id`, only
+/// that project's triage row is used. `None` when there is neither a meeting nor
+/// a triage row. Idempotent.
+pub async fn ensure_meeting_for_recording(
+    pool: &Pool<Sqlite>,
+    recording_id: &str,
+    project_id: Option<&str>,
+) -> Result<Option<Meeting>, String> {
+    let recording_id = recording_id.trim();
+    if recording_id.is_empty() {
+        return Ok(None);
+    }
+    if let Some(meeting) = get_meeting(pool, recording_id).await? {
+        return Ok(Some(meeting));
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO meetings \
+             (id, project_id, note_id, title, title_source, created_at, updated_at) \
+         SELECT t.recording_id, t.project_id, t.note_id, \
+                COALESCE(NULLIF(substr(trim(n.title), 1, ?), ''), 'Meeting'), \
+                'auto', t.created_at, t.created_at \
+         FROM meeting_triage t \
+         LEFT JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
+         WHERE t.recording_id = ? AND (? IS NULL OR t.project_id = ?) \
+         ORDER BY t.created_at ASC, t.id ASC LIMIT 1",
+    )
+    .bind(MAX_TITLE_CHARS as i64)
+    .bind(recording_id)
+    .bind(project_id)
+    .bind(project_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    get_meeting(pool, recording_id).await
+}
+
+/// The id of the meeting whose note this is (from the triage row or the meeting
+/// row), so the note PUT can refuse a meeting note.
+pub async fn meeting_id_for_note(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    note_id: &str,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT recording_id FROM meeting_triage WHERE project_id = ? AND note_id = ? \
+         UNION SELECT id FROM meetings WHERE project_id = ? AND note_id = ? LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(note_id)
+    .bind(project_id)
+    .bind(note_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The owner says no to a suggested person: the suggestion is cleared and the row
+/// is marked declined, so only an explicit pick or a confirm links it later. Only
+/// an unlinked row can decline (a linked row is unlinked or removed instead).
+pub async fn decline_suggestion(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+    attendee_id: &str,
+) -> Result<MeetingAttendee, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    let result = async {
+        let current = get_attendee_conn(&mut tx, meeting_id, attendee_id)
+            .await?
+            .ok_or_else(|| "Attendee not found".to_string())?;
+        if current.entity_uuid.is_some() {
+            return Err("Attendee is linked to a person; unlink or remove it instead".to_string());
+        }
+        sqlx::query(
+            "UPDATE meeting_attendees SET suggested_entity_uuid = NULL, \
+               match_kind = 'unmatched', confirmed = 0, link_declined = 1 \
+             WHERE id = ? AND meeting_id = ?",
+        )
+        .bind(attendee_id)
+        .bind(meeting_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        mark_attendees_owner(&mut tx, meeting_id).await?;
+        get_attendee_conn(&mut tx, meeting_id, attendee_id)
+            .await?
+            .ok_or_else(|| "Attendee not found".to_string())
+    }
+    .await;
+    finish(tx, result).await
+}
+
+/// A confirmed attendee as the library shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAttendee {
+    pub entity_uuid: String,
+    pub display_name: String,
+}
+
+/// What a library row needs beyond the meeting row itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryExtras {
+    pub project_name: String,
+    /// Status of the latest write-up run (`pending` .. `skipped`), if any.
+    pub run_status: Option<String>,
+    /// Open to-do cards of the meeting (not archived, superseded or finished).
+    pub open_todo_count: i64,
+    /// The open to-dos that have no other person as owner (the owner's own).
+    pub open_own_todo_count: i64,
+    /// Open per-person follow-ups filed from the meeting.
+    pub open_follow_up_count: i64,
+    /// Confirmed attendees, oldest first, named from the people table.
+    pub attendees: Vec<LibraryAttendee>,
+}
+
+/// [`LibraryExtras`] for a page of meeting ids, in two queries.
+pub async fn library_extras(
+    pool: &Pool<Sqlite>,
+    ids: &[String],
+) -> Result<HashMap<String, LibraryExtras>, String> {
+    let mut out: HashMap<String, LibraryExtras> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let open_cards = format!(
+        "SELECT COUNT(DISTINCT c.id) FROM meeting_triage_items i \
+         JOIN meeting_triage t ON t.id = i.triage_id \
+         JOIN cards c ON c.id = i.card_id \
+         JOIN board_columns bc ON bc.id = c.column_id \
+         WHERE t.recording_id = m.id AND t.project_id = m.project_id \
+           AND c.archived_at IS NULL \
+           AND json_extract(c.metadata_json, '$.superseded') IS NULL \
+           AND lower(bc.name) NOT IN ({DONE_COLUMNS_SQL})"
+    );
+    let sql = format!(
+        "SELECT m.id AS id, COALESCE(p.name, m.project_id) AS project_name, \
+           (SELECT t.status FROM meeting_triage t \
+             WHERE t.recording_id = m.id AND t.project_id = m.project_id) AS run_status, \
+           ({open_cards}) AS open_todos, \
+           ({open_cards} \
+              AND json_extract(c.metadata_json, '$.owner_entity_uuid') IS NULL) AS own_todos, \
+           (SELECT COUNT(*) FROM person_meetings pm \
+             WHERE pm.meeting_id = m.id AND pm.follow_up_done = 0 \
+               AND (TRIM(pm.follow_up_note) != '' OR COALESCE(pm.follow_up_at, '') != '')) \
+             AS open_follow_ups \
+         FROM meetings m LEFT JOIN projects p ON p.id = m.project_id \
+         WHERE m.id IN ({marks})"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for id in ids {
+        query = query.bind(id.clone());
+    }
+    let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    for r in &rows {
+        out.insert(
+            r.get::<String, _>("id"),
+            LibraryExtras {
+                project_name: r.get("project_name"),
+                run_status: r.get("run_status"),
+                open_todo_count: r.get("open_todos"),
+                open_own_todo_count: r.get("own_todos"),
+                open_follow_up_count: r.get("open_follow_ups"),
+                attendees: Vec::new(),
+            },
+        );
+    }
+    let sql = format!(
+        "SELECT a.meeting_id AS meeting_id, a.entity_uuid AS entity_uuid, \
+                COALESCE(p.display_name, a.display_name) AS display_name \
+         FROM meeting_attendees a LEFT JOIN people p ON p.entity_uuid = a.entity_uuid \
+         WHERE a.meeting_id IN ({marks}) AND a.confirmed = 1 AND a.entity_uuid IS NOT NULL \
+         ORDER BY a.created_at ASC, a.rowid ASC"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for id in ids {
+        query = query.bind(id.clone());
+    }
+    let rows = query.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    for r in &rows {
+        if let Some(extras) = out.get_mut(&r.get::<String, _>("meeting_id")) {
+            extras.attendees.push(LibraryAttendee {
+                entity_uuid: r.get("entity_uuid"),
+                display_name: r.get("display_name"),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// One to-do card that came from a meeting's write-ups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingCard {
+    pub id: String,
+    pub title: String,
+    pub column_name: Option<String>,
+    /// `open` or `done` (the card sits in a finished column).
+    pub status: String,
+    pub owner_label: Option<String>,
+    pub owner_entity_uuid: Option<String>,
+    pub due: Option<String>,
+    pub archived: bool,
+    /// A regenerate dropped the to-do but the owner had touched the card.
+    pub superseded: bool,
+}
+
+/// EVERY card filed from the meeting, whichever write-up made it (the triage
+/// receipt lists only the latest write-up's). Archived and superseded cards are
+/// included and flagged; the caller decides what to hide.
+pub async fn meeting_cards(
+    pool: &Pool<Sqlite>,
+    meeting: &Meeting,
+) -> Result<Vec<MeetingCard>, String> {
+    let rows = sqlx::query(
+        "SELECT c.id AS id, c.title AS title, bc.name AS column_name, \
+                c.metadata_json AS metadata_json, (c.archived_at IS NOT NULL) AS archived \
+         FROM meeting_triage_items i \
+         JOIN meeting_triage t ON t.id = i.triage_id \
+         JOIN cards c ON c.id = i.card_id \
+         LEFT JOIN board_columns bc ON bc.id = c.column_id \
+         WHERE t.recording_id = ? AND t.project_id = ? \
+         GROUP BY c.id ORDER BY c.created_at ASC, c.id ASC",
+    )
+    .bind(&meeting.id)
+    .bind(&meeting.project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let metadata: serde_json::Value = r
+                .get::<Option<String>, _>("metadata_json")
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(serde_json::Value::Null);
+            let text = |key: &str| metadata.get(key).and_then(|v| v.as_str()).map(str::to_string);
+            let column_name: Option<String> = r.get("column_name");
+            let done = column_name
+                .as_deref()
+                .is_some_and(|name| DONE_COLUMN_NAMES.contains(&name.to_lowercase().as_str()));
+            MeetingCard {
+                id: r.get("id"),
+                title: r.get("title"),
+                status: if done { "done" } else { "open" }.to_string(),
+                column_name,
+                owner_label: text("owner_label"),
+                owner_entity_uuid: text("owner_entity_uuid"),
+                due: text("due").or_else(|| text("dueDate")),
+                archived: r.get::<i64, _>("archived") != 0,
+                superseded: metadata
+                    .get("superseded")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            }
+        })
+        .collect())
+}
+
+/// What the meeting filed under one person (a `person_meetings` row).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingPersonRow {
+    pub person_meeting_id: String,
+    pub entity_uuid: String,
+    pub display_name: String,
+    pub notes: String,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_done: bool,
+}
+
+/// The per-person rows filed from one meeting, oldest first.
+pub async fn meeting_people(
+    pool: &Pool<Sqlite>,
+    meeting_id: &str,
+) -> Result<Vec<MeetingPersonRow>, String> {
+    let rows = sqlx::query(
+        "SELECT pm.id AS id, pm.entity_uuid AS entity_uuid, \
+                COALESCE(p.display_name, '') AS display_name, pm.notes AS notes, \
+                pm.follow_up_at AS follow_up_at, pm.follow_up_note AS follow_up_note, \
+                pm.follow_up_done AS follow_up_done \
+         FROM person_meetings pm LEFT JOIN people p ON p.entity_uuid = pm.entity_uuid \
+         WHERE pm.meeting_id = ? ORDER BY pm.created_at ASC, pm.id ASC",
+    )
+    .bind(meeting_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| MeetingPersonRow {
+            person_meeting_id: r.get("id"),
+            entity_uuid: r.get("entity_uuid"),
+            display_name: r.get("display_name"),
+            notes: r.get("notes"),
+            follow_up_at: r.get("follow_up_at"),
+            follow_up_note: r.get("follow_up_note"),
+            follow_up_done: r.get::<i64, _>("follow_up_done") != 0,
+        })
+        .collect())
+}
+
+/// An open to-do owned by a person (what they owe), with the meeting it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwedCard {
+    pub id: String,
+    pub title: String,
+    pub project_id: String,
+    pub column_name: String,
+    pub due: Option<String>,
+    pub meeting_id: Option<String>,
+    pub meeting_title: Option<String>,
+}
+
+/// Open to-do cards whose owner is this person (`owner_entity_uuid`), soonest due
+/// first. Archived, superseded and finished cards are left out.
+pub async fn owed_by_person(
+    pool: &Pool<Sqlite>,
+    entity_uuid: &str,
+) -> Result<Vec<OwedCard>, String> {
+    let sql = format!(
+        "SELECT c.id AS id, c.title AS title, c.project_id AS project_id, \
+                bc.name AS column_name, json_extract(c.metadata_json, '$.due') AS due, \
+                (SELECT t.recording_id FROM meeting_triage_items i \
+                   JOIN meeting_triage t ON t.id = i.triage_id \
+                  WHERE i.card_id = c.id ORDER BY t.created_at ASC, t.id ASC LIMIT 1) \
+                  AS meeting_id, \
+                (SELECT m.title FROM meetings m WHERE m.id = ( \
+                   SELECT t.recording_id FROM meeting_triage_items i \
+                     JOIN meeting_triage t ON t.id = i.triage_id \
+                    WHERE i.card_id = c.id ORDER BY t.created_at ASC, t.id ASC LIMIT 1)) \
+                  AS meeting_title \
+         FROM cards c JOIN board_columns bc ON bc.id = c.column_id \
+         WHERE c.archived_at IS NULL \
+           AND json_extract(c.metadata_json, '$.owner_entity_uuid') = ? \
+           AND json_extract(c.metadata_json, '$.superseded') IS NULL \
+           AND lower(bc.name) NOT IN ({DONE_COLUMNS_SQL}) \
+         ORDER BY due IS NULL, due ASC, c.created_at ASC, c.id ASC LIMIT 200"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(entity_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| OwedCard {
+            id: r.get("id"),
+            title: r.get("title"),
+            project_id: r.get("project_id"),
+            column_name: r.get("column_name"),
+            due: r.get("due"),
+            meeting_id: r.get("meeting_id"),
+            meeting_title: r.get("meeting_title"),
+        })
+        .collect())
 }
 
 // ── People merge ───────────────────────────────────────────────────────────

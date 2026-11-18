@@ -769,6 +769,131 @@ pub async fn delete_note(
     Ok(Some(note.memory_key))
 }
 
+// ── Edit version ───────────────────────────────────────────────────────────
+
+/// A change counter for notes. `updated_at` is a millisecond timestamp, so two
+/// edits in the same millisecond would look alike. The counter is bumped by a
+/// trigger on every change of title, body or `updated_at`, so the pair
+/// `<updated_at>#<version>` (the note's version token) changes on EVERY write,
+/// whichever code path made it. Additive and idempotent; skipped when the table
+/// does not exist.
+pub async fn apply_version_column(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let columns: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('project_notes')")
+            .fetch_one(pool)
+            .await?;
+    if columns == 0 {
+        return Ok(());
+    }
+    let has_version: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('project_notes') WHERE name = 'version'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_version == 0 {
+        sqlx::query("ALTER TABLE project_notes ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS project_notes_version_bump \
+         AFTER UPDATE OF title, body, updated_at ON project_notes \
+         BEGIN UPDATE project_notes SET version = version + 1 WHERE id = NEW.id; END",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The version token of every note of a project (`note id -> token`).
+pub async fn note_version_tokens(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let rows = sqlx::query("SELECT id, updated_at, version FROM project_notes WHERE project_id = ?")
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<String, _>("id"),
+                crate::meetings::version_token(
+                    &r.get::<String, _>("updated_at"),
+                    r.get::<i64, _>("version"),
+                ),
+            )
+        })
+        .collect())
+}
+
+/// The version token of one note, or `None` when there is no such note.
+pub async fn note_version_token(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    note_id: &str,
+) -> Result<Option<String>, String> {
+    let row = sqlx::query(
+        "SELECT updated_at, version FROM project_notes WHERE id = ? AND project_id = ?",
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|r| {
+        crate::meetings::version_token(
+            &r.get::<String, _>("updated_at"),
+            r.get::<i64, _>("version"),
+        )
+    }))
+}
+
+/// What [`update_note_body_if_version`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteEdit {
+    Saved,
+    /// The note changed since the client read it; carries the current token.
+    Conflict { current: String },
+    NotFound,
+}
+
+/// Replace a note's body only while the note is still at `expected_token`.
+/// One conditional UPDATE, so an edit that lands in between is never lost. The
+/// caller re-indexes and re-exports the note afterwards.
+pub async fn update_note_body_if_version(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    note_id: &str,
+    body: &str,
+    expected_token: &str,
+) -> Result<NoteEdit, String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("note body is empty".to_string());
+    }
+    let result = sqlx::query(
+        "UPDATE project_notes SET body = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+         WHERE id = ? AND project_id = ? AND updated_at || '#' || version = ?",
+    )
+    .bind(body)
+    .bind(note_id)
+    .bind(project_id)
+    .bind(expected_token)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if result.rows_affected() > 0 {
+        return Ok(NoteEdit::Saved);
+    }
+    Ok(match note_version_token(pool, project_id, note_id).await? {
+        Some(current) => NoteEdit::Conflict { current },
+        None => NoteEdit::NotFound,
+    })
+}
+
 fn row_to_note(r: &sqlx::sqlite::SqliteRow) -> ProjectNote {
     ProjectNote {
         id: r.get("id"),
