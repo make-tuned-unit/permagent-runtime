@@ -5037,6 +5037,52 @@ async fn finish_interrupted_reply(
 /// Stream the LLM reply, synthesize each sentence as it completes, and send
 /// audio chunks to the client immediately. This way the client starts playing
 /// sentence 1 while sentence 2 is still generating.
+/// Why a voice turn has no session to run in.
+#[derive(Debug)]
+enum VoiceTurnSessionError {
+    /// The session store could not be read.
+    Lookup(anyhow::Error),
+    /// There is no session a voice turn may use.
+    Missing,
+    /// The named session is an owner hand-off's and takes no user turns.
+    OwnerHandoff(&'static str),
+}
+
+/// The session a voice turn runs in: the one the client named, or else the
+/// most recently updated one.
+///
+/// An owner hand-off's session only carries its goal's contract, and it is
+/// the newest session right after a Send. So it is never the fallback pick,
+/// and naming it is refused, the same as on the chat routes. Both checks
+/// fail closed: a session whose hand-off mark cannot be read gets no turn.
+async fn resolve_voice_turn_session(
+    manager: &permagent::session::SessionManager,
+    requested: Option<&str>,
+) -> Result<String, VoiceTurnSessionError> {
+    let handoff_sessions = manager
+        .owner_handoff_session_ids()
+        .await
+        .map_err(VoiceTurnSessionError::Lookup)?;
+    if let Some(id) = requested {
+        if handoff_sessions.contains(id) {
+            return Err(VoiceTurnSessionError::OwnerHandoff(
+                permagent::owner_handoff::HANDOFF_SESSION_TURN_REFUSAL,
+            ));
+        }
+        return Ok(id.to_string());
+    }
+    // Lean projection — we only need the most-recent usable session's id.
+    let sessions = manager
+        .list_session_summaries()
+        .await
+        .map_err(VoiceTurnSessionError::Lookup)?;
+    sessions
+        .into_iter()
+        .map(|session| session.id)
+        .find(|id| !handoff_sessions.contains(id))
+        .ok_or(VoiceTurnSessionError::Missing)
+}
+
 async fn stream_reply_with_tts(
     ctx: &mut VoiceReplyCtx<'_>,
     socket: &mut WebSocket,
@@ -5060,23 +5106,19 @@ async fn stream_reply_with_tts(
 
     let t_setup = std::time::Instant::now();
 
-    let sid = if let Some(id) = ctx.session_id {
-        id.to_string()
-    } else {
-        // Lean projection — we only need the most-recent session's id.
-        let sessions = match state.session_manager().list_session_summaries().await {
-            Ok(sessions) => sessions,
-            Err(error) => {
-                ctx.telemetry.log_outcome("session_lookup_error");
-                return Err(error);
-            }
-        };
-        match sessions.first().map(|s| s.id.clone()) {
-            Some(id) => id,
-            None => {
-                ctx.telemetry.log_outcome("session_missing");
-                return Err(anyhow::anyhow!("No session available for voice"));
-            }
+    let sid = match resolve_voice_turn_session(state.session_manager(), ctx.session_id).await {
+        Ok(id) => id,
+        Err(VoiceTurnSessionError::Lookup(error)) => {
+            ctx.telemetry.log_outcome("session_lookup_error");
+            return Err(error);
+        }
+        Err(VoiceTurnSessionError::Missing) => {
+            ctx.telemetry.log_outcome("session_missing");
+            return Err(anyhow::anyhow!("No session available for voice"));
+        }
+        Err(VoiceTurnSessionError::OwnerHandoff(reason)) => {
+            ctx.telemetry.log_outcome("session_owner_handoff_refused");
+            return Err(anyhow::anyhow!(reason));
         }
     };
 
@@ -6504,6 +6546,112 @@ fn period_is_mid_sentence_initialism(text: &str, period_at: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    async fn voice_session_fixture() -> (
+        tempfile::TempDir,
+        permagent::session::SessionManager,
+        String,
+        String,
+    ) {
+        use permagent::config::GooseMode;
+        use permagent::session::session_manager::SessionType;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = permagent::session::SessionManager::new(dir.path().to_path_buf());
+        let chat = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "chat".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let handoff = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "hand-off".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        (dir, manager, chat.id, handoff.id)
+    }
+
+    /// The hand-off session is the newest one right after a Send; a voice
+    /// turn with no bound session must not land in it.
+    #[tokio::test]
+    async fn a_voice_turn_without_a_session_never_falls_back_to_a_handoff_session() {
+        let (_dir, manager, chat, handoff) = voice_session_fixture().await;
+        // Before the mark, the newer session is the fallback: the fixture
+        // really does order it first.
+        assert_eq!(
+            super::resolve_voice_turn_session(&manager, None)
+                .await
+                .unwrap(),
+            handoff
+        );
+        manager
+            .mark_owner_handoff_session(&handoff, "action-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            super::resolve_voice_turn_session(&manager, None)
+                .await
+                .unwrap(),
+            chat
+        );
+    }
+
+    #[tokio::test]
+    async fn a_voice_turn_has_no_session_when_only_a_handoff_session_exists() {
+        use permagent::config::GooseMode;
+        use permagent::session::session_manager::SessionType;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = permagent::session::SessionManager::new(dir.path().to_path_buf());
+        let handoff = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "hand-off".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        manager
+            .mark_owner_handoff_session(&handoff.id, "action-1")
+            .await
+            .unwrap();
+        assert!(matches!(
+            super::resolve_voice_turn_session(&manager, None).await,
+            Err(super::VoiceTurnSessionError::Missing)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_voice_turn_naming_a_handoff_session_is_refused() {
+        let (_dir, manager, chat, handoff) = voice_session_fixture().await;
+        manager
+            .mark_owner_handoff_session(&handoff, "action-1")
+            .await
+            .unwrap();
+        match super::resolve_voice_turn_session(&manager, Some(&handoff)).await {
+            Err(super::VoiceTurnSessionError::OwnerHandoff(reason)) => {
+                assert_eq!(
+                    reason,
+                    permagent::owner_handoff::HANDOFF_SESSION_TURN_REFUSAL
+                )
+            }
+            other => panic!("expected a hand-off refusal, got {other:?}"),
+        }
+        assert_eq!(
+            super::resolve_voice_turn_session(&manager, Some(&chat))
+                .await
+                .unwrap(),
+            chat
+        );
+    }
+
     struct FakeStream {
         cancelled: bool,
         generation: u64,
