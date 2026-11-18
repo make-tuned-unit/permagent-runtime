@@ -433,8 +433,19 @@ impl AppState {
                 // short-lived process. A periodic drain both delivers that
                 // backlog immediately (its first pass runs with no delay)
                 // and keeps honouring retry backoffs afterward.
-                permagent::brain_feed::spawn_periodic_drain(b.clone(), pool);
+                permagent::brain_feed::spawn_periodic_drain(b.clone(), pool.clone());
             }
+            // Deleted meetings whose Brain memory, record or hidden session could not
+            // be emptied yet (the start-up sweep has no Brain, a delete made while it
+            // was unavailable): finish them now that the Brain is known.
+            let finish_brain = brain.clone();
+            tokio::spawn(async move {
+                let done =
+                    crate::routes::meetings::finish_pending_deletes(finish_brain, pool).await;
+                if done > 0 {
+                    tracing::info!(done, "finished the stores of deleted meetings");
+                }
+            });
         }
 
         // Make Brain available to platform extensions (Librarian etc.)

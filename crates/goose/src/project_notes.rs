@@ -495,15 +495,22 @@ pub async fn remove_note_export(project_slug: &str, note: &ProjectNote) {
     remove_note_export_in(&Paths::in_state_dir("notes"), project_slug, note).await
 }
 
+/// [`remove_note_export`] that says whether the export is gone: `false` when a file
+/// or directory could not be read or removed (it may still hold the note's text).
+/// The file is found by the `-<note id>.md` suffix, so only the id is needed.
+pub async fn remove_note_export_checked(project_slug: &str, note: &ProjectNote) -> bool {
+    remove_note_export_report_in(&Paths::in_state_dir("notes"), project_slug, note).await
+}
+
 /// [`remove_note_export`] under an explicit export root. The project
 /// directory must resolve inside `notes_root`, so a slug cannot point the
 /// delete anywhere else, and each entry itself is removed, never what a
 /// symlink points at.
-pub(crate) async fn remove_note_export_in(
+pub(crate) async fn remove_note_export_report_in(
     notes_root: &Path,
     project_slug: &str,
     note: &ProjectNote,
-) {
+) -> bool {
     // Held so a save writing this note's export cannot finish after the
     // removal and leave the file behind.
     let _guard = NOTE_EXPORT_GATE.lock().await;
@@ -522,7 +529,8 @@ pub(crate) async fn remove_note_export_in(
                     "could not resolve the note export directory; exports left in place"
                 );
             }
-            return;
+            // A missing directory holds no export.
+            return error.kind() == std::io::ErrorKind::NotFound;
         }
     };
     if project_dir == root || !project_dir.starts_with(&root) {
@@ -531,10 +539,11 @@ pub(crate) async fn remove_note_export_in(
             path = %project_dir.display(),
             "note export directory is outside the notes export root; left in place"
         );
-        return;
+        return false;
     }
     let suffix = format!("-{}.md", note.id);
     let mut names = Vec::new();
+    let mut clean = true;
     match tokio::fs::read_dir(&project_dir).await {
         Ok(mut entries) => loop {
             match entries.next_entry().await {
@@ -547,13 +556,14 @@ pub(crate) async fn remove_note_export_in(
                 Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(note = %note.id, %error, "could not list note exports");
+                    clean = false;
                     break;
                 }
             }
         },
         Err(error) => {
             tracing::warn!(note = %note.id, %error, "could not list note exports");
-            return;
+            return false;
         }
     }
     // A pre-ID export is named only when its body matched this note's.
@@ -575,8 +585,18 @@ pub(crate) async fn remove_note_export_in(
                 %error,
                 "could not remove a deleted note's markdown export"
             );
+            clean = false;
         }
     }
+    clean
+}
+
+pub(crate) async fn remove_note_export_in(
+    notes_root: &Path,
+    project_slug: &str,
+    note: &ProjectNote,
+) {
+    remove_note_export_report_in(notes_root, project_slug, note).await;
 }
 
 #[cfg(test)]

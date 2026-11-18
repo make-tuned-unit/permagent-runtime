@@ -512,9 +512,8 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             recording_id    TEXT PRIMARY KEY,
             project_id      TEXT NOT NULL,
             note_id         TEXT,
-            note_title      TEXT,
-            note_created_at TEXT,
             session_id      TEXT,
+            stores_done     INTEGER NOT NULL DEFAULT 0,
             deleted_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         )",
     )
@@ -2321,17 +2320,30 @@ pub async fn ensure_meeting_for_recording(
 
 /// A recording that was deleted on purpose (see [`crate::meeting_triage::delete_meeting`]).
 /// Kept so a replayed save is refused and a retried delete can finish the stores
-/// the first attempt left; it holds ids and the note's title and creation time (to
-/// locate its export file), never any meeting text.
+/// the first attempt left (note export, Brain memory and record, hidden session).
+/// It holds ids only, never any meeting text: the note's export file is found from
+/// the note id alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tombstone {
     pub recording_id: String,
     pub project_id: String,
     pub note_id: Option<String>,
-    pub note_title: Option<String>,
-    pub note_created_at: Option<String>,
     /// The hidden triage session that held the write-up prompt and reply.
     pub session_id: Option<String>,
+    /// Every store outside the database was verified empty.
+    pub stores_done: bool,
+}
+
+const TOMBSTONE_COLS: &str = "recording_id, project_id, note_id, session_id, stores_done";
+
+fn row_to_tombstone(r: &sqlx::sqlite::SqliteRow) -> Tombstone {
+    Tombstone {
+        recording_id: r.get("recording_id"),
+        project_id: r.get("project_id"),
+        note_id: r.get("note_id"),
+        session_id: r.get("session_id"),
+        stores_done: r.get::<i64, _>("stores_done") != 0,
+    }
 }
 
 /// The tombstone of a recording id, if it was deleted.
@@ -2339,22 +2351,72 @@ pub async fn get_tombstone(
     pool: &Pool<Sqlite>,
     recording_id: &str,
 ) -> Result<Option<Tombstone>, String> {
-    let row = sqlx::query(
-        "SELECT recording_id, project_id, note_id, note_title, note_created_at, session_id \
-         FROM meeting_tombstones WHERE recording_id = ?",
-    )
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {TOMBSTONE_COLS} FROM meeting_tombstones WHERE recording_id = ?"
+    )))
     .bind(recording_id.trim())
     .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(row.map(|r| Tombstone {
-        recording_id: r.get("recording_id"),
-        project_id: r.get("project_id"),
-        note_id: r.get("note_id"),
-        note_title: r.get("note_title"),
-        note_created_at: r.get("note_created_at"),
-        session_id: r.get("session_id"),
-    }))
+    Ok(row.as_ref().map(row_to_tombstone))
+}
+
+/// Tombstones whose outside stores are not known to be empty, oldest first.
+pub async fn pending_tombstones(
+    pool: &Pool<Sqlite>,
+    limit: i64,
+) -> Result<Vec<Tombstone>, String> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {TOMBSTONE_COLS} FROM meeting_tombstones WHERE stores_done = 0 \
+         ORDER BY deleted_at ASC LIMIT ?"
+    )))
+    .bind(limit.max(1))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(row_to_tombstone).collect())
+}
+
+/// Record that every outside store of a deleted recording was verified empty.
+pub async fn mark_tombstone_done(pool: &Pool<Sqlite>, recording_id: &str) -> Result<(), String> {
+    sqlx::query("UPDATE meeting_tombstones SET stores_done = 1 WHERE recording_id = ?")
+        .bind(recording_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Every recording id of a project: its meetings and its triage rows (a recording
+/// saved before meetings existed has only the latter).
+pub async fn recording_ids_for_project(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> Result<Vec<String>, String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM meetings WHERE project_id = ? \
+         UNION SELECT recording_id FROM meeting_triage WHERE project_id = ?",
+    )
+    .bind(project_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// A recording of this project with a write-up queued or running, if any.
+pub async fn running_recording_in_project(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT recording_id FROM meeting_triage \
+         WHERE project_id = ? AND status IN ('pending','running') LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The id of the meeting whose note this is (from the triage row or the meeting

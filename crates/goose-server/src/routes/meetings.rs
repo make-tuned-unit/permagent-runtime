@@ -944,42 +944,76 @@ struct DeleteQuery {
     project_id: Option<String>,
 }
 
+/// State of a store the delete empties from outside the database.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreState {
+    Done,
+    Failed,
+    /// Could not be checked now (no Brain is mounted); finished later.
+    Unavailable,
+}
+
+impl Default for StoreState {
+    fn default() -> Self {
+        Self::Failed
+    }
+}
+
+impl Serialize for StoreState {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Done => serializer.serialize_bool(true),
+            Self::Failed => serializer.serialize_bool(false),
+            Self::Unavailable => serializer.serialize_str("unavailable"),
+        }
+    }
+}
+
 /// Which stores the delete emptied. The audio recording is not one of them: it
 /// belongs to the desktop app, which deletes it (the answer says `audio:
-/// "not_handled"`).
+/// "not_handled"`). `true` / `false` per store, or `"unavailable"` for a store that
+/// could not be checked.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Removed {
     /// The meeting, its attendees, triage row and per-person rows.
     meeting: bool,
     note: bool,
-    /// The note's markdown export file.
+    /// The note's markdown export file (false when it could not be removed).
     export: bool,
     /// The note's Brain memory, and the feed rows still waiting to write it.
-    memory: bool,
+    memory: StoreState,
     /// The meeting's Brain record.
-    record: bool,
+    record: StoreState,
     /// The hidden session that held the write-up prompt and reply.
     session: bool,
 }
 
-async fn forget_in_brain(state: &Arc<AppState>, key: &str) -> bool {
-    let Some(brain) = state.brain.as_ref() else {
-        return true; // no Brain, nothing was written to one
+/// Forget a key in the Brain, under the feed's drain gate so a delivery already in
+/// flight cannot write it back afterwards.
+async fn purge_in_brain(
+    brain: Option<&permagent::brain_handle::SafeBrain>,
+    pool: &Pool<Sqlite>,
+    key: String,
+) -> StoreState {
+    let Some(brain) = brain else {
+        return StoreState::Unavailable;
     };
-    match brain.forget(key).await {
-        Ok(_) => true,
+    match permagent::brain_feed::purge_keys(brain.clone(), pool.clone(), vec![key.clone()]).await {
+        Ok(()) => StoreState::Done,
         Err(error) => {
             tracing::warn!(%key, %error, "could not forget a deleted meeting's memory");
-            false
+            StoreState::Failed
         }
     }
 }
 
 /// Delete the hidden triage session (prompt and reply): the stored one (checked to
 /// be this recording's hidden session) and any other hidden session of the same name.
-async fn delete_triage_session(state: &Arc<AppState>, tomb: &Tombstone) -> Result<(), String> {
-    let manager = state.session_manager();
+async fn delete_triage_session(
+    manager: &permagent::session::SessionManager,
+    tomb: &Tombstone,
+) -> Result<(), String> {
     let name = meeting_triage::triage_session_name(&tomb.project_id, &tomb.recording_id);
     let mut ids: Vec<String> = Vec::new();
     if let Some(stored) = tomb.session_id.as_deref() {
@@ -1005,18 +1039,20 @@ async fn delete_triage_session(state: &Arc<AppState>, tomb: &Tombstone) -> Resul
     Ok(())
 }
 
-/// Everything outside the meeting's own rows, from the tombstone, so a repeated
-/// DELETE finishes what a failed one left. Each store is idempotent.
+/// Everything outside the meeting's own rows, from the tombstone (ids only), so a
+/// repeated DELETE or the start-up task finishes what a failed one left. Each store
+/// is idempotent. Returns the per-store state, the stores that failed, and the stores
+/// that could not be checked (`pending`).
 async fn finish_stores(
-    state: &Arc<AppState>,
+    brain: Option<&permagent::brain_handle::SafeBrain>,
+    manager: &permagent::session::SessionManager,
     pool: &Pool<Sqlite>,
     tomb: &Tombstone,
-) -> (Removed, Vec<&'static str>) {
+) -> (Removed, Vec<&'static str>, Vec<&'static str>) {
     let mut removed = Removed {
         meeting: true,
         ..Default::default()
     };
-    let mut failed: Vec<&'static str> = Vec::new();
     let note_id = tomb.note_id.as_deref();
 
     // The note row normally went with the meeting; a note that survived is removed now.
@@ -1030,7 +1066,7 @@ async fn finish_stores(
             Err(_) => false,
         },
     };
-    // The export file is found from the note's id, title and creation date.
+    // The export file is found by the `-<note id>.md` suffix, so the id is enough.
     removed.export = match note_id {
         None => true,
         Some(note_id) => match projects::get_project(pool, &tomb.project_id).await {
@@ -1038,56 +1074,89 @@ async fn finish_stores(
                 let note = ProjectNote {
                     id: note_id.to_string(),
                     project_id: tomb.project_id.clone(),
-                    title: tomb.note_title.clone(),
+                    title: None,
                     body: String::new(),
                     memory_key: None,
-                    created_at: tomb.note_created_at.clone().unwrap_or_default(),
+                    created_at: String::new(),
                     updated_at: String::new(),
                     export_path: None,
                 };
-                project_notes::remove_note_export(&project.slug, &note).await;
-                true
+                project_notes::remove_note_export_checked(&project.slug, &note).await
             }
             Ok(None) => true, // the project is gone, and its exports with it
             Err(_) => false,
         },
     };
     removed.memory = match note_id {
-        None => true,
+        None => StoreState::Done,
         Some(note_id) => {
             let key = meeting_triage::note_memory_key(&tomb.project_id, note_id);
-            forget_in_brain(state, &key).await
+            purge_in_brain(brain, pool, key).await
         }
     };
-    removed.record = forget_in_brain(state, &meeting_triage::meeting_record_key(&tomb.recording_id))
-        .await;
-    removed.session = match delete_triage_session(state, tomb).await {
+    removed.record =
+        purge_in_brain(brain, pool, meeting_triage::meeting_record_key(&tomb.recording_id)).await;
+    removed.session = match delete_triage_session(manager, tomb).await {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(%error, "could not delete a deleted meeting's hidden session");
             false
         }
     };
-    for (done, name) in [
-        (removed.note, "note"),
-        (removed.export, "export"),
+    let mut failed: Vec<&'static str> = Vec::new();
+    let mut pending: Vec<&'static str> = Vec::new();
+    for (state, name) in [
+        (if removed.note { StoreState::Done } else { StoreState::Failed }, "note"),
+        (if removed.export { StoreState::Done } else { StoreState::Failed }, "export"),
         (removed.memory, "memory"),
         (removed.record, "record"),
-        (removed.session, "session"),
+        (if removed.session { StoreState::Done } else { StoreState::Failed }, "session"),
     ] {
-        if !done {
-            failed.push(name);
+        match state {
+            StoreState::Done => {}
+            StoreState::Failed => failed.push(name),
+            StoreState::Unavailable => pending.push(name),
         }
     }
-    (removed, failed)
+    (removed, failed, pending)
 }
 
-/// The one meeting delete, for `DELETE /api/meetings/{id}` and for deleting a
-/// meeting's note. The meeting's rows go in one transaction (409 while a write-up
-/// runs), then the stores outside the database. A repeated call for an id that was
-/// deleted finishes any store that is left. The answer is 200 `{ deleted: true, ... }`
-/// only when every store is empty; otherwise it is a 500 with the same body and
-/// `deleted: false`, `failed` naming the stores, and a repeat of the DELETE retries them.
+/// Finish the outside stores of every deleted meeting that is not known to be done:
+/// rows removed by the start-up sweep (which had no Brain), a delete made while the
+/// Brain was unavailable, a retry that came through the note route. Called once the
+/// Brain is mounted (see `state.rs`). Returns how many tombstones are now done.
+pub async fn finish_pending_deletes(
+    brain: Option<permagent::brain_handle::SafeBrain>,
+    pool: Pool<Sqlite>,
+) -> usize {
+    let manager = permagent::session::SessionManager::instance();
+    let tombstones = match meetings::pending_tombstones(&pool, 50).await {
+        Ok(tombstones) => tombstones,
+        Err(error) => {
+            tracing::warn!(%error, "could not list the deleted meetings still to finish");
+            return 0;
+        }
+    };
+    let mut done = 0;
+    for tomb in tombstones {
+        let (_, failed, pending) = finish_stores(brain.as_ref(), &manager, &pool, &tomb).await;
+        if failed.is_empty() && pending.is_empty() {
+            if meetings::mark_tombstone_done(&pool, &tomb.recording_id).await.is_ok() {
+                done += 1;
+            }
+        }
+    }
+    done
+}
+
+/// The one meeting delete, for `DELETE /api/meetings/{id}`, for deleting a
+/// meeting's note and for deleting a project. The meeting's rows go in one
+/// transaction (409 while a write-up runs), then the stores outside the database. A
+/// repeated call for an id that was deleted finishes any store that is left. The
+/// answer is 200 `{ deleted: true, ... }` when no store failed; a store that could
+/// not be checked (no Brain mounted) is listed in `pending` and finished later, and
+/// the tombstone stays retriable. Otherwise it is a 500 with the same body and
+/// `deleted: false`, `failed` naming the stores, and a repeat of the DELETE retries.
 pub(crate) async fn run_meeting_delete(
     state: &Arc<AppState>,
     pool: &Pool<Sqlite>,
@@ -1104,15 +1173,7 @@ pub(crate) async fn run_meeting_delete(
             }
             let deleted = meeting_triage::delete_meeting(pool, &meeting.id)
                 .await
-                .map_err(|error| match error {
-                    DeleteMeetingError::NotFound => ApiError::not_found("Meeting"),
-                    DeleteMeetingError::InProgress => ApiError::with(
-                        StatusCode::CONFLICT,
-                        "a write-up of this meeting is in progress; delete it when it has finished",
-                        json!({ "reason": "in_progress" }),
-                    ),
-                    DeleteMeetingError::Database(message) => ApiError::internal(message),
-                })?;
+                .map_err(delete_error)?;
             (deleted.tombstone, json!(deleted.released))
         }
         None => match meetings::get_tombstone(pool, id)
@@ -1123,7 +1184,18 @@ pub(crate) async fn run_meeting_delete(
             None => return Err(ApiError::not_found("Meeting")),
         },
     };
-    let (removed, failed) = finish_stores(state, pool, &tombstone).await;
+    let (removed, failed, pending) = finish_stores(
+        state.brain.as_ref(),
+        state.session_manager(),
+        pool,
+        &tombstone,
+    )
+    .await;
+    if failed.is_empty() && pending.is_empty() {
+        if let Err(error) = meetings::mark_tombstone_done(pool, &tombstone.recording_id).await {
+            tracing::warn!(%error, "could not mark a deleted meeting's stores done");
+        }
+    }
     notes_changed(&tombstone.project_id);
     people_changed(&tombstone.project_id);
     let body = json!({
@@ -1134,6 +1206,7 @@ pub(crate) async fn run_meeting_delete(
         "audio": "not_handled",
         "released": released,
         "failed": failed,
+        "pending": pending,
     });
     if failed.is_empty() {
         return Ok(body);
@@ -1145,6 +1218,84 @@ pub(crate) async fn run_meeting_delete(
     ))
 }
 
+fn delete_error(error: DeleteMeetingError) -> ApiError {
+    match error {
+        DeleteMeetingError::NotFound => ApiError::not_found("Meeting"),
+        DeleteMeetingError::InProgress => ApiError::with(
+            StatusCode::CONFLICT,
+            "a write-up of this meeting is in progress; delete it when it has finished",
+            json!({ "reason": "in_progress" }),
+        ),
+        DeleteMeetingError::Database(message) => ApiError::internal(message),
+    }
+}
+
+/// What deleting a recording from one project did.
+pub(crate) enum ProjectDeleteKind {
+    /// The meeting (and its note) is gone; the answer of [`run_meeting_delete`].
+    Full(serde_json::Value),
+    /// The meeting with this recording id lives in ANOTHER project: only this
+    /// project's triage row and items were removed, the meeting is untouched, and
+    /// the caller removes this project's note itself.
+    ForeignReleased,
+}
+
+/// Delete a recording from a project (its note or the project itself). The
+/// recording id is global, so when its meeting belongs to another project that
+/// meeting is left alone and only this project's triage row goes.
+pub(crate) async fn delete_recording_of_project(
+    state: &Arc<AppState>,
+    pool: &Pool<Sqlite>,
+    recording_id: &str,
+    project_id: &str,
+) -> Result<ProjectDeleteKind, ApiError> {
+    let meeting = meetings::get_meeting(pool, recording_id)
+        .await
+        .map_err(ApiError::internal)?;
+    if meeting.is_some_and(|meeting| meeting.project_id != project_id) {
+        meeting_triage::delete_triage_rows(pool, project_id, recording_id, false)
+            .await
+            .map_err(delete_error)?;
+        return Ok(ProjectDeleteKind::ForeignReleased);
+    }
+    run_meeting_delete(state, pool, recording_id, Some(project_id))
+        .await
+        .map(ProjectDeleteKind::Full)
+}
+
+/// Delete every meeting of a project before the project goes (its notes and triage
+/// rows cascade, but the meeting rows, transcripts and per-person notes do not).
+/// Checks ALL first: when one has a write-up running the answer is 409
+/// `{ reason: "in_progress", meetingId }` and nothing is deleted.
+pub(crate) async fn delete_project_meetings(
+    state: &Arc<AppState>,
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> Result<(), ApiError> {
+    if let Some(running) = meetings::running_recording_in_project(pool, project_id)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::with(
+            StatusCode::CONFLICT,
+            "a meeting of this project is being written up; delete the project afterwards",
+            json!({ "reason": "in_progress", "meetingId": running }),
+        ));
+    }
+    for id in meetings::recording_ids_for_project(pool, project_id)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        match delete_recording_of_project(state, pool, &id, project_id).await {
+            Ok(_) => {}
+            // A triage row whose note is gone: nothing to delete, it cascades.
+            Err(error) if error.status == StatusCode::NOT_FOUND => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// DELETE /api/meetings/{id}?confirm={id}[&projectId=] — deletes the meeting, its
 /// note (row and export), its Brain memory and record, its hidden session, and the
 /// per-person rows made from it (rows holding only generated text are deleted, rows
@@ -1154,7 +1305,9 @@ pub(crate) async fn run_meeting_delete(
 /// desktop app's to delete and is NOT handled here (`audio: "not_handled"`).
 ///
 /// 200 `{ deleted: true, meetingId, noteId, removed: {meeting, note, export, memory,
-/// record, session}, audio, released: {deleted, detached}, failed: [] }`. 400
+/// record, session}, audio, released: {deleted, detached}, failed: [], pending: [] }`
+/// (`memory` and `record` read `"unavailable"`, and are listed in `pending`, when no
+/// Brain is mounted: they are finished later). 400
 /// `{ reason: "confirm_required" }` without a matching `confirm` (nothing is read or
 /// created first). 409 `{ reason: "in_progress" }` while a write-up runs. 500 with the
 /// same body and `deleted: false` when a store failed; repeat the DELETE to finish.
@@ -1362,7 +1515,7 @@ mod tests {
     use permagent::meetings::NewMeetingMeta;
     use permagent::people::{upsert_person, PersonAttrs};
     use permagent::person_meetings::NewMeetingLink;
-    use permagent::projects::PERSONAL_PROJECT_ID;
+    use permagent::projects::{create_project, CreateProject, PERSONAL_PROJECT_ID};
     use permagent::sqlx;
     use serde_json::Value;
     use serial_test::serial;
@@ -1490,6 +1643,53 @@ mod tests {
         recording
     }
 
+    /// A database of its own, for tests that act on every row of a table.
+    async fn own_pool() -> Pool<Sqlite> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    fn project_named(name: &str) -> CreateProject {
+        CreateProject {
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Save a recording into another project (its meeting row stays with the first
+    /// project that saved it) and settle its write-up. Returns the note id.
+    async fn save_in_project(pool: &Pool<Sqlite>, project_id: &str, recording: &str) -> String {
+        let saved = meeting_triage::save_meeting_note_with_meta(
+            pool,
+            None,
+            project_id,
+            recording,
+            true,
+            Some("Second project"),
+            "## Transcript\n\nsecond body",
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE meeting_triage SET status = 'completed' \
+             WHERE project_id = ? AND recording_id = ?",
+        )
+        .bind(project_id)
+        .bind(recording)
+        .execute(pool)
+        .await
+        .unwrap();
+        saved.note.id
+    }
+
     async fn count(pool: &Pool<Sqlite>, sql: &'static str, id: &str) -> i64 {
         sqlx::query_scalar(sql).bind(id).fetch_one(pool).await.unwrap()
     }
@@ -1531,7 +1731,10 @@ mod tests {
     }
 
     async fn note_id_of(pool: &Pool<Sqlite>, recording: &str) -> String {
-        sqlx::query_scalar("SELECT note_id FROM meeting_triage WHERE recording_id = ?")
+        sqlx::query_scalar(
+            "SELECT note_id FROM meeting_triage WHERE recording_id = ? \
+             ORDER BY created_at ASC, rowid ASC LIMIT 1",
+        )
             .bind(recording)
             .fetch_one(pool)
             .await
@@ -2631,6 +2834,27 @@ mod tests {
             .await
             .unwrap();
 
+        // A real export file for the note.
+        let note = project_notes::get_note(&fx.pool, PERSONAL_PROJECT_ID, &note_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let project = projects::get_project(&fx.pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        project_notes::write_note_export(
+            &fx.pool,
+            &project.slug,
+            &project.name,
+            &note,
+            Some("meeting"),
+            None,
+        )
+        .await;
+        let export = project_notes::note_export_path(&project.slug, &note);
+        assert!(export.exists(), "the export file is in place");
+
         let uri = format!("/api/meetings/{id}?confirm={id}");
         let (status, done) = call(&fx.app, "DELETE", &uri, None).await;
         assert_eq!(status, StatusCode::OK, "{done}");
@@ -2639,8 +2863,26 @@ mod tests {
         assert_eq!(done["audio"], "not_handled");
         assert_eq!(done["meetingId"], id.as_str());
         assert_eq!(done["noteId"], note_id.as_str());
-        for store in ["meeting", "note", "export", "memory", "record", "session"] {
+        for store in ["meeting", "note", "export", "session"] {
             assert_eq!(done["removed"][store], true, "{store}");
+        }
+        assert!(!export.exists(), "the export file is gone");
+        // Without a Brain mounted (the usual test fixture) the Brain stores cannot be
+        // checked: they read "unavailable", are listed as pending, and the tombstone
+        // stays retriable. With one, they are emptied.
+        if fx.state.brain.is_some() {
+            assert_eq!(done["removed"]["memory"], true);
+            assert_eq!(done["removed"]["record"], true);
+            assert_eq!(done["pending"], serde_json::json!([]));
+        } else {
+            assert_eq!(done["removed"]["memory"], "unavailable");
+            assert_eq!(done["removed"]["record"], "unavailable");
+            assert_eq!(done["pending"], serde_json::json!(["memory", "record"]));
+            let tomb = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
+            assert!(!tomb.stores_done, "still to finish when a Brain is mounted");
+            let finished = finish_pending_deletes(None, fx.pool.clone()).await;
+            let tomb = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
+            assert!(!tomb.stores_done, "{finished} finished without a Brain");
         }
         let outbox = "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key = ?";
         assert_eq!(count(&fx.pool, outbox, &note_key).await, 0, "feed row of the note");
@@ -2730,40 +2972,70 @@ mod tests {
     #[serial]
     async fn a_recording_whose_note_is_gone_makes_no_ghost_and_is_swept_at_start() {
         let fx = fixture().await;
-        // An old note delete that left the rows behind, and no meeting row yet.
-        let old = seed(&fx.pool, "ghost-old", vec![]).await;
-        // The same, with the meeting row present.
-        let recent = seed(&fx.pool, "ghost-new", vec![]).await;
-        for id in [&old, &recent] {
-            let note_id = note_id_of(&fx.pool, id).await;
-            sqlx::query("DELETE FROM project_notes WHERE id = ?")
-                .bind(&note_id)
-                .execute(&fx.pool)
-                .await
-                .unwrap();
-        }
+        // Reading creates nothing for a recording whose note is gone.
+        let old = seed(&fx.pool, "ghost-read", vec![]).await;
+        let note_id = note_id_of(&fx.pool, &old).await;
+        sqlx::query("DELETE FROM project_notes WHERE id = ?")
+            .bind(&note_id)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
         for sql in [
             "DELETE FROM meeting_attendees WHERE meeting_id = ?",
             "DELETE FROM meetings WHERE id = ?",
         ] {
             sqlx::query(sql).bind(&old).execute(&fx.pool).await.unwrap();
         }
-        // Reading it creates nothing: there is no note to be a meeting of.
         let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{old}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let meeting = "SELECT COUNT(*) FROM meetings WHERE id = ?";
         assert_eq!(count(&fx.pool, meeting, &old).await, 0);
-        assert_eq!(meetings::backfill_meetings_from_triage(&fx.pool).await.is_ok(), true);
+        assert!(meetings::backfill_meetings_from_triage(&fx.pool).await.is_ok());
         assert_eq!(count(&fx.pool, meeting, &old).await, 0, "the backfill creates none either");
 
-        let removed = meeting_triage::purge_orphans(&fx.pool, 10_000).await.unwrap();
-        assert!(removed >= 2, "{removed}");
+        // The start-up sweep, on a database of its own (it looks at every row).
+        let pool = own_pool().await;
+        let old = seed(&pool, "ghost-old", vec![]).await; // no meeting row, no note
+        let recent = seed(&pool, "ghost-new", vec![]).await; // meeting row, no note
+        let live = seed(&pool, "ghost-live", vec![]).await; // untouched
+        for id in [&old, &recent] {
+            let note_id = note_id_of(&pool, id).await;
+            sqlx::query("DELETE FROM project_notes WHERE id = ?")
+                .bind(&note_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM meetings WHERE id = ?")
+            .bind(&old)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // D3: the recording id is global. Live in the Personal project, an orphan in
+        // another: the sweep removes the other project's triage row only.
+        let other = create_project(&pool, project_named("Other")).await.unwrap();
+        let shared = seed(&pool, "ghost-shared", vec![]).await;
+        let other_note = save_in_project(&pool, &other.id, &shared).await;
+        sqlx::query("DELETE FROM project_notes WHERE id = ?")
+            .bind(&other_note)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let removed = meeting_triage::purge_orphans(&pool, 10_000).await.unwrap();
+        assert_eq!(removed, 3);
         let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
         for id in [&old, &recent] {
-            assert_eq!(count(&fx.pool, meeting, id).await, 0);
-            assert_eq!(count(&fx.pool, triage, id).await, 0);
-            assert!(meetings::get_tombstone(&fx.pool, id).await.unwrap().is_some());
+            assert_eq!(count(&pool, meeting, id).await, 0);
+            assert_eq!(count(&pool, triage, id).await, 0);
+            assert!(meetings::get_tombstone(&pool, id).await.unwrap().is_some());
         }
+        assert_eq!(count(&pool, meeting, &live).await, 1);
+        assert_eq!(count(&pool, meeting, &shared).await, 1, "the live meeting is kept");
+        assert_eq!(count(&pool, triage, &shared).await, 1, "only one project's row is left");
+        assert!(meetings::get_tombstone(&pool, &shared).await.unwrap().is_none());
+        let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&pool, note, &note_id_of(&pool, &shared).await).await, 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3039,5 +3311,135 @@ mod tests {
             call(&fx.app, "GET", "/api/meetings?from=last-week", None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(bad["error"].is_string());
+    }
+
+    // ── Cross-project ids, project delete, the privacy switch ──────────────
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_note_whose_recording_lives_in_another_project_leaves_that_meeting() {
+        let fx = fixture().await;
+        let id = seed(&fx.pool, "shared", vec![]).await; // the Personal project's meeting
+        let other = create_project(&fx.pool, project_named(&format!("Other {}", tag())))
+            .await
+            .unwrap();
+        let other_note = save_in_project(&fx.pool, &other.id, &id).await;
+
+        let uri = format!("/api/projects/{}/notes/{other_note}", other.id);
+        let (status, _) = call(&fx.app, "DELETE", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&fx.pool, note, &other_note).await, 0, "this project's note");
+        // The other project's meeting, note and triage row are untouched.
+        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 1);
+        let own_note = note_id_of(&fx.pool, &id).await;
+        assert_eq!(count(&fx.pool, note, &own_note).await, 1);
+        let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
+        assert_eq!(count(&fx.pool, triage, &id).await, 1, "only the other project's row went");
+        assert!(meetings::get_tombstone(&fx.pool, &id).await.unwrap().is_none());
+        let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn deleting_a_project_deletes_its_meetings_first() {
+        let fx = fixture().await;
+        let project = create_project(&fx.pool, project_named(&format!("Doomed {}", tag())))
+            .await
+            .unwrap();
+        let recording = format!("r4-doomed-{}", tag());
+        let note_id = save_in_project(&fx.pool, &project.id, &recording).await;
+        let (_, before) = call(
+            &fx.app,
+            "GET",
+            &format!("/api/meetings?projectId={}", project.id),
+            None,
+        )
+        .await;
+        assert_eq!(before["meetings"].as_array().unwrap().len(), 1);
+
+        let (status, body) =
+            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["deleted"], true);
+        // No meeting row, transcript or note survives; the tombstone does.
+        assert_eq!(
+            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &recording).await,
+            0
+        );
+        let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
+        assert_eq!(count(&fx.pool, note, &note_id).await, 0);
+        let tomb = meetings::get_tombstone(&fx.pool, &recording).await.unwrap();
+        assert_eq!(tomb.map(|t| t.project_id), Some(project.id.clone()));
+        let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{recording}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, library) = call(&fx.app, "GET", "/api/meetings?limit=200", None).await;
+        assert!(library["meetings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["id"] != recording.as_str()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_project_with_a_running_write_up_is_not_deleted_and_nothing_goes() {
+        let fx = fixture().await;
+        let project = create_project(&fx.pool, project_named(&format!("Busy {}", tag())))
+            .await
+            .unwrap();
+        let settled = format!("r4-settled-{}", tag());
+        let running = format!("r4-running-{}", tag());
+        save_in_project(&fx.pool, &project.id, &settled).await;
+        save_in_project(&fx.pool, &project.id, &running).await;
+        set_status(&fx.pool, &running, "running").await;
+
+        let (status, body) =
+            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["reason"], "in_progress");
+        assert_eq!(body["meetingId"], running.as_str());
+        // Checked first: the settled meeting was not deleted either, nor the project.
+        let meeting = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
+        assert_eq!(count(&fx.pool, meeting, &settled).await, 1);
+        assert!(meetings::get_tombstone(&fx.pool, &settled).await.unwrap().is_none());
+        let still = permagent::projects::get_project(&fx.pool, &project.id).await.unwrap();
+        assert!(still.is_some());
+        // When the write-up has finished the project goes.
+        set_status(&fx.pool, &running, "completed").await;
+        let (status, _) =
+            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn a_paired_device_is_refused_by_the_privacy_switch_route() {
+        let fx = fixture().await;
+        let full = crate::routes::configure(fx.state.clone());
+        let (device_token, _) = fx.state.device_registry.pair("r4 test phone");
+        let uri = "/api/meetings/settings";
+        let (_, before) = call_with(
+            &full,
+            "GET",
+            uri,
+            None,
+            Some(&device_token),
+        )
+        .await;
+        let wanted = !before["localOnly"].as_bool().unwrap_or(false);
+        let (status, body) = call_with(
+            &full,
+            "PUT",
+            uri,
+            Some(serde_json::json!({ "localOnly": wanted })),
+            Some(&device_token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body["error"].is_string());
+        let (_, after) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
+        assert_eq!(after["localOnly"], before["localOnly"], "nothing was changed");
     }
 }

@@ -449,25 +449,33 @@ async fn update_project_handler(
 async fn delete_project_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
-) -> Result<Json<DeleteResponse>, (StatusCode, String)> {
+) -> Result<Json<DeleteResponse>, axum::response::Response> {
+    let internal = |e: String| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     let pool = state
         .session_manager()
         .pool_clone()
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(|e| internal(e.to_string()))?;
     let project = projects::get_project_by_id_or_slug(&pool, &id)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or((StatusCode::NOT_FOUND, "Project not found".to_string()))?;
+        .map_err(internal)?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Project not found".to_string()).into_response())?;
     if project.id == PERSONAL_PROJECT_ID {
         return Err((
             StatusCode::FORBIDDEN,
             "Cannot delete the Personal project".to_string(),
-        ));
+        )
+            .into_response());
     }
+    // The meetings of the project go first (transcripts, per-person notes, Brain
+    // memory, hidden sessions): deleting the project only cascades its notes and
+    // triage rows. 409 when one is being written up, with nothing deleted.
+    super::meetings::delete_project_meetings(&state, &pool, &project.id)
+        .await
+        .map_err(IntoResponse::into_response)?;
     let deleted = projects::delete_project(&pool, &project.id)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?;
     // `projects::delete_project` emits `project_changed(deleted)`.
     Ok(Json(DeleteResponse { deleted }))
 }
@@ -1719,10 +1727,15 @@ pub(crate) async fn delete_project_note_handler(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
     {
-        return super::meetings::run_meeting_delete(&state, &pool, &meeting_id, Some(&project.id))
-            .await
-            .map(|_| StatusCode::OK)
-            .map_err(super::meetings::ApiError::into_plain);
+        let kind =
+            super::meetings::delete_recording_of_project(&state, &pool, &meeting_id, &project.id)
+                .await
+                .map_err(super::meetings::ApiError::into_plain)?;
+        // Another project's meeting shares this recording id: it is untouched, and
+        // this project's note goes by the ordinary path below.
+        if let super::meetings::ProjectDeleteKind::Full(_) = kind {
+            return Ok(StatusCode::OK);
+        }
     }
 
     // Read first: the export's path is derived from the note row.

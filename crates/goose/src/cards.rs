@@ -1295,7 +1295,6 @@ pub struct DueCard {
 /// Overdue items sort first naturally, since the ordering is by date ascending
 /// and the caller groups by comparing against today.
 pub async fn list_due_cards(pool: &Pool<Sqlite>) -> Result<Vec<DueCard>, String> {
-    let placeholders = vec!["?"; TERMINAL_COLUMN_NAMES.len()].join(", ");
     let sql = format!(
         "SELECT c.id, c.title, c.project_id, c.column_id, c.assigned_to, c.updated_at, \
                 bc.name AS column_name, \
@@ -1308,19 +1307,18 @@ pub async fn list_due_cards(pool: &Pool<Sqlite>) -> Result<Vec<DueCard>, String>
            AND c.archived_at IS NULL \
            AND json_extract(c.metadata_json, '$.{due}') IS NOT NULL \
            AND json_extract(c.metadata_json, '$.{dismissed}') IS NULL \
-           AND lower(bc.name) NOT IN ({terminal}) \
+           AND NOT {terminal} \
          ORDER BY due_date ASC, c.updated_at DESC",
         due = DUE_DATE_KEY,
         dismissed = DUE_DISMISSED_KEY,
-        terminal = placeholders,
+        terminal = terminal_column_sql("bc"),
     );
-    // `sql` interpolates only the const keys above and "?" placeholders
-    // (count = TERMINAL_COLUMN_NAMES.len()) — no external data in the SQL text.
-    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for name in TERMINAL_COLUMN_NAMES {
-        q = q.bind(*name);
-    }
-    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    // `sql` interpolates only const keys and the shared terminal-column condition
+    // — no external data in the SQL text.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
         .map(|r| DueCard {

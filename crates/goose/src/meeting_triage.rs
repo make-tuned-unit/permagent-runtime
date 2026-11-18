@@ -3281,19 +3281,13 @@ pub async fn delete_meeting(
         .as_ref()
         .map(|row| row.note_id.clone())
         .or_else(|| meeting.note_id.clone());
-    let note = match note_id.as_deref() {
-        Some(id) => project_notes::get_note(pool, &meeting.project_id, id)
-            .await
-            .map_err(DeleteMeetingError::Database)?,
-        None => None,
-    };
+    // Ids only: the tombstone never holds meeting text (not even the title).
     let tombstone = meetings::Tombstone {
         recording_id: meeting.id.clone(),
         project_id: meeting.project_id.clone(),
         note_id,
-        note_title: note.as_ref().and_then(|note| note.title.clone()),
-        note_created_at: note.as_ref().map(|note| note.created_at.clone()),
         session_id: row.as_ref().and_then(|row| row.session_id.clone()),
+        stores_done: false,
     };
 
     let mut tx = pool
@@ -3384,14 +3378,11 @@ async fn delete_meeting_in_tx(
 
     sqlx::query(
         "INSERT OR REPLACE INTO meeting_tombstones \
-         (recording_id, project_id, note_id, note_title, note_created_at, session_id) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         (recording_id, project_id, note_id, session_id) VALUES (?, ?, ?, ?)",
     )
     .bind(meeting_id)
     .bind(project_id)
     .bind(&tombstone.note_id)
-    .bind(&tombstone.note_title)
-    .bind(&tombstone.note_created_at)
     .bind(&tombstone.session_id)
     .execute(&mut **tx)
     .await
@@ -3417,26 +3408,93 @@ async fn delete_meeting_in_tx(
     Ok(Some(released))
 }
 
+/// Remove ONE project's triage row and items for a recording (the recording id is
+/// global, so another project may hold a live meeting with the same id: that
+/// meeting is not touched). With `tombstone`, the recording id is also tombstoned.
+/// `Ok(true)` when a row was removed; [`DeleteMeetingError::InProgress`] while a
+/// write-up is queued or running. One transaction.
+pub async fn delete_triage_rows(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    recording_id: &str,
+    tombstone: bool,
+) -> Result<bool, DeleteMeetingError> {
+    let db = |e: sqlx::Error| DeleteMeetingError::Database(e.to_string());
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+    let running: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meeting_triage WHERE project_id = ? AND recording_id = ? \
+           AND status IN ('pending','running')",
+    )
+    .bind(project_id)
+    .bind(recording_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    if running > 0 {
+        let _ = tx.rollback().await;
+        return Err(DeleteMeetingError::InProgress);
+    }
+    if tombstone {
+        sqlx::query(
+            "INSERT OR IGNORE INTO meeting_tombstones \
+               (recording_id, project_id, note_id, session_id) \
+             SELECT recording_id, project_id, note_id, session_id FROM meeting_triage \
+              WHERE project_id = ? AND recording_id = ?",
+        )
+        .bind(project_id)
+        .bind(recording_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    sqlx::query(
+        "DELETE FROM meeting_triage_items WHERE triage_id IN \
+         (SELECT id FROM meeting_triage WHERE project_id = ? AND recording_id = ?)",
+    )
+    .bind(project_id)
+    .bind(recording_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    let removed = sqlx::query(
+        "DELETE FROM meeting_triage WHERE project_id = ? AND recording_id = ?",
+    )
+    .bind(project_id)
+    .bind(recording_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(removed.rows_affected() > 0)
+}
+
 /// Recordings whose note no longer exists are dead records: a meeting row and
 /// triage row left behind when the note was deleted on its own (the notes route did
 /// not delete the meeting before). Remove up to `limit` of them, oldest first, by the
 /// same delete as above, so the library lists no ghost. A triage row with no meeting
-/// row is removed with a tombstone. Database only: at start-up there is no Brain, and
-/// a row whose note is already gone has no export; the Brain memory or hidden session
-/// of a note deleted EARLIER is not touched. Rows with a queued or running write-up
-/// are left for a later start. Returns how many recordings were removed.
+/// row is removed with a tombstone. The recording id is global: when a meeting with
+/// that id lives in ANOTHER project, only this project's triage row is removed and
+/// that meeting is left alone. A meeting row with no note AND no triage row is
+/// treated as orphaned only when its note id is set (a row made before its note, if
+/// a later node does that, is not touched). Database only: at start-up there is no
+/// Brain, so the tombstone keeps `stores_done = 0` and the Brain memory, record and
+/// hidden session are finished later (`routes::meetings::finish_pending_deletes`).
+/// Rows with a queued or running write-up are left for a later start. Returns how
+/// many recordings were removed.
 pub async fn purge_orphans(pool: &Pool<Sqlite>, limit: i64) -> Result<usize, String> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT recording_id FROM ( \
-           SELECT t.recording_id AS recording_id, t.created_at AS at FROM meeting_triage t \
+    let pairs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT recording_id, project_id FROM ( \
+           SELECT t.recording_id AS recording_id, t.project_id AS project_id, \
+                  t.created_at AS at FROM meeting_triage t \
             WHERE t.status NOT IN ('pending','running') \
               AND NOT EXISTS (SELECT 1 FROM project_notes n \
                                WHERE n.id = t.note_id AND n.project_id = t.project_id) \
            UNION \
-           SELECT m.id, m.created_at FROM meetings m \
+           SELECT m.id, m.project_id, m.created_at FROM meetings m \
             WHERE NOT EXISTS (SELECT 1 FROM meeting_triage t WHERE t.recording_id = m.id) \
-              AND (m.note_id IS NULL OR NOT EXISTS (SELECT 1 FROM project_notes n \
-                    WHERE n.id = m.note_id AND n.project_id = m.project_id)) \
+              AND m.note_id IS NOT NULL \
+              AND NOT EXISTS (SELECT 1 FROM project_notes n \
+                               WHERE n.id = m.note_id AND n.project_id = m.project_id) \
          ) ORDER BY at ASC LIMIT ?",
     )
     .bind(limit.max(1))
@@ -3444,40 +3502,21 @@ pub async fn purge_orphans(pool: &Pool<Sqlite>, limit: i64) -> Result<usize, Str
     .await
     .map_err(|e| e.to_string())?;
     let mut removed = 0;
-    for id in ids {
-        match delete_meeting(pool, &id).await {
-            Ok(_) => removed += 1,
-            Err(DeleteMeetingError::NotFound) => {
-                // A triage row with no meeting row.
-                let done = sqlx::query(
-                    "INSERT OR IGNORE INTO meeting_tombstones \
-                       (recording_id, project_id, note_id, session_id) \
-                     SELECT recording_id, project_id, note_id, session_id FROM meeting_triage \
-                      WHERE recording_id = ? AND status NOT IN ('pending','running') \
-                      ORDER BY created_at ASC LIMIT 1",
-                )
-                .bind(&id)
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
-                if done.rows_affected() > 0 {
-                    sqlx::query(
-                        "DELETE FROM meeting_triage_items WHERE triage_id IN \
-                         (SELECT id FROM meeting_triage WHERE recording_id = ?)",
-                    )
-                    .bind(&id)
-                    .execute(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    sqlx::query("DELETE FROM meeting_triage WHERE recording_id = ?")
-                        .bind(&id)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    removed += 1;
-                }
+    for (id, project_id) in pairs {
+        let meeting = meetings::get_meeting(pool, &id).await?;
+        let outcome = match meeting {
+            // This project's own meeting: the full delete.
+            Some(meeting) if meeting.project_id == project_id => {
+                delete_meeting(pool, &id).await.map(|_| true)
             }
-            Err(DeleteMeetingError::InProgress) => {}
+            // Another project's live meeting: only this project's triage row goes.
+            Some(_) => delete_triage_rows(pool, &project_id, &id, false).await,
+            // A triage row with no meeting row.
+            None => delete_triage_rows(pool, &project_id, &id, true).await,
+        };
+        match outcome {
+            Ok(true) => removed += 1,
+            Ok(false) | Err(DeleteMeetingError::InProgress | DeleteMeetingError::NotFound) => {}
             Err(DeleteMeetingError::Database(error)) => {
                 tracing::warn!(target: "permagent::meetings", recording = %id, %error,
                     "could not remove an orphaned meeting record");
