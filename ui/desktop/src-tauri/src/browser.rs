@@ -1200,6 +1200,7 @@ pub async fn close_browser(app: AppHandle, webview_id: String) -> Result<(), Str
             .unwrap()
             .remove(&webview_id);
         eprintln!("[permagent-app] browser close: {webview_id} already absent");
+        crate::call_detect::tab_closed(&app, &webview_id, crate::call_detect::Reason::Closed);
         return Ok(());
     };
 
@@ -1219,6 +1220,8 @@ pub async fn close_browser(app: AppHandle, webview_id: String) -> Result<(), Str
                 .unwrap()
                 .remove(&webview_id);
             eprintln!("[permagent-app] browser close: {webview_id} media stop requested and webview closed");
+            // The owner's own close (the only reason that may start the call-end countdown).
+            crate::call_detect::tab_closed(&app, &webview_id, crate::call_detect::Reason::Closed);
             Ok(())
         }
         Err(e) => {
@@ -1338,6 +1341,7 @@ pub async fn reap_orphan_browsers(
             .lock()
             .unwrap()
             .remove(label);
+        crate::call_detect::tab_closed(&app, label, crate::call_detect::Reason::Gone);
         reaped += 1;
     }
 
@@ -1386,6 +1390,7 @@ pub async fn destroy_pane_window(
                 eprintln!("[permagent-app] destroy_pane_window: close webview {id} failed: {e}");
             }
         }
+        crate::call_detect::tab_closed(&app, id, crate::call_detect::Reason::Gone);
     }
     if let Some(window) = app.get_window(&window_label) {
         window
