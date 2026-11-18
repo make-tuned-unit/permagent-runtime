@@ -16,6 +16,7 @@ import { FiChevronLeft, FiChevronRight, FiCopy, FiEdit2, FiMoreHorizontal, FiPlu
 import { api, type MeetingAttendee, type MeetingAttendeeWrite, type MeetingCard, type MeetingDetail } from '../../lib/api';
 import { font, space, textSize, transition, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { toast } from '../../lib/notifications';
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { IconButton } from '../common/IconButton';
@@ -639,6 +640,10 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
             if (Array.isArray(reply?.failed) && reply!.failed.length > 0) throw new Error('Some parts could not be removed. Try again.');
             clearDraft(meetingId);
             notifyMeetingDeleted(meetingId);
+            // Some stores could not be reached yet: do not say they are all gone.
+            if (Array.isArray(reply?.pending) && reply!.pending.length > 0) {
+              toast('Meeting deleted', 'The notes are removed here. Some copies will be removed when Permagent can reach them.', undefined, { force: true });
+            }
             setConfirmDelete(false);
             onBack();
           }}

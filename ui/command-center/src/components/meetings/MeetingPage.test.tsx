@@ -15,6 +15,8 @@ const A = vi.hoisted(() => ({
 }));
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../lib/api', () => ({ api: A, apiFetch, getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/notifications', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/notifications')>()), toast: toastMock }));
 
 import { MeetingPage } from './MeetingPage';
 import { useCommandCenter } from '../../lib/store';
@@ -689,6 +691,20 @@ describe('rename, the delete dialog, and the stall', () => {
     await click(byText(document.body, 'button', 'Delete meeting'));
     await flush(3);
     expect(back).toHaveBeenCalled();
+    // ...but it does not claim every copy is gone.
+    expect(toastMock).toHaveBeenCalledWith('Meeting deleted', 'The notes are removed here. Some copies will be removed when Permagent can reach them.', undefined, { force: true });
+  });
+
+  it('a delete with nothing pending says nothing extra', async () => {
+    await render();
+    toastMock.mockClear();
+    A.deleteMeeting.mockResolvedValue({ deleted: true, removed: { meeting: true }, pending: [], failed: [] });
+    await click(byLabel(document.body, 'More'));
+    await click(byText(document.body, '[role="menuitem"]', 'Delete meeting…'));
+    await click(byText(document.body, 'button', 'Delete meeting'));
+    await flush(3);
+    expect(back).toHaveBeenCalled();
+    expect(toastMock).not.toHaveBeenCalled();
   });
 
   it('a 500 (some rows already gone) says some parts could not be removed, and a repeat is allowed', async () => {
