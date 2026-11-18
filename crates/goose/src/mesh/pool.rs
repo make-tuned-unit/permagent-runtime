@@ -1135,6 +1135,18 @@ impl BatchLease {
     }
 }
 
+/// One-shot reachability probe of a single endpoint, for callers that decide a route
+/// before sending (no engine needed): the same probe the pool prober runs, returning the
+/// model names the endpoint serves.
+pub async fn probe_endpoint_once(endpoint: &str, budget: Duration) -> Result<Vec<String>, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    probe_endpoint(&client, endpoint, budget).await
+}
+
 // ── Global engine + free-function surface ───────────────────────────────────
 
 static ENGINE: OnceLock<Option<Arc<PoolEngine>>> = OnceLock::new();
