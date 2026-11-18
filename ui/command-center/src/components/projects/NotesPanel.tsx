@@ -963,9 +963,11 @@ function TranscriptDisclosure({ source, text }: { source: Exclude<TranscriptSour
       {open && status === 'error' && (
         <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, marginTop: space.xs }}>
           Couldn't load the transcript.{' '}
-          <button type="button" onClick={() => setStatus('idle')} style={{ appearance: 'none', background: 'transparent', border: 0, padding: 0, cursor: 'pointer', font: 'inherit', color: colors.accentText, fontWeight: 600 }}>
+          <Button size="regular" colors={colors} variant="bare" className="hover:underline" onClick={() => setStatus('idle')}
+            style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0', '--pa-btn-weight': 600,
+              fontFamily: font.body, fontSize: textSize.micro, display: 'inline-flex' } as CSSProperties}>
             Try again
-          </button>
+          </Button>
         </div>
       )}
       {open && content !== null && (
@@ -1118,7 +1120,7 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
   return (
     <div data-note={noteId} style={{ marginTop: space.sm, display: 'flex', flexDirection: 'column', gap: space.xs }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-        <Button size="legacy" colors={colors} variant="bare" className="hover:underline"
+        <Button size="regular" colors={colors} variant="bare" className="hover:underline"
           ref={toggleRef}
           disabled={phase !== 'idle' || blocked}
           aria-expanded={open}
@@ -1129,7 +1131,7 @@ function WriteAgain({ projectId, meetingId, noteId, edited, blocked, onRunningCh
           {phase !== 'idle' ? 'Writing…' : 'Write again'}
         </Button>
         {phase === 'stalled' && (
-          <Button size="legacy" colors={colors} variant="bare" className="hover:underline"
+          <Button size="regular" colors={colors} variant="bare" className="hover:underline"
             onClick={() => { setPhase('running'); setMessage(null); poll(1); }}
             style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0', '--pa-btn-weight': 600,
               fontFamily: font.body, fontSize: textSize.micro } as CSSProperties}>
