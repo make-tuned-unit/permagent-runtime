@@ -172,4 +172,22 @@ describe('a popover that opens downward (bottom-end, under the library\'s New me
     resize();
     expect(panel().style.maxHeight).toBe('');
   });
+
+  it('stays below its anchor when content grows past the space below, even where above would fit, and scrolls', async () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+    anchor.getBoundingClientRect = () => ({ top: 500, bottom: 532, left: 900, right: 1000, width: 100, height: 32, x: 900, y: 500, toJSON() {} }) as DOMRect;
+    const ref = createRef<HTMLElement>(); (ref as { current: HTMLElement | null }).current = anchor;
+    panelHeight = 100;
+    await act(async () => root.render(<Popover open onClose={() => {}} anchorRef={ref} placement="bottom-end"><div>content</div></Popover>));
+    expect(top()).toBe(532 + space.sm); // fits below
+    panelHeight = 280; // below now overflows; above (500 - gap - 280) would fit, and a flip is what used to happen
+    resize();
+    expect(top()).toBe(532 + space.sm); // did not jump over the anchor
+    expect(panel().style.maxHeight).toBe(`${800 - space.md - (532 + space.sm)}px`);
+    expect(panel().style.overflowY).toBe('auto');
+    panelHeight = 100;
+    resize();
+    expect(top()).toBe(532 + space.sm);
+    expect(panel().style.maxHeight).toBe('');
+  });
 });

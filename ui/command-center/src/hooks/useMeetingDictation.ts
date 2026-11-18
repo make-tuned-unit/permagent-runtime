@@ -1981,7 +1981,7 @@ export function useMeetingDictation() {
           unsavedRef.current = null;
           stopRequestedRef.current = false;
           draftKeptRef.current = true;
-          setError('This meeting was deleted on another device, so it was not saved.', 'meeting-deleted');
+          setError('This meeting was deleted, so it was not saved.', 'meeting-deleted');
           setState('error');
           return null;
         }
@@ -2165,7 +2165,7 @@ export function useMeetingDictation() {
     } catch (e) {
       if (isMeetingDeleted(e)) {
         // Final, and the draft stays where it is for the owner to keep or dismiss.
-        setError('This meeting was deleted on another device, so it was not saved.', 'meeting-deleted');
+        setError('This meeting was deleted, so it was not saved.', 'meeting-deleted');
         return null;
       }
       setError(`Couldn't save the recovered transcript: ${(e as Error).message || 'request failed'}.`, 'recovered-save-failed');

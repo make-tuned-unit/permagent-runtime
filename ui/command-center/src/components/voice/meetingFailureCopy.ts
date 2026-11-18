@@ -53,7 +53,7 @@ export function startFailureCopy(code: MeetingFailureCode | null, elapsedSeconds
 export function recoveredNotice(code: MeetingFailureCode | null): string | null {
   if (code === 'recovery-slots-full') return `${MAX_DRAFTS === 5 ? 'Five' : MAX_DRAFTS} recovered meetings are waiting. Save or delete one before starting another.`;
   if (code === 'recovered-save-failed') return 'Could not save it. Your words are still here.';
-  if (code === 'meeting-deleted') return 'This meeting was deleted on another device, so it was not saved. Your words are kept as a draft on this Mac.';
+  if (code === 'meeting-deleted') return 'This meeting was deleted, so it was not saved. Your words are kept as a draft on this Mac.';
   if (code === 'draft-unwritable') return BODY['draft-unwritable']!;
   return null;
 }

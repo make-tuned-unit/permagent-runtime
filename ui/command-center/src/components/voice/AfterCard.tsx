@@ -57,7 +57,7 @@ export const OUTCOME_COPY: Partial<Record<AfterStatus, Copy>> = {
   slow: { line: 'Still writing. This one is taking longer than usual.', body: 'You can leave this. The notes will be on the meeting when they are done.' },
   unknown: { line: 'Saved.', body: 'Open the meeting to see the notes.' },
   'save-failed': { line: 'The meeting could not be saved.', body: 'Your words are safe on this Mac until you close Permagent.' },
-  'meeting-deleted': { line: 'This meeting was deleted on another device, so it was not saved.', body: 'Your words are kept as a draft on this Mac.' },
+  'meeting-deleted': { line: 'This meeting was deleted, so it was not saved.', body: 'Your words are kept as a draft on this Mac.' },
 };
 
 export function AfterCardBody(p: AfterCardProps) {

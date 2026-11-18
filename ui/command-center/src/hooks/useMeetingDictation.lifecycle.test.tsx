@@ -1210,6 +1210,17 @@ describe('save failure, retry and races', () => {
     expect(readDrafts()[0]?.parts).toEqual(['words from a deleted meeting']);
   });
 
+  it('a 410 without reason meeting_deleted is an ordinary failed save: retry is still offered', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['words'];
+    speak(1);
+    createProjectNote.mockRejectedValueOnce(Object.assign(new Error('gone'), { status: 410, body: { reason: 'something_else' } }));
+    await run(() => r.h.stop());
+    expect(r.h.errorCode).toBe('save-failed');
+    expect(r.h.hasUnsavedTranscript).toBe(true);
+  });
+
   it('a double Stop saves one note', async () => {
     const r = mount();
     await run(() => r.h.start(PROJECT_A));

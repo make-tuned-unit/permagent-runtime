@@ -107,7 +107,7 @@ function initialFocus(panel: HTMLElement, role: string): HTMLElement | null {
 const GAP = space.sm;
 const MARGIN = space.md;
 
-interface Pos { top: number; left: number; origin: string; /** Rule 1: a point on the panel's near edge, under the anchor's centre. */ point: string; /** Set when a menu is held below `minTop`: its body scrolls instead of reaching the anchor. */ maxHeight?: number }
+interface Pos { top: number; left: number; origin: string; /** Rule 1: a point on the panel's near edge, under the anchor's centre. */ point: string; /** Set when a menu is held below `minTop`: its body scrolls instead of reaching the anchor. */ maxHeight?: number; /** The side an above/below placement took (kept while open). */ side?: 'top' | 'bottom' }
 
 /** Rule 1 for beside placements: the panel's left edge, level with the anchor's centre. */
 function besidePoint(anchor: DOMRect, top: number, height: number): string {
@@ -129,7 +129,7 @@ export function keepTop(currentTop: number, panelHeight: number, viewportHeight:
   return Math.max(SIDE_EDGE, currentTop - Math.max(0, overflow));
 }
 
-function place(anchor: DOMRect, panel: { width: number; height: number }, placement: PopoverPlacement, minTop?: number): Pos {
+function place(anchor: DOMRect, panel: { width: number; height: number }, placement: PopoverPlacement, minTop?: number, keepSide?: 'top' | 'bottom'): Pos {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   if (placement === 'right-start' || placement === 'right-end') {
@@ -145,6 +145,9 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
   let [side, align] = placement.split('-') as ['top' | 'bottom', 'start' | 'end'];
   if (side === 'bottom' && anchor.bottom + GAP + panel.height > vh - MARGIN && anchor.top - GAP - panel.height > MARGIN) side = 'top';
   else if (side === 'top' && anchor.top - GAP - panel.height < MARGIN && anchor.bottom + GAP + panel.height < vh - MARGIN) side = 'bottom';
+  // Chosen at the first placement and kept while open: content that grows (a picker filling with
+  // results) must not make the panel jump over its anchor. Past that, it is capped, never moved.
+  if (keepSide) side = keepSide;
   let top = side === 'bottom' ? anchor.bottom + GAP : anchor.top - GAP - panel.height;
   // A menu that must not cover the surface's own heading: stop at `minTop`.
   let maxHeight: number | undefined;
@@ -167,6 +170,7 @@ function place(anchor: DOMRect, panel: { width: number; height: number }, placem
     top, left,
     origin: `${side === 'bottom' ? 'top' : 'bottom'} ${align === 'start' ? 'left' : 'right'}`,
     point: `${Math.round(ax)}px ${side === 'bottom' ? '0px' : `${maxHeight ?? panel.height}px`}`,
+    side,
     ...(maxHeight !== undefined ? { maxHeight } : null),
   };
 }
@@ -185,6 +189,8 @@ export function Popover({
   const beside = placement === 'right-start' || placement === 'right-end';
   /** Where a beside-the-anchor popover sits now (see keepTop). */
   const topRef = useRef<number | null>(null);
+  /** The side an above/below popover first took; kept while it is open. */
+  const sideRef = useRef<'top' | 'bottom' | null>(null);
   /** Taller than the window less its margins: the body scrolls inside. */
   const [tall, setTall] = useState(false);
   const present = open || leaving;
@@ -208,7 +214,8 @@ export function Popover({
     // and measuring it would remove the cap on the next pass (it flips between two heights).
     const size = { width: panel.offsetWidth, height: Math.max(panel.offsetHeight, panel.scrollHeight) };
     const minTop = stopBelowRef?.current ? stopBelowRef.current.getBoundingClientRect().bottom + space.xs : undefined;
-    const next = place(anchor.getBoundingClientRect(), size, placement, minTop);
+    const next = place(anchor.getBoundingClientRect(), size, placement, minTop, sideRef.current ?? undefined);
+    if (!beside && next.side) sideRef.current = next.side;
     if (beside) {
       // First placement as computed; every later one keeps the current top.
       if (topRef.current !== null) next.top = keepTop(topRef.current, size.height, window.innerHeight);
@@ -222,7 +229,7 @@ export function Popover({
   }, [anchorRef, panelRef, placement, beside, stopBelowRef]);
 
   // Forget the placement once it is gone, so the next open is a first placement.
-  useEffect(() => { if (!present) { topRef.current = null; setTall(false); } }, [present]);
+  useEffect(() => { if (!present) { topRef.current = null; sideRef.current = null; setTall(false); } }, [present]);
 
   // Content that grows (Options opening, results arriving) applies the same rule.
   useEffect(() => {

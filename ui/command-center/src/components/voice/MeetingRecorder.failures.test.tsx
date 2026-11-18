@@ -141,7 +141,7 @@ describe('meeting deleted elsewhere', () => {
   it('is final: the words are kept, there is no Try again, and no raw text shows', async () => {
     Object.assign(mock, { errorCode: 'meeting-deleted', elapsedSeconds: 600 });
     await render();
-    expect(dom()).toContain('This meeting was deleted on another device, so it was not saved.');
+    expect(dom()).toContain('This meeting was deleted, so it was not saved.');
     expect(dom()).toContain('Your words are kept as a draft on this Mac.');
     expect(dom()).not.toContain('Try again');
     expect(dom()).not.toMatch(BANNED);
@@ -149,7 +149,7 @@ describe('meeting deleted elsewhere', () => {
   });
 
   it('a recovered draft that gets the same answer says so in the same words', () => {
-    expect(recoveredNotice('meeting-deleted')).toBe('This meeting was deleted on another device, so it was not saved. Your words are kept as a draft on this Mac.');
+    expect(recoveredNotice('meeting-deleted')).toBe('This meeting was deleted, so it was not saved. Your words are kept as a draft on this Mac.');
   });
 });
 
