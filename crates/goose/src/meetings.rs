@@ -14,6 +14,7 @@
 use chrono::SecondsFormat;
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Row, Sqlite, SqliteConnection, Transaction};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::person_meetings::parse_rfc3339;
@@ -130,8 +131,13 @@ pub struct MeetingFilter {
     #[serde(default)]
     pub q: Option<String>,
     /// Only meetings that started (or, with no start, were created) before this instant.
+    /// Pass the last returned row's `startedAt` (or `createdAt`) with `before_id`.
     #[serde(default)]
     pub before: Option<String>,
+    /// With `before`: the last returned row's id, so rows that share the boundary
+    /// instant are neither repeated nor skipped (pages on `(instant, id)`).
+    #[serde(default)]
+    pub before_id: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
 }
@@ -154,6 +160,11 @@ pub struct NewAttendee {
     /// `manual` | `calendar` | `call_app`.
     #[serde(default = "default_attendee_source")]
     pub source: String,
+    /// Owner edits only (`set_attendees`): clear the link of an existing row that
+    /// has one (`email_exact` or `manual`). Ignored on a save, and ignored when
+    /// `entity_uuid` is set. Never guessed: an entry without this flag keeps its link.
+    #[serde(default)]
+    pub unlink: bool,
 }
 
 /// The optional `meeting` object of `POST /api/projects/{id}/notes`.
@@ -175,6 +186,103 @@ pub struct NewMeetingMeta {
     pub calendar_uid: Option<String>,
     #[serde(default)]
     pub attendees: Option<Vec<NewAttendee>>,
+}
+
+fn lenient_string(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &'static str,
+    dropped: &mut Vec<&'static str>,
+) -> Option<String> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            dropped.push(key);
+            None
+        }
+    }
+}
+
+fn lenient_attendee(
+    value: &serde_json::Value,
+    dropped: &mut Vec<&'static str>,
+) -> Option<NewAttendee> {
+    let object = value.as_object()?;
+    let unlink = match object.get("unlink") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(_) => {
+            dropped.push("unlink");
+            false
+        }
+    };
+    Some(NewAttendee {
+        entity_uuid: lenient_string(object, "entityUuid", dropped),
+        display_name: lenient_string(object, "displayName", dropped).unwrap_or_default(),
+        email: lenient_string(object, "email", dropped),
+        source: lenient_string(object, "source", dropped).unwrap_or_else(default_attendee_source),
+        unlink,
+    })
+}
+
+/// Read the `meeting` object of a save request without ever failing the save.
+///
+/// Each top-level field is read on its own: a field of the wrong type is
+/// dropped, the others still apply. Attendees are read one by one, so one bad
+/// entry (not an object) is dropped and the rest are kept; a wrong-typed field
+/// inside an entry is dropped from that entry only. A value that is not an
+/// object at all yields `None`. What was dropped is logged by field name only,
+/// never by value (the values are meeting text and names).
+pub fn parse_meeting_meta(value: &serde_json::Value) -> Option<NewMeetingMeta> {
+    let Some(object) = value.as_object() else {
+        tracing::warn!(
+            target: "permagent::meetings",
+            "meeting metadata ignored: it is not an object"
+        );
+        return None;
+    };
+    let mut dropped: Vec<&'static str> = Vec::new();
+    let title = lenient_string(object, "title", &mut dropped);
+    let title_source = lenient_string(object, "titleSource", &mut dropped);
+    let started_at = lenient_string(object, "startedAt", &mut dropped);
+    let ended_at = lenient_string(object, "endedAt", &mut dropped);
+    let sides = lenient_string(object, "sides", &mut dropped);
+    let calendar_uid = lenient_string(object, "calendarUid", &mut dropped);
+    let attendees = match object.get("attendees") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Array(items)) => {
+            let mut parsed: Vec<NewAttendee> = Vec::new();
+            for item in items.iter().take(MAX_ATTENDEES * 2) {
+                match lenient_attendee(item, &mut dropped) {
+                    Some(attendee) => parsed.push(attendee),
+                    None => dropped.push("attendees[]"),
+                }
+            }
+            Some(parsed)
+        }
+        Some(_) => {
+            dropped.push("attendees");
+            None
+        }
+    };
+    if !dropped.is_empty() {
+        dropped.sort_unstable();
+        dropped.dedup();
+        tracing::warn!(
+            target: "permagent::meetings",
+            fields = %dropped.join(","),
+            "meeting metadata: fields of the wrong type were ignored"
+        );
+    }
+    Some(NewMeetingMeta {
+        title,
+        title_source,
+        started_at,
+        ended_at,
+        sides,
+        calendar_uid,
+        attendees,
+    })
 }
 
 /// What changed for the per-person rows when attendees were replaced,
@@ -279,6 +387,12 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             "summary_edit_count",
             "ALTER TABLE meetings ADD COLUMN summary_edit_count INTEGER NOT NULL DEFAULT 0",
         ),
+        // Who last decided the attendee list: `save` (a client's save request) or
+        // `owner` (an edit in the app). A save never overwrites an owner's list.
+        (
+            "attendees_source",
+            "ALTER TABLE meetings ADD COLUMN attendees_source TEXT NOT NULL DEFAULT 'save'",
+        ),
     ] {
         let has_column: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('meetings') WHERE name = ?",
@@ -293,10 +407,19 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
 
     // person_meetings gains meeting_id / note_id. Skip quietly when the table
     // is missing (the ALTER would fail); the startup order creates it first.
-    let table_columns: i64 =
+    let mut table_columns: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('person_meetings')")
             .fetch_one(pool)
             .await?;
+    if table_columns == 0 {
+        // A database stamped by another branch may lack the table: create it
+        // (idempotent) instead of skipping the columns below.
+        crate::session::spectral_schema::apply_person_meetings_schema(pool).await?;
+        table_columns =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('person_meetings')")
+                .fetch_one(pool)
+                .await?;
+    }
     if table_columns > 0 {
         for (column, ddl) in [
             (
@@ -306,6 +429,12 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             (
                 "note_id",
                 "ALTER TABLE person_meetings ADD COLUMN note_id TEXT",
+            ),
+            // `generated` = the follow-up came from a write-up and may be replaced
+            // by the next one; NULL = the owner's (or untouched) and kept.
+            (
+                "follow_up_source",
+                "ALTER TABLE person_meetings ADD COLUMN follow_up_source TEXT",
             ),
         ] {
             let has_column: i64 = sqlx::query_scalar(
@@ -331,6 +460,59 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     }
+    collapse_duplicate_attendees_and_index(pool).await?;
+    Ok(())
+}
+
+/// One attendee row per person per meeting. Existing duplicates (a merge, a
+/// second confirm) are collapsed first, deterministically: the oldest row
+/// (`created_at`, then `id`) is kept and takes over the `person_meeting_id` of a
+/// removed row when it has none. Then the partial unique index is created.
+async fn collapse_duplicate_attendees_and_index(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
+    let has_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'index' AND name = 'idx_meeting_attendees_meeting_entity'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_index > 0 {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE meeting_attendees SET person_meeting_id = ( \
+             SELECT l.person_meeting_id FROM meeting_attendees l \
+             WHERE l.meeting_id = meeting_attendees.meeting_id \
+               AND l.entity_uuid = meeting_attendees.entity_uuid \
+               AND l.id != meeting_attendees.id AND l.person_meeting_id IS NOT NULL \
+             ORDER BY l.created_at ASC, l.id ASC LIMIT 1) \
+         WHERE entity_uuid IS NOT NULL AND person_meeting_id IS NULL \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM meeting_attendees k \
+             WHERE k.meeting_id = meeting_attendees.meeting_id \
+               AND k.entity_uuid = meeting_attendees.entity_uuid \
+               AND (k.created_at < meeting_attendees.created_at \
+                    OR (k.created_at = meeting_attendees.created_at \
+                        AND k.id < meeting_attendees.id)))",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "DELETE FROM meeting_attendees WHERE entity_uuid IS NOT NULL AND EXISTS ( \
+             SELECT 1 FROM meeting_attendees k \
+             WHERE k.meeting_id = meeting_attendees.meeting_id \
+               AND k.entity_uuid = meeting_attendees.entity_uuid \
+               AND (k.created_at < meeting_attendees.created_at \
+                    OR (k.created_at = meeting_attendees.created_at \
+                        AND k.id < meeting_attendees.id)))",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_meeting_attendees_meeting_entity \
+         ON meeting_attendees(meeting_id, entity_uuid) WHERE entity_uuid IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -551,11 +733,14 @@ async fn lookup_for(
 ) -> Result<LinkLookups, String> {
     let mut lookups = LinkLookups::default();
     if let Some(uuid) = clean(attendee.entity_uuid.as_deref()) {
-        let found: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM people WHERE entity_uuid = ?")
-            .bind(&uuid)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|e| e.to_string())?;
+        let found: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM people \
+             WHERE entity_uuid = ? AND kind = 'person' AND archived_at IS NULL",
+        )
+        .bind(&uuid)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?;
         lookups.picked_exists = found > 0;
         return Ok(lookups);
     }
@@ -563,7 +748,7 @@ async fn lookup_for(
         let email = email.to_ascii_lowercase();
         lookups.email_matches = sqlx::query_scalar(
             "SELECT entity_uuid FROM people \
-             WHERE kind = 'person' AND email IS NOT NULL \
+             WHERE kind = 'person' AND archived_at IS NULL AND email IS NOT NULL \
                AND lower(trim(email)) = ?",
         )
         .bind(&email)
@@ -575,11 +760,13 @@ async fn lookup_for(
     if !name.is_empty() {
         lookups.name_matches = sqlx::query_scalar(
             "SELECT entity_uuid FROM people \
-             WHERE kind = 'person' AND lower(trim(display_name)) = ? \
+             WHERE kind = 'person' AND archived_at IS NULL \
+               AND lower(trim(display_name)) = ? \
              UNION \
              SELECT p.entity_uuid FROM person_aliases a \
              JOIN people p ON p.entity_uuid = a.entity_uuid \
-             WHERE p.kind = 'person' AND a.alias_kind = 'display_name' \
+             WHERE p.kind = 'person' AND p.archived_at IS NULL \
+               AND a.alias_kind = 'display_name' \
                AND lower(trim(a.alias_value)) = ?",
         )
         .bind(&name)
@@ -621,17 +808,26 @@ fn row_to_meeting(r: &sqlx::sqlite::SqliteRow) -> Meeting {
 }
 
 fn row_to_attendee(r: &sqlx::sqlite::SqliteRow) -> MeetingAttendee {
+    // A person delete leaves `confirmed = 1` with a NULL entity and a stale
+    // `person_meeting_id` (ON DELETE SET NULL): such a row is not a link, so it
+    // never reads as one.
+    let entity_uuid: Option<String> = r.get("entity_uuid");
+    let linked = entity_uuid.is_some();
     MeetingAttendee {
         id: r.get("id"),
         meeting_id: r.get("meeting_id"),
-        entity_uuid: r.get("entity_uuid"),
+        entity_uuid,
         suggested_entity_uuid: r.get("suggested_entity_uuid"),
         display_name: r.get("display_name"),
         email: r.get("email"),
         source: r.get("source"),
         match_kind: r.get("match_kind"),
-        confirmed: r.get::<i64, _>("confirmed") != 0,
-        person_meeting_id: r.get("person_meeting_id"),
+        confirmed: linked && r.get::<i64, _>("confirmed") != 0,
+        person_meeting_id: if linked {
+            r.get("person_meeting_id")
+        } else {
+            None
+        },
         created_at: r.get("created_at"),
     }
 }
@@ -721,7 +917,8 @@ fn escape_like(raw: &str) -> String {
 }
 
 /// Newest first by start (creation time when a start is unknown). `before`
-/// pages: pass the last returned row's `startedAt` (or `createdAt`).
+/// pages: pass the last returned row's `startedAt` (or `createdAt`) and, with
+/// it, `before_id` (its id) so rows sharing that instant are not skipped.
 pub async fn list_meetings(
     pool: &Pool<Sqlite>,
     filter: &MeetingFilter,
@@ -750,9 +947,22 @@ pub async fn list_meetings(
         binds.push(pattern);
     }
     if let Some(before) = clean(filter.before.as_deref()) {
-        conds.push("COALESCE(m.started_at, m.created_at) < ?");
         let normalized = norm_instant(Some(&before)).unwrap_or(before);
-        binds.push(normalized);
+        match clean(filter.before_id.as_deref()) {
+            Some(before_id) => {
+                conds.push(
+                    "(COALESCE(m.started_at, m.created_at) < ? \
+                      OR (COALESCE(m.started_at, m.created_at) = ? AND m.id < ?))",
+                );
+                binds.push(normalized.clone());
+                binds.push(normalized);
+                binds.push(before_id);
+            }
+            None => {
+                conds.push("COALESCE(m.started_at, m.created_at) < ?");
+                binds.push(normalized);
+            }
+        }
     }
     let where_sql = if conds.is_empty() {
         String::new()
@@ -786,6 +996,81 @@ pub async fn list_meetings(
         meetings,
         truncated,
     })
+}
+
+/// What the notes list needs to mark a note as a meeting note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteMeetingFields {
+    pub recording_id: String,
+    pub summary_edited: bool,
+}
+
+/// `note_id -> (recording id, summary edited)` for the meeting notes of one
+/// project. Derived from `meeting_triage` (one row per saved recording, which
+/// exists for every historical meeting note) joined to `meetings` when a row
+/// exists, so a note saved before the meetings table existed reads the same as
+/// a new one (`summary_edited` is false until the owner edits).
+pub async fn note_meeting_fields(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> Result<HashMap<String, NoteMeetingFields>, String> {
+    let rows = sqlx::query(
+        "SELECT t.note_id AS note_id, t.recording_id AS recording_id, \
+                COALESCE(m.summary_edited, 0) AS summary_edited \
+         FROM meeting_triage t \
+         LEFT JOIN meetings m ON m.id = t.recording_id AND m.project_id = t.project_id \
+         WHERE t.project_id = ?",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<String, _>("note_id"),
+                NoteMeetingFields {
+                    recording_id: r.get("recording_id"),
+                    summary_edited: r.get::<i64, _>("summary_edited") != 0,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Rows created per boot by [`backfill_meetings_from_triage`].
+const BACKFILL_BATCH: i64 = 500;
+
+/// Create a `meetings` row for every saved recording (`meeting_triage` row) that
+/// has none, so history shows in the Meetings list without a replayed save. The
+/// title comes from the note, the project and note id from the triage row, the
+/// creation time from the triage row; the start is unknown (NULL), so listing
+/// falls back to `created_at`. Idempotent (a recording that already has a row is
+/// skipped) and bounded per boot: at most [`BACKFILL_BATCH`] rows, oldest first,
+/// so a very large history fills over a few boots. Run once at startup, after
+/// [`apply_schema`]. Returns the number of rows created.
+pub async fn backfill_meetings_from_triage(pool: &Pool<Sqlite>) -> Result<usize, String> {
+    let result = sqlx::query(
+        "INSERT OR IGNORE INTO meetings \
+             (id, project_id, note_id, title, title_source, created_at, updated_at) \
+         SELECT t.recording_id, t.project_id, t.note_id, \
+                COALESCE(NULLIF(substr(trim(n.title), 1, ?), ''), 'Meeting'), \
+                'auto', t.created_at, t.created_at \
+         FROM meeting_triage t \
+         LEFT JOIN project_notes n ON n.id = t.note_id AND n.project_id = t.project_id \
+         WHERE NOT EXISTS (SELECT 1 FROM meetings m WHERE m.id = t.recording_id) \
+           AND t.id = ( \
+             SELECT t2.id FROM meeting_triage t2 WHERE t2.recording_id = t.recording_id \
+             ORDER BY t2.created_at ASC, t2.id ASC LIMIT 1) \
+         ORDER BY t.created_at ASC, t.id ASC LIMIT ?",
+    )
+    .bind(MAX_TITLE_CHARS as i64)
+    .bind(BACKFILL_BATCH)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() as usize)
 }
 
 async fn finish<T>(tx: Transaction<'_, Sqlite>, result: Result<T, String>) -> Result<T, String> {
@@ -864,7 +1149,8 @@ async fn upsert_meeting_conn(
     .await
     .map_err(|e| e.to_string())?;
 
-    if insert.rows_affected() == 0 {
+    let inserted = insert.rows_affected() > 0;
+    if !inserted {
         let existing = get_meeting_conn(&mut *conn, recording_id)
             .await?
             .ok_or_else(|| "meeting row missing after conflict".to_string())?;
@@ -900,10 +1186,34 @@ async fn upsert_meeting_conn(
     }
 
     if let Some(attendees) = meta.and_then(|m| m.attendees.as_deref()) {
-        // A save only ever adds or refreshes attendees; removal is the owner's
-        // explicit `set_attendees` / `remove_attendee`. Otherwise a retried
-        // save would undo attendees the owner added later.
-        set_attendees_conn(&mut *conn, recording_id, attendees, false).await?;
+        // A save decides the attendee list only for a meeting it just created, or
+        // one that has no attendees yet and whose list no owner edit has touched.
+        // Otherwise (a retry, a queued replay, a stale draft) the owner's list
+        // wins: it may hold confirmations, corrections and removals that the
+        // incoming list would silently undo.
+        let applies = if inserted {
+            true
+        } else {
+            let (count, source): (i64, String) = sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM meeting_attendees WHERE meeting_id = ?), \
+                        attendees_source FROM meetings WHERE id = ?",
+            )
+            .bind(recording_id)
+            .bind(recording_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+            count == 0 && source == "save"
+        };
+        if applies {
+            set_attendees_conn(&mut *conn, recording_id, attendees, false).await?;
+        } else if !attendees.is_empty() {
+            tracing::info!(
+                target: "permagent::meetings",
+                recording = %recording_id,
+                "the attendees of a replayed save were ignored: the meeting's list is already set"
+            );
+        }
     }
 
     get_meeting_conn(&mut *conn, recording_id)
@@ -922,7 +1232,31 @@ pub async fn upsert_meeting_on_save_tx(
     note_title: Option<&str>,
     meta: Option<&NewMeetingMeta>,
 ) -> Result<Meeting, String> {
-    upsert_meeting_conn(&mut **tx, project_id, recording_id, note_id, note_title, meta).await
+    // A savepoint, so a failure midway (say, after the meeting row and before its
+    // attendees) is undone as a whole and the note transaction around it can
+    // still commit without a half-written meeting.
+    sqlx::query("SAVEPOINT meeting_upsert")
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let result =
+        upsert_meeting_conn(&mut **tx, project_id, recording_id, note_id, note_title, meta).await;
+    if result.is_ok() {
+        sqlx::query("RELEASE SAVEPOINT meeting_upsert")
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        sqlx::query("ROLLBACK TO SAVEPOINT meeting_upsert")
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        sqlx::query("RELEASE SAVEPOINT meeting_upsert")
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    result
 }
 
 /// Same as [`upsert_meeting_on_save_tx`] in its own transaction.
@@ -1028,6 +1362,7 @@ async fn prepare_attendees(
             display_name,
             email: clean(raw.email.as_deref()),
             source: norm_attendee_source(&raw.source).to_string(),
+            unlink: raw.unlink,
         };
         let lookups = lookup_for(&mut *conn, &new).await?;
         let decision = decide_link(&new, &lookups);
@@ -1087,10 +1422,12 @@ async fn meeting_exists(conn: &mut SqliteConnection, meeting_id: &str) -> Result
     Ok(found > 0)
 }
 
-/// Replace (`prune`) or merge (`!prune`) the attendee set. Rows that match an
-/// incoming attendee are updated in place, so their id and `person_meeting_id`
-/// survive. A confirmed link is kept unless the incoming attendee is an
-/// explicit owner pick.
+/// Replace (`prune`, the owner's edit) or merge (`!prune`, a save) the attendee
+/// set. Rows that match an incoming attendee are updated in place, so their id
+/// and `person_meeting_id` survive. A confirmed link is kept unless the incoming
+/// attendee is an explicit owner pick. `unlink` is honoured on the owner path only.
+/// A person never gets a second row in one meeting: an attendee that resolves to
+/// a person another row already holds leaves that row as it is.
 async fn set_attendees_conn(
     conn: &mut SqliteConnection,
     meeting_id: &str,
@@ -1106,19 +1443,48 @@ async fn set_attendees_conn(
     let mut orphaned: Vec<String> = Vec::new();
 
     for p in &prepared {
+        // The row (if any) that already stands for the person this attendee would
+        // be linked to.
+        let holder = match p.decision.entity_uuid.as_deref() {
+            Some(uuid) => row_holding_entity(&mut *conn, meeting_id, uuid).await?,
+            None => None,
+        };
         match find_existing(&existing, &claimed, p) {
             Some(i) => {
                 claimed[i] = true;
                 let e = &existing[i];
-                let keep = e.confirmed
-                    && e.entity_uuid.is_some()
-                    && p.decision.match_kind != MatchKind::Manual;
-                let (entity_uuid, suggested, match_kind, confirmed, person_meeting_id) = if keep {
+                let taken = holder.as_deref().is_some_and(|h| h != e.id);
+                let cut = prune
+                    && p.new.unlink
+                    && p.new.entity_uuid.is_none()
+                    && e.entity_uuid.is_some();
+                let keep = !cut
+                    && (taken
+                        || (e.confirmed
+                            && e.entity_uuid.is_some()
+                            && p.decision.match_kind != MatchKind::Manual));
+                let (entity_uuid, suggested, match_kind, confirmed, person_meeting_id) = if cut {
+                    if let Some(old) = e.person_meeting_id.as_ref() {
+                        orphaned.push(old.clone());
+                    }
+                    let suggestion = p.decision.match_kind == MatchKind::NameSuggestion;
+                    (
+                        None,
+                        p.decision.suggested_entity_uuid.clone(),
+                        if suggestion {
+                            "name_suggestion".to_string()
+                        } else {
+                            "unmatched".to_string()
+                        },
+                        false,
+                        None,
+                    )
+                } else if keep {
                     (
                         e.entity_uuid.clone(),
                         e.suggested_entity_uuid.clone(),
                         e.match_kind.clone(),
-                        true,
+                        e.confirmed,
                         e.person_meeting_id.clone(),
                     )
                 } else {
@@ -1161,6 +1527,10 @@ async fn set_attendees_conn(
                 .map_err(|e| e.to_string())?;
             }
             None => {
+                if holder.is_some() {
+                    // The person is already an attendee through another row.
+                    continue;
+                }
                 sqlx::query(
                     "INSERT INTO meeting_attendees \
                      (id, meeting_id, entity_uuid, suggested_entity_uuid, display_name, email, \
@@ -1215,9 +1585,42 @@ async fn set_attendees_conn(
     })
 }
 
+/// The oldest attendee row of a meeting that is linked to this person.
+async fn row_holding_entity(
+    conn: &mut SqliteConnection,
+    meeting_id: &str,
+    entity_uuid: &str,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM meeting_attendees WHERE meeting_id = ? AND entity_uuid = ? \
+         ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(meeting_id)
+    .bind(entity_uuid)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The owner has edited this meeting's attendees: a later save must not apply its
+/// own list over them.
+async fn mark_attendees_owner(
+    conn: &mut SqliteConnection,
+    meeting_id: &str,
+) -> Result<(), String> {
+    sqlx::query("UPDATE meetings SET attendees_source = 'owner' WHERE id = ?")
+        .bind(meeting_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Replace the attendee list (owner action). Unchanged rows keep their id and
 /// `person_meeting_id`; rows missing from `attendees` are removed and their
-/// `person_meeting_id`s reported as orphans for the caller to handle.
+/// `person_meeting_id`s reported as orphans for the caller to handle. An entry
+/// with `unlink: true` (and no `entity_uuid`) clears the link of its row. Marks
+/// the list as the owner's, so no later save replaces it.
 pub async fn set_attendees(
     pool: &Pool<Sqlite>,
     meeting_id: &str,
@@ -1227,7 +1630,12 @@ pub async fn set_attendees(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
-    let result = set_attendees_conn(&mut tx, meeting_id, attendees, true).await;
+    let result = async {
+        let outcome = set_attendees_conn(&mut tx, meeting_id, attendees, true).await?;
+        mark_attendees_owner(&mut tx, meeting_id).await?;
+        Ok::<SetAttendeesOutcome, String>(outcome)
+    }
+    .await;
     finish(tx, result).await
 }
 
@@ -1256,13 +1664,51 @@ async fn confirm_attendee_conn(
     let current = get_attendee_conn(&mut *conn, meeting_id, attendee_id)
         .await?
         .ok_or_else(|| "Attendee not found".to_string())?;
-    let person: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM people WHERE entity_uuid = ?")
-        .bind(entity_uuid)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|e| e.to_string())?;
+    let person: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM people \
+         WHERE entity_uuid = ? AND kind = 'person' AND archived_at IS NULL",
+    )
+    .bind(entity_uuid)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
     if person == 0 {
         return Err("Person not found".to_string());
+    }
+    mark_attendees_owner(&mut *conn, meeting_id).await?;
+
+    // Another row of this meeting already stands for this person: merge into it
+    // (one row per person per meeting) instead of creating a second one.
+    if let Some(holder_id) = row_holding_entity(&mut *conn, meeting_id, entity_uuid).await? {
+        if holder_id != attendee_id {
+            let holder = get_attendee_conn(&mut *conn, meeting_id, &holder_id)
+                .await?
+                .ok_or_else(|| "Attendee not found".to_string())?;
+            sqlx::query(
+                "UPDATE meeting_attendees SET suggested_entity_uuid = NULL, \
+                   match_kind = 'manual', confirmed = 1 WHERE id = ? AND meeting_id = ?",
+            )
+            .bind(&holder_id)
+            .bind(meeting_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM meeting_attendees WHERE id = ? AND meeting_id = ?")
+                .bind(attendee_id)
+                .bind(meeting_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            let orphaned = current
+                .person_meeting_id
+                .clone()
+                .filter(|id| holder.person_meeting_id.as_deref() != Some(id.as_str()));
+            let attendee = get_attendee_conn(&mut *conn, meeting_id, &holder_id).await?;
+            return Ok(AttendeeChange {
+                attendee,
+                orphaned_person_meeting_id: orphaned,
+            });
+        }
     }
     let same = current.entity_uuid.as_deref() == Some(entity_uuid);
     let orphaned = if same {
@@ -1335,6 +1781,7 @@ pub async fn remove_attendee(
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+        mark_attendees_owner(&mut tx, meeting_id).await?;
         Ok::<AttendeeChange, String>(AttendeeChange {
             attendee: None,
             orphaned_person_meeting_id: current.person_meeting_id,
@@ -1651,17 +2098,44 @@ pub async fn set_owner_summary_tx(
 
 // ── People merge ───────────────────────────────────────────────────────────
 
+/// One attendee row a merge re-pointed from the duplicate to the survivor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttendeeLinkMove {
+    pub id: String,
+    /// The row's `person_meeting_id` before the merge.
+    #[serde(default)]
+    pub person_meeting_id: Option<String>,
+}
+
+/// What [`repoint_person`] changed, so an undo can put it back.
+#[derive(Debug, Clone, Default)]
+pub struct RepointOutcome {
+    /// Rows whose `entity_uuid` moved from the duplicate to the survivor.
+    pub links: Vec<AttendeeLinkMove>,
+    /// Rows whose `suggested_entity_uuid` moved (ids only; a suggestion is not a link).
+    pub suggestion_ids: Vec<String>,
+    /// Duplicate-linked rows removed because the survivor already had a row in
+    /// that meeting (one row per person per meeting), verbatim.
+    pub dropped: Vec<MeetingAttendee>,
+    /// Survivor rows that took over a removed row's `person_meeting_id`.
+    pub adopted: Vec<String>,
+}
+
 /// Re-point attendee links from a merged-away person to the survivor, in the
 /// merge's own transaction. Call right after `person_meetings.entity_uuid` has
 /// been moved (with `UPDATE OR IGNORE`, because the new `(entity_uuid,
 /// meeting_id)` unique index can collide when both people attended the same
 /// meeting). An attendee whose `person_meeting_id` pointed at a row that did
-/// not move is re-pointed at the survivor's row for that meeting.
+/// not move is re-pointed at the survivor's row for that meeting. When both
+/// people are attendees of one meeting, the duplicate's attendee row is removed
+/// (the survivor's row stands for the person) and reported in the outcome, which
+/// the merge stores in its undo snapshot.
 pub async fn repoint_person(
     tx: &mut Transaction<'_, Sqlite>,
     survivor_uuid: &str,
     duplicate_uuid: &str,
-) -> Result<(), String> {
+) -> Result<RepointOutcome, String> {
+    let mut outcome = RepointOutcome::default();
     let table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meeting_attendees'",
     )
@@ -1669,8 +2143,65 @@ pub async fn repoint_person(
     .await
     .map_err(|e| e.to_string())?;
     if table == 0 {
-        return Ok(());
+        return Ok(outcome);
     }
+    outcome.suggestion_ids = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM meeting_attendees WHERE suggested_entity_uuid = ?",
+    )
+    .bind(duplicate_uuid)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Meetings both people attended: merge the duplicate's row into the survivor's.
+    let pairs: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT d.meeting_id, d.id, s.id FROM meeting_attendees d \
+         JOIN meeting_attendees s \
+           ON s.meeting_id = d.meeting_id AND s.entity_uuid = ? \
+         WHERE d.entity_uuid = ?",
+    )
+    .bind(survivor_uuid)
+    .bind(duplicate_uuid)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    for (meeting_id, dup_id, kept_id) in pairs {
+        let dropped = get_attendee_conn(&mut **tx, &meeting_id, &dup_id).await?;
+        let kept = get_attendee_conn(&mut **tx, &meeting_id, &kept_id).await?;
+        let (Some(dropped), Some(kept)) = (dropped, kept) else {
+            continue;
+        };
+        if kept.person_meeting_id.is_none() && dropped.person_meeting_id.is_some() {
+            sqlx::query("UPDATE meeting_attendees SET person_meeting_id = ? WHERE id = ?")
+                .bind(&dropped.person_meeting_id)
+                .bind(&kept.id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            outcome.adopted.push(kept.id.clone());
+        }
+        sqlx::query("DELETE FROM meeting_attendees WHERE id = ?")
+            .bind(&dropped.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        outcome.dropped.push(dropped);
+    }
+
+    let moving: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id, person_meeting_id FROM meeting_attendees WHERE entity_uuid = ?",
+    )
+    .bind(duplicate_uuid)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    outcome.links = moving
+        .into_iter()
+        .map(|(id, person_meeting_id)| AttendeeLinkMove {
+            id,
+            person_meeting_id,
+        })
+        .collect();
     sqlx::query("UPDATE meeting_attendees SET entity_uuid = ? WHERE entity_uuid = ?")
         .bind(survivor_uuid)
         .bind(duplicate_uuid)
@@ -1700,7 +2231,7 @@ pub async fn repoint_person(
     .execute(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -1747,6 +2278,7 @@ mod tests {
             display_name: name.to_string(),
             email: email.map(str::to_string),
             source: "manual".to_string(),
+            unlink: false,
         }
     }
 
@@ -2286,5 +2818,595 @@ mod tests {
         assert!(set_summary(&pool, "missing", "x", None, None, false)
             .await
             .is_err());
+    }
+
+    // ── Lenient save metadata (R1-B1) ─────────────────────────────────────
+
+    #[test]
+    fn meeting_meta_is_read_field_by_field() {
+        use serde_json::json;
+        let meta = parse_meeting_meta(&json!({
+            "title": "Planning",
+            "titleSource": null,
+            "startedAt": 1731945600000i64,
+            "endedAt": "2026-08-20T16:00:00Z",
+            "sides": 7,
+            "calendarUid": ["x"],
+            "attendees": [
+                {"displayName": "Ada", "email": "ada@example.com", "source": null},
+                {"displayName": null, "email": "x@example.com"},
+                "not an object",
+                42,
+                {"displayName": "Bob", "entityUuid": 5, "unlink": "yes"}
+            ]
+        }))
+        .expect("an object always parses");
+        assert_eq!(meta.title.as_deref(), Some("Planning"));
+        assert!(meta.title_source.is_none());
+        assert!(meta.started_at.is_none(), "a numeric instant is dropped");
+        assert_eq!(meta.ended_at.as_deref(), Some("2026-08-20T16:00:00Z"));
+        assert!(meta.sides.is_none() && meta.calendar_uid.is_none());
+        let attendees = meta.attendees.unwrap();
+        let names: Vec<&str> = attendees.iter().map(|a| a.display_name.as_str()).collect();
+        assert_eq!(names, vec!["Ada", "", "Bob"], "bad entries dropped, the rest kept");
+        assert_eq!(attendees[0].source, "manual");
+        assert!(attendees[2].entity_uuid.is_none() && !attendees[2].unlink);
+
+        let meta = parse_meeting_meta(&json!({"title": "T", "attendees": {}})).unwrap();
+        assert_eq!(meta.title.as_deref(), Some("T"));
+        assert!(meta.attendees.is_none(), "attendees: {{}} is dropped, not fatal");
+
+        for wrong in [json!("text"), json!(5), json!([1, 2]), json!(null)] {
+            assert!(parse_meeting_meta(&wrong).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_malformed_meeting_object_still_saves_the_note_and_applies_the_good_parts() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", Some("ada@example.com")).await;
+        let meta = parse_meeting_meta(&serde_json::json!({
+            "title": "Planning",
+            "startedAt": 1731945600000i64,
+            "attendees": [
+                {"displayName": "Ada", "email": "ada@example.com"},
+                {"displayName": null},
+                "junk",
+                {"displayName": "Zed"}
+            ]
+        }))
+        .unwrap();
+        let saved = save(&pool, "rec-lenient", Some(&meta)).await;
+        assert!(saved.triage.created);
+        let m = get_meeting(&pool, "rec-lenient").await.unwrap().unwrap();
+        assert_eq!(m.title, "Planning");
+        assert!(m.started_at.is_none());
+        let rows = list_attendees(&pool, "rec-lenient").await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            by_name(&rows, "Ada").entity_uuid.as_deref(),
+            Some(ada.entity_uuid.as_str())
+        );
+        assert_eq!(by_name(&rows, "Zed").match_kind, "unmatched");
+    }
+
+    // ── A failing meeting upsert never fails the note save ────────────────
+
+    #[tokio::test]
+    async fn a_failing_meeting_upsert_does_not_fail_the_note_save() {
+        let pool = fresh().await;
+        sqlx::query("DROP TABLE meeting_attendees")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE meetings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let meta = meta_with(vec![attendee("Ada", None, None)]);
+        let saved = save(&pool, "rec-gone", Some(&meta)).await;
+        assert!(saved.triage.created);
+        let notes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_notes WHERE id = ?")
+            .bind(&saved.note.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(notes, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failure_midway_leaves_no_half_written_meeting() {
+        let pool = fresh().await;
+        sqlx::query(
+            "CREATE TRIGGER boom BEFORE INSERT ON meeting_attendees \
+             BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let meta = meta_with(vec![attendee("Ada", None, None)]);
+        let saved = save(&pool, "rec-half", Some(&meta)).await;
+        assert!(saved.triage.created, "the note still saved");
+        let meetings: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meetings")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(meetings, 0, "the savepoint undid the meeting row");
+    }
+
+    #[tokio::test]
+    async fn the_same_recording_in_another_project_keeps_the_first_meeting() {
+        let pool = fresh().await;
+        save(&pool, "rec-x", None).await;
+        let other = crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "Other".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        let second = crate::meeting_triage::save_meeting_note_with_meta(
+            &pool,
+            None,
+            &other,
+            "rec-x",
+            true,
+            Some("Standup"),
+            "the body",
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(second.triage.created, "the note and triage row still saved");
+        let m = get_meeting(&pool, "rec-x").await.unwrap().unwrap();
+        assert_eq!(m.project_id, PERSONAL_PROJECT_ID, "callers compare project_id");
+    }
+
+    // ── Owner corrections survive a replayed save (R1-B3) ─────────────────
+
+    #[tokio::test]
+    async fn a_stale_replay_cannot_undo_an_owner_correction() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", None).await;
+        let bea = person(&pool, "person:bea", "Bea Bell", None).await;
+        let meta = meta_with(vec![attendee("Dana", None, Some(&ada.entity_uuid))]);
+        save(&pool, "rec-r1", Some(&meta)).await;
+        let row = list_attendees(&pool, "rec-r1").await.unwrap().remove(0);
+        confirm_attendee(&pool, "rec-r1", &row.id, &bea.entity_uuid)
+            .await
+            .unwrap();
+
+        save(&pool, "rec-r1", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-r1").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].entity_uuid.as_deref(), Some(bea.entity_uuid.as_str()));
+        assert!(rows[0].confirmed);
+    }
+
+    #[tokio::test]
+    async fn an_attendee_the_owner_removed_stays_removed_after_a_replay() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", None).await;
+        let meta = meta_with(vec![
+            attendee("Dana", None, Some(&ada.entity_uuid)),
+            attendee("Eve", None, None),
+        ]);
+        save(&pool, "rec-r2", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-r2").await.unwrap();
+        remove_attendee(&pool, "rec-r2", &by_name(&rows, "Dana").id)
+            .await
+            .unwrap();
+
+        save(&pool, "rec-r2", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-r2").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].display_name, "Eve");
+    }
+
+    #[tokio::test]
+    async fn a_save_fills_an_empty_list_once_and_never_after_an_owner_edit() {
+        let pool = fresh().await;
+        save(&pool, "rec-r3", None).await;
+        let meta = meta_with(vec![attendee("Zed", None, None)]);
+        save(&pool, "rec-r3", Some(&meta)).await;
+        assert_eq!(list_attendees(&pool, "rec-r3").await.unwrap().len(), 1);
+
+        set_attendees(&pool, "rec-r3", &[]).await.unwrap();
+        save(&pool, "rec-r3", Some(&meta)).await;
+        assert!(
+            list_attendees(&pool, "rec-r3").await.unwrap().is_empty(),
+            "the owner emptied the list; a replay does not refill it"
+        );
+    }
+
+    #[tokio::test]
+    async fn unlink_clears_a_link_only_when_the_entry_says_so() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", Some("ada@example.com")).await;
+        let meta = meta_with(vec![attendee("Ada", Some("ada@example.com"), None)]);
+        save(&pool, "rec-u", Some(&meta)).await;
+        let before = list_attendees(&pool, "rec-u").await.unwrap().remove(0);
+        assert_eq!(before.match_kind, "email_exact");
+        let pm = person_row(&pool, &ada.entity_uuid, "rec-u", "2026-08-20T15:00:00Z").await;
+        set_attendee_person_meeting(&pool, "rec-u", &before.id, Some(&pm))
+            .await
+            .unwrap();
+
+        // The owner re-sends the list without the flag: the link stays.
+        let out = set_attendees(&pool, "rec-u", &[attendee("Ada", Some("ada@example.com"), None)])
+            .await
+            .unwrap();
+        assert!(out.attendees[0].confirmed);
+        assert_eq!(out.attendees[0].match_kind, "email_exact");
+        assert!(out.orphaned_person_meeting_ids.is_empty());
+
+        let mut entry = attendee("Ada", Some("ada@example.com"), None);
+        entry.unlink = true;
+        let out = set_attendees(&pool, "rec-u", &[entry]).await.unwrap();
+        let row = &out.attendees[0];
+        assert_eq!(row.id, before.id, "the same row, unlinked");
+        assert!(row.entity_uuid.is_none() && !row.confirmed);
+        assert_eq!(row.match_kind, "unmatched");
+        assert!(row.person_meeting_id.is_none());
+        assert_eq!(out.orphaned_person_meeting_ids, vec![pm]);
+    }
+
+    // ── One row per person per meeting ────────────────────────────────────
+
+    #[tokio::test]
+    async fn confirming_into_a_person_already_in_the_meeting_merges_the_rows() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", None).await;
+        let meta = meta_with(vec![
+            attendee("Ada", None, Some(&ada.entity_uuid)),
+            attendee("A. L.", None, None),
+        ]);
+        save(&pool, "rec-i", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-i").await.unwrap();
+        let (ada_row, other) = (by_name(&rows, "Ada").clone(), by_name(&rows, "A. L.").clone());
+
+        let change = confirm_attendee(&pool, "rec-i", &other.id, &ada.entity_uuid)
+            .await
+            .unwrap();
+        assert_eq!(change.attendee.unwrap().id, ada_row.id);
+        assert_eq!(list_attendees(&pool, "rec-i").await.unwrap().len(), 1);
+
+        let direct = sqlx::query(
+            "INSERT INTO meeting_attendees \
+             (id, meeting_id, entity_uuid, display_name, source, match_kind, confirmed, \
+              created_at) \
+             VALUES ('x', 'rec-i', ?, 'Dup', 'manual', 'manual', 1, 'now')",
+        )
+        .bind(&ada.entity_uuid)
+        .execute(&pool)
+        .await;
+        assert!(direct.is_err(), "the unique index refuses a second row");
+    }
+
+    #[tokio::test]
+    async fn existing_duplicate_attendee_rows_collapse_to_the_oldest_when_the_index_is_added() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", None).await;
+        save(&pool, "rec-d", None).await;
+        sqlx::query("DROP INDEX idx_meeting_attendees_meeting_entity")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (id, name, pm, at) in [
+            ("a1", "First", None, "2026-01-01T00:00:00.000Z"),
+            ("a2", "Second", Some("pm-9"), "2026-01-02T00:00:00.000Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO meeting_attendees \
+                 (id, meeting_id, entity_uuid, display_name, source, match_kind, confirmed, \
+                  person_meeting_id, created_at) \
+                 VALUES (?, 'rec-d', ?, ?, 'manual', 'manual', 1, ?, ?)",
+            )
+            .bind(id)
+            .bind(&ada.entity_uuid)
+            .bind(name)
+            .bind(pm)
+            .bind(at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        apply_schema(&pool).await.unwrap();
+        let rows = list_attendees(&pool, "rec-d").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "a1", "the oldest row is kept");
+        assert_eq!(rows[0].person_meeting_id.as_deref(), Some("pm-9"));
+    }
+
+    // ── Directory predicate and email normalisation ───────────────────────
+
+    #[tokio::test]
+    async fn organisations_and_archived_people_never_link_and_stored_emails_are_normalised() {
+        let pool = fresh().await;
+        let org = person(&pool, "person:acme", "Acme Corp", Some("hello@acme.test")).await;
+        sqlx::query("UPDATE people SET kind = 'organisation' WHERE entity_uuid = ?")
+            .bind(&org.entity_uuid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let gone = person(&pool, "person:gone", "Gone Gary", Some("gary@example.com")).await;
+        sqlx::query(
+            "UPDATE people SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') \
+             WHERE entity_uuid = ?",
+        )
+        .bind(&gone.entity_uuid)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let padded = person(&pool, "person:pad", "Pat Padded", None).await;
+        sqlx::query("UPDATE people SET email = '  PAT@Example.COM  ' WHERE entity_uuid = ?")
+            .bind(&padded.entity_uuid)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let meta = meta_with(vec![
+            attendee("Acme", Some("hello@acme.test"), None),
+            attendee("Gary", Some("gary@example.com"), None),
+            attendee("Pat", Some("pat@example.com"), None),
+            attendee("Pick org", None, Some(&org.entity_uuid)),
+            attendee("Pick archived", None, Some(&gone.entity_uuid)),
+        ]);
+        save(&pool, "rec-dir", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-dir").await.unwrap();
+        for name in ["Acme", "Gary", "Pick org", "Pick archived"] {
+            let row = by_name(&rows, name);
+            assert_eq!(row.match_kind, "unmatched", "{name}");
+            assert!(row.entity_uuid.is_none() && !row.confirmed, "{name}");
+        }
+        let pat = by_name(&rows, "Pat");
+        assert_eq!(pat.match_kind, "email_exact");
+        assert_eq!(pat.entity_uuid.as_deref(), Some(padded.entity_uuid.as_str()));
+
+        let target = by_name(&rows, "Acme").id.clone();
+        for uuid in [&org.entity_uuid, &gone.entity_uuid] {
+            let err = confirm_attendee(&pool, "rec-dir", &target, uuid)
+                .await
+                .unwrap_err();
+            assert!(err.contains("Person not found"), "{err}");
+        }
+    }
+
+    // ── Person delete ─────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn a_deleted_person_leaves_an_unlinked_attendee_not_a_confirmed_ghost() {
+        let pool = fresh().await;
+        let ada = person(&pool, "person:ada", "Ada Lovelace", Some("ada@example.com")).await;
+        let meta = meta_with(vec![attendee("Ada", Some("ada@example.com"), None)]);
+        save(&pool, "rec-del", Some(&meta)).await;
+        let row = list_attendees(&pool, "rec-del").await.unwrap().remove(0);
+        let pm = person_row(&pool, &ada.entity_uuid, "rec-del", "2026-08-20T15:00:00Z").await;
+        set_attendee_person_meeting(&pool, "rec-del", &row.id, Some(&pm))
+            .await
+            .unwrap();
+
+        crate::people_merge::delete_person(&pool, None, &ada.entity_uuid)
+            .await
+            .unwrap();
+
+        let rows = list_attendees(&pool, "rec-del").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].entity_uuid.is_none());
+        assert!(!rows[0].confirmed, "a link to nobody is not confirmed");
+        assert!(rows[0].person_meeting_id.is_none());
+        assert!(confirmed_attendees(&pool, "rec-del").await.unwrap().is_empty());
+    }
+
+    // ── Paging on (instant, id) ───────────────────────────────────────────
+
+    #[tokio::test]
+    async fn paging_does_not_skip_rows_that_share_the_boundary_instant() {
+        let pool = fresh().await;
+        let meta = NewMeetingMeta {
+            started_at: Some("2026-08-20T15:00:00Z".into()),
+            ..Default::default()
+        };
+        for rec in ["rec-p1", "rec-p2", "rec-p3"] {
+            save(&pool, rec, Some(&meta)).await;
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let mut filter = MeetingFilter {
+            limit: Some(1),
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            let page = list_meetings(&pool, &filter).await.unwrap();
+            let last = page.meetings.last().unwrap().clone();
+            seen.push(last.id.clone());
+            if !page.truncated {
+                break;
+            }
+            filter.before = last.started_at.clone();
+            filter.before_id = Some(last.id);
+        }
+        seen.sort();
+        assert_eq!(seen, vec!["rec-p1", "rec-p2", "rec-p3"]);
+    }
+
+    // ── Backfill of historical recordings ─────────────────────────────────
+
+    #[tokio::test]
+    async fn backfill_creates_missing_meetings_once_and_notes_list_fields_are_derivable() {
+        let pool = fresh().await;
+        let saved = save(&pool, "rec-b1", None).await;
+        sqlx::query("DELETE FROM meetings")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Derivable before the backfill, straight from the triage row.
+        let fields = note_meeting_fields(&pool, PERSONAL_PROJECT_ID).await.unwrap();
+        let f = &fields[&saved.note.id];
+        assert_eq!(f.recording_id, "rec-b1");
+        assert!(!f.summary_edited);
+
+        assert_eq!(backfill_meetings_from_triage(&pool).await.unwrap(), 1);
+        let m = get_meeting(&pool, "rec-b1").await.unwrap().unwrap();
+        assert_eq!(m.title, "Standup");
+        assert_eq!(m.title_source, "auto");
+        assert_eq!(m.project_id, PERSONAL_PROJECT_ID);
+        assert_eq!(m.note_id.as_deref(), Some(saved.note.id.as_str()));
+        assert!(m.started_at.is_none());
+        assert_eq!(
+            backfill_meetings_from_triage(&pool).await.unwrap(),
+            0,
+            "idempotent"
+        );
+    }
+
+    // ── Undoing a merge (R1-B2) ───────────────────────────────────────────
+
+    async fn per_person_row(pool: &Pool<Sqlite>, id: &str) -> (String, String, String) {
+        sqlx::query_as(
+            "SELECT entity_uuid, notes, follow_up_note FROM person_meetings WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn undoing_a_merge_gives_the_duplicate_its_attendee_links_back() {
+        let pool = fresh().await;
+        let survivor = person(&pool, "person:sam", "Sam Survivor", None).await;
+        let dup = person(&pool, "person:dana", "Dana Dup", Some("dana@example.com")).await;
+        let meta = meta_with(vec![
+            attendee("Dana", Some("dana@example.com"), None),
+            attendee("Dana Dup", None, None),
+        ]);
+        save(&pool, "rec-undo", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-undo").await.unwrap();
+        let linked_id = by_name(&rows, "Dana").id.clone();
+        let suggested_id = by_name(&rows, "Dana Dup").id.clone();
+        let pm = person_row(&pool, &dup.entity_uuid, "rec-undo", "2026-08-20T15:00:00Z").await;
+        set_attendee_person_meeting(&pool, "rec-undo", &linked_id, Some(&pm))
+            .await
+            .unwrap();
+
+        let report =
+            crate::people_merge::merge_people(&pool, None, &survivor.entity_uuid, &dup.entity_uuid)
+                .await
+                .unwrap();
+        let by_survivor = MeetingFilter {
+            person_entity_uuid: Some(survivor.entity_uuid.clone()),
+            ..Default::default()
+        };
+        assert_eq!(list_meetings(&pool, &by_survivor).await.unwrap().meetings.len(), 1);
+
+        crate::people_merge::undo_merge(&pool, None, &report.merge_id)
+            .await
+            .unwrap();
+
+        let rows = list_attendees(&pool, "rec-undo").await.unwrap();
+        let linked = rows.iter().find(|a| a.id == linked_id).unwrap();
+        assert_eq!(linked.entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));
+        assert!(linked.confirmed);
+        assert_eq!(linked.person_meeting_id.as_deref(), Some(pm.as_str()));
+        let suggested = rows.iter().find(|a| a.id == suggested_id).unwrap();
+        assert_eq!(
+            suggested.suggested_entity_uuid.as_deref(),
+            Some(dup.entity_uuid.as_str())
+        );
+        assert_eq!(per_person_row(&pool, &pm).await.0, dup.entity_uuid);
+        assert!(list_meetings(&pool, &by_survivor)
+            .await
+            .unwrap()
+            .meetings
+            .is_empty());
+        let confirmed = confirmed_attendees(&pool, "rec-undo").await.unwrap();
+        assert_eq!(confirmed.len(), 1);
+        assert_eq!(confirmed[0].entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));
+    }
+
+    #[tokio::test]
+    async fn undoing_a_merge_restores_a_meeting_both_people_attended() {
+        let pool = fresh().await;
+        let survivor = person(&pool, "person:sam", "Sam Survivor", None).await;
+        let dup = person(&pool, "person:dana", "Dana Dup", None).await;
+        let meta = meta_with(vec![
+            attendee("Sam", None, Some(&survivor.entity_uuid)),
+            attendee("Dana", None, Some(&dup.entity_uuid)),
+        ]);
+        save(&pool, "rec-both", Some(&meta)).await;
+        let rows = list_attendees(&pool, "rec-both").await.unwrap();
+        let sam_attendee = by_name(&rows, "Sam").id.clone();
+        let dana_attendee = by_name(&rows, "Dana").id.clone();
+        let sam_pm = person_meetings::upsert_for_meeting(
+            &pool,
+            &NewMeetingLink {
+                entity_uuid: survivor.entity_uuid.clone(),
+                meeting_id: "rec-both".to_string(),
+                title: "Standup".to_string(),
+                starts_at: "2026-08-20T15:00:00Z".to_string(),
+                notes: "sam notes".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let dana_pm = person_meetings::upsert_for_meeting(
+            &pool,
+            &NewMeetingLink {
+                entity_uuid: dup.entity_uuid.clone(),
+                meeting_id: "rec-both".to_string(),
+                title: "Standup".to_string(),
+                starts_at: "2026-08-20T15:00:00Z".to_string(),
+                notes: "dana notes".to_string(),
+                follow_up_note: Some("Send Dana the quote".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        set_attendee_person_meeting(&pool, "rec-both", &sam_attendee, Some(&sam_pm))
+            .await
+            .unwrap();
+        set_attendee_person_meeting(&pool, "rec-both", &dana_attendee, Some(&dana_pm))
+            .await
+            .unwrap();
+
+        let report =
+            crate::people_merge::merge_people(&pool, None, &survivor.entity_uuid, &dup.entity_uuid)
+                .await
+                .unwrap();
+        assert_eq!(report.meetings_moved, 0, "the dropped row is not counted as moved");
+        let rows = list_attendees(&pool, "rec-both").await.unwrap();
+        assert_eq!(rows.len(), 1, "one row per person per meeting");
+        assert_eq!(rows[0].entity_uuid.as_deref(), Some(survivor.entity_uuid.as_str()));
+        let merged = per_person_row(&pool, &sam_pm).await;
+        assert_eq!(merged.1, "sam notes");
+        assert_eq!(merged.2, "Send Dana the quote", "the follow-up was carried over");
+
+        crate::people_merge::undo_merge(&pool, None, &report.merge_id)
+            .await
+            .unwrap();
+
+        let rows = list_attendees(&pool, "rec-both").await.unwrap();
+        assert_eq!(rows.len(), 2);
+        let sam = rows.iter().find(|a| a.id == sam_attendee).unwrap();
+        assert_eq!(sam.entity_uuid.as_deref(), Some(survivor.entity_uuid.as_str()));
+        assert_eq!(sam.person_meeting_id.as_deref(), Some(sam_pm.as_str()));
+        let dana = rows.iter().find(|a| a.id == dana_attendee).unwrap();
+        assert_eq!(dana.entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));
+        assert!(dana.confirmed);
+        assert_eq!(dana.person_meeting_id.as_deref(), Some(dana_pm.as_str()));
+
+        let sam_row = per_person_row(&pool, &sam_pm).await;
+        assert_eq!(sam_row.0, survivor.entity_uuid);
+        assert_eq!(sam_row.2, "", "the carried-over follow-up came off again");
+        let dana_row = per_person_row(&pool, &dana_pm).await;
+        assert_eq!(dana_row.0, dup.entity_uuid);
+        assert_eq!(dana_row.1, "dana notes");
+        assert_eq!(dana_row.2, "Send Dana the quote");
     }
 }

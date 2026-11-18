@@ -545,8 +545,11 @@ pub async fn set_follow_up_done(
     entity_uuid: &str,
     done: bool,
 ) -> Result<PersonMeeting, String> {
+    // Any owner change to the follow-up makes it the owner's: the next write-up
+    // keeps it (`follow_up_source` NULL), whatever it said before.
     let result = sqlx::query(
-        "UPDATE person_meetings SET follow_up_done = ? WHERE id = ? AND entity_uuid = ?",
+        "UPDATE person_meetings SET follow_up_done = ?, follow_up_source = NULL \
+         WHERE id = ? AND entity_uuid = ?",
     )
     .bind(if done { 1 } else { 0 })
     .bind(meeting_id)
@@ -584,11 +587,13 @@ pub struct NewMeetingLink {
 /// caller records the meeting once, not once per attendee), and `calendar_uid`
 /// is left empty because it is unique across the table.
 ///
-/// Follow-ups are conservative: a row whose follow-up is marked done, or that
-/// already carries any follow-up (date or text), keeps it untouched, so a
-/// regenerate never resurrects a finished follow-up or overwrites one the
-/// owner edited by hand. There is no marker for "edited by hand", so any
-/// existing follow-up is treated as possibly edited. Title, times, notes,
+/// Follow-ups are conservative. `follow_up_source = 'generated'` marks a
+/// follow-up this function wrote from a write-up; only such a follow-up, and
+/// only while it is not done, is replaced (or cleared, when the new write-up has
+/// none) by the next call, so a regenerate can correct a wrong one. A follow-up
+/// without the marker (written by the owner, or changed by the owner since:
+/// `set_follow_up_done` and any edit path clear it) and a finished one are never
+/// touched. A row with no follow-up gets the new one. Title, times, notes,
 /// project and note id are refreshed.
 pub async fn upsert_for_meeting(
     pool: &Pool<Sqlite>,
@@ -696,10 +701,16 @@ async fn upsert_for_meeting_conn(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
     let notes = new.notes.trim().to_string();
+    // A follow-up written here comes from a write-up.
+    let follow_up_source = if follow_up_at.is_some() || !follow_up_note.is_empty() {
+        Some("generated")
+    } else {
+        None
+    };
 
     let existing = sqlx::query(
-        "SELECT id, follow_up_at, follow_up_note, follow_up_done FROM person_meetings \
-         WHERE entity_uuid = ? AND meeting_id = ?",
+        "SELECT id, follow_up_at, follow_up_note, follow_up_done, follow_up_source \
+         FROM person_meetings WHERE entity_uuid = ? AND meeting_id = ?",
     )
     .bind(&new.entity_uuid)
     .bind(meeting_id)
@@ -715,6 +726,10 @@ async fn upsert_for_meeting_conn(
             let current_note: String = row.get("follow_up_note");
             let has_follow_up = current_at.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || !current_note.trim().is_empty();
+            let generated = row
+                .get::<Option<String>, _>("follow_up_source")
+                .as_deref()
+                == Some("generated");
             sqlx::query(
                 "UPDATE person_meetings SET title = ?, starts_at = ?, ends_at = ?, notes = ?, \
                  project_id = ?, note_id = COALESCE(?, note_id) WHERE id = ?",
@@ -729,13 +744,14 @@ async fn upsert_for_meeting_conn(
             .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
-            if !done && !has_follow_up {
+            if !done && (generated || !has_follow_up) {
                 sqlx::query(
-                    "UPDATE person_meetings SET follow_up_at = ?, follow_up_note = ? \
-                     WHERE id = ?",
+                    "UPDATE person_meetings SET follow_up_at = ?, follow_up_note = ?, \
+                     follow_up_source = ? WHERE id = ?",
                 )
                 .bind(&follow_up_at)
                 .bind(&follow_up_note)
+                .bind(follow_up_source)
                 .bind(&id)
                 .execute(&mut *conn)
                 .await
@@ -748,8 +764,9 @@ async fn upsert_for_meeting_conn(
             sqlx::query(
                 "INSERT INTO person_meetings \
                  (id, entity_uuid, title, starts_at, ends_at, notes, calendar_synced, \
-                  project_id, follow_up_at, follow_up_note, follow_up_done, meeting_id, note_id) \
-                 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?)",
+                  project_id, follow_up_at, follow_up_note, follow_up_done, meeting_id, note_id, \
+                  follow_up_source) \
+                 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&new.entity_uuid)
@@ -762,6 +779,7 @@ async fn upsert_for_meeting_conn(
             .bind(&follow_up_note)
             .bind(meeting_id)
             .bind(&note_id)
+            .bind(follow_up_source)
             .execute(&mut *conn)
             .await
             .map_err(|e| e.to_string())?;
@@ -838,8 +856,10 @@ pub enum ReleasedRow {
 ///
 /// Only a row whose `meeting_id` is this meeting is ever touched, so a meeting
 /// logged by hand or imported from the calendar is safe. The row is deleted
-/// when its follow-up is empty, or is still exactly one a write-up generated
-/// (`generated_follow_ups`) and is not marked done. Otherwise the follow-up is
+/// when its follow-up is empty, or is one a write-up generated (marked
+/// `follow_up_source = 'generated'`, or, for a row written before the marker,
+/// still exactly one of `generated_follow_ups`) and is not marked done.
+/// Otherwise the follow-up is
 /// the owner's work: the row stays, but `meeting_id` and `note_id` are cleared
 /// and the meeting's notes are removed from it, so nothing the meeting said is
 /// left filed under a person who was not in it.
@@ -854,8 +874,8 @@ pub async fn release_from_meeting_tx(
         return Ok(ReleasedRow::NotFromMeeting);
     }
     let row = sqlx::query(
-        "SELECT follow_up_at, follow_up_note, follow_up_done FROM person_meetings \
-         WHERE id = ? AND meeting_id = ?",
+        "SELECT follow_up_at, follow_up_note, follow_up_done, follow_up_source \
+         FROM person_meetings WHERE id = ? AND meeting_id = ?",
     )
     .bind(person_meeting_id)
     .bind(meeting_id)
@@ -871,7 +891,12 @@ pub async fn release_from_meeting_tx(
     let note = note.trim();
     let has_date = at.as_deref().is_some_and(|s| !s.trim().is_empty());
     let empty = note.is_empty() && !has_date;
-    let generated = !note.is_empty() && generated_follow_ups.iter().any(|g| g.trim() == note);
+    let marked = row
+        .get::<Option<String>, _>("follow_up_source")
+        .as_deref()
+        == Some("generated");
+    let generated =
+        marked || (!note.is_empty() && generated_follow_ups.iter().any(|g| g.trim() == note));
     if !done && (empty || generated) {
         sqlx::query("DELETE FROM person_meetings WHERE id = ? AND meeting_id = ?")
             .bind(person_meeting_id)
@@ -1550,11 +1575,14 @@ mod tests {
         assert_eq!(row[0].follow_up_note, "Send recap");
 
         // The owner edits the follow-up by hand, then the write-up runs again.
-        sqlx::query("UPDATE person_meetings SET follow_up_note = 'My own wording' WHERE id = ?")
-            .bind(&id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE person_meetings SET follow_up_note = 'My own wording', \
+             follow_up_source = NULL WHERE id = ?",
+        )
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
         upsert_for_meeting(
             &pool,
             &link(&person.entity_uuid, Some("2026-09-01"), Some("Generated again")),
@@ -1577,6 +1605,41 @@ mod tests {
         let row = list_for_person(&pool, &person.entity_uuid).await.unwrap();
         assert!(row[0].follow_up_done);
         assert_eq!(row[0].follow_up_note, "My own wording");
+    }
+
+    #[tokio::test]
+    async fn upsert_for_meeting_replaces_or_clears_only_a_generated_follow_up() {
+        let pool = fresh().await;
+        let person = ada(&pool).await;
+        let uuid = person.entity_uuid.clone();
+        let id = upsert_for_meeting(&pool, &link(&uuid, Some("2026-08-27"), Some("Send recap")))
+            .await
+            .unwrap();
+
+        // A regenerate corrects the generated follow-up.
+        upsert_for_meeting(&pool, &link(&uuid, Some("2026-09-01"), Some("Send the deck")))
+            .await
+            .unwrap();
+        let row = list_for_person(&pool, &uuid).await.unwrap();
+        assert_eq!(row[0].follow_up_note, "Send the deck");
+        assert!(row[0].follow_up_at.as_deref().unwrap().starts_with("2026-09-01"));
+
+        // ...and clears it when the new write-up has none.
+        upsert_for_meeting(&pool, &link(&uuid, None, None)).await.unwrap();
+        let row = list_for_person(&pool, &uuid).await.unwrap();
+        assert_eq!(row[0].follow_up_note, "");
+        assert!(row[0].follow_up_at.is_none());
+
+        // The owner touches it (reopening counts): from then on it is theirs.
+        upsert_for_meeting(&pool, &link(&uuid, None, Some("Call Ada")))
+            .await
+            .unwrap();
+        set_follow_up_done(&pool, &id, &uuid, false).await.unwrap();
+        upsert_for_meeting(&pool, &link(&uuid, None, Some("Something else")))
+            .await
+            .unwrap();
+        let row = list_for_person(&pool, &uuid).await.unwrap();
+        assert_eq!(row[0].follow_up_note, "Call Ada");
     }
 
     #[tokio::test]

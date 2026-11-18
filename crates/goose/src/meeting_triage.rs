@@ -611,6 +611,7 @@ pub async fn save_meeting_note(
 /// [`save_meeting_note`] plus the optional `meeting` meta of the save request
 /// (title, times, attendees). The `meetings` row is created or updated in the
 /// same transaction as the note; a replayed save refreshes it too.
+#[allow(clippy::too_many_arguments)]
 pub async fn save_meeting_note_with_meta(
     pool: &Pool<Sqlite>,
     brain: Option<&crate::brain_handle::SafeBrain>,
@@ -4445,6 +4446,7 @@ mod tests {
             display_name: name.to_string(),
             email: email.map(str::to_string),
             source: "manual".to_string(),
+            unlink: false,
         }
     }
 
