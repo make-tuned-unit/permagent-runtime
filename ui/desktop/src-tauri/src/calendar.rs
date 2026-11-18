@@ -586,7 +586,24 @@ mod macos {
                             continue;
                         }
                         let name = p.name().map(|n| n.to_string());
-                        let mailto = p.URL().absoluteString().map(|u| u.to_string());
+                        // `-[EKParticipant URL]` is bound as non-optional and a nil
+                        // would panic through the binding (failing the whole read,
+                        // which also feeds the Home card), so read it nil-safely.
+                        let mailto: Option<String> = {
+                            use objc2::msg_send;
+                            use objc2::runtime::AnyObject;
+                            let url_obj: *mut AnyObject = msg_send![&*p, URL];
+                            if url_obj.is_null() {
+                                None
+                            } else {
+                                let text: *mut AnyObject = msg_send![url_obj, absoluteString];
+                                if text.is_null() {
+                                    None
+                                } else {
+                                    Some((&*(text as *const objc2_foundation::NSString)).to_string())
+                                }
+                            }
+                        };
                         if let Some(person) = super::person_from(name.as_deref(), mailto.as_deref()) {
                             people.push(person);
                         }
