@@ -17,16 +17,21 @@ import { Button } from '../common/Button';
 import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
-import { codingAgentDirective } from './codingAgentDirective';
+import { codingAgentDirective, instrumentationDirective } from './codingAgentDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentLaunchCommand, codingAgentSelectLabel } from './codingAgents';
 import { growSmall } from './growStyles';
-import { ARCHIVABLE, categoryColor, verdictMeta, type ActionLane } from './growthWindows';
+import { ARCHIVABLE, categoryColor, formatChange, settledVerdict, verdictMeta, type ActionLane } from './growthWindows';
 import type { GrowthAction } from './growTypes';
 import { SUMMARY_CLASS, growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import { ActionVerify } from './ActionVerify';
 import { ACTION_TITLE_CLAMP, displayActionTitle } from './growthResults';
 import { TrackingRail } from './TrackingRail';
+import { TwoStepStepper } from './TwoStepStepper';
+import { SHIP_TOGETHER_LABEL, cardFlow, eventNames, twoStepStage } from './twoStep';
+import { dataWindowLabel, startedLabel } from './reviewFreshness';
+import { ActionRecommendation } from './ActionRecommendation';
+import { bucketLabel, councilLine } from './recommendationFormat';
 
 /**
  * One action, on the board or on the archived shelf.
@@ -45,6 +50,9 @@ export interface SentGoal {
   landedCommit?: string | null;
   /** False when an earlier Send had already created this goal. */
   created: boolean;
+  /** 1 for the action's own goal, 2 for the change that follows a
+   *  tracking-first goal. */
+  step?: number;
 }
 
 const GOAL_STATE_LABEL: Record<string, string> = {
@@ -57,13 +65,17 @@ const GOAL_STATE_LABEL: Record<string, string> = {
 };
 
 /** What the card says once an action has a goal. */
-export function sentGoalLine(goal: SentGoal): string {
+export function sentGoalLine(goal: SentGoal, twoStep = false): string {
   if (goal.landedCommit) {
     return `Landed as ${goal.landedCommit.slice(0, 12)} after an independent review. Use Verify to start measuring it.`;
   }
   const state = goal.goalState ? (GOAL_STATE_LABEL[goal.goalState] ?? goal.goalState) : 'created';
   const lead = goal.created ? 'Goal created' : 'This action already has a goal';
-  return `${lead} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
+  const what = goal.step === 2 ? ' for the change' : twoStep ? ' for the tracking' : '';
+  const base = `${lead}${what} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
+  return twoStep && goal.step !== 2
+    ? `${base} The change is offered once the tracking events have arrived.`
+    : base;
 }
 
 /** The agent last chosen for this project, or the first agent when none is stored. */
@@ -135,16 +147,38 @@ export function ActionCard({
   const [sentGoal, setSentGoal] = useState<SentGoal | null>(null);
   /** What the server could not check when it created the goal, if anything. */
   const [sendWarning, setSendWarning] = useState<string | null>(null);
+  /** "Ship together": start a suggestion that would take two steps as one,
+   *  the change and its tracking at once. Off by default — measuring first is
+   *  the only way the main metric gets a before-reading. */
+  const [shipTogether, setShipTogether] = useState(false);
   const setPendingTerminalLaunch = useCommandCenter((s) => s.setPendingTerminalLaunch);
   const identity = action.identity ?? null;
   const actionId = identity?.id ?? null;
 
-  const directive = codingAgentDirective({
-    projectName: project.name,
-    projectRoot: project.rootPath,
-    projectSlug: project.slug,
-    action,
-  });
+
+  /** Measure first, then change (`twoStep.ts`): an action whose main metric
+   *  reads an event the site does not send yet ships that tracking first —
+   *  step 1's prompt asks for nothing else — and its change only once there
+   *  is a before-reading. Every other action's prompt is unchanged. */
+  const stage = twoStepStage(identity);
+  const twoStep = identity?.tracking?.twoStep ?? null;
+  const hint = identity?.status === 'suggested' ? (action.measureFirst ?? null) : null;
+  const flow = cardFlow({ hint, shipTogether, stage });
+  const where = { projectName: project.name, projectRoot: project.rootPath, projectSlug: project.slug };
+  const directive = flow === 'step1'
+    ? instrumentationDirective({
+      ...where,
+      action,
+      prompt: hint?.step1Prompt ?? twoStep?.step1Prompt ?? '',
+      events: hint?.events ?? twoStep?.events ?? [],
+    })
+    : codingAgentDirective({
+      ...where,
+      // Step 2 is the original prompt minus the tracking step 1 added.
+      action: (flow === 'step2' || flow === 'waiting') && twoStep
+        ? { ...action, artifactKind: 'prompt', artifact: twoStep.changePrompt }
+        : action,
+    });
 
   const checkedDirective = useCallback(async () => {
     if (action.artifactKind !== 'source_text_change') return { directive, rootPath: project.rootPath ?? '' };
@@ -215,6 +249,28 @@ export function ActionCard({
       .finally(() => setMoving(null));
   }, [project.id, actionId, onChanged]);
 
+  /** A Start that says more than its status — "Ship together" on a
+   *  suggestion that would take two steps, or step 2 of one that did. The
+   *  same route as `move`; the server refuses step 2 until the before-reading
+   *  is frozen, and says why. */
+  const startWith = useCallback((extra: { shipTogether?: boolean; step?: number }) => {
+    if (!actionId) return;
+    setMoving('in_progress');
+    setMoveError(null);
+    apiFetch(
+      `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
+      + `${encodeURIComponent(actionId)}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'in_progress', ...extra }),
+      },
+    )
+      .then(() => onChanged())
+      .catch((e) => setMoveError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setMoving(null));
+  }, [project.id, actionId, onChanged]);
+
   /** Sends a Completed card back to Actions with no verdict on record.
    *
    *  A separate route rather than `move('suggested')` because reopening isn't
@@ -238,6 +294,26 @@ export function ActionCard({
       .finally(() => setMoving(null));
   }, [project.id, actionId, onChanged]);
 
+  /** The owner has STARTED this suggestion. Recorded on the server because a
+   *  reassessment replaces untouched suggestions, and work the owner is acting
+   *  on must survive it. Only an explicit act counts: Send and Start do;
+   *  copying the prompt does not (owner decision, 2026-11-09). Only a plain
+   *  suggestion is moved — re-sending a card already in progress, done or
+   *  further along must not drag it back. */
+  const isSuggestion = identity?.status === 'suggested';
+  const markStarted = useCallback(() => {
+    if (!actionId) return;
+    if (isSuggestion) {
+      // Two steps is the default; "Ship together" is the owner's explicit
+      // choice to give up the before-reading.
+      if (hint && shipTogether) startWith({ shipTogether: true });
+      else move('in_progress');
+    } else if (stage === 'ready') {
+      // Step 2: the change, now that there is a before-reading.
+      startWith({ step: 2 });
+    }
+  }, [actionId, isSuggestion, hint, shipTogether, stage, move, startWith]);
+
   /** Send a verified action to the harness as a goal.
    *
    *  The server re-checks the evidence, builds the brief itself and creates
@@ -250,12 +326,12 @@ export function ActionCard({
     setSending(true);
     setMoveError(null);
     try {
-      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null }>(
+      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null; step?: number }>(
         `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
-        + `${encodeURIComponent(actionId)}/send`,
+        + `${encodeURIComponent(actionId)}/send${stage === 'ready' ? '?step=2' : ''}`,
         { method: 'POST' },
       );
-      setSentGoal(sent.goal);
+      setSentGoal({ ...sent.goal, step: sent.step ?? sent.goal.step });
       setSendWarning(typeof sent.warning === 'string' && sent.warning.trim() ? sent.warning : null);
       onChanged();
     } catch (e) {
@@ -263,7 +339,7 @@ export function ActionCard({
     } finally {
       setSending(false);
     }
-  }, [actionId, project.id, onChanged]);
+  }, [actionId, project.id, onChanged, stage]);
 
   const sendToAgent = useCallback(async () => {
     const agent = codingAgentById(agentId);
@@ -291,15 +367,26 @@ export function ActionCard({
       followUpInput: cursorPromptArg ? undefined : handoffDirective,
       growthAction: actionId ? { projectId: project.id, actionId } : undefined,
     });
+    // The launch is queued whether or not Build can be opened from here, so
+    // pressing Send is the owner starting this action either way.
+    markStarted();
     const opened = navigateToTool('build');
     if (!opened) {
       setMoveError('Open the Build workspace to send this to a coding agent.');
     }
     setSending(false);
-  }, [agentId, action.artifactKind, project.rootPath, project.slug, project.id, checkedDirective, actionId, setPendingTerminalLaunch]);
+  }, [agentId, action.artifactKind, project.rootPath, project.slug, project.id, checkedDirective, actionId, setPendingTerminalLaunch, markStarted]);
 
   const tint = categoryColor(action.category, colors);
   const transfer = action.transfer ?? null;
+  /** The settled verdict, on the card face: did it help or hinder? */
+  const verdict = settledVerdict(identity);
+  const verdictBadge = verdict ? verdictMeta(verdict.verdict, colors) : null;
+  const verdictChange = verdict && (verdict.verdict === 'helped' || verdict.verdict === 'hindered')
+    ? formatChange(verdict.deltaPct)
+    : null;
+  /** Work already being measured on the pages this one would change. */
+  const overlap = lane === 'actions' ? (action.overlap ?? []) : [];
   const canArchive = !readOnly && !!identity && ARCHIVABLE.includes(identity.status);
   /** Completed only, and only before anything has judged it. Once an outcome
    *  exists it was measured from this action's pivot, and reopening would
@@ -326,7 +413,32 @@ export function ActionCard({
   const canDismiss = lane === 'actions' && !!actionId;
   /** Only an admitted, source-bound change can become a goal: it is the one
    *  kind the server can verify against the repository before creating work. */
-  const canSendAsGoal = action.artifactKind === 'source_text_change' && !!actionId;
+  const canSendAsGoal = !!actionId && (
+    action.artifactKind === 'source_text_change'
+    || (action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && flow !== 'ended')
+  );
+  const sendLabel = stage === 'ready' ? 'Send the change' : flow === 'step1' ? 'Send tracking first' : 'Send';
+  const sendTip = flow === 'step1'
+    ? 'Create a goal that adds only the new tracking. The change follows once the new events have arrived. It lands only after you approve it in the Inbox and an independent review passes.'
+    : stage === 'ready'
+      ? 'The tracking has arrived. Create a goal for the change itself. It lands only after you approve it in the Inbox and an independent review passes.'
+      : 'Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.';
+  const canStart = lane === 'actions' && isSuggestion && !!actionId;
+  /** A two-step action whose before-reading is frozen: its change may start. */
+  const canStartStepTwo = lane === 'actions' && stage === 'ready' && !!actionId;
+  /** Step 1 shipped and still building its before-reading, or ended: there
+   *  is nothing to send yet. */
+  const nothingToSend = flow === 'waiting' || flow === 'ended';
+  /** How old the advice is, always on screen: the data it was drawn from, and
+   *  when the owner started it. Hidden behind "Review action" it would not do
+   *  its job, which is to stop an August card passing for a November one. */
+  const freshness = [
+    dataWindowLabel(identity),
+    startedLabel(identity),
+    identity?.status === 'dismissed' && identity.dismissedReason === 'already_present'
+      ? 'Dismissed: already in your repo'
+      : null,
+  ].filter(Boolean).join(' · ');
 
   // The buttons take the custom properties so `.pa-btn`'s hover, press and
   // disabled rules apply; their box is size="regular" (C6). The coding-agent
@@ -347,6 +459,18 @@ export function ActionCard({
             borderRadius: radius.pill, padding: `1px ${space.sm}px`, flexShrink: 0,
           }}>{action.category}</span>
         )}
+        {/* The diagnosis bucket it serves — traffic, activation/conversion,
+            retention or measurement — so a board shows at a glance that the
+            bottleneck got the most actions and every other bucket its own. */}
+        {bucketLabel(action.bucket) && (
+          <span
+            data-testid="action-bucket"
+            style={{
+              ...growLabel(colors), border: `1px solid ${colors.border}`,
+              borderRadius: radius.pill, padding: `1px ${space.sm}px`, flexShrink: 0,
+            }}
+          >{bucketLabel(action.bucket)}</span>
+        )}
         <span style={{
           ...ACTION_TITLE_CLAMP,
           minWidth: 0,
@@ -355,6 +479,20 @@ export function ActionCard({
           {displayActionTitle(action.title)}
         </span>
         <div style={{ flex: 1 }} />
+        {verdictBadge && verdict && (
+          <span
+            data-testid="action-verdict-badge"
+            title={verdict.rationale}
+            style={{
+              ...growLabel(colors, verdictBadge.color),
+              border: `1px solid ${verdictBadge.color}`,
+              borderRadius: radius.pill, padding: `1px ${space.sm}px`, flexShrink: 0,
+            }}
+          >
+            {verdictBadge.label}{verdictChange ? ` ${verdictChange}` : ''}
+            {verdict.windowDays < 28 ? ' (provisional)' : ''}
+          </span>
+        )}
         {/* Only when the prose cache still holds both. "medium impact · medium
             confidence" invented for a card whose cache entry was pruned is the
             same fabrication the backend refuses when it declines to default a
@@ -375,10 +513,74 @@ export function ActionCard({
               style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, flexShrink: 0, cursor: 'help' }}
             >
               {action.impact} impact · {action.confidence} confidence
+              {action.effort ? ` · effort ${action.effort}` : ''}
             </span>
           </Tooltip>
         )}
       </div>
+
+      {freshness && (
+        <div
+          data-testid="action-data-window"
+          style={{
+            fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
+            marginBottom: space.sm,
+          }}
+        >
+          {freshness}
+        </div>
+      )}
+
+      {/* Measure first, then change, on the face of the card: where a two-step
+          action has got to, and — before Start — that it will take two. */}
+      {identity && stage && lane === 'actions' && (
+        <TwoStepStepper identity={identity} colors={colors} />
+      )}
+      {hint && lane === 'actions' && (
+        <div
+          data-testid="action-measure-first"
+          style={{ fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.sm, lineHeight: 1.5 }}
+        >
+          {shipTogether
+            ? `Ship together. ${SHIP_TOGETHER_LABEL}`
+            : `Measure first. Step 1 of 2: add tracking for ${eventNames(hint.events)}. `
+              + 'The change itself waits until there is a before-reading.'}
+        </div>
+      )}
+
+      {/* Shipping on pages already being measured makes both changes
+          unattributable (investigation §7.5). Said on the face of the card,
+          before the owner ships it — not discovered weeks later as a
+          "confounded" verdict. */}
+      {overlap.length > 0 && (
+        <div
+          data-testid="action-overlap"
+          style={{ fontSize: textSize.micro, color: colors.warning ?? colors.textMuted, marginBottom: space.sm, lineHeight: 1.5 }}
+        >
+          {overlap.map((o) => (
+            <div key={o.actionId}>
+              Measuring “{o.title}” on {o.scope === 'site-wide' ? 'the whole site' : 'the same pages'} until{' '}
+              {new Date(`${o.until}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC' })};
+              shipping this now will confound both.
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* The Council's verdict is on the card face, not behind "Review
+          action": whether advice was debated and agreed — or not debated, and
+          why — is part of what the card claims. */}
+      {councilLine(action.council) && (
+        <div
+          data-testid="action-council"
+          style={{
+            fontSize: textSize.micro, marginBottom: space.sm,
+            color: action.council?.status === 'not_debated' ? colors.textDim : colors.textMuted,
+          }}
+        >
+          {councilLine(action.council)}
+        </div>
+      )}
 
       <Button colors={colors} variant="ghost" size="regular" aria-expanded={expanded} aria-controls={detailId}
         onClick={() => setExpanded(value => !value)}>{expanded ? 'Hide details' : readOnly ? 'View record' : 'Review action'}</Button>
@@ -440,8 +642,12 @@ export function ActionCard({
         </ol>
       )}
 
+      <ActionRecommendation action={action} colors={colors} />
+
       {/* Only implementation-mode cards receive a coding-agent prompt. Review
-          prerequisites stay read-only even though their evidence is admitted. */}
+          prerequisites stay read-only even though their evidence is admitted.
+          An admitted card's prompt is always a coding-agent instruction, never a
+          bare post. */}
       {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode === 'review_only' && (
         <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
           <strong style={{ color: colors.text }}>Review evidence</strong>
@@ -452,6 +658,7 @@ export function ActionCard({
         <div style={{ marginTop: space.lg }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xs, flexWrap: 'wrap' }}>
             <span style={growLabel(colors)}>
+              {flow === 'step1' ? 'Step 1 of 2 · ' : flow === 'step2' ? 'Step 2 of 2 · ' : ''}
               Prompt for your coding agent
             </span>
             <div style={{ flex: 1 }} />
@@ -462,6 +669,7 @@ export function ActionCard({
               onClick={() => void copyArtifact()}
               flashSuccess={false}
               size="regular"
+              disabled={nothingToSend}
               style={smallBtn}
             >{copied ? 'Copied ✓' : 'Copy'}</Button>
             {/* C6: the Field primitive's Select — the token chevron replaces
@@ -484,15 +692,15 @@ export function ActionCard({
               ))}
             </Select>
             {canSendAsGoal && (
-              <Tooltip content="Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.">
+              <Tooltip content={flow === 'waiting' ? 'The change waits until the new tracking has built a before-reading.' : sendTip}>
                 <Button
                   colors={colors}
                   onClick={() => void sendAsGoal()}
-                  disabled={sending || !!sentGoal}
+                  disabled={sending || !!sentGoal || flow === 'waiting'}
                   size="regular"
                   style={smallBtn}
                   data-testid="action-send-goal"
-                >{sending ? 'Sending…' : sentGoal ? 'Sent' : 'Send'}</Button>
+                >{sending ? 'Sending…' : sentGoal ? 'Sent' : sendLabel}</Button>
               </Tooltip>
             )}
             <Tooltip content={!project.rootPath
@@ -501,7 +709,7 @@ export function ActionCard({
               <Button
                 colors={colors}
                 onClick={sendToAgent}
-                disabled={sending || !project.rootPath}
+                disabled={sending || !project.rootPath || nothingToSend}
                 size="regular"
                 style={smallBtn}
                 data-testid="action-send-terminal"
@@ -514,7 +722,7 @@ export function ActionCard({
               data-testid="action-sent-goal"
               style={{ marginBottom: space.sm, fontSize: textSize.micro, color: colors.textMuted }}
             >
-              {sentGoalLine(sentGoal)}
+              {sentGoalLine(sentGoal, flow === 'step1' || (sentGoal.step === 1 && !!twoStep))}
             </div>
           )}
           {sentGoal && sendWarning && (
@@ -525,6 +733,24 @@ export function ActionCard({
             >
               Not checked: {sendWarning}
             </div>
+          )}
+          {flow === 'waiting' && (
+            <div data-testid="prompt-waits" style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
+              The change waits until the new tracking has built a before-reading. This is its prompt for then.
+            </div>
+          )}
+          {hint && (
+            <label
+              data-testid="ship-together"
+              style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
+            >
+              <input
+                type="checkbox"
+                checked={shipTogether}
+                onChange={(e) => setShipTogether(e.target.checked)}
+              />
+              <span>Ship together instead (one step). {SHIP_TOGETHER_LABEL}</span>
+            </label>
           )}
           <pre style={{
             margin: 0, background: colors.bgDeeper, border: `1px solid ${colors.border}`,
@@ -558,10 +784,11 @@ export function ActionCard({
         readOnly={readOnly}
       />
 
-      {/* Only on the Tracking lane. On the Actions lane there is nothing to
-          measure yet, and on the shelf the card is a record. */}
-      {lane === 'tracking' && identity && (
-        <TrackingRail identity={identity} colors={colors} />
+      {/* On the Tracking lane, and on a started action (Send or Start): its
+          baseline was frozen at Start, so the card shows what is being
+          tracked before it ships. On the shelf the card is a record. */}
+      {identity && (lane === 'tracking' || (lane === 'actions' && identity.tracking)) && (
+        <TrackingRail identity={identity} colors={colors} stepper={lane === 'tracking'} />
       )}
 
       {canArchive && (
@@ -590,6 +817,36 @@ export function ActionCard({
           )}
           <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
             Files it away. It keeps being measured and keeps teaching the agent.
+          </span>
+        </div>
+      )}
+      {canStart && (
+        <div style={{ marginTop: space.md, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+          <Button
+            colors={colors}
+            onClick={markStarted}
+            disabled={!!moving}
+            pending={moving === 'in_progress'}
+            style={smallBtn}
+          >{moving === 'in_progress' ? 'Starting…' : 'Start'}</Button>
+          <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+            Marks it in progress, so a reassessment keeps it. Sending it to an agent does the
+            same; copying the prompt does not.
+          </span>
+        </div>
+      )}
+      {canStartStepTwo && (
+        <div style={{ marginTop: space.md, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+          <Button
+            colors={colors}
+            onClick={markStarted}
+            disabled={!!moving}
+            pending={moving === 'in_progress'}
+            style={smallBtn}
+          >{moving === 'in_progress' ? 'Starting…' : 'Start step 2'}</Button>
+          <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+            Starts the change. Sending it to an agent does the same. Grow measures it from the day
+            after it ships, against the before-reading.
           </span>
         </div>
       )}

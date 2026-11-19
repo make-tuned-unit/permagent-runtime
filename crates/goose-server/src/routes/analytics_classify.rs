@@ -8,6 +8,7 @@
 //! and real referrers rather than by inspection.
 
 use serde::Serialize;
+use std::sync::OnceLock;
 
 /// Maximum length of a stored referrer after privacy normalization.
 pub const MAX_REFERRER_CHARS: usize = 512;
@@ -120,6 +121,56 @@ pub fn is_bot(user_agent: Option<&str>) -> bool {
     }
     let lower = ua.to_ascii_lowercase();
     BOT_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// The coarse device class of a browser user agent: `mobile`, `tablet` or
+/// `desktop`. Only this enum is ever stored; the user agent is not.
+///
+/// `None` for an absent user agent or one that is not a browser (no
+/// `Mozilla/` or `Opera` token) — that traffic is flagged as a bot anyway, and
+/// a guessed class would only dilute the split.
+///
+/// Tablets are checked first: an iPad's Safari says `Mobile/…` too, and an
+/// Android tablet is Android WITHOUT the `Mobile` token. iPadOS 13+ Safari in
+/// its default "desktop site" mode sends a Mac user agent and is counted as
+/// desktop; nothing on the server can tell them apart.
+pub fn device_class(user_agent: Option<&str>) -> Option<&'static str> {
+    let ua = user_agent?.trim();
+    if ua.is_empty() {
+        return None;
+    }
+    let lower = ua.to_ascii_lowercase();
+    if !lower.contains("mozilla/") && !lower.contains("opera") {
+        return None;
+    }
+    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
+    if has(&["ipad", "tablet", "kindle", "silk/", "playbook"])
+        || (lower.contains("android") && !lower.contains("mobi"))
+    {
+        return Some("tablet");
+    }
+    if has(&[
+        "mobi",
+        "iphone",
+        "ipod",
+        "android",
+        "windows phone",
+        "blackberry",
+        "opera mini",
+    ]) {
+        return Some("mobile");
+    }
+    Some("desktop")
+}
+
+/// A device class a relay reported, accepted only as one of the three values.
+pub fn normalize_device(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mobile" => Some("mobile"),
+        "tablet" => Some("tablet"),
+        "desktop" => Some("desktop"),
+        _ => None,
+    }
 }
 
 /// Campaign parameters, extracted from an allowlist.
@@ -483,6 +534,10 @@ pub const PROPS_MAX_BYTES: usize = 4096;
 ///
 /// Returns None when nothing usable survives, so the column stays NULL rather
 /// than holding `{}`.
+///
+/// A `user_id` that looks like raw PII — an email, or a phone/account-shaped
+/// run of 7+ digits — is dropped: identity must be the site's own pseudonymous
+/// id (snippet v3 `identify` refuses the same values in the browser).
 pub fn sanitize_properties(raw: &serde_json::Value) -> Option<String> {
     let obj = raw.as_object()?;
     let mut out = serde_json::Map::new();
@@ -491,6 +546,9 @@ pub fn sanitize_properties(raw: &serde_json::Value) -> Option<String> {
             break;
         }
         let key: String = key.chars().take(64).collect();
+        if key == "user_id" && looks_like_raw_pii(value) {
+            continue;
+        }
         let kept = match value {
             serde_json::Value::String(s) => {
                 serde_json::Value::String(s.chars().take(PROPS_MAX_VALUE_CHARS).collect())
@@ -521,6 +579,158 @@ pub fn sanitize_properties(raw: &serde_json::Value) -> Option<String> {
         }
     }
     Some(encoded)
+}
+
+/// Is this identity value an email or a phone/account number rather than a
+/// pseudonymous id? `@` anywhere; all digits and 7+ long; or, once spaces,
+/// brackets, dots, plus and dashes are removed, 7–19 digits — the length of a
+/// phone or card number written with separators. A dashed UUID that happens
+/// to be all digits (32) is still an id.
+pub fn looks_like_raw_pii(value: &serde_json::Value) -> bool {
+    let text = match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => return false,
+    };
+    if text.contains('@') {
+        return true;
+    }
+    let all_digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if all_digits(&text) && text.len() >= 7 {
+        return true;
+    }
+    let stripped: String = text
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '(' | ')' | '.' | '+' | '-'))
+        .collect();
+    all_digits(&stripped) && (7..=19).contains(&stripped.len())
+}
+
+// ── Snippet v3 telemetry ─────────────────────────────────────────────────────
+
+/// Events snippet v3 sends on its own. Their properties are a fixed contract,
+/// so they are validated field by field rather than passed through.
+pub const TELEMETRY_EVENTS: &[&str] = &[
+    "engagement",
+    "web_vitals",
+    "js_error",
+    "rage_click",
+    "dead_click",
+];
+
+/// The viewport buckets a v3 pageview may carry (`vw`).
+pub const VIEWPORT_BUCKETS: &[i64] = &[360, 768, 1024, 1440];
+
+/// Longest error message kept, matching the snippet.
+pub const ERROR_MSG_MAX_CHARS: usize = 120;
+
+fn scrub_patterns() -> &'static [(regex::Regex, &'static str); 3] {
+    static PATTERNS: OnceLock<[(regex::Regex, &'static str); 3]> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        // The snippet's rules, in the same order: URLs (which hold emails and
+        // digits of their own) first, then emails, then number runs of four or
+        // more characters (phones, ids, card numbers, dates), which keeps a
+        // three-digit status or error code readable.
+        let re = |p: &str| regex::Regex::new(p).expect("static scrub pattern");
+        [
+            (re(r#"(?i)[a-z][a-z0-9+.\-]*://[^\s"'<>]*"#), "<url>"),
+            (re(r#"[^\s@"'<>(),;:]+@[^\s@"'<>(),;:]+"#), "<email>"),
+            (re(r"\+?[0-9][0-9\s()./\-]{2,}[0-9]"), "#"),
+        ]
+    })
+}
+
+/// Strip what could identify someone from free text a browser reported (an
+/// error message, a file name, an element label): URLs, emails and number runs
+/// become placeholders, and the result is cut to `max` characters. The
+/// snippet already did this; a relay or a hand-written beacon may not have.
+pub fn scrub_text(raw: &str, max: usize) -> String {
+    let mut text = raw.to_string();
+    for (pattern, placeholder) in scrub_patterns() {
+        text = pattern.replace_all(&text, *placeholder).into_owned();
+    }
+    text.chars().take(max).collect()
+}
+
+/// A finite number inside `[lo, hi]`, or None. Strings, NaN-producing values
+/// and anything out of range are malformed telemetry and are dropped.
+fn bounded_number(value: Option<&serde_json::Value>, lo: f64, hi: f64) -> Option<f64> {
+    let n = value?.as_f64()?;
+    (n.is_finite() && n >= lo && n <= hi).then_some(n)
+}
+
+fn bounded_string(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
+    let s = value?.as_str()?;
+    let cleaned = scrub_text(s, max);
+    (!cleaned.trim().is_empty()).then_some(cleaned)
+}
+
+/// Sanitize a beacon's properties knowing what the beacon is.
+///
+/// Snippet v3's own events carry a fixed set of fields, so each is validated
+/// (numeric ranges for vitals and engagement; scrubbed, bounded text for
+/// errors and click descriptors) and anything else is dropped — a malformed
+/// value is never stored raw. A pageview's `vw` must be one of the buckets.
+/// Every other event goes through [`sanitize_properties`] unchanged.
+pub fn sanitize_event_properties(
+    kind: &str,
+    name: Option<&str>,
+    raw: &serde_json::Value,
+) -> Option<String> {
+    let obj = raw.as_object()?;
+    let mut out = serde_json::Map::new();
+    let int =
+        |out: &mut serde_json::Map<String, serde_json::Value>, key: &str, lo: f64, hi: f64| {
+            if let Some(n) = bounded_number(obj.get(key), lo, hi) {
+                out.insert(key.to_string(), serde_json::json!(n.round() as i64));
+            }
+        };
+    match (kind, name) {
+        ("event", Some("web_vitals")) => {
+            // A minute is far past any real LCP or interaction; it is a
+            // broken clock or a hand-made beacon.
+            int(&mut out, "lcp", 0.0, 60_000.0);
+            int(&mut out, "inp", 0.0, 60_000.0);
+            if let Some(cls) = bounded_number(obj.get("cls"), 0.0, 10.0) {
+                out.insert(
+                    "cls".to_string(),
+                    serde_json::json!((cls * 1000.0).round() / 1000.0),
+                );
+            }
+        }
+        ("event", Some("engagement")) => {
+            int(&mut out, "active_ms", 0.0, 1_800_000.0);
+            int(&mut out, "scroll", 0.0, 100.0);
+        }
+        ("event", Some("js_error")) => {
+            if let Some(msg) = bounded_string(obj.get("msg"), ERROR_MSG_MAX_CHARS) {
+                out.insert("msg".to_string(), serde_json::json!(msg));
+            }
+            if let Some(file) = bounded_string(obj.get("file"), 64) {
+                out.insert("file".to_string(), serde_json::json!(file));
+            }
+            int(&mut out, "line", 0.0, 10_000_000.0);
+        }
+        ("event", Some("rage_click" | "dead_click")) => {
+            if let Some(el) = bounded_string(obj.get("el"), 96) {
+                out.insert("el".to_string(), serde_json::json!(el));
+            }
+        }
+        ("pageview", _) => {
+            let mut cleaned = obj.clone();
+            if let Some(vw) = cleaned.remove("vw") {
+                if let Some(bucket) = vw.as_i64().filter(|b| VIEWPORT_BUCKETS.contains(b)) {
+                    cleaned.insert("vw".to_string(), serde_json::json!(bucket));
+                }
+            }
+            return sanitize_properties(&serde_json::Value::Object(cleaned));
+        }
+        _ => return sanitize_properties(raw),
+    }
+    if out.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&out).ok()
 }
 
 /// Minimal percent-decoding for query values (`%20`, `+`). Full URL parsing is
@@ -826,6 +1036,235 @@ mod tests {
         assert_eq!(
             attribute_from_session_props(&props),
             TrafficAttribution::new("google", "organic")
+        );
+    }
+    #[test]
+    fn device_class_reads_real_user_agents() {
+        for (ua, expected) in [
+            // Phones.
+            ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", Some("mobile")),
+            ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36", Some("mobile")),
+            ("Mozilla/5.0 (Linux; Android 13; SAMSUNG SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/23.0 Chrome/115.0.0.0 Mobile Safari/537.36", Some("mobile")),
+            ("Mozilla/5.0 (Android 14; Mobile; rv:127.0) Gecko/127.0 Firefox/127.0", Some("mobile")),
+            ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.6478.54 Mobile/15E148 Safari/604.1", Some("mobile")),
+            ("Opera/9.80 (J2ME/MIDP; Opera Mini/9.80 (S60; SymbOS; Opera Mobi/23.348; U; en) Presto/2.5.25 Version/10.54", Some("mobile")),
+            // Tablets: an iPad says Mobile too; an Android tablet lacks it.
+            ("Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", Some("tablet")),
+            ("Mozilla/5.0 (Linux; Android 13; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", Some("tablet")),
+            ("Mozilla/5.0 (Android 13; Tablet; rv:127.0) Gecko/127.0 Firefox/127.0", Some("tablet")),
+            ("Mozilla/5.0 (Linux; Android 9; KFTRWI) AppleWebKit/537.36 (KHTML, like Gecko) Silk/124.2.1 like Chrome/124.0.6367.219 Safari/537.36", Some("tablet")),
+            // Desktops, including iPadOS in its default desktop-site mode,
+            // which the server cannot tell from a Mac.
+            ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36", Some("desktop")),
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0", Some("desktop")),
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0", Some("desktop")),
+            ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36", Some("desktop")),
+            ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15", Some("desktop")),
+            // Not a browser at all: no class rather than a guess.
+            ("curl/8.4.0", None),
+            ("python-requests/2.32", None),
+            ("test-browser/1.0", None),
+            ("", None),
+        ] {
+            assert_eq!(device_class(Some(ua)), expected, "{ua}");
+        }
+        assert_eq!(device_class(None), None);
+    }
+
+    #[test]
+    fn a_relay_reported_device_is_one_of_three_values_or_nothing() {
+        assert_eq!(normalize_device(" Mobile "), Some("mobile"));
+        assert_eq!(normalize_device("tablet"), Some("tablet"));
+        assert_eq!(normalize_device("DESKTOP"), Some("desktop"));
+        assert_eq!(normalize_device("phone"), None);
+        assert_eq!(normalize_device("Mozilla/5.0 (iPhone…)"), None);
+        assert_eq!(normalize_device(""), None);
+    }
+
+    #[test]
+    fn a_pii_shaped_user_id_is_dropped_and_a_pseudonymous_one_kept() {
+        for bad in [
+            json!("jane@example.com"),
+            json!("5551234567"),
+            json!("+1 (555) 123-4567"),
+            json!(41_111_111_111_u64),
+        ] {
+            let out = sanitize_properties(&json!({ "user_id": bad, "plan": "pro" })).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert!(v.get("user_id").is_none(), "{bad} must not be stored");
+            assert_eq!(v["plan"], "pro");
+        }
+        for good in [
+            json!("h_9f2c41"),
+            json!("123456"),
+            json!(42),
+            json!("u-8b1e0f2a"),
+        ] {
+            let out = sanitize_properties(&json!({ "user_id": good })).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["user_id"], good);
+        }
+        // Only the identity key is held to this; other properties are the
+        // site's own business.
+        let out = sanitize_properties(&json!({ "order_ref": "5551234567" })).unwrap();
+        assert!(out.contains("5551234567"));
+    }
+
+    #[test]
+    fn scrub_text_strips_urls_emails_and_number_runs_and_is_bounded() {
+        let raw = format!(
+            "Failed for jane.doe@example.com at https://api.example.com/v1/users/12345?token=abc, \
+             call 555-123-4567 or 4111 1111 1111 1111 (HTTP 500) {}",
+            "é".repeat(300)
+        );
+        let out = scrub_text(&raw, ERROR_MSG_MAX_CHARS);
+        assert!(!out.contains('@'), "{out}");
+        assert!(!out.contains("example.com"), "{out}");
+        assert!(!out.contains("token"), "{out}");
+        assert!(!out.contains("4567") && !out.contains("1111"), "{out}");
+        assert!(out.contains("<email>") && out.contains("<url>") && out.contains('#'));
+        assert!(
+            out.contains("HTTP 500"),
+            "a status code stays readable: {out}"
+        );
+        assert_eq!(out.chars().count(), ERROR_MSG_MAX_CHARS);
+        // The snippet's own output passes through unchanged.
+        assert_eq!(scrub_text("order # not found", 120), "order # not found");
+    }
+
+    fn props(kind: &str, name: &str, raw: serde_json::Value) -> serde_json::Value {
+        sanitize_event_properties(kind, Some(name), &raw)
+            .map(|s| serde_json::from_str(&s).unwrap())
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    #[test]
+    fn web_vitals_keep_only_in_range_numbers() {
+        assert_eq!(
+            props(
+                "event",
+                "web_vitals",
+                json!({ "lcp": 2400.4, "inp": 304, "cls": 0.12345, "x": 1 })
+            ),
+            json!({ "lcp": 2400, "inp": 304, "cls": 0.123 })
+        );
+        assert_eq!(
+            props(
+                "event",
+                "web_vitals",
+                json!({ "lcp": -5, "inp": "slow", "cls": 99, "user_id": "u1" })
+            ),
+            serde_json::Value::Null,
+            "every field malformed: nothing is stored"
+        );
+        assert_eq!(
+            props("event", "web_vitals", json!({ "lcp": 1e12, "inp": 120 })),
+            json!({ "inp": 120 })
+        );
+    }
+
+    #[test]
+    fn engagement_is_bounded_to_thirty_minutes_and_a_percentage() {
+        assert_eq!(
+            props(
+                "event",
+                "engagement",
+                json!({ "active_ms": 5000, "scroll": 75 })
+            ),
+            json!({ "active_ms": 5000, "scroll": 75 })
+        );
+        assert_eq!(
+            props(
+                "event",
+                "engagement",
+                json!({ "active_ms": 9_999_999, "scroll": 140, "note": "x" })
+            ),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            props(
+                "event",
+                "engagement",
+                json!({ "active_ms": 1_800_000, "scroll": "75" })
+            ),
+            json!({ "active_ms": 1_800_000 })
+        );
+    }
+
+    #[test]
+    fn js_errors_are_scrubbed_again_on_the_server() {
+        let v = props(
+            "event",
+            "js_error",
+            json!({
+                "msg": "Bad token for bob@corp.io from https://x.test/a?b=c, id 98765",
+                "file": "https://cdn.test/users/12345678/app.js",
+                "line": 42.0,
+                "stack": "at secret()"
+            }),
+        );
+        assert_eq!(v["msg"], "Bad token for <email> from <url> id #");
+        assert_eq!(v["file"], "<url>");
+        assert_eq!(v["line"], 42);
+        assert!(v.get("stack").is_none(), "unknown fields are not kept");
+        let v = props(
+            "event",
+            "js_error",
+            json!({ "msg": "x".repeat(500), "line": -1 }),
+        );
+        assert_eq!(
+            v["msg"].as_str().unwrap().chars().count(),
+            ERROR_MSG_MAX_CHARS
+        );
+        assert!(v.get("line").is_none());
+    }
+
+    #[test]
+    fn click_descriptors_are_scrubbed_and_bounded() {
+        let v = props(
+            "event",
+            "rage_click",
+            json!({ "el": "div[aria-label=\"Email jane@x.io\"]", "text": "page words" }),
+        );
+        assert_eq!(v, json!({ "el": "div[aria-label=\"Email <email>\"]" }));
+        let v = props("event", "dead_click", json!({ "el": "p".repeat(400) }));
+        assert_eq!(v["el"].as_str().unwrap().len(), 96);
+        assert_eq!(
+            props("event", "dead_click", json!({ "el": 7 })),
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn a_pageview_keeps_a_bucketed_viewport_only() {
+        assert_eq!(
+            props("pageview", "", json!({ "vw": 768 })),
+            json!({ "vw": 768 })
+        );
+        assert_eq!(
+            props("pageview", "", json!({ "vw": 1366 })),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            props("pageview", "", json!({ "vw": "1024", "user_id": "h_1" })),
+            json!({ "user_id": "h_1" })
+        );
+        assert_eq!(
+            sanitize_event_properties("pageview", None, &json!({ "vw": 1440 })).as_deref(),
+            Some(r#"{"vw":1440}"#)
+        );
+    }
+
+    #[test]
+    fn a_sites_own_event_is_sanitized_as_before() {
+        let raw = json!({ "store": "sobeys", "price": 4.99, "nested": { "a": 1 } });
+        assert_eq!(
+            sanitize_event_properties("event", Some("list_item_added"), &raw),
+            sanitize_properties(&raw)
+        );
+        assert_eq!(
+            sanitize_event_properties("event", None, &raw),
+            sanitize_properties(&raw)
         );
     }
 }

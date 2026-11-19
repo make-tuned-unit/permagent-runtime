@@ -21,7 +21,10 @@ import { DailyPageviewsChart } from './DailyPageviewsChart';
 import { ErrorState } from './GrowStateBlocks';
 import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
-import type { FirstPartySetup, FirstPartyStats, LoadState, VerifyResponse } from './growTypes';
+import { SnippetSettings } from './SnippetSettings';
+import type {
+  FirstPartySetup, FirstPartyStats, LoadState, SnippetOptionsView, VerifyResponse,
+} from './growTypes';
 
 // ── First-party analytics panel (#23) ────────────────────────────────────────
 // The self-hosted path: enable → copy the agent prompt (a coding agent adds
@@ -37,7 +40,7 @@ export function FirstPartyAnalyticsPanel({
   onRefresh: () => void;
   deltaBadge?: ReactNode;
 }) {
-  const [setup, setSetup] = useState<FirstPartySetup | null>(null);
+  const [setup, setSetup] = useState<(FirstPartySetup & SnippetOptionsView) | null>(null);
   const [setupState, setSetupState] = useState<LoadState>('loading');
   const [ingestBase, setIngestBase] = useState('');
   const [saving, setSaving] = useState(false);
@@ -516,6 +519,10 @@ export function FirstPartyAnalyticsPanel({
             ))}
           </div>
         </>
+      )}
+
+      {setup?.enabled && (
+        <SnippetSettings colors={colors} projectId={projectId} setup={setup} onChanged={setSetup} />
       )}
 
       {confirmingRotate && (
