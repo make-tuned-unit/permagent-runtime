@@ -228,10 +228,11 @@ fn day_window(days: u32) -> (i64, i64) {
 
 /// At most this many invitees are returned per event.
 pub const MAX_PEOPLE: usize = 50;
-/// `calendar_now` takes an event that starts up to this long AFTER now...
-pub const NOW_EARLY_MS: i64 = 10 * 60 * 1000;
-/// ...or up to this long BEFORE now.
-pub const NOW_LATE_MS: i64 = 2 * 60 * 1000;
+/// `calendar_now` takes an event that starts up to this long AFTER now (the
+/// quiet line appears 2 minutes before the start)...
+pub const NOW_EARLY_MS: i64 = 2 * 60 * 1000;
+/// ...or started up to this long BEFORE now (a late joiner still gets the title).
+pub const NOW_LATE_MS: i64 = 10 * 60 * 1000;
 
 /// An invitee. `email` comes from the participant's `mailto:` URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -337,8 +338,8 @@ pub fn extract_call_link(texts: &[Option<&str>]) -> Option<(String, String)> {
     None
 }
 
-/// The event `calendar_now` reports: starts within `[now - NOW_LATE_MS,
-/// now + NOW_EARLY_MS]`, has not ended, is not all-day and not declined by the
+/// The event `calendar_now` reports: starts within `[now - NOW_LATE_MS (10 min),
+/// now + NOW_EARLY_MS (2 min)]`, has not ended, is not all-day and not declined by the
 /// owner; the closest start wins, an event with a call link first on a tie.
 pub fn pick_now_event(events: &[CalendarEvent], now_ms: i64) -> Option<&CalendarEvent> {
     events
@@ -800,13 +801,11 @@ mod now_tests {
     }
 
     #[test]
-    fn now_window_is_two_minutes_back_and_ten_forward() {
-        let mut inside = vec![ev("a", -2, 30), ev("b", 10, 30), ev("c", 0, 30)];
-        for e in &inside {
-            assert!(pick_now_event(std::slice::from_ref(e), NOW).is_some(), "{}", e.id);
+    fn now_window_is_ten_minutes_back_and_two_forward() {
+        for e in [ev("a", -8, 60), ev("b", 2, 30), ev("c", 0, 30), ev("d", -10, 60)] {
+            assert!(pick_now_event(std::slice::from_ref(&e), NOW).is_some(), "{}", e.id);
         }
-        inside.clear();
-        for e in [ev("late", -3, 60), ev("early", 11, 30)] {
+        for e in [ev("late", -11, 60), ev("early", 5, 30)] {
             assert!(pick_now_event(std::slice::from_ref(&e), NOW).is_none(), "{}", e.id);
         }
         // Started in the window but already over.
@@ -819,13 +818,13 @@ mod now_tests {
         allday.all_day = true;
         let mut declined = ev("declined", 0, 30);
         declined.declined = true;
-        let far = ev("far", 8, 30);
-        let near = ev("near", 3, 30);
+        let far = ev("far", -8, 30);
+        let near = ev("near", 1, 30);
         let evs = [allday, declined, far, near];
         assert_eq!(pick_now_event(&evs, NOW).map(|e| e.id.as_str()), Some("near"));
         // A tie goes to the one with a call link.
-        let plain = ev("plain", 5, 30);
-        let mut linked = ev("linked", -5 + 10, 30); // also +5
+        let plain = ev("plain", 1, 30);
+        let mut linked = ev("linked", 1, 30);
         linked.call_link = Some("https://meet.google.com/a-b-c".into());
         assert_eq!(pick_now_event(&[plain, linked], NOW).map(|e| e.id.as_str()), Some("linked"));
     }

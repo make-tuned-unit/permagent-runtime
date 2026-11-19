@@ -72,7 +72,7 @@
 //!                 callLink?: string,        // https URL of a known call host
 //!                 callHost?: string }       // e.g. "meet.google.com"
 //! ```
-//! The calendar event whose start is within 2 minutes before to 10 minutes after now (the closest start wins, a declined or all-day event is skipped). Never prompts for calendar access: when access is not already full it returns `null`, as it does when nothing matches or EventKit fails. The UI calls it at most once a minute and when an offer is built. Notes are never returned; only the extracted link.
+//! The calendar event whose start is from 10 minutes ago to 2 minutes from now (a late joiner still gets it; the closest start wins, a declined or all-day event is skipped). Never prompts for calendar access: when access is not already full it returns `null`, as it does when nothing matches or EventKit fails. The UI calls it at most once a minute and when an offer is built. Notes are never returned; only the extracted link.
 //!
 //! ## What the UI must look up itself
 //!
