@@ -66,7 +66,7 @@ const adv = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const settle = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); adv(60); };
 const popover = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New meeting"]');
 const startBtn = () => popover()!.querySelector<HTMLButtonElement>('[data-testid="meeting-start"]')!;
-const record = () => host.querySelector<HTMLButtonElement>('button[aria-label="Record meeting"]')!;
+const record = () => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!;
 const panel = () => document.querySelector<HTMLElement>('[role="group"][aria-label="Meeting in progress"]');
 function call(active: string | null = 'browser-2') {
   act(() => {
@@ -181,7 +181,9 @@ describe('the rail: dot and the calendar\'s line', () => {
     adv(10_000);
     const line = host.querySelector('[data-calendar-line]')!;
     expect(line.textContent).toMatch(/^Acme renewal sync, /);
-    expect(host.querySelectorAll('button')).toHaveLength(1);
+    // Expanded: Meetings (mic) + All meetings (list). Collapsed stays one control.
+    expect(host.querySelectorAll('button')).toHaveLength(2);
+    expect(host.querySelector('[data-testid="meetings-library-rail"]')).not.toBeNull();
     act(() => record().click());
     await settle();
     expect(popover()!.textContent).toContain('Acme renewal sync');

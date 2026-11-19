@@ -27,14 +27,14 @@ const PEOPLE = [
   { entity_uuid: 'e6', canonical_id: 'c6', display_name: 'Sam Whitby', role: 'Sales', company: 'Acme', email: 'sam.w@example.com' },
 ];
 const PROJECTS = [{ id: 'acme', name: 'Acme renewal', status: 'active' }, { id: 'onb', name: 'Onboarding', status: 'active' }];
-const START_STEPS = [['click', 'button[aria-label="Record meeting"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 700], ['fill', 'input[aria-label="Search people to add to this meeting"]', 'Sam'], ['wait', 900]];
+const START_STEPS = [['click', 'button[aria-label="Meetings"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 700], ['fill', 'input[aria-label="Search people to add to this meeting"]', 'Sam'], ['wait', 900]];
 const REAL_EXTRA = [
   { id: 'real-start-options', file: 'real-start-options-after-1280x800', w: 1280, h: 800, steps: START_STEPS },
   { id: 'real-start-options', file: 'real-start-options-after-1024x640', w: 1024, h: 640, steps: START_STEPS },
-  { id: 'real-start', file: 'real-start-1280x800', w: 1280, h: 800, steps: [['click', 'button[aria-label="Record meeting"]'], ['wait', 500]] },
+  { id: 'real-start', file: 'real-start-1280x800', w: 1280, h: 800, steps: [['click', 'button[aria-label="Meetings"]'], ['wait', 500]] },
   { id: 'real-dock', file: 'real-dock-people-1024x640', w: 1024, h: 640, steps: [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 300], ['click', '[role="menuitem"]:has-text("People")'], ['wait', 900]] },
 ];
-const OPEN_OPTIONS = [['click', 'button[aria-label="Record meeting"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 800]];
+const OPEN_OPTIONS = [['click', 'button[aria-label="Meetings"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 800]];
 const FIX = [
   { id: 'real-dock', file: 'real-dock-people-1024x640', w: 1024, h: 640, steps: [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 300], ['click', '[role="menuitem"]:has-text("People")'], ['wait', 900]] },
   { id: 'real-start-options', file: 'real-start-options-after-1280x800', w: 1280, h: 800, steps: START_STEPS },
@@ -73,7 +73,7 @@ const D1 = [
   ['d1-rail-block', 'rail-block-other-tab', '[data-surface-kind="rail-block"]'],
   ['d1-rail-block-app', 'rail-block-zoom', '[data-surface-kind="rail-block"]'],
   ['d1-rail-block-declined', 'rail-block-declined-note', '[data-surface-kind="rail-block"]'],
-  ['d1-rail-dot', 'rail-dot-collapsed', 'button[aria-label="Record meeting"]'],
+  ['d1-rail-dot', 'rail-dot-collapsed', 'button[aria-label="Meetings"]'],
   ['d1-calendar-line', 'calendar-line', '[data-calendar-line]'],
   ['d1-call-over', 'call-over-hint', '[role="group"][aria-label="Meeting in progress"]'],
   ['d1-countdown', 'tab-closed-countdown', '[role="group"][aria-label="Meeting in progress"]'],

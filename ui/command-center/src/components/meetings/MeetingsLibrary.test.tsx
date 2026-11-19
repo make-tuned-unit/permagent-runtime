@@ -171,11 +171,11 @@ describe('MeetingsLibrary', () => {
     expect(listMeetings.mock.calls.length).toBe(calls);
   });
 
-  it('shows no New meeting button until something can answer it (absent, not inert), and points first-run at Record', async () => {
+  it('shows no New meeting button until something can answer it (absent, not inert), and points first-run at Meetings', async () => {
     listMeetings.mockResolvedValue({ meetings: [] });
     await render();
     expect(byText(m.container, 'button', 'New meeting')).toBeUndefined();
-    expect(m.container.textContent).toContain('Use Record in the sidebar');
+    expect(m.container.textContent).toContain('Use Meetings in the sidebar');
     m.unmount();
     const off = onNewMeeting(() => {});
     listMeetings.mockResolvedValue({ meetings: [item('a')] });

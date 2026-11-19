@@ -6,7 +6,7 @@
  * controls of the surface under review.
  */
 import type { CSSProperties, ReactNode } from 'react';
-import { FiBell, FiClock, FiCode, FiFolder, FiHome, FiList, FiMic, FiSettings, FiShare2, FiZap } from 'react-icons/fi';
+import { FiBell, FiClock, FiCode, FiFolder, FiHome, FiMic, FiSettings, FiShare2, FiZap } from 'react-icons/fi';
 import {
   font, glassSeamShadow, metrics, radius, shape, shell, space, tabularNums, textSize, type,
 } from '../src/styles/tokens';
@@ -50,9 +50,9 @@ export function Shell({ at, recording, children, overlay, recordSlot, aboveRecor
   collapsed?: boolean;
   /** The REAL Record row (MeetingRecorder), in place of the stand-in row. */
   recordSlot?: ReactNode;
-  /** Which rail row is current. `record` marks the Record row as the popover's anchor. */
+  /** Which rail row is current. `record` / `meetings` both mark the combined Meetings control. */
   at: RailSpot;
-  /** A meeting is live: the Record row shows the elapsed time and a red dot. */
+  /** A meeting is live: the Meetings row shows the elapsed time and a red dot. */
   recording?: string;
   children: ReactNode;
   /** Floating layer (popover, live panel), positioned against the window. */
@@ -64,6 +64,7 @@ export function Shell({ at, recording, children, overlay, recordSlot, aboveRecor
     background: gradient.workspace, color: colors.text, fontFamily: font.body,
   };
   const g = 18;
+  const meetingsActive = at === 'record' || at === 'meetings';
   return (
     <div style={frame} data-frame>
       <div style={{
@@ -89,13 +90,12 @@ export function Shell({ at, recording, children, overlay, recordSlot, aboveRecor
           <RailRow
             collapsed={collapsed}
             icon={<FiMic size={g} />}
-            label={recording ? 'Recording' : 'Record'}
-            active={at === 'record'}
+            label={recording ? 'Recording' : 'Meetings'}
+            active={meetingsActive}
             live={Boolean(recording)}
             trailing={recording ? <span style={{ ...tabularNums, fontSize: textSize.micro, color: colors.textMuted }}>{recording}</span> : undefined}
           />
         )}
-        <RailRow collapsed={collapsed} icon={<FiList size={g} />} label="Meetings" active={at === 'meetings'} />
         <RailRow collapsed={collapsed} icon={<FiClock size={g} />} label="History" />
         <RailRow collapsed={collapsed} icon={<FiBell size={g} />} label="Notifications" />
         <RailRow collapsed={collapsed} icon={<FiSettings size={g} />} label="Settings" />

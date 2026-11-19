@@ -178,12 +178,12 @@ describe('the cards on the recorder', () => {
   it('the sidebar row says "Paused" with no time when the pause instant is unknown', async () => {
     Object.assign(mockDictation, { state: 'paused', pausedTimeKnown: false });
     await render();
-    const row = document.querySelector('button[aria-label="Record meeting"]')!;
+    const row = document.querySelector('button[aria-label="Meetings"]')!;
     expect(row.textContent).toContain('Paused');
     expect(row.textContent).not.toMatch(/Paused\s*\d/);
     mockDictation.pausedTimeKnown = true;
     await render();
-    expect(document.querySelector('button[aria-label="Record meeting"]')!.textContent).toMatch(/Paused\s*\d/);
+    expect(document.querySelector('button[aria-label="Meetings"]')!.textContent).toMatch(/Paused\s*\d/);
   });
 
   it('with nothing kept, a stopped recorder says so plainly and offers only Dismiss', async () => {

@@ -1,15 +1,19 @@
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 /**
- * MeetingRecorder — the sidebar "Record" row and the three meeting surfaces it
- * drives (spec docs/design/MEETINGS_EXPERIENCE_DESIGN_2026-11-18.md §4a-4c):
+ * MeetingRecorder — the sidebar Meetings row and the surfaces it drives
+ * (spec docs/design/MEETINGS_EXPERIENCE_DESIGN_2026-11-18.md §4a-4c, plus the
+ * library that used to be a second rail row under Record):
  *
  *  Start        a popover beside the row (MeetingStartPopover): project
- *               pre-filled, one Start, Options for title / people / sides.
+ *               pre-filled, one Start, Options for title / people / sides,
+ *               and "All meetings" into the library.
  *  In the call  a fixed-size panel (LivePanel) — floating, or docked in the chat
  *               column when the dock is open (the in-app browser paints over
  *               anything that floats).
  *  Just after   the same panel becomes a card (AfterCard) that follows the
  *               write-up; the app does not navigate and no toast is shown.
+ *  Library      expanded-rail list control, Start's "All meetings", or
+ *               right-click on the row — same Meetings panel as before.
  *
  * This file is the container: it owns the recorder hook and maps what the hook
  * truly knows onto the props-only components. It never invents data — the level
@@ -32,7 +36,7 @@ import {
   type MeetingDictationState, type MeetingDraft, type MeetingFailureCode, type MeetingTriageView, type RecordingSources,
 } from '../../hooks/useMeetingDictation';
 import type { SystemAudioApp } from '../../lib/systemAudio';
-import { FiMic } from 'react-icons/fi';
+import { FiList, FiMic } from 'react-icons/fi';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
@@ -518,6 +522,13 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   if (lastWasError.current !== (state === 'error')) { if (state === 'error') failureSeq.current = ++failureEvents; lastWasError.current = state === 'error'; }
 
   const settings = () => useCommandCenter.getState().setActivePanel('settings');
+  const meetingsOpen = useCommandCenter(s => s.activePanel === 'meetings');
+  const openLibrary = useCallback(() => {
+    closeStart();
+    const cc = useCommandCenter.getState();
+    if (cc.activePanel !== 'meetings') cc.closeMeeting();
+    cc.setActivePanel(cc.activePanel === 'meetings' ? 'chat' : 'meetings');
+  }, [closeStart]);
   const openLast = () => {
     if (!triage) return;
     const m = triage.meeting;
@@ -656,76 +667,125 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
 
   const recording = state === 'recording';
   const paused = state === 'paused' || state === 'pausing' || state === 'stop-unconfirmed' || state === 'resuming';
+  const railActive = startOpen || meetingsOpen;
   const frame = useExitFrame(panel);
   return (
     <>
-      {/* The rail's Record row. Neutral in every state: the only red is the 8px
-          dot on the icon while a meeting is running (nothing pulses). The accent
-          fill marks the row only while its Start popover is open. Mirrors
-          SidebarRow; it declares NO inline transition, so it snaps with the
-          rail like every other nav row. */}
-      <Tooltip content={recordButtonTooltip(state, { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null })} placement="right">
-        <Button size="legacy"
-          ref={recordRef}
-          colors={colors}
-          variant="bare"
-          onClick={onButton}
-          aria-label="Record meeting"
-          aria-haspopup="dialog"
-          aria-expanded={startOpen}
+      {/* One Meetings control for Start / live / library. Neutral in every state:
+          the only red is the 8px dot on the mic while a meeting is running.
+          Accent fill + edge mark while Start is open or the library is up.
+          Expanded rail adds a list control; collapsed uses right-click or
+          Start → All meetings. Snaps with SidebarRow (no inline transition). */}
+      <div
+        data-testid="meetings-rail"
+        style={{
+          display: 'flex', alignItems: 'center', gap: open ? space.xs : 0,
+          width: open ? `calc(100% - ${space.xxl}px)` : 40,
+          margin: open ? `0 ${space.md}px` : '0 auto',
+          position: 'relative',
+        }}
+      >
+        <span
+          aria-hidden
           style={{
-            '--pa-btn-bg': startOpen ? colors.cyanSoft : 'transparent',
-            '--pa-btn-fg': startOpen ? colors.accentText : colors.textMuted,
-            '--pa-btn-border': startOpen ? colors.borderHi : 'transparent',
-            '--pa-btn-bg-hover': startOpen ? colors.cyanSoft : colors.borderHi,
-            '--pa-btn-border-hover': startOpen ? colors.borderHi : 'transparent',
-            '--pa-btn-fg-hover': colors.accentText,
-            '--pa-btn-bg-active': startOpen ? colors.cyanSoft : colors.borderHi,
-            '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
-            '--pa-btn-radius': `${shape.selection}px`,
-            '--pa-btn-weight': busy ? 600 : 500,
-            width: open ? `calc(100% - ${space.xxl}px)` : 40,
-            height: 40,
-            gap: space.xl,
-            justifyContent: open ? 'flex-start' : 'center',
-            // EXACTLY the rule `SidebarRow` uses: one rule keeps four rows in step.
-            margin: open ? `0 ${space.md}px` : '0 auto',
-            cursor: state === 'finishing' ? 'default' : 'pointer',
-            fontFamily: font.body, fontSize: textSize.small,
-            textAlign: 'left',
-          } as CSSProperties}
-        >
-          <span style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
-            <FiMic size={18} />
-            <FadePresence show={call.surface === 'rail-dot' && !recording && !paused}>
-              <span aria-hidden data-call-dot="" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
-            </FadePresence>
-            {(recording || paused) && (
-              <span aria-hidden data-rec-dot="" style={{
-                position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
-                background: recording ? colors.dangerStrong : colors.textMutedOnGlass,
-              }} />
-            )}
-          </span>
-          {open && (
-            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', lineHeight: 1.2 }}>
-              <span style={{ whiteSpace: 'nowrap' }}>
-                {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
-                  : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
-                  : state === 'finishing' ? 'Saving…' : 'Record'}
-              </span>
-              {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
-              <FadePresence show={Boolean(call.calendarLine) && !recording && !paused && state !== 'finishing'}>
-                <span data-calendar-line="" style={{ display: 'flex', minWidth: 0, marginRight: -space.xl, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
-                  {/* The time is the part that matters: the title gives way first. It may run into the row's right padding. */}
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{calLine?.event.title}</span>
-                  <span style={{ flexShrink: 0 }}>, {calLine ? eventTime(calLine.event.startMs) : ''}</span>
-                </span>
+            position: 'absolute', left: -8, top: '50%',
+            width: 3, height: 18, marginTop: -9,
+            borderRadius: shape.mark, background: colors.cyan,
+            opacity: railActive ? 1 : 0,
+            transform: railActive ? 'scaleY(1)' : 'scaleY(0)',
+            pointerEvents: 'none',
+          }}
+        />
+        <Tooltip content={recordButtonTooltip(state, { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null })} placement="right">
+          <Button size="legacy"
+            ref={recordRef}
+            colors={colors}
+            variant="bare"
+            onClick={onButton}
+            onContextMenu={e => { e.preventDefault(); openLibrary(); }}
+            aria-label="Meetings"
+            aria-haspopup="dialog"
+            aria-expanded={startOpen}
+            aria-current={meetingsOpen ? 'page' : undefined}
+            style={{
+              '--pa-btn-bg': railActive ? colors.cyanSoft : 'transparent',
+              '--pa-btn-fg': railActive ? colors.accentText : colors.textMuted,
+              '--pa-btn-border': railActive ? colors.borderHi : 'transparent',
+              '--pa-btn-bg-hover': railActive ? colors.cyanSoft : colors.borderHi,
+              '--pa-btn-border-hover': railActive ? colors.borderHi : 'transparent',
+              '--pa-btn-fg-hover': colors.accentText,
+              '--pa-btn-bg-active': railActive ? colors.cyanSoft : colors.borderHi,
+              '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
+              '--pa-btn-radius': `${shape.selection}px`,
+              '--pa-btn-weight': busy || railActive ? 600 : 500,
+              flex: open ? 1 : undefined,
+              minWidth: 0,
+              width: open ? undefined : 40,
+              height: 40,
+              gap: space.xl,
+              justifyContent: open ? 'flex-start' : 'center',
+              cursor: state === 'finishing' ? 'default' : 'pointer',
+              fontFamily: font.body, fontSize: textSize.small,
+              textAlign: 'left',
+            } as CSSProperties}
+          >
+            <span style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
+              <FiMic size={18} />
+              <FadePresence show={call.surface === 'rail-dot' && !recording && !paused}>
+                <span aria-hidden data-call-dot="" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
               </FadePresence>
+              {(recording || paused) && (
+                <span aria-hidden data-rec-dot="" style={{
+                  position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
+                  background: recording ? colors.dangerStrong : colors.textMutedOnGlass,
+                }} />
+              )}
             </span>
-          )}
-        </Button>
-      </Tooltip>
+            {open && (
+              <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', lineHeight: 1.2 }}>
+                <span style={{ whiteSpace: 'nowrap' }}>
+                  {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
+                    : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
+                    : state === 'finishing' ? 'Saving…' : 'Meetings'}
+                </span>
+                {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
+                <FadePresence show={Boolean(call.calendarLine) && !recording && !paused && state !== 'finishing'}>
+                  <span data-calendar-line="" style={{ display: 'flex', minWidth: 0, marginRight: -space.xl, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
+                    {/* The time is the part that matters: the title gives way first. It may run into the row's right padding. */}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{calLine?.event.title}</span>
+                    <span style={{ flexShrink: 0 }}>, {calLine ? eventTime(calLine.event.startMs) : ''}</span>
+                  </span>
+                </FadePresence>
+              </span>
+            )}
+          </Button>
+        </Tooltip>
+        {open && (
+          <Tooltip content="All meetings" placement="right">
+            <Button size="legacy"
+              colors={colors}
+              variant="bare"
+              data-testid="meetings-library-rail"
+              aria-label="All meetings"
+              aria-current={meetingsOpen ? 'page' : undefined}
+              onClick={openLibrary}
+              style={{
+                '--pa-btn-bg': meetingsOpen ? colors.cyanSoft : 'transparent',
+                '--pa-btn-fg': meetingsOpen ? colors.accentText : colors.textMuted,
+                '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': colors.borderHi,
+                '--pa-btn-fg-hover': colors.accentText,
+                '--pa-btn-pad': '0',
+                '--pa-btn-radius': `${shape.selection}px`,
+                width: 32, height: 40, flexShrink: 0,
+                justifyContent: 'center',
+              } as CSSProperties}
+            >
+              <FiList size={16} />
+            </Button>
+          </Tooltip>
+        )}
+      </div>
 
       <MeetingStartPopover
         anchorRef={popoverAnchor} placement={popoverPlacement} open={startOpen}
@@ -744,6 +804,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         heading={prefill ? { title: prefill.heading, sub: prefill.sub } : null}
         attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
         onStart={handleStart}
+        onOpenLibrary={() => { closeStart(); const cc = useCommandCenter.getState(); cc.closeMeeting(); cc.setActivePanel('meetings'); }}
       />
 
       {frame && createPortal(frame, dockSlot ?? document.body)}

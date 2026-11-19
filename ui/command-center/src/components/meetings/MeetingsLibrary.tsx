@@ -215,7 +215,7 @@ export function MeetingsLibrary({ onOpen, visible = true }: { onOpen: (meetingId
         <div style={{ maxWidth: 420 }}>
           <h2 style={{ ...type.title2, fontWeight: 600, margin: 0, color: colors.text }}>No meetings yet</h2>
           <p style={{ fontSize: textSize.body, lineHeight: 1.45, color: colors.textMuted, margin: `${space.md}px 0 0` }}>
-            {canStart ? 'Start one before your next call.' : 'Use Record in the sidebar to start one before your next call.'} Permagent listens on this Mac, no bot joins, and the notes, to-dos and follow-ups land here when you finish.
+            {canStart ? 'Start one before your next call.' : 'Use Meetings in the sidebar to start one before your next call.'} Permagent listens on this Mac, no bot joins, and the notes, to-dos and follow-ups land here when you finish.
           </p>
         </div>
       </div>,
