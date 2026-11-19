@@ -102,7 +102,7 @@ describe('qualifying and letting go', () => {
 });
 
 describe('what is a call', () => {
-  const on = (url: string, cam: TabCapture['cam'] = 'none', events: CalEvent[] = []) =>
+  const on = (url: string, cam: 'none' | 'active' | 'muted' = 'none', events: CalEvent[] = []) =>
     run([env({}), meta(t0, 'browser-1', url, 'Page'), { type: 'calendar', now: t0, events }, sig(t0, 'browser-1', 'active', cam)]);
   it('a known host is offered by name; an unnamed known host reads "A call in this tab"', () => {
     expect(decide(on('https://meet.jit.si/x'), t0 + 2000).offer?.line1).toBe('A call in this tab');
@@ -284,8 +284,8 @@ describe('calendar alone (design 3.5)', () => {
   it('shows from 2 minutes before to 10 minutes after the start, and never offers', () => {
     expect(at(t0 - T.calBeforeMs - 1).calendarLine).toBeNull();
     expect(at(t0 - T.calBeforeMs).calendarLine?.event.title).toBe('Acme renewal sync');
-    expect(at(t0 + T.calAfterMs).calendarLine).not.toBeNull();
-    expect(at(t0 + T.calAfterMs + 1).calendarLine).toBeNull();
+    expect(at(t0 + T.calAfterMs - 1).calendarLine).not.toBeNull();
+    expect(at(t0 + T.calAfterMs).calendarLine).toBeNull();
     expect(at(t0).offer).toBeNull();
   });
   it('an event without a call link says nothing', () => {

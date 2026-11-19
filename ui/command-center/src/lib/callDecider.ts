@@ -379,16 +379,16 @@ export interface Decision {
 }
 
 export function inEventWindow(e: CalEvent, now: number): boolean {
-  return e.hasCallLink && now >= e.startMs - T.calBeforeMs && now <= e.startMs + T.calAfterMs && e.endMs > now;
+  return e.hasCallLink && now >= e.startMs - T.calBeforeMs && now < e.startMs + T.calAfterMs && e.endMs > now;
 }
 
 function hasLinkEvent(s: DeciderState, now: number): boolean {
-  return s.events.some(e => e.hasCallLink && Math.abs(e.startMs - now) <= T.matchMs && e.endMs > now);
+  return s.events.some(e => e.hasCallLink && Math.abs(e.startMs - now) < T.matchMs && e.endMs > now);
 }
 
 /** The event this call belongs to: one with a link to the same host first, then any link, then the nearest. */
 export function matchEvent(events: CalEvent[], host: string | null, now: number): CalEvent | null {
-  const ok = events.filter(e => Math.abs(e.startMs - now) <= T.matchMs && e.endMs > now
+  const ok = events.filter(e => Math.abs(e.startMs - now) < T.matchMs && e.endMs > now
     && !(e.callHost && host && !hostMatches(host, e.callHost) && !hostMatches(e.callHost, host)));
   const rank = (e: CalEvent) => (e.hasCallLink && e.callHost && host && hostMatches(host, e.callHost) ? 0 : e.hasCallLink ? 1 : 2);
   return ok.sort((a, b) => rank(a) - rank(b) || Math.abs(a.startMs - now) - Math.abs(b.startMs - now))[0] ?? null;
