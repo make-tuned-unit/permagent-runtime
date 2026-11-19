@@ -25,7 +25,7 @@ import { SidesIndicator, type Sides } from './SidesIndicator';
 export type LiveState = 'recording' | 'pausing' | 'paused' | 'stop-unconfirmed' | 'resuming';
 export type LiveSection = 'people' | 'transcript' | 'sound';
 
-export interface TranscriptLine { who: 'You' | 'Them'; text: string }
+export interface TranscriptLine { who: 'You' | 'Them'; text: string; /** "12:04" on the meeting clock, when the recorder knows it. */ at?: string }
 
 /** Split the recorder's preview text into lines by who said them. Pure; tested.
  *  No times: the recorder does not know a moment per line yet. */
@@ -56,6 +56,8 @@ export interface LivePanelProps {
   hint: LiveHintValue | null;
   /** The recorder's preview text (see transcriptLines). */
   transcript: string;
+  /** Lines with their times, from the native recorder; used instead of `transcript` when given. */
+  lines?: TranscriptLine[];
   attendees: MeetingAttendeeInput[];
   onAddAttendee: (a: { entityUuid?: string; displayName: string; email?: string | null }) => boolean;
   onRemoveAttendee: (key: string) => void;
@@ -98,7 +100,8 @@ export function LivePanel(p: LivePanelProps) {
   }, [section]);
 
   const title = p.title || p.autoTitle;
-  const lines = useMemo(() => transcriptLines(p.transcript), [p.transcript]);
+  const parsed = useMemo(() => transcriptLines(p.transcript), [p.transcript]);
+  const lines = p.lines ?? parsed;
   const setNotepad = (el: HTMLTextAreaElement | null) => {
     ownNotepad.current = el;
     if (typeof p.notepadRef === 'function') p.notepadRef(el);
@@ -141,7 +144,7 @@ export function LivePanel(p: LivePanelProps) {
         )}
         <span style={{ flex: 1 }} />
         <span style={{ ...tabularNums, fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap' }}>
-          {paused || busy && p.state === 'pausing' ? `Paused at ${p.elapsed}` : p.elapsed}
+          {paused || busy && p.state === 'pausing' ? (p.elapsed ? `Paused at ${p.elapsed}` : 'Paused') : p.elapsed}
         </span>
       </div>
 
@@ -253,6 +256,7 @@ function TranscriptPeek({ lines }: { lines: TranscriptLine[] }) {
         <div style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass }}>Words appear here a few seconds after they are said.</div>
       ) : lines.map((l, i) => (
         <div key={i} style={{ fontSize: textSize.body, lineHeight: 1.4, color: colors.text }}>
+          {l.at && <span style={{ ...tabularNums, fontSize: textSize.caption, color: colors.textMutedOnGlass, marginRight: space.sm }}>{l.at}</span>}
           <span style={{ fontWeight: 600 }}>{l.who}</span>{' '}{l.text}
         </div>
       ))}
@@ -264,10 +268,23 @@ function TranscriptPeek({ lines }: { lines: TranscriptLine[] }) {
  *  remounts (the chat dock opening or closing) does not shake again. */
 const shaken = new Set<string>();
 
+/** "Starting…": the panel while the recorder starts (up to 5 s), so it is never blank. Props only. */
+export function StartingBody({ title }: { title: string }) {
+  const { colors } = useTheme();
+  return (
+    <>
+      <div style={{ ...type.headline, color: colors.text }}>{title}</div>
+      <div role="status" style={{ fontSize: textSize.body, color: colors.text }}>Starting…</div>
+    </>
+  );
+}
+
 /** B12: could not start, or stopped by itself. Props only. The cause is in
  *  `body` (one sentence per failure code, written by the container). */
-export function CouldNotStartBody({ title = 'Could not start the meeting', body, shakeKey, onTryAgain, onDismiss }: {
+export function CouldNotStartBody({ title = 'Could not start the meeting', body, shakeKey, onTryAgain, onDismiss, primary, secondary }: {
   title?: string; body: string; shakeKey?: string; onTryAgain?: () => unknown; onDismiss: () => unknown;
+  /** B12 (a recorder that stopped by itself): `[[ Write notes ]] [ Start again ]` replace Try again and Dismiss. */
+  primary?: { label: string; onClick: () => unknown }; secondary?: { label: string; onClick: () => unknown };
 }) {
   const { colors } = useTheme();
   const [shake] = useState(() => (shakeKey === undefined || shaken.has(shakeKey) ? false : (shaken.add(shakeKey), true)));
@@ -281,9 +298,11 @@ export function CouldNotStartBody({ title = 'Could not start the meeting', body,
       </div>
       {/* Shakes once when the failure happens, with the text above (never the shake alone). */}
       <div className={shake ? 'pa-mtg-shake' : undefined} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
-        {onTryAgain && <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => onTryAgain()}>Try again</Button>}
+        {primary && <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => primary.onClick()}>{primary.label}</Button>}
+        {secondary && <Button colors={colors} variant="ghost" size="large" flashSuccess={false} onClick={() => secondary.onClick()}>{secondary.label}</Button>}
+        {!primary && onTryAgain && <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => onTryAgain()}>Try again</Button>}
         <span style={{ flex: 1 }} />
-        <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => onDismiss()} style={{ '--pa-btn-fg': colors.textMutedOnGlass } as CSSProperties}>Dismiss</Button>
+        {!primary && <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => onDismiss()} style={{ '--pa-btn-fg': colors.textMutedOnGlass } as CSSProperties}>Dismiss</Button>}
       </div>
     </>
   );

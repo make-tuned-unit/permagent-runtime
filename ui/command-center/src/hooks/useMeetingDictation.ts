@@ -41,6 +41,16 @@ import {
 } from '../lib/systemAudio';
 import { getDictationReadiness, useDictationReadiness } from '../lib/dictationReadiness';
 import { encodeWav } from './useDictation';
+import {
+  asMeetingError, listenMeetingEvents, meetingCapabilities, meetingDiscard, meetingPause, meetingResume,
+  meetingStart, meetingStatus, meetingStop, noteRecorderState,
+  type MeetingEventHandlers, type MeetingStatus, type MeetingStopReceipt,
+} from '../lib/meetingRecorder';
+import {
+  HEARD_LEVEL, LEVEL_STEP_MS, applyWarning, buildVocabulary, composeNativeTranscript, insertSegment,
+  levelBar, nativeLines, nativePreview, nativeSidesCaptured, pruneWarnings, pushLevel, recorderFailureCode,
+  type ActiveWarning, type NativeSegment,
+} from './nativeMeeting';
 
 /** What failed, as a code the UI maps to its own sentence — never parse the
  *  prose in `error` / `systemAudioError`. Additive: those strings are unchanged. */
@@ -51,6 +61,7 @@ export type MeetingFailureCode =
   | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
   | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed' | 'previous-meeting-closing'
   | 'meeting-deleted'
+  | 'recorder-failed' | 'recorder-unsupported' | 'end-failed' | 'meeting-lost' | 'recorder-not-ready'
   | 'unknown';
 
 export type MeetingDictationState =
@@ -74,6 +85,9 @@ export interface SavedNoteRef {
  *  short enough that a meeting never nears the 25 MB upload cap (at 16 kHz,
  *  45 s ≈ 1.4 MB) while allowing transcript updates during long calls. */
 export const MEETING_CHUNK_SECONDS = 45;
+
+/** How long Start waits for the recorder probe before saying Permagent is still getting ready. */
+export const PROBE_WAIT_MS = 3000;
 
 /** Marker left in the transcript where a chunk's transcription failed. */
 export const GAP_MARKER = '[… a segment could not be transcribed …]';
@@ -339,6 +353,16 @@ export const MAX_DRAFTS = 5;
 /** Quiet time after a keystroke before the notepad is stashed. Exported for tests. */
 export const NOTES_STASH_DEBOUNCE_MS = 400;
 
+/** The id of the native recorder's meeting that is running, kept so a reloaded webview does not
+ *  flash it as a "recovered" meeting before `meeting_status` has answered. */
+const NATIVE_ACTIVE_KEY = 'permagent-meeting-native-active';
+function nativeActiveMarker(): string | null {
+  try { return localStorage.getItem(NATIVE_ACTIVE_KEY); } catch { return null; }
+}
+function setNativeActiveMarker(id: string | null): void {
+  try { if (id) localStorage.setItem(NATIVE_ACTIVE_KEY, id); else localStorage.removeItem(NATIVE_ACTIVE_KEY); } catch { /* storage unavailable */ }
+}
+
 export function draftKey(startedAtISO: string): string {
   return `${DRAFT_PREFIX}${startedAtISO}`;
 }
@@ -372,6 +396,19 @@ export interface MeetingDraft {
   sides?: 'mic' | 'system' | 'both';
   /** The exact `meeting` object the stop composed, frozen with `title`/`body`. */
   meeting?: MeetingSaveMeta;
+  /** A meeting recorded by the native recorder: its transcript lines (the recorder does not send events
+   *  again after a reload, so they live here), what it listened to, and the instant its clock started. */
+  native?: NativeDraft;
+}
+
+/** What the native recorder's meeting keeps in its recovery draft. */
+export interface NativeDraft {
+  segments: NativeSegment[];
+  sources: RecordingSources;
+  /** Epoch ms of meeting time 0 (the recorder's clock; pauses count). */
+  clockZero: number;
+  /** Stretches recorded and not transcribed, from the stop receipt. */
+  backfill?: number;
 }
 
 /** The `meeting` object a recovered draft is saved with: the frozen one when
@@ -438,6 +475,8 @@ export interface LastSavedMeeting {
   /** Shown on the after card. Absent on entries stored before they existed. */
   title?: string;
   durationSeconds?: number;
+  /** Stretches of this meeting that were recorded and not transcribed (native recorder), shown on the after card. */
+  backfill?: number;
 }
 
 const LAST_SAVED_KEY = 'permagent-meeting-last-saved';
@@ -639,6 +678,7 @@ export function readDrafts(): MeetingDraft[] {
 /** Compose a draft's body with the same honesty rule as a live stop: the
  *  two-speaker form only when far-side audio actually exists. */
 export function composeDraftBody(d: MeetingDraft): string {
+  if (d.native) return composeNativeTranscript(d.native.segments);
   return composeTranscriptBody(d.parts, d.farParts);
 }
 
@@ -654,6 +694,29 @@ export function composeDraftBody(d: MeetingDraft): string {
 export function composeTranscriptBody(parts: string[], farParts: string[]): string {
   const anyFar = farParts.some(p => p.trim().length > 0);
   return anyFar ? composeMeetingTranscript(parts, farParts) : joinTranscript(parts);
+}
+
+/** One meeting on the native recorder, from Start (or from a reload that found it running) to its save. */
+interface NativeSession {
+  meetingId: string;
+  asked: 'mic' | 'system' | 'both';
+  segments: NativeSegment[];
+  /** `meeting_start` has answered; before that a `failed` event waits (the start's own rejection reports it). */
+  startResolved: boolean;
+  failedWhileStarting?: string;
+  /** A stop or a failure is already being handled. */
+  ending: boolean;
+  stopped: boolean;
+  backfill: number;
+  waiters: Array<() => void>;
+}
+
+interface NativeApi {
+  start(target: MeetingTarget, o: { mic: boolean; system: boolean; app: SystemAudioApp | null }): Promise<void>;
+  pause(): Promise<boolean>;
+  resume(): Promise<boolean>;
+  stop(): Promise<SavedNoteRef | null>;
+  discard(): void;
 }
 
 export function useMeetingDictation() {
@@ -734,7 +797,8 @@ export function useMeetingDictation() {
   // A notes-only draft counts: the notepad is the user's words too.
   const [recoveredDrafts, setRecoveredDrafts] = useState<MeetingDraft[]>(() => {
     migrateLegacyDraft();
-    return readDrafts();
+    const live = nativeActiveMarker();
+    return live ? readDrafts().filter(d => d.recordingId !== live) : readDrafts();
   });
   const [draftPersistenceError, setDraftPersistenceError] = useState<string | null>(null);
 
@@ -771,8 +835,32 @@ export function useMeetingDictation() {
     attendeesRef.current = []; setAttendees([]);
   }, []);
   useEffect(() => { if (state === 'recording') stopInstantRef.current = null; }, [state]);
+
+  // ── The native recorder's state (see the block after `retrySave`) ───────────
+  // When `meeting_capabilities` says `recorder: true`, the webview records nothing: the shell does,
+  // and this hook sends commands and listens. None of this is read on the old pipeline.
+  const nativeRef = useRef<NativeSession | null>(null);
+  const nativeCapsRef = useRef<{ recorder: boolean; systemAudio: boolean } | undefined>(undefined);
+  const nativeReadyRef = useRef<Promise<void>>(Promise.resolve());
+  const nativeHandlersRef = useRef<MeetingEventHandlers | null>(null);
+  const nativeApiRef = useRef<NativeApi | null>(null);
+  const discardInFlightRef = useRef<Promise<void> | null>(null);
+  /** The pipeline the meeting in hand was started on (Discard follows it, not the probe). */
+  const pipelineUsedRef = useRef<'native' | 'legacy' | null>(null);
+  const [nativeStarting, setNativeStarting] = useState(false);
+  /** After a reload into `paused` the pause instant is unknown: the panel says "Paused" without a time. */
+  const [pausedTimeKnown, setPausedTimeKnown] = useState(true);
+  const clockZeroRef = useRef(0);
+  const levelTimerRef = useRef<ReturnType<typeof setInterval>>();
+  const [nativeMode, setNativeMode] = useState(false);
+  const [nativeRevision, setNativeRevision] = useState(0);
+  const [nativeWarnings, setNativeWarnings] = useState<ActiveWarning[]>([]);
+  const [levels, setLevels] = useState<{ you: number[]; them: number[] }>({ you: [], them: [] });
+  const [nativeHeard, setNativeHeard] = useState({ you: false, them: false, since: 0 });
   /** `sides` of the recording in hand, from what it has actually captured. */
-  const currentSides = () => sidesCaptured({
+  const currentSides = () => nativeRef.current
+    ? nativeSidesCaptured(nativeRef.current.asked, null, nativeRef.current.segments)
+    : sidesCaptured({
     micOpened: !!activeSourcesRef.current?.mic,
     micParts: partsRef.current,
     systemReady: systemReadyRef.current,
@@ -803,7 +891,7 @@ export function useMeetingDictation() {
   const pausedMillisecondsRef = useRef(0);
   const pausePromiseRef = useRef<Promise<boolean> | null>(null);
   // Retained transcript when the note save failed (retrySave re-attempts).
-  const unsavedRef = useRef<{ title: string; body: string; recordingId: string; meeting?: MeetingSaveMeta } | null>(null);
+  const unsavedRef = useRef<{ title: string; body: string; recordingId: string; meeting?: MeetingSaveMeta; backfill?: number } | null>(null);
   // In-flight guards. `state` is a render-time snapshot, so two clicks inside
   // one frame both saw 'recording' (or 'error') and each saved a note — two
   // copies of the meeting, and the kanban pass ran twice.
@@ -855,6 +943,12 @@ export function useMeetingDictation() {
         recordingId: meetingIdRef.current,
         captureInFlightSources: { ...captureInFlightRef.current },
         ...meetingDraftFields(),
+        ...(nativeRef.current && activeSourcesRef.current ? {
+          native: {
+            segments: nativeRef.current.segments, sources: activeSourcesRef.current, clockZero: clockZeroRef.current,
+            ...(nativeRef.current.backfill ? { backfill: nativeRef.current.backfill } : {}),
+          } satisfies NativeDraft,
+        } : {}),
         ...final,
       } satisfies MeetingDraft));
       setDraftPersistenceError(null);
@@ -879,7 +973,11 @@ export function useMeetingDictation() {
 
 
   /** Is the ScreenCaptureKit sidecar present in this build? */
-  const systemAudioAvailable = useCallback(() => probeSystemAudio(), []);
+  const systemAudioAvailable = useCallback(async () => {
+    // The new recorder answers for itself (macOS 14.4 or newer); the old helper is asked as it always was.
+    const caps = await meetingCapabilities();
+    return caps.recorder ? caps.systemAudio : probeSystemAudio();
+  }, []);
 
   /** The current recording's far-side chunk intake. Events and the paths
    *  `stop_system_audio` returns both go through it, so a path is only ever
@@ -1307,6 +1405,30 @@ export function useMeetingDictation() {
       setState('error');
       return;
     }
+    // The native recorder owns capture when it is here; everything below is the old pipeline, untouched.
+    // Which pipeline runs is decided only once the probe has settled (instant outside the desktop app).
+    // The probe normally answers in milliseconds. If it has not within PROBE_WAIT_MS it is hung: do not start on the old
+    // pipeline (this build retired its far-side capture, so it would record the microphone alone without saying so).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await Promise.race([
+      nativeReadyRef.current.then(() => true),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), PROBE_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (!settled && nativeCapsRef.current === undefined) {
+      setError('Permagent is still getting ready.', 'recorder-not-ready');
+      resetMeetingFields();
+      moveTo('error');
+      return;
+    }
+    // A second click that passed the guards above while this awaited must not start a second meeting.
+    if (startingRef.current || stoppingRef.current || resumingRef.current || savingRef.current) return;
+    if (nativeCapsRef.current?.recorder) {
+      pipelineUsedRef.current = 'native';
+      await nativeApiRef.current?.start(nextTarget, { mic: micWanted, system: systemAudio, app });
+      return;
+    }
+    pipelineUsedRef.current = 'legacy';
     const startLifecycleGeneration = lifecycleGenerationRef.current;
     const startRecordingIdentity = recordingIdRef.current;
     startingRef.current = true;
@@ -1603,6 +1725,7 @@ export function useMeetingDictation() {
    *  transcription queues keep draining in the background after capture has
    *  stopped; intentional pauses are not gap markers. */
   const pause = useCallback((): Promise<boolean> => {
+    if (nativeRef.current && nativeApiRef.current) return nativeApiRef.current.pause();
     if (pausePromiseRef.current) return pausePromiseRef.current;
     if (stateRef.current !== 'recording' || !targetRef.current || startingRef.current
       || stoppingRef.current || resumingRef.current) return Promise.resolve(false);
@@ -1676,6 +1799,7 @@ export function useMeetingDictation() {
    *  durable recording identity and draft. */
   const resume = useCallback(async (): Promise<boolean> => {
     if (draftWriteFailedRef.current) return false;
+    if (nativeRef.current && nativeApiRef.current) return nativeApiRef.current.resume();
     if ((stateRef.current !== 'paused' && stateRef.current !== 'stop-unconfirmed') || !targetRef.current || resumingRef.current
       || stoppingRef.current || savingRef.current || pausePromiseRef.current || stopRequestedRef.current) return false;
     const needsStopConfirmation = stateRef.current === 'stop-unconfirmed';
@@ -1955,7 +2079,7 @@ export function useMeetingDictation() {
   /** One save attempt. Failure keeps the transcript for `retrySave`; a save
    *  already in flight makes a second attempt a no-op, not a second note. */
   const attemptSave = useCallback(
-    async (t: MeetingTarget, title: string, body: string, recordingId: string, meeting?: MeetingSaveMeta): Promise<SavedNoteRef | null> => {
+    async (t: MeetingTarget, title: string, body: string, recordingId: string, meeting?: MeetingSaveMeta, backfill?: number): Promise<SavedNoteRef | null> => {
       if (savingRef.current) return null;
       savingRef.current = true;
       const { projectId } = t;
@@ -1969,6 +2093,7 @@ export function useMeetingDictation() {
           savedAt: new Date().toISOString(),
           title: meeting?.title ?? title,
           ...(durationOf(meeting) !== undefined ? { durationSeconds: durationOf(meeting) } : {}),
+          ...(backfill ? { backfill } : {}),
         }, created.triage);
         resetMeetingFields();
         setState('idle');
@@ -1998,6 +2123,7 @@ export function useMeetingDictation() {
   /** Stop recording, transcribe the tail, and save the note. Resolves to the
    *  saved note's identity so callers can deep-link to it, or null. */
   const stop = useCallback(async (): Promise<SavedNoteRef | null> => {
+    if (nativeRef.current && nativeApiRef.current) return nativeApiRef.current.stop();
     const currentState = stateRef.current;
     const targetForSave = targetRef.current;
     if ((currentState !== 'recording' && currentState !== 'paused' && currentState !== 'stop-unconfirmed') || !targetForSave || stoppingRef.current
@@ -2102,11 +2228,531 @@ export function useMeetingDictation() {
     setState('finishing');
     // The SAME recording id as the failed attempt — never a fresh one: if the
     // first save landed and only its response was lost, this returns it.
-    return attemptSave(target, unsaved.title, unsaved.body, unsaved.recordingId, unsaved.meeting);
+    return attemptSave(target, unsaved.title, unsaved.body, unsaved.recordingId, unsaved.meeting, unsaved.backfill);
   }, [target, attemptSave]);
+
+  // ── The native recorder ────────────────────────────────────────────────────
+  // The contract is the header of `ui/desktop/src-tauri/src/meeting_recorder.rs`. The order that is safe:
+  // subscribe to the events (all five, awaited), THEN `meeting_status`, THEN act. A recording belongs to the
+  // app, not to this window: a reload finds it running (and the events it missed are not sent again, so the
+  // lines live in the recovery draft), and unmounting only unsubscribes.
+  const levelAccRef = useRef({ meSum: 0, meN: 0, thSum: 0, thN: 0 });
+  const levelBarsRef = useRef<{ you: number[]; them: number[] }>({ you: [], them: [] });
+  const heardRef = useRef({ you: false, them: false, since: 0 });
+  const moveTo = useCallback((next: MeetingDictationState) => { stateRef.current = next; setState(next); }, []);
+  const stopNativeTimers = useCallback(() => { clearInterval(timerRef.current); clearInterval(levelTimerRef.current); }, []);
+  const resetHeard = useCallback((them: boolean) => {
+    heardRef.current = { you: false, them, since: Date.now() };
+    setNativeHeard(heardRef.current);
+  }, []);
+  /** The clock and the level bars. The clock is the RECORDER's: it runs through pauses, so a line's time
+   *  and the elapsed time agree; a pause freezes the display, not the clock. */
+  const startNativeTimers = useCallback(() => {
+    stopNativeTimers();
+    const tick = () => {
+      const at = pausedAtRef.current ?? Date.now();
+      setElapsedSeconds(Math.max(0, Math.floor((at - clockZeroRef.current) / 1000)));
+      setNativeWarnings(w => pruneWarnings(w, Date.now()));
+    };
+    tick();
+    timerRef.current = setInterval(tick, 1000);
+    levelTimerRef.current = setInterval(() => {
+      if (stateRef.current === 'paused') return;
+      const a = levelAccRef.current;
+      const you = a.meN ? a.meSum / a.meN : 0;
+      const them = a.thN ? a.thSum / a.thN : 0;
+      levelAccRef.current = { meSum: 0, meN: 0, thSum: 0, thN: 0 };
+      levelBarsRef.current = { you: pushLevel(levelBarsRef.current.you, you), them: pushLevel(levelBarsRef.current.them, them) };
+      setLevels(levelBarsRef.current);
+    }, LEVEL_STEP_MS);
+  }, [stopNativeTimers]);
+  const clearNativeView = useCallback(() => {
+    stopNativeTimers();
+    levelAccRef.current = { meSum: 0, meN: 0, thSum: 0, thN: 0 };
+    levelBarsRef.current = { you: [], them: [] };
+    setLevels(levelBarsRef.current);
+    setNativeWarnings([]);
+    resetHeard(false);
+    setNativeRevision(n => n + 1);
+  }, [stopNativeTimers, resetHeard]);
+
+  /** Wait (bounded) until the recorder says this meeting has stopped; the event is the quick way, the status is the net. */
+  const waitStopped = useCallback(async (s: NativeSession, timeoutMs: number) => {
+    const end = Date.now() + timeoutMs;
+    while (!s.stopped && Date.now() < end) {
+      await new Promise<void>(resolve => {
+        const t = setTimeout(resolve, 2000);
+        s.waiters.push(() => { clearTimeout(t); resolve(); });
+      });
+      if (s.stopped) break;
+      try {
+        const st = await meetingStatus();
+        if (st.meetingId !== s.meetingId || st.state === 'stopped' || st.state === 'failed' || st.state === 'idle') break;
+      } catch { /* keep waiting */ }
+    }
+  }, []);
+
+  /** Every line of a meeting arrives before its `stopped` (the contract), but the command's answer and the events travel
+   *  separately: after the receipt, wait for `stopped` (up to 2 s; after a reload the event is already gone) so the
+   *  last line is in the note. */
+  const awaitStopped = useCallback(async (s: NativeSession) => {
+    if (s.stopped) return;
+    await new Promise<void>(resolve => {
+      const t = setTimeout(resolve, 2000);
+      s.waiters.push(() => { clearTimeout(t); resolve(); });
+    });
+  }, []);
+
+  /** `meeting_stop`: the receipt. `stop-timeout` and `stopping` are not failures: the recorder finishes by itself and
+   *  keeps the receipt, so wait for `stopped` and ask again. */
+  const collectReceipt = useCallback(async (s: NativeSession): Promise<{ receipt: MeetingStopReceipt | null; error: string | null }> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return { receipt: await meetingStop(s.meetingId), error: null };
+      } catch (e) {
+        const err = asMeetingError(e);
+        if (err.code === 'stop-timeout' || err.code === 'stopping') { await waitStopped(s, 40_000); continue; }
+        return { receipt: null, error: err.code };
+      }
+    }
+    return { receipt: null, error: 'stop-timeout' };
+  }, [waitStopped]);
+
+  /** The meeting has ended (the owner pressed End meeting, or a reload found it stopping): collect the receipt,
+   *  compose the note from the lines, and save it by the same path the old pipeline uses. */
+  const finishNative = useCallback(async (s: NativeSession): Promise<SavedNoteRef | null> => {
+    const targetForSave = targetRef.current;
+    const lifecycle = ++lifecycleGenerationRef.current;
+    s.ending = true;
+    stopRequestedRef.current = true;
+    stoppingRef.current = true;
+    try {
+      moveTo('finishing');
+      stopNativeTimers();
+      const got = await collectReceipt(s);
+      if (nativeRef.current !== s || lifecycleGenerationRef.current !== lifecycle) return null;
+      if (!got.receipt && got.error !== 'not-active') {
+        // The recorder did not confirm the end: stay where the meeting was, so End meeting can be pressed again.
+        s.ending = false;
+        stopRequestedRef.current = false;
+        moveTo(pausedAtRef.current !== null ? 'paused' : 'recording');
+        startNativeTimers();
+        setError('Could not end the meeting.', 'end-failed');
+        return null;
+      }
+      // Every line of the meeting is emitted before its `stopped`, but the answer and the events travel separately.
+      await awaitStopped(s);
+      if (nativeRef.current !== s || lifecycleGenerationRef.current !== lifecycle) return null;
+      const receipt = got.receipt;
+      setNativeWarnings([]); // rule 1: nothing is taken back at the end, so drop what was shown
+      noteRecorderState('stopped');
+      if (receipt) s.backfill = receipt.backfill ?? 0;
+      const durationMs = receipt?.durationMs ?? Math.max(0, Date.now() - clockZeroRef.current);
+      const startedIso = new Date(clockZeroRef.current).toISOString();
+      const endedAt = new Date(clockZeroRef.current + durationMs).toISOString();
+      setElapsedSeconds(Math.round(durationMs / 1000));
+      const composed = meetingNoteBody(composeNativeTranscript(s.segments), userNotesRef.current);
+      if (!composed || !targetForSave) {
+        // Nothing heard and nothing typed — honest outcome, no empty note.
+        clearDraft(startedAtRef.current.toISOString());
+        targetRef.current = null;
+        nativeRef.current = null;
+        setNativeActiveMarker(null);
+        setError('No speech was transcribed — no note was saved.', 'nothing-said');
+        moveTo('error');
+        return null;
+      }
+      const meeting = buildMeetingMeta({
+        userTitle: meetingTitleRef.current,
+        autoTitle: meetingNoteTitle(startedAtRef.current),
+        startedAt: startedIso,
+        endedAt,
+        sides: nativeSidesCaptured(s.asked, receipt, s.segments),
+        attendees: attendeesRef.current,
+      });
+      const title = meeting.title;
+      captureInFlightRef.current = { mic: false, system: false };
+      // Freeze the exact title and body before the save can fail or its answer be lost (same rule as the old stop).
+      stashDraft({ title, body: composed, meeting });
+      unsavedRef.current = { title, body: composed, recordingId: s.meetingId, meeting, ...(s.backfill ? { backfill: s.backfill } : {}) };
+      nativeRef.current = null;
+      setNativeActiveMarker(null);
+      return await attemptSave(targetForSave, title, composed, s.meetingId, meeting, s.backfill);
+    } finally {
+      stoppingRef.current = false;
+    }
+  }, [collectReceipt, awaitStopped, moveTo, stopNativeTimers, startNativeTimers, clearDraft, stashDraft, attemptSave, setError]);
+
+  /** The recorder ended the meeting on its own (`meeting_state: failed`). It stays the active meeting until its receipt
+   *  is collected, so collect it; keep what was heard as a recovery draft; show the cause by its code. */
+  const failNative = useCallback(async (s: NativeSession, reason: string | undefined) => {
+    if (s.ending) return;
+    s.ending = true;
+    stoppingRef.current = true;
+    lifecycleGenerationRef.current += 1;
+    try {
+      moveTo('finishing');
+      stopNativeTimers();
+      setNativeWarnings([]);
+      const got = await collectReceipt(s);
+      if (nativeRef.current !== s) return;
+      await awaitStopped(s);
+      if (nativeRef.current !== s) return;
+      if (got.receipt) s.backfill = got.receipt.backfill ?? 0;
+      const durationMs = got.receipt?.durationMs ?? Math.max(0, Date.now() - clockZeroRef.current);
+      const words = s.segments.length > 0 || userNotesRef.current.trim().length > 0;
+      captureInFlightRef.current = { mic: false, system: false };
+      if (words && stashDraft()) {
+        draftKeptRef.current = true;
+        setRecoveredDrafts(readDrafts().filter(d => draftBody(d).length > 0));
+      } else if (!words) clearDraft(startedAtRef.current.toISOString());
+      nativeRef.current = null;
+      setNativeActiveMarker(null);
+      targetRef.current = null;
+      setTarget(null);
+      setActiveSources(null);
+      setElapsedSeconds(Math.round(durationMs / 1000));
+      setError('The recorder stopped.', recorderFailureCode(reason ?? got.receipt?.reason));
+      moveTo('error');
+    } finally {
+      stoppingRef.current = false;
+    }
+  }, [collectReceipt, awaitStopped, moveTo, stopNativeTimers, stashDraft, clearDraft, setActiveSources, setError]);
+
+  const nativeStart = useCallback(async (nextTarget: MeetingTarget, o: { mic: boolean; system: boolean; app: SystemAudioApp | null }) => {
+    startingRef.current = true;
+    setNativeStarting(true);
+    const fail = (message: string, code: MeetingFailureCode) => {
+      setError(message, code);
+      resetMeetingFields(); // a failed start: nothing chosen in the picker may ride into a later session
+      moveTo('error');
+    };
+    try {
+      await nativeReadyRef.current;
+      // A reload may have found a meeting already running: it is the one in hand, never start a second.
+      if (nativeRef.current || !nativeCapsRef.current?.recorder) return;
+      if (discardInFlightRef.current) { fail('The last meeting is still closing.', 'previous-meeting-closing'); return; }
+      // A chosen app is a promise of isolation: if it is not running, refuse rather than record everything.
+      if (o.app) {
+        const running = await listSystemAudioApps();
+        if (appAvailability(o.app, running) !== 'available') { fail(unavailableAppMessage(o.app, running), 'single-app-unavailable'); return; }
+      }
+      draftKeptRef.current = false;
+      draftWriteFailedRef.current = false;
+      setError(null);
+      setFailedChunks(0);
+      setElapsedSeconds(0);
+      pausedAtRef.current = null;
+      pausedMillisecondsRef.current = 0;
+      stopRequestedRef.current = false;
+      setPendingTranscriptions(0);
+      setNearChunksHeard(0);
+      setFarChunksHeard(0);
+      setSystemAudioError(null);
+      setUserNotes('');
+      userNotesRef.current = '';
+      partsRef.current = [];
+      captureInFlightRef.current = { mic: o.mic, system: o.system };
+      setDraftPersistenceError(null);
+      unsavedRef.current = null;
+      recordingIdRef.current += 1;
+      clearNativeView();
+      const meetingId = newRecordingId();
+      meetingIdRef.current = meetingId;
+      const sides: 'mic' | 'system' | 'both' = o.mic && o.system ? 'both' : o.system ? 'system' : 'mic';
+      const sources: RecordingSources = { mic: o.mic, system: o.system, app: o.system ? o.app : null };
+      // Reserve a durable recovery slot before the recorder starts: a full or unwritable store is a start-time error.
+      const startedAt = new Date();
+      try {
+        while (localStorage.getItem(draftKey(startedAt.toISOString())) !== null) startedAt.setTime(startedAt.getTime() + 1);
+        startedAtRef.current = startedAt;
+        targetRef.current = nextTarget;
+        const session: NativeSession = { meetingId, asked: sides, segments: [], startResolved: false, ending: false, stopped: false, backfill: 0, waiters: [] };
+        nativeRef.current = session;
+        activeSourcesRef.current = sources;
+        clockZeroRef.current = Date.now();
+        if (!stashDraft()) throw new Error('draft');
+      } catch {
+        nativeRef.current = null;
+        targetRef.current = null;
+        activeSourcesRef.current = null;
+        setDraftPersistenceError('A recovery draft could not be saved on this device, so recording did not start.');
+        fail('A recovery draft could not be saved on this device, so recording did not start.', 'draft-unwritable');
+        return;
+      }
+      const session = nativeRef.current!;
+      setNativeActiveMarker(meetingId);
+      noteRecorderState('starting');
+      try {
+        const res = await meetingStart({
+          meetingId, sides,
+          ...(o.system && o.app ? { includeBundleId: o.app.bundleId } : {}),
+          vocabulary: buildVocabulary(meetingTitleRef.current, attendeesRef.current.map(a => a.displayName)),
+        });
+        if (nativeRef.current !== session) return; // discarded while starting: the discard owns it now
+        clockZeroRef.current = Date.now();
+        session.startResolved = true;
+        setActiveSources(sources);
+        setTarget(nextTarget);
+        void res;
+        stashDraft();
+        resetHeard(false);
+        startNativeTimers();
+        if (session.failedWhileStarting !== undefined) { void failNative(session, session.failedWhileStarting); return; }
+        moveTo('recording');
+      } catch (e) {
+        noteRecorderState('idle');
+        if (nativeRef.current === session) {
+          clearDraft(startedAt.toISOString());
+          nativeRef.current = null;
+          targetRef.current = null;
+          activeSourcesRef.current = null;
+          setNativeActiveMarker(null);
+          stopNativeTimers();
+        }
+        const err = asMeetingError(e);
+        fail(err.message || err.code, recorderFailureCode(err.code));
+      }
+    } finally {
+      startingRef.current = false;
+      setNativeStarting(false);
+    }
+  }, [clearNativeView, failNative, moveTo, resetHeard, resetMeetingFields, clearDraft, setActiveSources, setError, setSystemAudioError, startNativeTimers, stashDraft, stopNativeTimers]);
+
+  const nativePause = useCallback((): Promise<boolean> => {
+    const s = nativeRef.current;
+    if (!s || pausePromiseRef.current) return pausePromiseRef.current ?? Promise.resolve(false);
+    if (stateRef.current !== 'recording' || s.ending || startingRef.current || stoppingRef.current || resumingRef.current) return Promise.resolve(false);
+    const at = Date.now();
+    pausedAtRef.current = at;
+    setPausedTimeKnown(true);
+    setElapsedSeconds(Math.max(0, Math.floor((at - clockZeroRef.current) / 1000)));
+    moveTo('pausing');
+    const op = (async () => {
+      try {
+        await meetingPause(s.meetingId);
+        if (nativeRef.current === s && stateRef.current === 'pausing') moveTo('paused');
+        setError(null);
+        return true;
+      } catch {
+        pausedAtRef.current = null;
+        if (nativeRef.current === s && stateRef.current === 'pausing') moveTo('recording');
+        setError('Could not pause the meeting.', 'pause-resume-failed');
+        return false;
+      } finally {
+        pausePromiseRef.current = null;
+      }
+    })();
+    pausePromiseRef.current = op;
+    return op;
+  }, [moveTo, setError]);
+
+  const nativeResume = useCallback(async (): Promise<boolean> => {
+    const s = nativeRef.current;
+    if (!s || stateRef.current !== 'paused' || resumingRef.current || stoppingRef.current || savingRef.current || pausePromiseRef.current || s.ending) return false;
+    resumingRef.current = true;
+    moveTo('resuming');
+    try {
+      await meetingResume(s.meetingId);
+      if (nativeRef.current !== s) return false;
+      pausedAtRef.current = null;
+      setError(null);
+      resetHeard(false);
+      moveTo('recording');
+      return true;
+    } catch {
+      if (nativeRef.current === s) { moveTo('paused'); setError('Could not resume the meeting.', 'pause-resume-failed'); }
+      return false;
+    } finally {
+      resumingRef.current = false;
+    }
+  }, [moveTo, resetHeard, setError]);
+
+  const nativeStop = useCallback(async (): Promise<SavedNoteRef | null> => {
+    const s = nativeRef.current;
+    if (!s || s.ending || stoppingRef.current || resumingRef.current || pausePromiseRef.current) return null;
+    if (stateRef.current !== 'recording' && stateRef.current !== 'paused') return null;
+    return finishNative(s);
+  }, [finishNative]);
+
+  const nativeDiscard = useCallback(() => {
+    const s = nativeRef.current;
+    // A save that failed leaves a stopped meeting whose audio is still on disk: deleting its words deletes it too.
+    const toDelete = s?.meetingId ?? unsavedRef.current?.recordingId;
+    lifecycleGenerationRef.current += 1;
+    stopRequestedRef.current = false;
+    stopNativeTimers();
+    targetRef.current = null;
+    unsavedRef.current = null;
+    recordingIdRef.current += 1;
+    nativeRef.current = null;
+    setNativeActiveMarker(null);
+    setNativeWarnings([]);
+    setNearChunksHeard(0);
+    setFarChunksHeard(0);
+    setPendingTranscriptions(0);
+    setUserNotes('');
+    resetMeetingFields();
+    // A draft already handed to the recovery card is the owner's to save or dismiss there.
+    if (!draftKeptRef.current) clearDraft(startedAtRef.current.toISOString());
+    setTarget(null);
+    setError(null);
+    stateRef.current = 'idle';
+    setState('idle');
+    // The recorder deletes the audio (it takes up to ~18 s; it must be asked again after not-active, stopping or
+    // stop-timeout) and the next Start waits for it. A draft id from before the recorder has no folder.
+    if (toDelete && !toDelete.startsWith('legacy-')) {
+      const run = (async () => {
+        for (let attempt = 0; attempt < 6; attempt++) {
+          try {
+            const r = await meetingDiscard(toDelete);
+            // The daemon has no route to delete a meeting's stored lines yet; say so rather than pretend.
+            if (r.segmentsMayRemain) console.warn('[meeting] discarded; the daemon may still hold transcript lines for this meeting (no delete route exists yet)');
+            return;
+          } catch (e) {
+            const code = asMeetingError(e).code;
+            if (code === 'not-active' || code === 'stopping' || code === 'stop-timeout') { await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1))); continue; }
+            return;
+          }
+        }
+      })();
+      discardInFlightRef.current = run;
+      void run.finally(() => { if (discardInFlightRef.current === run) discardInFlightRef.current = null; });
+    }
+  }, [stopNativeTimers, resetMeetingFields, clearDraft, setError]);
+
+  /** Take the recorder's answer to `meeting_status` as the truth about what is running: a reload (or a second window of
+   *  the app) must find a meeting where it left it. */
+  const adoptStatus = useCallback(async (st: MeetingStatus) => {
+    noteRecorderState(st.state);
+    if (st.state === 'idle' || !st.meetingId) {
+      if (nativeActiveMarker()) { setNativeActiveMarker(null); setRecoveredDrafts(readDrafts()); }
+      return;
+    }
+    if (nativeRef.current?.meetingId === st.meetingId) return;
+    const id = st.meetingId;
+    const d = readDrafts().find(x => x.recordingId === id && x.native);
+    if (!d?.native) {
+      // Nothing says which project this meeting belongs to: end it so it is not left recording unseen. Its sound stays on this Mac.
+      try { await meetingStop(id); } catch { /* it ends by itself */ }
+      setNativeActiveMarker(null);
+      setError('The meeting could not be found after a reload.', 'meeting-lost');
+      moveTo('error');
+      return;
+    }
+    const session: NativeSession = {
+      meetingId: id, asked: meetingSidesOf(d.native.sources) ?? 'mic', segments: d.native.segments, startResolved: true,
+      ending: false, stopped: false, backfill: st.backfill ?? 0, waiters: [],
+    };
+    nativeRef.current = session;
+    pipelineUsedRef.current = 'native'; // a Discard after a reload deletes this meeting's audio too
+    meetingIdRef.current = id;
+    startedAtRef.current = new Date(d.startedAt);
+    targetRef.current = { projectId: d.projectId, projectName: d.projectName };
+    clockZeroRef.current = d.native.clockZero;
+    setTarget(targetRef.current);
+    setActiveSources(d.native.sources);
+    userNotesRef.current = d.userNotes ?? '';
+    setUserNotes(d.userNotes ?? '');
+    setMeetingTitle(d.meetingTitle ?? '');
+    attendeesRef.current = d.attendees ?? [];
+    setAttendees(attendeesRef.current);
+    setRecoveredDrafts(list => list.filter(x => x.recordingId !== id));
+    setNativeRevision(n => n + 1);
+    resetHeard(st.farSideConfirmed === true);
+    setNativeActiveMarker(id);
+    if (st.state === 'failed') { void failNative(session, st.reason); return; }
+    if (st.state === 'stopping' || st.state === 'stopped') { void finishNative(session); return; }
+    if (st.state === 'paused') { pausedAtRef.current = Date.now(); setPausedTimeKnown(false); }
+    startNativeTimers();
+    moveTo(st.state === 'paused' ? 'paused' : 'recording');
+  }, [failNative, finishNative, moveTo, resetHeard, setActiveSources, setError, setMeetingTitle, startNativeTimers]);
+
+  // The events. Handlers are read through a ref so the one subscription always runs the current code.
+  nativeHandlersRef.current = {
+    state: e => {
+      const s = nativeRef.current;
+      if (!s || e.meetingId !== s.meetingId) return;
+      noteRecorderState(e.state);
+      if (e.state === 'failed') {
+        setNativeWarnings([]);
+        if (!s.startResolved) s.failedWhileStarting = e.reason ?? '';
+        else void failNative(s, e.reason);
+      } else if (e.state === 'stopped') {
+        s.stopped = true;
+        setNativeWarnings([]);
+        s.waiters.splice(0).forEach(wake => wake());
+        // A stop nobody here asked for (another window, the app's own end): move to the finish path, never stay "recording".
+        if (!s.ending && s.startResolved) void finishNative(s);
+      } else if (e.state === 'paused') {
+        if (stateRef.current === 'recording' || stateRef.current === 'pausing') {
+          if (pausedAtRef.current === null) pausedAtRef.current = Date.now();
+          moveTo('paused');
+        }
+      } else if (e.state === 'recording') {
+        if (stateRef.current === 'paused' || stateRef.current === 'resuming') { pausedAtRef.current = null; resetHeard(false); moveTo('recording'); }
+      }
+    },
+    level: e => {
+      const s = nativeRef.current;
+      if (!s || e.meetingId !== s.meetingId) return;
+      const a = levelAccRef.current;
+      a.meSum += levelBar(e.me); a.meN += 1;
+      a.thSum += levelBar(e.them); a.thN += 1;
+      const h = heardRef.current;
+      const you = h.you || e.me > HEARD_LEVEL;
+      const them = h.them || e.them > HEARD_LEVEL;
+      if (you !== h.you || them !== h.them) { heardRef.current = { ...h, you, them }; setNativeHeard(heardRef.current); }
+    },
+    segment: e => {
+      const s = nativeRef.current;
+      if (!s || e.meetingId !== s.meetingId) return;
+      const before = s.segments;
+      s.segments = insertSegment(s.segments, { track: e.track, startMs: e.startMs, endMs: e.endMs, text: e.text });
+      if (s.segments === before) return;
+      if (e.track === 'me') setNearChunksHeard(n => n + 1); else setFarChunksHeard(n => n + 1);
+      setNativeRevision(n => n + 1);
+      stashDraft(); // a failed write sets draftPersistenceError, which the panel shows
+    },
+    warning: e => {
+      const s = nativeRef.current;
+      if (!s || e.meetingId !== s.meetingId) return;
+      const now = Date.now();
+      setNativeWarnings(w => applyWarning(pruneWarnings(w, now), e, now));
+    },
+    systemAudioReady: () => {
+      if (!nativeRef.current) return;
+      if (!heardRef.current.them) { heardRef.current = { ...heardRef.current, them: true }; setNativeHeard(heardRef.current); }
+    },
+  };
+  nativeApiRef.current = { start: nativeStart, pause: nativePause, resume: nativeResume, stop: nativeStop, discard: nativeDiscard };
+
+  // Ask once whether the recorder is here (fail closed), subscribe, then read what is running. Unmounting only
+  // unsubscribes: a recording must survive a reload, so it is never stopped from here.
+  useEffect(() => {
+    let alive = true;
+    let off: (() => void) | null = null;
+    nativeReadyRef.current = (async () => {
+      const caps = await meetingCapabilities();
+      if (!alive || !caps.recorder) return;
+      try {
+        off = await listenMeetingEvents({
+          state: e => nativeHandlersRef.current?.state(e), level: e => nativeHandlersRef.current?.level(e),
+          segment: e => nativeHandlersRef.current?.segment(e), warning: e => nativeHandlersRef.current?.warning(e),
+          systemAudioReady: () => nativeHandlersRef.current?.systemAudioReady(),
+        });
+      } catch { return; } // cannot listen: the old pipeline carries on, as it did before the recorder existed
+      if (!alive) { off(); off = null; return; }
+      nativeCapsRef.current = { recorder: true, systemAudio: caps.systemAudio };
+      setNativeMode(true);
+      try { await adoptStatus(await meetingStatus()); } catch { /* no status: nothing is running that we know of */ }
+    })();
+    return () => { alive = false; off?.(); off = null; clearInterval(levelTimerRef.current); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Discard the recording (and any unsaved transcript) without saving. */
   const discard = useCallback(() => {
+    if ((pipelineUsedRef.current === 'native' || nativeRef.current) && nativeApiRef.current) { nativeApiRef.current.discard(); return; }
     lifecycleGenerationRef.current += 1;
     stopRequestedRef.current = false;
     teardownAudio();
@@ -2160,6 +2806,7 @@ export function useMeetingDictation() {
         savedAt: new Date().toISOString(),
         title,
         ...(durationOf(meeting) !== undefined ? { durationSeconds: durationOf(meeting) } : {}),
+        ...(d.native?.backfill ? { backfill: d.native.backfill } : {}),
       }, created.triage);
       return { projectId: d.projectId, noteId: created.id };
     } catch (e) {
@@ -2182,7 +2829,11 @@ export function useMeetingDictation() {
   // `transcriptRevision` makes mutations of the ordered ref-backed chunk
   // arrays observable without copying or reordering their contents.
   void transcriptRevision;
-  const liveTranscript = composeLiveMeetingPreview(partsRef.current, liveFarParts(), activeSources);
+  void nativeRevision;
+  const native = nativeRef.current;
+  const liveTranscript = native
+    ? nativePreview(native.segments, meetingSidesOf(activeSources))
+    : composeLiveMeetingPreview(partsRef.current, liveFarParts(), activeSources);
 
   return {
     dictationReadiness,
@@ -2226,6 +2877,20 @@ export function useMeetingDictation() {
     /** Mic chunks that transcribed to words — proof the microphone is live. */
     nearChunksHeard,
     liveTranscript,
+    /** Which pipeline records: 'recorder' (the native recorder; the webview records nothing) or 'legacy'. */
+    pipeline: (nativeMode ? 'recorder' : 'legacy') as 'recorder' | 'legacy',
+    /** Native recorder only: the lines with their times, newest last. */
+    liveLines: native ? nativeLines(native.segments, meetingSidesOf(activeSources)) : undefined,
+    /** Native recorder only: level bars (0..1, newest last, twelve per side), one step per 250 ms. */
+    levels: nativeMode && native ? levels : undefined,
+    /** Native recorder only: the recorder's warnings that are standing now (never `info`). */
+    nativeWarnings,
+    /** Native recorder only: sound seen from each side since Start or Resume, and when that began (ms). */
+    nativeHeard,
+    /** Native recorder only: a start is under way (up to 5 s): show "Starting…". */
+    nativeStarting,
+    /** False after a reload into a paused meeting: the pause instant is unknown. */
+    pausedTimeKnown,
     pendingTranscriptions,
     /** The notepad the user types into while recording. */
     userNotes,

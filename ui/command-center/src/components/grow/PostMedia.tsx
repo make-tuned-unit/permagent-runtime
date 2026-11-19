@@ -20,7 +20,8 @@
  * that arrived as `application/octet-stream`.
  */
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { meetingSoundBlocked, onMeetingSoundBlocked } from '../../lib/meetingRecorder';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { api } from '../../lib/api';
@@ -207,13 +208,24 @@ export function PostVideo({
       </div>
     );
   }
+  return <GatedVideo shell={shell} poster={poster.url ?? undefined} url={url} type={type} filename={filename} />;
+}
+
+/** The reel, silent while a meeting records: WebKit plays through a process the recorder cannot tell from another app, so
+ *  its sound would be written into the meeting as the other side. No autoplay; a play during a meeting is paused at once,
+ *  and a reel already playing when a meeting starts is paused. */
+function GatedVideo({ shell, poster, url, type, filename }: { shell: CSSProperties; poster?: string; url: string; type?: string | null; filename: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => onMeetingSoundBlocked(() => ref.current?.pause()), []);
   return (
     <video
+      ref={ref}
+      onPlay={e => { if (meetingSoundBlocked()) e.currentTarget.pause(); }}
       data-testid="post-reel"
       controls
       preload="metadata"
       playsInline
-      poster={poster.url ?? undefined}
+      poster={poster}
       style={{ ...shell, objectFit: 'cover', display: 'block' }}
     >
       <source src={url} type={type && type.startsWith('video/') ? type : mimeForFile(filename)} />

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { meetingIsRecording } from './meetingRecorder';
 import {
   api,
   synthesizeVoice,
@@ -151,6 +152,11 @@ export function useVoicePreview(): UseVoicePreview {
     stop();
     const gen = ++genRef.current;
     const key = voiceId ?? '__default__';
+    // Own-sound rule: nothing plays through this webview while a meeting records.
+    if (await meetingIsRecording()) {
+      if (gen === genRef.current) { setPlayingId(null); setError('Voice previews are off while a meeting is being recorded.'); }
+      return;
+    }
     setPlayingId(key);
     try {
       const blob = await synthesizeVoice(text ?? VOICE_SAMPLE_LINE, voiceId ?? null);

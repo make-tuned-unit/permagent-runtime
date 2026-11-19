@@ -69,7 +69,14 @@ fn spawn_supervised_tee(
                 return;
             }
         };
-        let client = reqwest::Client::new();
+        // Loopback, with the daemon token: never through an environment proxy.
+        let client = match crate::daemon::daemon_client(None) {
+            Ok(client) => client,
+            Err(e) => {
+                eprintln!("[permagent-app] supervised tee: {e}; not teeing");
+                return;
+            }
+        };
         let mut consecutive_failures: u32 = 0;
         loop {
             let first = match rx.recv() {

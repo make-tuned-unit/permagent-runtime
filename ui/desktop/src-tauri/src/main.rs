@@ -10,6 +10,12 @@ mod chrome;
 mod daemon;
 mod files;
 mod ipc_origin;
+mod meeting_chunker;
+mod meeting_protocol;
+mod meeting_pump;
+mod meeting_recorder;
+mod meeting_restart;
+mod meeting_store;
 mod menu;
 mod runtime_target;
 mod system_audio;
@@ -384,6 +390,7 @@ fn main() {
         .manage(terminal::PtySessions::new())
         .manage(browser::BrowserSessions::new())
         .manage(system_audio::SystemAudioState::new())
+        .manage(meeting_recorder::MeetingRecorderState::new())
         // Every app command passes ipc_origin::guard first: Tauri gives EVERY
         // webview the command bridge, including the in-app browser's remote
         // pages, and does not origin-check app commands itself.
@@ -401,6 +408,16 @@ fn main() {
             system_audio::list_system_audio_apps,
             system_audio::read_audio_chunk,
             system_audio::discard_system_audio_chunks,
+            // The meeting recorder (helper protocol v2). Contract: meeting_recorder.rs.
+            meeting_recorder::meeting_capabilities,
+            meeting_recorder::meeting_start,
+            meeting_recorder::meeting_pause,
+            meeting_recorder::meeting_resume,
+            meeting_recorder::meeting_set_mic,
+            meeting_recorder::meeting_stop,
+            meeting_recorder::meeting_discard,
+            meeting_recorder::meeting_status,
+            meeting_recorder::meeting_is_recording,
             browser::reparent_browser,
             browser::navigate_browser,
             browser::update_browser_bounds,
@@ -489,6 +506,9 @@ fn main() {
             // kills JS-spawned children, so this is the only kill path for
             // our Rust-side spawn. No-op for launchd/user-managed daemons.
             if let tauri::RunEvent::Exit = event {
+                // A meeting being recorded is stopped first (the helper gets up to
+                // 30 s to finish its files), while the daemon can still be told.
+                meeting_recorder::stop_for_exit(app_handle);
                 daemon::stop_daemon(app_handle);
             }
         });

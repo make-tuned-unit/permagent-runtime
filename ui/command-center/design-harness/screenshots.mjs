@@ -55,10 +55,17 @@ const MORE = [
   { id: 'real-dock', file: 'real-live-more-docked-1280x800', w: 1280, h: 800, steps: MORE_STEPS },
   { id: 'real-dock', file: 'real-live-more-docked-1024x640', w: 1024, h: 640, steps: MORE_STEPS },
 ];
-const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+// Native-recorder states (node C2b): [state id, file name]. The `real-rec-*` ones are the shipped container.
+const C2B = [
+  ['real-rec-live', 'live-both-tracks'], ['c2b-live-transcript', 'live-transcript'], ['real-rec-far-quiet', 'far-side-quiet'],
+  ['real-rec-restarting', 'recorder-restarting'], ['real-rec-no-transcription', 'transcription-unavailable'],
+  ['real-rec-no-system-audio', 'no-system-audio'], ['real-rec-paused', 'paused'], ['real-rec-stopped-by-itself', 'stopped-by-itself'], ['real-rec-starting', 'starting'], ['real-rec-meeting-lost', 'meeting-lost'], ['real-rec-paused-after-reload', 'paused-after-reload'],
+  ['real-rec-after-backfill', 'after-writing-backfill'], ['c2b-after-ready-backfill', 'after-ready-backfill'],
+];
+const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
-const BANNED = /\b(triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|system audio(?! recording))\b/i;
+const BANNED = /\b(queued|regenerate|far side|microphone track|triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|system audio(?! recording))\b/i;
 const CONTROLS = 'button, input, textarea, select, a[href], [role="button"], [role="checkbox"], [role="link"]';
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -72,6 +79,8 @@ try {
     for (const x of MORE) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
   } else if (process.env.SET === 'fix') {
     for (const x of FIX) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps, settings: x.settings, putStatus: x.putStatus });
+  } else if (process.env.SET === 'c2b') {
+    for (const [state, file] of C2B) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false });
   } else if (process.env.SET === 'real') {
     for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
     for (const x of REAL_EXTRA) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });

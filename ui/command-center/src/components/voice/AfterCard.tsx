@@ -26,6 +26,8 @@ export interface AfterCardProps {
   /** All to-dos the write-up produced, when known (a count line if more than `todos`). */
   todoCount?: number;
   followUpCount?: number;
+  /** One quiet sentence under the status, e.g. how many stretches were not written down. */
+  notice?: string | null;
   onOpen?: () => void;
   onRetry?: () => unknown;
   onDismiss?: () => void;
@@ -98,6 +100,7 @@ export function AfterCardBody(p: AfterCardProps) {
           <Skeleton width="78%" height={10} style={skel} />
           <Skeleton width="42%" height={10} style={{ marginTop: space.sm, ...skel }} />
         </div>
+        {p.notice && <div style={small}>{p.notice}</div>}
         <div style={small}>
           {p.status === 'finishing'
             ? 'Your recording and notes are being saved.'
@@ -143,7 +146,8 @@ export function AfterCardBody(p: AfterCardProps) {
             </div>
           </div>
         )}
-        <div {...stagger(2)}>
+        {p.notice && <div {...stagger(2)}><div style={small}>{p.notice}</div></div>}
+        <div {...stagger(p.notice ? 3 : 2)}>
           {row(<>
             <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={p.onOpen}>Open notes</Button>
             <span style={{ flex: 1 }} />
@@ -202,6 +206,7 @@ export function AfterCardBody(p: AfterCardProps) {
       <div role={saveFailed ? 'alert' : 'status'} style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
         <div style={{ ...line, fontWeight: 600 }}>{copy.line}</div>
         <div style={line}>{copy.body}</div>
+        {p.notice && <div style={small}>{p.notice}</div>}
       </div>
       {actions}
     </>

@@ -69,8 +69,7 @@
     ],
     "resources": {
       "resources/mcp-runtime/": "mcp-runtime/",
-      "resources/whisper/": "whisper/",
-      "audiocap/permagent-audiocap": "permagent-audiocap"
+      "resources/whisper/": "whisper/"
     },
     "createUpdaterArtifacts": true
   },
