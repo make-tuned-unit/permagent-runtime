@@ -179,7 +179,7 @@ extension SelfTest {
         try? FileManager.default.copyItem(at: folder.appendingPathComponent("crash.m4a"), to: copy)
         if let back = read(copy), back.channels.count == 2 {
             let have = back.channels[0].count
-            c.check("archive: after a kill at 16 s, the file plays to within 6 s", have >= 48_000 * 10)
+            c.check("archive: a copy of a file never finished (no kill here) plays to within 6 s of 16 s", have >= 48_000 * 10)
             c.check("archive: the recovered part is exact", have <= long[0].count && Array(back.channels[0][0..<have]) == Array(long[0][0..<have])
                     && Array(back.channels[1][0..<have]) == Array(long[1][0..<have]))
         } else {
@@ -268,7 +268,7 @@ extension SelfTest {
         }
 
         // voice processing is off, by policy, and the microphone code reads and enforces it
-        c.check("mic: voice processing is off", MicPolicy.voiceProcessing == false)
+        c.check("mic policy: the constant is off (Mic.swift enforces it at engine start; a real engine is only in acceptance)", MicPolicy.voiceProcessing == false)
         c.check("mic: an input node with voice processing on is changed", MicPolicy.needsChange(current: true))
         c.check("mic: an input node with it off is left alone", !MicPolicy.needsChange(current: false))
 
@@ -293,5 +293,160 @@ extension SelfTest {
         c.check("archive: the file rate follows the source", Archive.fileRate(forSource: 44_100) == 44_100
                 && Archive.fileRate(forSource: 47_999.7) == 48_000 && Archive.fileRate(forSource: 96_000) == 96_000
                 && Archive.fileRate(forSource: 1_000) == 48_000)
+        c.check("archive: a headset's 16 and 24 kHz are written at 48 kHz", Archive.fileRate(forSource: 16_000) == 48_000
+                && Archive.fileRate(forSource: 24_000) == 48_000 && Archive.fileRate(forSource: 32_000) == 48_000)
+        checkArchiveMore(c, folder: folder, output: output)
+    }
+
+    private static func checkArchiveMore(_ c: Checker, folder: URL, output: Output) {
+        func track(_ file: String, lateChannels: Int = 1, bitDepths: [Int] = Archive.bitDepths) -> Track {
+            Track(name: "me", fileName: file, directory: folder, startOffsetMs: 0, output: output,
+                  lateChannels: lateChannels, bitDepths: bitDepths)
+        }
+        func close(_ track: Track) -> Bool {
+            let end = track.settle().endMs
+            return track.finish(padToMs: end)
+        }
+
+        // a rise in rate (headset at 24 kHz, then a 48 kHz device): the file is 48 kHz from the start, and
+        // the 48 kHz audio after the switch goes in untouched
+        let narrow = [stereoSignal(frames: 24_000, from: 1_000)[0]]
+        let wide = [stereoSignal(frames: 48_000, from: 1_000)[0]]
+        let rise = track("rise.m4a")
+        try? rise.open()
+        feed(rise, narrow, rate: 24_000, startMs: 0)
+        feed(rise, wide, rate: 48_000, startMs: 1_000)
+        _ = close(rise)
+        if let back = read(folder.appendingPathComponent("rise.m4a")), back.channels.count == 1 {
+            c.check("rate: a source that starts at 24 kHz is written at 48 kHz", isAppleLossless(back.format, rate: 48_000, channels: 1))
+            let line = back.channels[0]
+            var at = -1
+            if line.count >= 96_000 {
+                for start in 47_000...min(line.count - wide[0].count, 53_000) where line[start..<(start + 8)].elementsEqual(wide[0][0..<8]) {
+                    at = start
+                    break
+                }
+            }
+            c.check("rate: after the rise the 48 kHz audio is exact, within 100 ms of its time",
+                    at >= 47_000 && at <= 48_000 + 4_800 && Array(line[at..<(at + wide[0].count)]) == wide[0])
+            c.check("rate: the narrow-band second was converted, not dropped", rms(line[2_000..<46_000]) > 0.1)
+        } else {
+            c.check("rate: the rise file reads back", false)
+        }
+
+        // the disk guard before any writer exists: nothing is opened later
+        let early = track("early.m4a")
+        try? early.open()
+        early.stopForDisk()
+        early.barrier()
+        feed(early, [wide[0]], rate: 48_000, startMs: 0)
+        early.barrier()
+        c.check("disk: a side with no writer when the disk ran low never opens one", !FileManager.default.fileExists(atPath: folder.appendingPathComponent("early.m4a").path))
+        c.check("disk: and does not report a finished file", !close(early))
+
+        // a side that hears nothing: after 30 s it opens its file in the side's own shape (the tap's is stereo)
+        let late = track("late.m4a", lateChannels: 2)
+        try? late.open()
+        late.keepUp(nowMs: 31_000)
+        late.barrier()
+        c.check("late: a silent far side's file is finished", late.finish(padToMs: 31_000))
+        if let back = read(folder.appendingPathComponent("late.m4a")) {
+            c.check("late: the silent far side's file is stereo 48 kHz, 31 s of silence",
+                    isAppleLossless(back.format, rate: 48_000, channels: 2) && back.channels[0].count == 31 * 48_000
+                        && back.channels.allSatisfy { $0.allSatisfy { $0 == 0 } })
+        } else {
+            c.check("late: the silent far side's file reads back", false)
+        }
+
+        // above full scale: saturates (never wraps), and is counted
+        var loud = [Float](repeating: 0, count: 48_000)
+        for index in 0..<loud.count { loud[index] = Float(1.5 * sin(Double(index) * 0.05)) }
+        let hot = track("hot.m4a")
+        try? hot.open()
+        feed(hot, [loud], rate: 48_000, startMs: 0)
+        let hotEnd = hot.settle().endMs
+        let counted = hot.overRangeCount()
+        _ = hot.finish(padToMs: hotEnd)
+        let expectedOver = Int64(loud.filter { abs($0) > 1 }.count)
+        c.check("clip: samples beyond full scale are counted", counted == expectedOver && counted > 0)
+        if let back = read(folder.appendingPathComponent("hot.m4a")), back.channels.count == 1, back.channels[0].count == loud.count {
+            var wrapped = 0
+            for index in 0..<loud.count {
+                let wanted = max(-1, min(1, loud[index]))
+                if abs(back.channels[0][index] - wanted) > 2.0 / 8_388_608 { wrapped += 1 }
+            }
+            c.check("clip: beyond full scale it saturates, it does not wrap", wrapped == 0)
+        } else {
+            c.check("clip: the hot file reads back", false)
+        }
+
+        // the 16-bit setting works (the fallback when the encoder refuses 24); a first depth the encoder
+        // cannot start falls through to the next
+        let sixteen = track("sixteen.m4a", bitDepths: [16])
+        try? sixteen.open()
+        feed(sixteen, [wide[0]], rate: 48_000, startMs: 0)
+        _ = close(sixteen)
+        if let back = read(folder.appendingPathComponent("sixteen.m4a")) {
+            let description = back.format.streamDescription.pointee
+            c.check("archive: the 16-bit setting writes Apple Lossless at 16 bit", description.mFormatID == kAudioFormatAppleLossless
+                    && description.mFormatFlags == 1 && back.channels.count == 1 && back.channels[0].count == wide[0].count)
+        } else {
+            c.check("archive: the 16-bit file reads back", false)
+        }
+
+        // a first buffer that arrives late: the time before it is silence, the audio is exact
+        let tardy = track("tardy.m4a")
+        try? tardy.open()
+        feed(tardy, [wide[0]], rate: 48_000, startMs: 500)
+        _ = close(tardy)
+        if let back = read(folder.appendingPathComponent("tardy.m4a")), back.channels.count == 1 {
+            let line = back.channels[0]
+            c.check("late buffer: 500 ms of silence, then the audio exactly",
+                    line.count == 24_000 + wide[0].count && line[0..<24_000].allSatisfy { $0 == 0 } && Array(line[24_000...]) == wide[0])
+        } else {
+            c.check("late buffer: the file reads back", false)
+        }
+
+        // two sides of different lengths end the same length
+        let one = track("one.m4a")
+        let two = track("two.m4a")
+        try? one.open()
+        try? two.open()
+        feed(one, [wide[0]], rate: 48_000, startMs: 0)
+        feed(two, [wide[0] + wide[0]], rate: 48_000, startMs: 0)
+        let end = max(one.settle().endMs, two.settle().endMs)
+        let finishedOne = one.finish(padToMs: end)
+        let finishedTwo = two.finish(padToMs: end)
+        let first = read(folder.appendingPathComponent("one.m4a"))
+        let second = read(folder.appendingPathComponent("two.m4a"))
+        c.check("sides: both files end at the same length", finishedOne && finishedTwo
+                && first?.channels.first?.count == 96_000 && second?.channels.first?.count == 96_000)
+
+        // a many-input interface: input 1 unless it is silent and input 2 is not
+        func decide(_ one: Float, _ two: Float, ms: Double) -> Int? {
+            var picker = MicChannelPicker()
+            picker.observe(first: one, second: two)
+            return picker.decision(elapsedMs: ms)
+        }
+        c.check("mic input: a live input 1 is chosen at once", decide(0.2, 0, ms: 100) == 0)
+        c.check("mic input: nothing yet, so wait", decide(0, 0, ms: 500) == nil)
+        c.check("mic input: input 1 silent and input 2 live, after 2 s, is input 2", decide(0, 0.1, ms: 2_000) == 1)
+        c.check("mic input: both silent after 2 s is input 1", decide(0, 0, ms: 2_000) == 0)
+        c.check("mic input: a faint input 1 stays input 1", decide(0.0005, 0.3, ms: 2_000) == 0)
+        let chooser = MicChannelChooser()
+        let quiet = [Float](repeating: 0, count: 4_800)
+        let voice = [Float](repeating: 0.2, count: 4_800)
+        var delivered: [MicChannelChooser.Delivery] = []
+        for step in 0..<21 { delivered += chooser.feed(first: quiet, second: voice, rate: 48_000, heardMs: Double(step) * 100) }
+        c.check("mic input: held buffers are all delivered, in order, from input 2", chooser.chosen == 1 && delivered.count == 21
+                && delivered.allSatisfy { $0.samples == voice } && delivered.map { $0.heardMs } == (0..<21).map { Double($0) * 100 })
+        let direct = MicChannelChooser()
+        c.check("mic input: a live input 1 delivers its first buffer without waiting",
+                direct.feed(first: voice, second: quiet, rate: 48_000, heardMs: 0).count == 1 && direct.chosen == 0)
+
+        // the protocol: the over-range counts are an addition, absent when not given
+        c.check("json: stopped with over-range counts", Message.stopped(durationMs: 5, files: [], capturedMe: true, capturedThem: true,
+                                                                       overRange: (me: 0, them: 12))
+            == #"{"t":"stopped","durationMs":5,"files":{},"captured":{"me":true,"them":true},"overRange":{"me":0,"them":12}}"#)
     }
 }

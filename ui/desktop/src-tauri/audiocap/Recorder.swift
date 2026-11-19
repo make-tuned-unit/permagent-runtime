@@ -97,7 +97,7 @@ final class Recorder {
         }
         if args.sides.hasSystem {
             them = Track(name: "them", fileName: "them\(suffix).m4a", directory: directory,
-                         startOffsetMs: args.startMs, output: output)
+                         startOffsetMs: args.startMs, output: output, lateChannels: 2)
         }
         var opened: [Track] = []
         for track in [me, them].compactMap({ $0 }) {
@@ -389,7 +389,8 @@ final class Recorder {
             }
         }
         output.send(Message.stopped(durationMs: clock.meetingMs(partMs: endMs), files: files,
-                                    capturedMe: meEnd?.captured ?? false, capturedThem: themEnd?.captured ?? false))
+                                    capturedMe: meEnd?.captured ?? false, capturedThem: themEnd?.captured ?? false,
+                                    overRange: (me: me?.overRangeCount() ?? 0, them: them?.overRangeCount() ?? 0)))
         output.close(timeout: 3)
         if let fatal { die(fatal.kind, fatal.message, code) }
         if !complete {

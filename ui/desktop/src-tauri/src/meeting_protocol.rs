@@ -530,9 +530,12 @@ impl WarningBook {
                 });
             }
             "file-failed" => {
+                // `disk-low`: the helper stopped on purpose before the disk filled; the
+                // detail lets the UI say so (other details are not passed on).
                 effects.record = Some((warn.code.clone(), None));
                 effects.file_failed = true;
                 effects.warnings.push(ShellWarning {
+                    detail: known_detail(detail, &["disk-low"]),
                     track: warn.track,
                     ms: warn.ms,
                     ..ShellWarning::raised(WARN_FILE_FAILED)

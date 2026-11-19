@@ -141,7 +141,9 @@
 //       Last line. `durationMs` is the meeting time at the end (it includes --start-ms).
 //       `files` lists only the files that finished cleanly, by name inside --out.
 //       ADDITION: `captured` says whether any non-silent audio was recorded on each side
-//       (false for a side that was not asked for).
+//       (false for a side that was not asked for). ADDITION: `overRange` {"me":n,"them":n} counts
+//       samples beyond full scale per side (they clip in the 24-bit archive; the tap sums every
+//       process in float, so it can happen).
 //
 // STDIN: one command per line.
 //   pause | resume | mic <uid|auto> | stop
@@ -151,12 +153,15 @@
 //
 // FILES in --out: me.m4a and them.m4a (part n: me.<n>.m4a, them.<n>.m4a). APPLE LOSSLESS (ALAC)
 // in an m4a container, 24 bit, written as the source delivers it: the microphone's own rate and
-// its first channel (mono), the far side's tap at its own rate and channel count (stereo
-// at 44.1 or 48 kHz, as the tap reports). Nothing is resampled or mixed down for the archive
+// its first input (mono; on an interface with several inputs, input 2 if input 1 is silent and
+// input 2 is not during the first 2 s, logged), the far side's tap at its own rate and channel
+// count (stereo, as the tap reports). A source under 44.1 kHz (a headset in hands-free mode) is
+// written at 48 kHz, so a later move to a 48 kHz device is not squeezed down. Nothing is resampled or mixed down for the archive
 // while the source's format holds; a source that changes rate or channels mid-part is converted
 // into the file's format (maximum-quality converter) and reported with `rate-changed`. The file's
-// format is fixed by the first audio to arrive; a side that hears nothing for 30 s gets a mono
-// 48 kHz file of silence. 5 s movie fragments: a kill loses at most the last ~5 s (about 7 s
+// format is fixed by the first audio to arrive; a side that hears nothing for 30 s gets a 48 kHz
+// file of silence (stereo for the far side, mono for the microphone). A side with no file yet when
+// the disk runs low never opens one (file-failed, disk-low). 5 s movie fragments: a kill loses at most the last ~5 s (about 7 s
 // of silence on a side with nothing arriving); a file that was never finished plays. There is no
 // lossy fallback: if the Apple Lossless encoder will not start at 24 bit it is tried at 16 bit,
 // and if it will not start at all the side reports `file-failed` while its stream carries on.

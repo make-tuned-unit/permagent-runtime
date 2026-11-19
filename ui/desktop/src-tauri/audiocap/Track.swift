@@ -38,6 +38,10 @@ final class Track {
     private let startOffsetMs: Int64
     private let output: Output
     private let queue: DispatchQueue
+    /// Channels of the silent file made when nothing was heard (the tap is stereo, the microphone mono).
+    private let lateChannels: Int
+    /// Encoder bit depths to try, in order (a parameter so the fallback can be tested).
+    private let bitDepths: [Int]
 
     // the file
     private var writer: AVAssetWriter?
@@ -86,6 +90,8 @@ final class Track {
     private var rejected = 0
     private var conversionErrors = 0
     private var fileDroppedFrames: Int64 = 0
+    /// Samples beyond full scale (|x| > 1) seen on this side: they clip in the 24-bit archive.
+    private var overRange: Int64 = 0
 
     private let levelLock = NSLock()
     private var levelWindow = LevelWindow()
@@ -95,7 +101,10 @@ final class Track {
         case opened, exists, noEncoder
     }
 
-    init(name: String, fileName: String, directory: URL, startOffsetMs: Int64, output: Output) {
+    init(name: String, fileName: String, directory: URL, startOffsetMs: Int64, output: Output,
+         lateChannels: Int = 1, bitDepths: [Int] = Archive.bitDepths) {
+        self.lateChannels = lateChannels
+        self.bitDepths = bitDepths
         self.name = name
         self.fileName = fileName
         self.url = directory.appendingPathComponent(fileName)
@@ -117,7 +126,7 @@ final class Track {
     func open() throws {
         if FileManager.default.fileExists(atPath: url.path) { throw TrackError.exists(fileName) }
         guard let probe = try? AVAssetWriter(outputURL: url, fileType: .m4a),
-              Archive.bitDepths.contains(where: {
+              bitDepths.contains(where: {
                   probe.canApply(outputSettings: Archive.settings(rate: 48_000, channels: 1, bitDepth: $0), forMediaType: .audio)
               }) else { throw TrackError.noEncoder(fileName) }
     }
@@ -186,7 +195,7 @@ final class Track {
         queue.async {
             guard !self.finished, !self.fileDead, !self.timeline.hasRun else { return }
             if self.writer == nil {
-                guard nowMs >= Track.lateStartMs, self.ensureWriter(rate: 48_000, channels: 1) else { return }
+                guard nowMs >= Track.lateStartMs, self.ensureWriter(rate: 48_000, channels: self.lateChannels) else { return }
             }
             // no run is waiting to restart on a replaced file: the new file only needs its silence
             self.fileReopened = false
@@ -206,7 +215,7 @@ final class Track {
     func logCounts() {
         queue.async {
             let fileSeconds = Int(Double(self.filePts) / self.fileRate)
-            Log.line("STAT \(self.name) buffers=\(self.buffers) pcmFrames=\(self.pcmFrames) fileSeconds=\(fileSeconds) runs=\(self.runs) gaps=\(self.gaps) rejected=\(self.rejected) conversionErrors=\(self.conversionErrors) fileDroppedFrames=\(self.fileDroppedFrames) fileDead=\(self.fileDead)")
+            Log.line("STAT \(self.name) buffers=\(self.buffers) pcmFrames=\(self.pcmFrames) fileSeconds=\(fileSeconds) runs=\(self.runs) gaps=\(self.gaps) rejected=\(self.rejected) conversionErrors=\(self.conversionErrors) overRange=\(self.overRange) fileDroppedFrames=\(self.fileDroppedFrames) fileDead=\(self.fileDead)")
         }
     }
 
@@ -227,7 +236,7 @@ final class Track {
     /// Pads the file with silence up to `padToMs` and finishes it. false when the file did not finish cleanly.
     func finish(padToMs: Double) -> Bool {
         queue.sync { () -> Bool in
-            if writer == nil, !fileDead { _ = ensureWriter(rate: 48_000, channels: 1) }
+            if writer == nil, !fileDead { _ = ensureWriter(rate: 48_000, channels: lateChannels) }
             guard !fileDead, let writer, let input, writer.status == .writing else { return false }
             pad(to: Int64((padToMs * fileRate / 1000).rounded()))
             guard !fileDead, writer.status == .writing else { return false }
@@ -263,8 +272,8 @@ final class Track {
     /// helpers started on the same folder and part within the same millisecond.
     private func openWriter(rate sourceRate: Double, channels: Int, from first: Int) -> OpenResult {
         var index = first
-        while index < Archive.bitDepths.count {
-            let depth = Archive.bitDepths[index]
+        while index < bitDepths.count {
+            let depth = bitDepths[index]
             index += 1
             if FileManager.default.fileExists(atPath: url.path) { return .exists }
             guard let writer = try? AVAssetWriter(outputURL: url, fileType: .m4a) else { continue }
@@ -343,7 +352,7 @@ final class Track {
         writer = nil
         input = nil
         let stoppedAtMs = Double(filePts) / fileRate * 1000
-        if early, candidateIndex + 1 < Archive.bitDepths.count {
+        if early, candidateIndex + 1 < bitDepths.count {
             // this run created the file and has written under ten seconds to it
             try? FileManager.default.removeItem(at: url)
             if case .opened = openWriter(rate: rate, channels: channels, from: candidateIndex + 1) {
@@ -361,9 +370,18 @@ final class Track {
     /// The disk is nearly full (see `DiskGuard`): finish this file cleanly now, before a write
     /// fails, and say so as `file-failed` with detail `disk-low`. The stream carries on. The file
     /// is complete up to `ms` but, like any failed file, is not listed in `stopped.files`.
+    ///
+    /// A side with no writer yet (nothing heard so far) is marked failed at once, so a writer can
+    /// not be opened later on a disk that is already low.
     func stopForDisk() {
         queue.async {
-            guard !self.fileDead, let writer = self.writer, let input = self.input, writer.status == .writing else { return }
+            guard !self.fileDead else { return }
+            guard let writer = self.writer, let input = self.input, writer.status == .writing else {
+                self.fileDead = true
+                self.output.send(Message.warn(code: "file-failed", track: self.name, ms: self.meetingMs(0), detail: "disk-low"))
+                Log.warn("write \(self.name): the disk is nearly full; \(self.fileName) was not started and the pcm stream carries on")
+                return
+            }
             let stoppedAtMs = Double(self.filePts) / self.fileRate * 1000
             self.fileDead = true
             input.markAsFinished()
@@ -482,7 +500,9 @@ final class Track {
         guard let source = sourceFormat else { return }
         toPCM = Track.streamConverter(fromRate: rate)
         if let fileFormat {
-            fileSource = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+            // at the file's own rate when the source's is that one to within rounding (47,999.7 is 48,000)
+            let direct = abs(rate - fileRate) < 0.5
+            fileSource = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: direct ? fileRate : rate,
                                        channels: AVAudioChannelCount(fileChannels), interleaved: false)
             // the archive is written as the source delivered it: a converter only if the source's
             // rate is not the file's (the source changed rate after the file was made)
@@ -555,6 +575,9 @@ final class Track {
         return out
     }
 
+    /// Samples beyond full scale seen so far (after `settle`: the whole part).
+    func overRangeCount() -> Int64 { queue.sync { overRange } }
+
     /// Waits until everything handed to `append` so far has been processed (for tests).
     func barrier() { queue.sync {} }
 
@@ -585,6 +608,7 @@ final class Track {
             Log.warn("\(name): the source says \(Int(labelled)) Hz but delivers about \(Int(actual)) Hz; using \(Int(actual)) Hz")
         }
         if paused { return }
+        for channel in channels { overRange += Int64(channel.reduce(0) { $0 + (abs($1) > 1 ? 1 : 0) }) }
         if !heardSound, channels.contains(where: { $0.contains(where: { $0 != 0 }) }) { heardSound = true }
 
         // the file's format is the first audio's: its rate and channel count

@@ -780,9 +780,14 @@ enum Message {
     }
 
     /// `captured` is an addition to Node 0b: whether any non-silent audio was recorded on each side.
-    static func stopped(durationMs: Int64, files: [(track: String, file: String)], capturedMe: Bool, capturedThem: Bool) -> String {
+    ///
+    /// `overRange` is an addition: how many samples per side were beyond full scale (they clip in
+    /// the archive); it is left out of the line when not given.
+    static func stopped(durationMs: Int64, files: [(track: String, file: String)], capturedMe: Bool, capturedThem: Bool,
+                        overRange: (me: Int64, them: Int64)? = nil) -> String {
         let list = files.map { "\(JSONText.quote($0.track)):\(JSONText.quote($0.file))" }.joined(separator: ",")
-        return #"{"t":"stopped","durationMs":\#(durationMs),"files":{\#(list)},"captured":{"me":\#(capturedMe),"them":\#(capturedThem)}}"#
+        let clipped = overRange.map { #","overRange":{"me":\#($0.me),"them":\#($0.them)}"# } ?? ""
+        return #"{"t":"stopped","durationMs":\#(durationMs),"files":{\#(list)},"captured":{"me":\#(capturedMe),"them":\#(capturedThem)}\#(clipped)}"#
     }
 
     /// `--probe-system-audio`: the only line that mode prints.
@@ -966,10 +971,13 @@ enum Archive {
     static let fragmentSeconds = 5
 
     /// The rate the file is written at for a source at `rate`: the source's own, rounded to a whole
-    /// number of hertz. 48 kHz only when the source's rate is not one an encoder can be asked for.
+    /// number of hertz, but never below 44.1 kHz. A source under that (a headset in hands-free mode,
+    /// 16 or 24 kHz) is written at 48 kHz, so that if the call moves to a 48 kHz device the rest of
+    /// the part is not squeezed down to the headset's rate; the narrow-band audio loses nothing by
+    /// being upsampled. Anything an encoder cannot be asked for is written at 48 kHz too.
     static func fileRate(forSource rate: Double) -> Double {
         let whole = rate.rounded()
-        return whole >= 8_000 && whole <= 192_000 ? whole : 48_000
+        return whole >= 44_100 && whole <= 192_000 ? whole : 48_000
     }
 
     static func settings(rate: Double, channels: Int, bitDepth: Int) -> [String: Any] {
