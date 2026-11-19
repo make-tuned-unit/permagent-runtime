@@ -30,7 +30,7 @@ const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 /** Meet in tab 1 on the microphone for 2 s; the Browser is on screen with `active` in front. */
 function call(active: string | null = 'browser-1') {
   act(() => {
-    st().publishBrowser([{ webviewId: 'browser-1', url: MEET, title: 'Standup - Google Meet' }, { webviewId: 'browser-2', url: 'https://example.com/', title: 'Docs' }], active);
+    st().publishBrowser('b1', [{ webviewId: 'browser-1', url: MEET, title: 'Standup - Google Meet' }, { webviewId: 'browser-2', url: 'https://example.com/', title: 'Docs' }], active);
     st().dispatch({ type: 'signal', webviewId: 'browser-1', mic: 'active', cam: 'none', sinceMs: Date.now() });
   });
   advance(T.qualifyMs + 50);

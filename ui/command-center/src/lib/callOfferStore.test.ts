@@ -14,7 +14,7 @@ import { T, type CalEvent } from './callDecider';
 const MEET = 'https://meet.google.com/abc-defg-hij';
 const st = () => useCallOfferStore.getState();
 const T0 = new Date('2026-11-19T10:00:00Z').getTime();
-const pub = () => st().publishBrowser([{ webviewId: 'browser-1', url: MEET, title: 'Standup - Google Meet' }], 'browser-1');
+const pub = () => st().publishBrowser('b1', [{ webviewId: 'browser-1', url: MEET, title: 'Standup - Google Meet' }], 'browser-1');
 const signal = (sinceMs = Date.now()) => st().dispatch({ type: 'signal', webviewId: 'browser-1', mic: 'active', cam: 'none', sinceMs });
 const advance = (ms: number) => vi.advanceTimersByTime(ms);
 
@@ -63,16 +63,18 @@ describe('the clock (one timer, the Decider\'s own wake-ups)', () => {
     advance(5000);
     expect(st().decision.endMeeting).toBe(false);
   });
-  it('the countdown does not run while its line is off screen, and Keep recording cancels it', () => {
+  it('a close nobody could see is dropped: opening the panel much later shows no countdown, and Keep recording still works', () => {
     pub(); signal();
     st().dispatch({ type: 'bind', binding: { kind: 'tab', webviewId: 'browser-1', host: 'meet.google.com' } });
     st().patchEnv({ recorderIdle: false, panelVisible: false });
     st().dispatch({ type: 'cleared', webviewId: 'browser-1', reason: 'closed' });
     st().noteShellClosed('browser-1'); st().noteOwnerClosed('browser-1');
     advance(30_000);
-    expect(st().decision).toMatchObject({ hint: null, endMeeting: false });
+    expect(st().decision).toMatchObject({ endMeeting: false });
     st().patchEnv({ panelVisible: true });
-    advance(3000);
+    advance(30_000);
+    expect(st().decision.hint?.code).not.toBe('tab-closed');
+    expect(st().decision.endMeeting).toBe(false);
     st().dispatch({ type: 'keep' });
     advance(30_000);
     expect(st().decision).toMatchObject({ hint: null, endMeeting: false });
@@ -173,7 +175,40 @@ describe('the env patch', () => {
   it('clearing the Browser puts Build off screen and the offer moves to the rail', () => {
     pub(); signal(); advance(T.qualifyMs + 50);
     expect(st().decision.surface).toBe('tab-strip');
-    st().clearBrowser();
+    st().clearBrowser('b1');
     expect(st().decision.surface).toBe('rail-block');
+  });
+});
+
+describe('which Browser is on screen (review B1)', () => {
+  it('a Browser in a hidden workspace gives the rail, not a strip nobody can see', () => {
+    pub(); signal(); advance(T.qualifyMs + 50);
+    expect(st().decision.surface).toBe('tab-strip');
+    st().setBrowserVisible('b1', false);
+    expect(st().decision.surface).toBe('rail-block');
+    st().setBrowserVisible('b1', true);
+    expect(st().decision.surface).toBe('tab-strip');
+  });
+  it('two Build workspaces do not clobber each other: the hidden one unmounting leaves the visible one\'s state', () => {
+    pub(); signal(); advance(T.qualifyMs + 50);
+    st().publishBrowser('b2', [{ webviewId: 'browser-9', url: 'https://example.com/', title: 'Other' }], 'browser-9');
+    st().setBrowserVisible('b1', false);
+    expect(st().state.env).toMatchObject({ buildVisible: true, activeWebviewId: 'browser-9' });
+    expect(st().decision.surface).toBe('rail-block'); // the call's tab is in the hidden one
+    st().clearBrowser('b2');
+    expect(st().state.env.buildVisible).toBe(false);
+    st().setBrowserVisible('b1', true);
+    expect(st().decision.surface).toBe('tab-strip');
+    expect(st().state.tabMeta['browser-1']).toBeDefined();
+  });
+});
+
+describe('window focus, not document focus (review focus rule)', () => {
+  it('Permagent behind: the rail block (never an unrendered menu bar); back in front: the strip', () => {
+    pub(); signal(); advance(T.qualifyMs + 50);
+    st().patchEnv({ appFrontmost: false });
+    expect(st().decision.surface).toBe('rail-block');
+    st().patchEnv({ appFrontmost: true });
+    expect(st().decision.surface).toBe('tab-strip');
   });
 });

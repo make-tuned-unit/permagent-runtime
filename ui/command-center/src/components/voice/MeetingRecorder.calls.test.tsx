@@ -64,7 +64,7 @@ const record = () => host.querySelector<HTMLButtonElement>('button[aria-label="R
 const panel = () => document.querySelector<HTMLElement>('[role="group"][aria-label="Meeting in progress"]');
 function call(active: string | null = 'browser-2') {
   act(() => {
-    st().publishBrowser([{ webviewId: 'browser-1', url: MEET, title: 'Standup - Google Meet' }, { webviewId: 'browser-2', url: 'https://example.com/', title: 'Docs' }], active);
+    st().publishBrowser('b1', [{ webviewId: 'browser-1', url: MEET, title: 'Standup - Google Meet' }, { webviewId: 'browser-2', url: 'https://example.com/', title: 'Docs' }], active);
     st().dispatch({ type: 'signal', webviewId: 'browser-1', mic: 'active', cam: 'none', sinceMs: Date.now() });
   });
   adv(T.qualifyMs + 50);

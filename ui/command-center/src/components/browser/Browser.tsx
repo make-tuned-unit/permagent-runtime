@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
+import { useState, useCallback, useRef, useEffect, useId, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { QuickStartHint } from './QuickStartHint';
 import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplate, resolveAddress } from './addressInput';
@@ -261,14 +261,16 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // Call detection: which tabs exist and which one is in front (the main window's Browser only; a pop-out
   // window has no detector of its own). The tab glyph and the offer row read the one shared decision.
   const callGlyphs = useCallDecision().glyphs;
+  const callViewId = useId();
   useEffect(() => {
     if (detached) return;
     useCallOfferStore.getState().publishBrowser(
+      callViewId,
       tabs.flatMap((t) => (t.webviewId ? [{ webviewId: t.webviewId, url: t.url, title: t.label }] : [])),
       activeTab?.webviewId ?? null,
     );
-  }, [tabs, activeTab?.webviewId, detached]);
-  useEffect(() => () => { if (!detached) useCallOfferStore.getState().clearBrowser(); }, [detached]);
+  }, [tabs, activeTab?.webviewId, detached, callViewId]);
+  useEffect(() => () => { if (!detached) useCallOfferStore.getState().clearBrowser(callViewId); }, [detached, callViewId]);
 
   // ── The address bar mirrors the ACTIVE TAB'S URL. One source of truth ──
   //
@@ -420,6 +422,13 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   const syncBounds = useCallback(() => {
     const inv = apiRef.current;
     if (!containerRef.current || !inv) return;
+    // Is this Browser on screen? A workspace that is not current stays mounted with display:none, so its container has no
+    // size. Call detection needs this (the offer must not be drawn into a pane nobody can see). Before the overlay check:
+    // a popover over the pane does not make the pane invisible.
+    if (!detached) {
+      const r = containerRef.current.getBoundingClientRect();
+      useCallOfferStore.getState().setBrowserVisible(callViewId, r.width > 0 && r.height > 0);
+    }
 
     // A transient DOM overlay is up (record-meeting picker, modals): the
     // native webview always composites above DOM, so the only correct bounds
@@ -506,7 +515,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         inv.invoke('hide_browser', { webviewId: t.webviewId }).catch(() => {});
       }
     });
-  }, []);
+  }, [detached, callViewId]);
   syncBoundsRef.current = syncBounds;
 
   // ── ResizeObserver + visibility polling keeps webview in sync ──

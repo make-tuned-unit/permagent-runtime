@@ -29,9 +29,11 @@ interface CallOfferStore {
   request: TakeNotesRequest | null;
   /** Apply a fact or a choice. Time is the store's own. */
   dispatch: (a: StoreAction) => void;
-  /** The Browser's tabs and which one is active; Browser mounted means Build is on screen. */
-  publishBrowser: (tabs: TabMeta[], activeWebviewId: string | null) => void;
-  clearBrowser: () => void;
+  /** One Browser's tabs and which is active. `id` is the Browser instance: two Build workspaces never clobber each other. */
+  publishBrowser: (id: string, tabs: TabMeta[], activeWebviewId: string | null) => void;
+  /** Whether that Browser can be seen (a hidden workspace gives it a zero-size rectangle). */
+  setBrowserVisible: (id: string, visible: boolean) => void;
+  clearBrowser: (id: string) => void;
   patchEnv: (env: Partial<Env>) => void;
   setCalendar: (e: CalEvent | null) => void;
   /** "Not this one": remembered here and, for a tab, in the shell. */
@@ -52,8 +54,17 @@ interface CallOfferStore {
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
+/** Per Browser instance: its active tab and whether it is on screen. */
+const browserViews = new Map<string, { active: string | null; visible: boolean }>();
 const shellClosed = new Map<string, number>();
 const ownerClosed = new Map<string, number>();
+
+const knownTabs = new Map<string, TabMeta[]>();
+/** Build is on screen when any Browser is visible; the tab in front is that Browser's active one. */
+function browserEnv(): Pick<Env, 'buildVisible' | 'activeWebviewId'> {
+  for (const v of browserViews.values()) if (v.visible) return { buildVisible: true, activeWebviewId: v.active };
+  return { buildVisible: false, activeWebviewId: null };
+}
 
 function fresh(): DeciderState {
   return initialState({ enabled: loadOfferEnabled(), offerSeen: loadOfferSeen() });
@@ -84,11 +95,24 @@ export const useCallOfferStore = create<CallOfferStore>((set, get) => {
     decision: decide(initial, Date.now()),
     request: null,
     dispatch: a => apply(a),
-    publishBrowser: (tabs, activeWebviewId) => {
-      apply({ type: 'tabMeta', tabs });
-      apply({ type: 'env', env: { buildVisible: true, activeWebviewId } });
+    publishBrowser: (id, tabs, activeWebviewId) => {
+      const cur = browserViews.get(id);
+      browserViews.set(id, { active: activeWebviewId, visible: cur?.visible ?? true });
+      // Every Browser's tabs, not just this one's: a second Build workspace has tabs of its own.
+      knownTabs.set(id, tabs);
+      apply({ type: 'tabMeta', tabs: [...knownTabs.values()].flat() });
+      get().patchEnv(browserEnv());
     },
-    clearBrowser: () => apply({ type: 'env', env: { buildVisible: false, activeWebviewId: null } }),
+    setBrowserVisible: (id, visible) => {
+      const cur = browserViews.get(id);
+      if (!cur || cur.visible === visible) return;
+      browserViews.set(id, { ...cur, visible });
+      get().patchEnv(browserEnv());
+    },
+    clearBrowser: id => {
+      browserViews.delete(id); knownTabs.delete(id);
+      get().patchEnv(browserEnv());
+    },
     patchEnv: env => {
       const cur = get().state.env;
       if ((Object.keys(env) as Array<keyof Env>).every(k => cur[k] === env[k])) return;
@@ -135,7 +159,7 @@ export const useCallOfferStore = create<CallOfferStore>((set, get) => {
 /** For tests: a clean store, no timer. */
 export function resetCallOfferStore(config?: Partial<DeciderState['config']>): void {
   if (timer) clearTimeout(timer);
-  timer = null; seq = 0; shellClosed.clear(); ownerClosed.clear();
+  timer = null; seq = 0; shellClosed.clear(); ownerClosed.clear(); browserViews.clear(); knownTabs.clear();
   const state = config ? initialState({ enabled: true, offerSeen: false, ...config }) : fresh();
   useCallOfferStore.setState({ state, decision: decide(state, Date.now()), request: null });
 }

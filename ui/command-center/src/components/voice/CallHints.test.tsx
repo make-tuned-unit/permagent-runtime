@@ -104,6 +104,9 @@ describe('the Browser\'s wiring to the detector (source pins)', () => {
   });
   it('a pop-out window feeds no detector, and the bookmarks row sits in the offer\'s slot', () => {
     expect(src).toMatch(/if \(detached\) return;\s*useCallOfferStore\.getState\(\)\.publishBrowser/);
+    // Visibility comes from the pane's own rectangle (a hidden workspace is zero-size), per Browser instance.
+    expect(src).toMatch(/setBrowserVisible\(callViewId, r\.width > 0 && r\.height > 0\)/);
+    expect(src).toMatch(/clearBrowser\(callViewId\)/);
     expect(src).toMatch(/<BookmarksSlot>\s*<BookmarksBar/);
   });
 });
