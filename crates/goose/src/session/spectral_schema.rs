@@ -4848,6 +4848,10 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     //   PII in. Campaign attribution is impossible without it.
     // country   — resolved at collect time and stored alone; the IP is never
     //   persisted, so the no-IP guarantee holds.
+    // device    — `mobile` / `tablet` / `desktop`, classified from the user
+    //   agent at collect time (or reported by a relay); the user agent itself
+    //   is never stored. NULL on rows from before it existed, so a reader must
+    //   treat "no device anywhere in the window" as not collected, not as zero.
     for (column, ddl) in [
         ("properties", "properties TEXT"),
         ("is_bot", "is_bot INTEGER NOT NULL DEFAULT 0"),
@@ -4856,6 +4860,7 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
         ("utm_medium", "utm_medium TEXT"),
         ("utm_campaign", "utm_campaign TEXT"),
         ("country", "country TEXT"),
+        ("device", "device TEXT"),
     ] {
         // `column`/`ddl` come only from the fixed literal array above.
         let present: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -4919,6 +4924,11 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
             verified_commit TEXT,
             verified_detail TEXT,
             created_at     TEXT NOT NULL,
+            review_id      TEXT,
+            started_at     TEXT,
+            superseded_at  TEXT,
+            superseded_by  TEXT,
+            dismissed_reason TEXT,
             UNIQUE(project_id, fingerprint)
         )",
     )
@@ -4955,6 +4965,18 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
     // stamped-but-missing column cannot strand the Grow board: a DB already
     // past v42 never re-ran migrate_v41_to_v42, which is how
     // `verified_commit` went missing in production (health-watch 2026-08-27).
+    //
+    // REVIEW LIFECYCLE (Grow phase 1, docs/research/GROW_ACTIONS_INVESTIGATION
+    // _2026-11-09.md §7.1). A review used to only ADD rows, so an untouched
+    // August suggestion was still on the board in November and blocked fresh
+    // advice on the same problem. A review now supersedes untouched
+    // suggestions, so a row needs to say which review minted it
+    // (`review_id`), whether the owner started it (`started_at`, which is
+    // what protects it from being superseded), which review replaced it and
+    // when (`superseded_by` / `superseded_at`), and who dismissed it
+    // (`dismissed_reason`: the owner's "no" and the Steward's "already in
+    // the repo" mean opposite things to the generator). All nullable: every
+    // row written before them is a legacy row, and NULL is its honest value.
     for (col, ddl) in [
         (
             "verified_commit",
@@ -4963,6 +4985,93 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
         (
             "verified_detail",
             "ALTER TABLE growth_actions ADD COLUMN verified_detail TEXT",
+        ),
+        (
+            "review_id",
+            "ALTER TABLE growth_actions ADD COLUMN review_id TEXT",
+        ),
+        (
+            "started_at",
+            "ALTER TABLE growth_actions ADD COLUMN started_at TEXT",
+        ),
+        (
+            "superseded_at",
+            "ALTER TABLE growth_actions ADD COLUMN superseded_at TEXT",
+        ),
+        (
+            "superseded_by",
+            "ALTER TABLE growth_actions ADD COLUMN superseded_by TEXT",
+        ),
+        (
+            "dismissed_reason",
+            "ALTER TABLE growth_actions ADD COLUMN dismissed_reason TEXT",
+        ),
+        // RECOMMENDATION SCHEMA (Grow phase 3, investigation §7.4). The
+        // evidence, score and plan used to live only in a 100-entry prose
+        // cache in the project metadata, so an evicted card lost them and
+        // nothing could ever be calibrated against them. They are columns
+        // now: the bucket it serves, its effort, the server's impact score
+        // and confidence, the playbook plays it follows, its measurement plan,
+        // the events it needs, the diagnosis keys it rests on, the Council's
+        // verdict, and — on the one batched card — its quick-win items.
+        (
+            "bucket",
+            "ALTER TABLE growth_actions ADD COLUMN bucket TEXT",
+        ),
+        (
+            "effort",
+            "ALTER TABLE growth_actions ADD COLUMN effort TEXT",
+        ),
+        (
+            "impact_json",
+            "ALTER TABLE growth_actions ADD COLUMN impact_json TEXT",
+        ),
+        (
+            "confidence",
+            "ALTER TABLE growth_actions ADD COLUMN confidence TEXT",
+        ),
+        ("score", "ALTER TABLE growth_actions ADD COLUMN score REAL"),
+        (
+            "playbook_refs_json",
+            "ALTER TABLE growth_actions ADD COLUMN playbook_refs_json TEXT",
+        ),
+        (
+            "measurement_plan_json",
+            "ALTER TABLE growth_actions ADD COLUMN measurement_plan_json TEXT",
+        ),
+        (
+            "instrumentation_json",
+            "ALTER TABLE growth_actions ADD COLUMN instrumentation_json TEXT",
+        ),
+        (
+            "evidence_json",
+            "ALTER TABLE growth_actions ADD COLUMN evidence_json TEXT",
+        ),
+        (
+            "council_json",
+            "ALTER TABLE growth_actions ADD COLUMN council_json TEXT",
+        ),
+        (
+            "quick_wins_json",
+            "ALTER TABLE growth_actions ADD COLUMN quick_wins_json TEXT",
+        ),
+        // SELF-MEASURING ACTIONS (Grow phase 4, investigation §7.5 and the
+        // owner's decision §12.1). The pages a change reaches (`target_scope`,
+        // which also decides whether two changes confound each other), what
+        // was frozen the moment the owner started it (`tracking_json`: the
+        // baseline, guardrails and the events the plan needs), and Grow's
+        // predicted lift graded against the outcome (`calibration_json`).
+        (
+            "target_scope",
+            "ALTER TABLE growth_actions ADD COLUMN target_scope TEXT",
+        ),
+        (
+            "tracking_json",
+            "ALTER TABLE growth_actions ADD COLUMN tracking_json TEXT",
+        ),
+        (
+            "calibration_json",
+            "ALTER TABLE growth_actions ADD COLUMN calibration_json TEXT",
         ),
     ] {
         let has_column: i64 = sqlx::query_scalar(
@@ -5001,6 +5110,117 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(pool)
     .await?;
+    // Phase 4: the interval, the guardrails read and the primary verdict
+    // before a guardrail overrode it, JSON. Same every-boot guarded ADD
+    // COLUMN as above; NULL on every verdict written before it.
+    let has_detail: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('growth_action_outcomes') WHERE name = 'detail_json'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_detail == 0 {
+        sqlx::query("ALTER TABLE growth_action_outcomes ADD COLUMN detail_json TEXT")
+            .execute(pool)
+            .await?;
+    }
+
+    // One row per press of Review: what data it read (the window, and
+    // `data_through`, the newest event it could see), whether the fresh pull
+    // worked, what it cost, and what it did to the board. Before this the
+    // only record of a review was a timestamp in the metadata bag, which moved
+    // to "today" even when the review minted nothing — so the panel claimed a
+    // fresh assessment over August's advice.
+    //
+    // `outcome` is running | ok | empty | failed | not_ready. A review that is
+    // not `ok` superseded nothing: the swap only happens on success.
+    //
+    // `diagnosis_json` is the hook for the deterministic diagnosis (phase 2)
+    // and stays NULL until then; `model` and the token columns are what the
+    // analyst-model phase records its spend against.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS growth_reviews (
+            id               TEXT PRIMARY KEY,
+            project_id       TEXT NOT NULL,
+            started_at       TEXT NOT NULL,
+            finished_at      TEXT,
+            window_start     TEXT,
+            window_end       TEXT,
+            data_through     TEXT,
+            drain_status     TEXT,
+            drain_detail     TEXT,
+            model            TEXT,
+            input_tokens     INTEGER,
+            output_tokens    INTEGER,
+            outcome          TEXT NOT NULL,
+            reason           TEXT,
+            superseded_count INTEGER NOT NULL DEFAULT 0,
+            minted_count     INTEGER NOT NULL DEFAULT 0,
+            diagnosis_json   TEXT
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_growth_reviews_project
+         ON growth_reviews(project_id, started_at)",
+    )
+    .execute(pool)
+    .await?;
+
+    // ANALYST AND COUNCIL (Grow phase 3). A review now runs on the strongest
+    // configured model under a per-review spending cap, and may be debated
+    // by the Council: the record says which model actually ran and why when
+    // it was not the configured one, what was spent against which cap, and
+    // whether the Council sat. Same PRAGMA-guarded ADD COLUMN pattern as
+    // above, for the same every-boot reason.
+    for (col, ddl) in [
+        (
+            "model_fallback",
+            "ALTER TABLE growth_reviews ADD COLUMN model_fallback TEXT",
+        ),
+        (
+            "spend_usd",
+            "ALTER TABLE growth_reviews ADD COLUMN spend_usd REAL",
+        ),
+        (
+            "cap_usd",
+            "ALTER TABLE growth_reviews ADD COLUMN cap_usd REAL",
+        ),
+        (
+            "spend_json",
+            "ALTER TABLE growth_reviews ADD COLUMN spend_json TEXT",
+        ),
+        (
+            "council_status",
+            "ALTER TABLE growth_reviews ADD COLUMN council_status TEXT",
+        ),
+        (
+            "council_reason",
+            "ALTER TABLE growth_reviews ADD COLUMN council_reason TEXT",
+        ),
+        (
+            "council_json",
+            "ALTER TABLE growth_reviews ADD COLUMN council_json TEXT",
+        ),
+        (
+            "analysis_json",
+            "ALTER TABLE growth_reviews ADD COLUMN analysis_json TEXT",
+        ),
+        (
+            "validation_json",
+            "ALTER TABLE growth_reviews ADD COLUMN validation_json TEXT",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('growth_reviews') WHERE name = ?",
+        )
+        .bind(col)
+        .fetch_one(pool)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
 
     Ok(())
 }
@@ -6921,6 +7141,10 @@ mod inbox_schema_tests {
         assert!(object_exists(&pool, "growth_actions").await);
         assert!(object_exists(&pool, "growth_action_outcomes").await);
         assert!(object_exists(&pool, "idx_growth_actions_project").await);
+        // The review record ships with the same apply, so a fresh install can
+        // record its first Review without waiting for a migration.
+        assert!(object_exists(&pool, "growth_reviews").await);
+        assert!(object_exists(&pool, "idx_growth_reviews_project").await);
 
         migrate_v41_to_v42(&pool).await.unwrap();
         migrate_v41_to_v42(&pool).await.unwrap();

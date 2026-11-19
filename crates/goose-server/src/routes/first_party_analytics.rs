@@ -92,6 +92,50 @@ pub struct FirstPartyConfig {
     /// cursor and a backlog looking identical. Absent from pre-v41 relays.
     #[serde(default)]
     pub relay_latest_id: Option<String>,
+
+    // ── Snippet v3 opt-ins (owner decision 2026-11-09, §12.3) ──
+    // Device class, viewport, Core Web Vitals, JS errors and engagement are on
+    // for every site. These two are not: they are per-site settings, baked
+    // into the snippet Permagent serves, so a change reaches the site when its
+    // snippet is re-copied (verify_install says when the deployed copy lags).
+    /// Rage and dead clicks.
+    #[serde(default)]
+    pub frustration_clicks: bool,
+    /// `permagent.identify(siteHashedUserId)`: a no-op unless this is on.
+    #[serde(default)]
+    pub identify: bool,
+}
+
+/// The snippet version this daemon serves (`window.permagent.v`).
+pub const SNIPPET_VERSION: u32 = 3;
+
+/// The per-site opt-ins baked into a served snippet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnippetOptions {
+    pub frustration_clicks: bool,
+    pub identify: bool,
+}
+
+impl SnippetOptions {
+    pub fn of(config: &FirstPartyConfig) -> Self {
+        SnippetOptions {
+            frustration_clicks: config.frustration_clicks,
+            identify: config.identify,
+        }
+    }
+
+    /// The string the snippet reads its opt-ins from (`"pa-opts:<this>"`):
+    /// `frustration`, `identify`, both comma-separated, or empty.
+    pub fn baked(&self) -> String {
+        let mut on = Vec::new();
+        if self.frustration_clicks {
+            on.push("frustration");
+        }
+        if self.identify {
+            on.push("identify");
+        }
+        on.join(",")
+    }
 }
 
 /// Keyring key for a project's visitor-hash salt.
@@ -146,12 +190,36 @@ pub fn stored_drain_secret_readonly(project_id: &str) -> Option<String> {
 }
 
 /// Persist cursor/status after a drain pass.
+///
+/// Only the drain's own fields are written onto a FRESH read of the project:
+/// a pass can take tens of seconds, and writing back the copy it started with
+/// would silently undo a setting the owner changed meanwhile (the snippet
+/// opt-ins, or the drain URL itself).
 pub async fn persist_drain_state(
     pool: &Pool<Sqlite>,
     project: &Project,
     config: &DrainState,
 ) -> Result<(), String> {
-    write_config(pool, project.clone(), config)
+    let fresh = projects::get_project_by_id_or_slug(pool, &project.id)
+        .await
+        .ok()
+        .flatten();
+    let current = fresh.as_ref().and_then(config_from_project);
+    let base = fresh.unwrap_or_else(|| project.clone());
+    let merged = match current {
+        Some(mut current) if current.drain_url == config.drain_url => {
+            current.cursor = config.cursor.clone();
+            current.last_drain_at = config.last_drain_at.clone();
+            current.last_error = config.last_error.clone();
+            current.relay_latest_id = config.relay_latest_id.clone();
+            current
+        }
+        // The target changed under the pass: its cursor belongs to the old
+        // site, so nothing it learned is written.
+        Some(current) => current,
+        None => config.clone(),
+    };
+    write_config(pool, base, &merged)
         .await
         .map(|_| ())
         .map_err(|c| format!("metadata write failed: {c}"))
@@ -189,6 +257,21 @@ struct SetupResponse {
     last_error: Option<String>,
     /// True once at least one event has ever been ingested for this project.
     receiving: bool,
+    /// The snippet version served above (`window.permagent.v`).
+    snippet_version: u32,
+    /// The two per-site opt-ins baked into `snippet` and the brief.
+    frustration_clicks: bool,
+    identify: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetOptionsRequest {
+    /// Absent leaves the setting as it is.
+    #[serde(default)]
+    frustration_clicks: Option<bool>,
+    #[serde(default)]
+    identify: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,6 +425,16 @@ async fn project_and_pool(
     Ok((pool, project))
 }
 
+/// Snippet v3's own event names as a SQL list (`'engagement', …`), for the
+/// views that show the site's own events. Fixed literals, never input.
+fn telemetry_names_sql() -> String {
+    classify::TELEMETRY_EVENTS
+        .iter()
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn mint_site_key() -> String {
     let bytes: [u8; 16] = rand::random();
     hex::encode(bytes)
@@ -394,9 +487,10 @@ fn snippet_for(ingest_url: &str) -> String {
 /// the site itself. Same-origin means no CORS, no mixed content, and — because
 /// blockers target third-party analytics domains, not first-party paths —
 /// materially higher capture than any vendor script.
-fn relay_snippet(collect_path: &str) -> String {
-    let body =
-        include_str!("analytics_snippet.js").replace("__PERMAGENT_COLLECT_PATH__", collect_path);
+fn relay_snippet(collect_path: &str, options: SnippetOptions) -> String {
+    let body = include_str!("analytics_snippet.js")
+        .replace("__PERMAGENT_COLLECT_PATH__", collect_path)
+        .replace("__PERMAGENT_OPTIONS__", &options.baked());
     format!("<script>\n{}</script>", body)
 }
 
@@ -414,8 +508,32 @@ fn agent_prompt_for(
     drain_path: &str,
     secret: &str,
     visitor_salt: &str,
+    options: SnippetOptions,
 ) -> String {
-    let snippet = relay_snippet(collect_path);
+    let snippet = relay_snippet(collect_path, options);
+    // Owner opt-ins (§12.3), baked into the snippet above; the brief says what
+    // each means for the site's own code.
+    let identity = if options.identify {
+        "IDENTITY (opted in for this site). After signup and after login, call \
+         permagent.identify(id) where id is a SITE-HASHED user id: computed on the server, \
+         e.g. hex HMAC-SHA256(a server-side secret, the internal user id), and rendered into \
+         the page. NEVER an email, a phone number or a raw database id — the snippet and \
+         Permagent both refuse values that look like those. Call permagent.identify(null) on \
+         logout. The id lives in sessionStorage for this tab only, and is attached to later \
+         pageviews and events. Server-side conversion events should carry the same hashed id \
+         as `user_id` in their properties, so retention can be measured."
+    } else {
+        "IDENTITY is off for this site (an owner opt-in in Permagent): do NOT call \
+         permagent.identify. A server-side conversion event may still carry a site-hashed \
+         `user_id` property — never an email, a phone number or a raw database id."
+    };
+    let frustration = if options.frustration_clicks {
+        "\n\nRAGE AND DEAD CLICKS are on for this site. They need no code, but they are named \
+         by an element's tag plus its aria-label or a data-* attribute (never its text), so give \
+         the main controls and hero elements an aria-label or a data-testid."
+    } else {
+        ""
+    };
     format!(
         "Install self-hosted Permagent analytics for \"{project_name}\". Everything stays on \
          our own infrastructure — do NOT add Plausible, PostHog, GA, or any third-party \
@@ -442,8 +560,8 @@ fn agent_prompt_for(
          present — a duplicated snippet double-counts, and a duplicated migration fails the \
          deploy. The snippet counts as already present when EITHER the collect endpoint path \
          OR the literal `window.permagent.v` appears in the page source or templates. If you \
-         find an older copy WITHOUT `window.permagent.v`, replace it in place with the snippet \
-         below rather than adding a second one.\n\n\
+         find an older copy — WITHOUT `window.permagent.v`, or with `window.permagent.v = 2` — \
+         replace it in place with the snippet below rather than adding a second one.\n\n\
          BUILD FOUR THINGS.\n\n\
          1) A table `permagent_analytics_events` via this project's normal migration mechanism \
          (Knex/Prisma/Drizzle/SQL — match what the repo already uses; on Railway or Neon this \
@@ -459,7 +577,9 @@ fn agent_prompt_for(
          - session_id: text null\n\
          - utm_source / utm_medium / utm_campaign: text null\n\
          - country: text null\n\
-         Index (id) and (created_at), plus (is_bot, created_at).\n\n\
+         - device: text null           <- 'mobile' | 'tablet' | 'desktop', from the User-Agent\n\
+         Index (id) and (created_at), plus (is_bot, created_at). On an existing table, add \
+         `device` with an additive migration.\n\n\
          2) POST {collect_path} — the collector. Requirements that are easy to get wrong:\n\
          - navigator.sendBeacon sends Content-Type text/plain, so a JSON body parser will NOT \
          parse it. Accept text/* (or any type) on THIS ROUTE and JSON.parse defensively; \
@@ -470,7 +590,11 @@ fn agent_prompt_for(
          - `d` is the event's PROPERTIES. Keep flat scalars only (string/number/bool); drop \
          nested objects and arrays, cap at 32 keys, 256 chars per value and 4 kb total, and \
          TRUNCATE rather than reject — a rejected beacon is a silently lost event. Store as \
-         jsonb in `properties`.\n\
+         jsonb in `properties`. Pageviews carry `d` too (`{{ vw: 360|768|1024|1440 }}`, the \
+         viewport bucket), and the snippet sends five events of its own — `engagement`, \
+         `web_vitals`, `js_error`, `rage_click`, `dead_click` — whose `d` it has already \
+         scrubbed; store them like any other event. Those five names are RESERVED: never use \
+         them for this app's own events.\n\
          - `s` is a first-party session id from sessionStorage. Store verbatim in session_id. \
          Permagent stitches sessions on its own side (same visitor, 30-minute inactivity window), \
          so the site never needs persistent storage for this.\n\
@@ -484,6 +608,12 @@ fn agent_prompt_for(
          - When `b` is exactly 1, set is_bot = true regardless of the user agent: headless and \
          automation browsers report navigator.webdriver even with a normal user agent. When `b` \
          is absent or anything else, classify from the user agent exactly as above.\n\
+         - Set `device` from the same User-Agent, server-side, case-insensitively: 'tablet' when \
+         it contains iPad, Tablet, Kindle, Silk/ or PlayBook, or contains Android WITHOUT Mobi; \
+         otherwise 'mobile' when it contains Mobi, iPhone, iPod, Android, Windows Phone, \
+         BlackBerry or Opera Mini; otherwise 'desktop'. Null when the user agent is missing or \
+         is not a browser (no Mozilla/ or Opera token). Store the class only, never the agent \
+         string.\n\
          - If you can resolve country cheaply from an edge header (Cloudflare CF-IPCountry, \
          Vercel x-vercel-ip-country, Fly Fly-Client-IP region), store the two-letter code and \
          DISCARD the IP. Never persist the IP itself.\n\
@@ -523,15 +653,18 @@ fn agent_prompt_for(
          \"referrer\": null, \"name\": null, \"visitorHash\": \"ab12…\", \
          \"at\": \"2026-07-29T15:04:05.000Z\", \"properties\": null, \"isBot\": false, \
          \"sessionId\": \"s1\", \"utmSource\": null, \"utmMedium\": null, \
-         \"utmCampaign\": null, \"country\": null }} ] }}\n\
+         \"utmCampaign\": null, \"country\": null, \"device\": \"mobile\" }} ] }}\n\
          - The fields after `at` are optional: an older relay that omits them still drains \
          correctly, it simply carries no dimensions. Send them when you have them.\n\
          - `at` MUST be the row's created_at in ISO-8601 UTC. The daemon stores it verbatim; \
          if you send the current time instead, every chart collapses into one day.\n\
          - Ordering and the id > since filter are the entire correctness story — the daemon \
          re-requests from its last cursor after any failure.\n\n\
-         4) The browser snippet, injected on every page just before </head> (root layout for \
-         Next.js/Astro/Remix, index.html for a Vite SPA):\n\n{snippet}\n\n\
+         4) The browser snippet (v3), injected on every page just before </head> (root layout \
+         for Next.js/Astro/Remix, index.html for a Vite SPA). Besides pageviews it reports, on \
+         its own and with no extra code: the viewport bucket, time on page and scroll depth, \
+         Core Web Vitals (LCP, INP, CLS) and uncaught JS errors with URLs, emails and numbers \
+         scrubbed out. No cookie, no IP, no persistent id.\n\n{snippet}\n\n\
          Paste it VERBATIM. In particular the endpoint must remain the relative path \
          \"{collect_path}\" exactly as written — echo that string back in your report. NEVER \
          substitute an absolute host: http://127.0.0.1:… beacons to each VISITOR'S own machine, \
@@ -570,8 +703,8 @@ fn agent_prompt_for(
          served HTML, checks the Content-Security-Policy actually permits the snippet, \
          posts a real beacon, confirms one page load records exactly one pageview, and \
          exercises the drain with a correct AND a deliberately wrong key. It also checks that \
-         the served snippet is the current version (it contains `window.permagent.v`) and that \
-         a beacon carrying `b:1` is stored as a bot. It returns \
+         the served snippet is the current version (`window.permagent.v = 3`, with this site's \
+         opt-ins) and that a beacon carrying `b:1` is stored as a bot. It returns \
          pass/fail per assertion with what to change on each failure.\n\n\
          Do NOT report success because you got a drain URL, because the build passed, or \
          because you curled the collector yourself. Every failure mode here is silent — \
@@ -595,6 +728,17 @@ fn agent_prompt_for(
          first pageview (its referrer plus the utm fields). A site that already emits \
          `session_attribution` from an earlier install can leave it in place; it still takes \
          precedence.\n\n\
+         GOAL EVENTS. Permagent's Grow measures every recommendation against this site's \
+         primary conversion, so make sure ONE outcome event exists, named object_action in \
+         snake_case and fired when the outcome has really happened (after the server confirms \
+         it, not on the button click): `signup_completed`, `order_completed` (with \
+         {{ value, currency }}), `lead_submitted`, `subscription_started`. Fire it with \
+         permagent.event(...) on the confirmation path, or write it server-side into the same \
+         table. Add 2–4 step events before it (`signup_started`, `checkout_started`, \
+         `cta_clicked` with a cta_id) so the funnel shows where people drop. Never put values in \
+         names (`plan_viewed {{ plan }}`, not `pro_plan_viewed`). List the goal and step events \
+         you added in your report.\n\n\
+         {identity}{frustration}\n\n\
          WHERE THINGS GO, by stack (match the repo; these are the usual answers):\n\
          - Next.js app router: snippet in app/layout.tsx (next/script, strategy=afterInteractive \
          or a raw <script> in <head>); routes as app/api/permagent-analytics/{{collect,drain}}/route.ts; \
@@ -674,8 +818,12 @@ fn setup_response(
             last_drain_at: None,
             last_error: None,
             receiving,
+            snippet_version: SNIPPET_VERSION,
+            frustration_clicks: false,
+            identify: false,
         },
         Some(c) => {
+            let options = SnippetOptions::of(c);
             // The install brief IS the deliverable: paste it into a coding
             // agent in the project's repo and it builds the site half.
             // Both credentials are minted here, so the brief the user pastes
@@ -688,6 +836,7 @@ fn setup_response(
                     DRAIN_PATH,
                     secret,
                     visitor_salt.as_deref().unwrap_or(""),
+                    options,
                 )
             });
             // Direct mode stays available for local dev (a browser on THIS
@@ -702,7 +851,7 @@ fn setup_response(
                 site_key: Some(c.site_key.clone()),
                 ingest_base: c.ingest_base.clone(),
                 ingest_url,
-                snippet: Some(relay_snippet(COLLECT_PATH)),
+                snippet: Some(relay_snippet(COLLECT_PATH, options)),
                 agent_prompt,
                 drain_url: c.drain_url.clone(),
                 drain_secret: drain_secret.map(str::to_owned),
@@ -711,6 +860,9 @@ fn setup_response(
                 last_drain_at: c.last_drain_at.clone(),
                 last_error: c.last_error.clone(),
                 receiving,
+                snippet_version: SNIPPET_VERSION,
+                frustration_clicks: options.frustration_clicks,
+                identify: options.identify,
             }
         }
     }
@@ -1065,6 +1217,40 @@ async fn write_config(
     .unwrap_or(project))
 }
 
+/// `POST …/analytics/first_party/options` — the per-site snippet opt-ins
+/// (rage/dead clicks, `identify`). The response carries the re-baked snippet
+/// and brief; the site picks the change up when they are re-copied.
+async fn set_snippet_options(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(req): Json<SetOptionsRequest>,
+) -> Result<Json<SetupResponse>, StatusCode> {
+    let (pool, project) = project_and_pool(&state, &project_id).await?;
+    let mut config = config_from_project(&project).ok_or(StatusCode::NOT_FOUND)?;
+    if let Some(on) = req.frustration_clicks {
+        config.frustration_clicks = on;
+    }
+    if let Some(on) = req.identify {
+        config.identify = on;
+    }
+    let updated = write_config(&pool, project, &config).await?;
+    tracing::info!(
+        target: "permagentd::analytics",
+        project = %updated.name,
+        frustration_clicks = config.frustration_clicks,
+        identify = config.identify,
+        "analytics snippet opt-ins changed"
+    );
+    let receiving = has_any_events(&pool, &updated.id).await;
+    let secret = stored_drain_secret(&updated.id);
+    Ok(Json(setup_response(
+        Some(&config),
+        &updated,
+        secret.as_deref(),
+        receiving,
+    )))
+}
+
 async fn enable_first_party(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -1085,6 +1271,8 @@ async fn enable_first_party(
         last_drain_at: None,
         last_error: None,
         relay_latest_id: None,
+        frustration_clicks: false,
+        identify: false,
     });
     if requested_base.is_some() {
         config.ingest_base = requested_base;
@@ -1219,12 +1407,15 @@ async fn first_party_step_options(
 
     // 200 is a deliberate ceiling, not a round number: it is far past what any
     // real site names by hand, and it keeps a runaway autocapture bug from
-    // rendering a dropdown with ten thousand entries.
+    // rendering a dropdown with ten thousand entries. Snippet v3's own
+    // telemetry is not a funnel step, and would top the list.
+    let telemetry = telemetry_names_sql();
     let events = options(
         &pool,
         &format!(
             "SELECT name, count(*) FROM analytics_events
              WHERE project_id = ?1 AND kind = 'event' AND name IS NOT NULL AND name <> ''
+               AND name NOT IN ({telemetry})
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 200"
         ),
@@ -1665,10 +1856,15 @@ async fn first_party_stats(
         .unwrap_or_default(),
     );
 
+    // The site's own events. Snippet v3's telemetry (one engagement and one
+    // web_vitals event per page) would otherwise fill the whole list; Grow's
+    // diagnosis reads it instead.
+    let telemetry = telemetry_names_sql();
     let top_events = named(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce(name, '(unnamed)'), count(*) FROM analytics_events
              WHERE project_id = ?1 AND kind = 'event'
+               AND coalesce(name, '') NOT IN ({telemetry})
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 10"
         )))
@@ -1759,6 +1955,9 @@ struct VerifyResponse {
     verified: bool,
     checks: Vec<verify::Check>,
     summary: String,
+    /// What a passing install should still hear: a v2 snippet that works but
+    /// collects none of v3's signals, or opt-ins not yet deployed.
+    notes: Vec<String>,
 }
 
 /// Run the install checks against a DEPLOYED origin.
@@ -1960,8 +2159,9 @@ async fn verify_install(
         wrong_key_status,
         bot_row,
     );
+    let notes = verify::snippet_notes(&html_by_route, &SnippetOptions::of(&config).baked());
     let verified = verify::verdict(&checks);
-    let summary = verify::summarize(&checks);
+    let summary = verify::summarize_with_notes(&checks, &notes);
     tracing::info!(
         target: "permagentd::analytics",
         project = %project.name, %verified, "install verification run"
@@ -1970,6 +2170,7 @@ async fn verify_install(
         verified,
         checks,
         summary,
+        notes,
     }))
 }
 
@@ -2158,7 +2359,15 @@ async fn collect(
     });
     let name = clamp(beacon.n, 128);
     let is_bot = (classify::is_bot(Some(ua)) || beacon_bot_flag(beacon.b.as_ref())) as i64;
-    let properties = beacon.d.as_ref().and_then(classify::sanitize_properties);
+    // The coarse class only; the user agent goes no further than this line
+    // and the visitor hash above.
+    let device = classify::device_class(Some(ua));
+    // Snippet v3's own events are validated field by field; the site's own
+    // events keep the generic flat-scalar rules.
+    let properties = beacon
+        .d
+        .as_ref()
+        .and_then(|d| classify::sanitize_event_properties(kind, name.as_deref(), d));
     let incoming_session = clamp(beacon.s, 64);
     // Same text format as the column default, so the stitch lookup and the
     // stored time agree.
@@ -2177,8 +2386,9 @@ async fn collect(
     let inserted = sqlx::query(
         "INSERT INTO analytics_events
            (project_id, kind, path, referrer, name, visitor_hash,
-            properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, created_at,
+            device)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )
     .bind(&project_id)
     .bind(kind)
@@ -2193,6 +2403,7 @@ async fn collect(
     .bind(&utm.medium)
     .bind(&utm.campaign)
     .bind(&created_at)
+    .bind(device)
     .execute(&pool)
     .await;
 
@@ -2241,6 +2452,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/projects/{project_id}/analytics/first_party/rotate",
             post(rotate_drain_secret),
+        )
+        .route(
+            "/api/projects/{project_id}/analytics/first_party/options",
+            post(set_snippet_options),
         )
         .with_state(state)
 }
@@ -2335,14 +2550,91 @@ mod tests {
     }
 
     #[test]
-    fn relay_snippet_renders_the_v2_script() {
-        let snippet = relay_snippet("/api/permagent-analytics/collect");
+    fn relay_snippet_renders_the_v3_script_with_its_opt_ins() {
+        let snippet = relay_snippet(
+            "/api/permagent-analytics/collect",
+            SnippetOptions::default(),
+        );
         assert!(snippet.starts_with("<script>"));
         assert!(snippet.ends_with("</script>"));
         assert!(snippet.contains("/api/permagent-analytics/collect"));
-        assert!(snippet.contains("window.permagent.v = 2"));
+        assert!(snippet.contains("window.permagent.v = 3"));
         assert!(!snippet.contains("__PERMAGENT_COLLECT_PATH__"));
+        assert!(!snippet.contains("__PERMAGENT_OPTIONS__"));
         assert!(!snippet.contains("referrer:"));
+        assert!(snippet.contains("\"pa-opts:\""), "no opt-ins by default");
+
+        let both = SnippetOptions {
+            frustration_clicks: true,
+            identify: true,
+        };
+        let snippet = relay_snippet(COLLECT_PATH, both);
+        assert!(snippet.contains("\"pa-opts:frustration,identify\""));
+        // What verify_install will read back off the deployed page.
+        let seen = verify::inspect_snippet_version(&snippet).unwrap();
+        assert_eq!(seen.version, Some(SNIPPET_VERSION));
+        assert_eq!(seen.options.as_deref(), Some("frustration,identify"));
+        let identify_only = SnippetOptions {
+            frustration_clicks: false,
+            identify: true,
+        };
+        assert_eq!(identify_only.baked(), "identify");
+    }
+
+    #[test]
+    fn the_brief_carries_device_goal_and_identity_guidance() {
+        let off = agent_prompt_for(
+            "Ladle",
+            COLLECT_PATH,
+            DRAIN_PATH,
+            "secret",
+            "salt",
+            SnippetOptions::default(),
+        );
+        // The relay stores the device class, never the agent string, and
+        // reports it on drain rows.
+        assert!(off.contains("- device: text null"), "{off}");
+        assert!(off.contains("Android WITHOUT Mobi"));
+        assert!(off.contains("Store the class only, never the agent"));
+        assert!(off.contains("\"device\": \"mobile\""));
+        // v3's own events are reserved names.
+        assert!(off.contains("RESERVED"));
+        for name in [
+            "engagement",
+            "web_vitals",
+            "js_error",
+            "rage_click",
+            "dead_click",
+        ] {
+            assert!(off.contains(&format!("`{name}`")), "{name}");
+        }
+        assert!(
+            off.contains("window.permagent.v = 2"),
+            "an old copy is replaced in place"
+        );
+        assert!(off.contains("GOAL EVENTS"));
+        assert!(off.contains("`signup_completed`"));
+        assert!(off.contains("IDENTITY is off for this site"));
+        assert!(!off.contains("RAGE AND DEAD CLICKS are on"));
+        assert!(off.contains("window.permagent.v = 3"));
+
+        let on = agent_prompt_for(
+            "Ladle",
+            COLLECT_PATH,
+            DRAIN_PATH,
+            "secret",
+            "salt",
+            SnippetOptions {
+                frustration_clicks: true,
+                identify: true,
+            },
+        );
+        assert!(on.contains("IDENTITY (opted in for this site)"));
+        assert!(on.contains("SITE-HASHED user id"));
+        assert!(on.contains("permagent.identify(null)"));
+        assert!(on.contains("NEVER an email"));
+        assert!(on.contains("RAGE AND DEAD CLICKS are on"));
+        assert!(on.contains("\"pa-opts:frustration,identify\""));
     }
 
     async fn request(
@@ -2946,6 +3238,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: latest.map(str::to_string),
+            frustration_clicks: false,
+            identify: false,
         }
     }
 
@@ -3406,6 +3700,26 @@ mod tests {
             1,
         )
         .await;
+        // Snippet v3's own telemetry outnumbers every site event, and is
+        // neither a funnel step nor one of the site's events.
+        for i in 0..5 {
+            insert_event(
+                &pool,
+                &project.id,
+                "event",
+                "/p",
+                Some(if i % 2 == 0 {
+                    "engagement"
+                } else {
+                    "web_vitals"
+                }),
+                Some(&format!("t{i}")),
+                &format!("vt{i}"),
+                &stamp(base, 200 + i),
+                0,
+            )
+            .await;
+        }
 
         let (status, opts) = request(
             &app,
@@ -3428,8 +3742,31 @@ mod tests {
             !names.contains(&"bot_only_event"),
             "bot rows are excluded by default: {names:?}"
         );
+        assert!(
+            !names.contains(&"engagement") && !names.contains(&"web_vitals"),
+            "snippet telemetry is not a funnel step: {names:?}"
+        );
         assert_eq!(opts["paths"][0]["name"], serde_json::json!("/pricing"));
         assert_eq!(opts["includingBots"], serde_json::json!(false));
+
+        let (_, stats) = request(
+            &app,
+            "GET",
+            &format!(
+                "/api/projects/{}/analytics/first_party/stats?days=7",
+                project.id
+            ),
+            None,
+        )
+        .await;
+        let top: Vec<&str> = stats["topEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(top.first(), Some(&"cta_click"), "{top:?}");
+        assert!(!top.contains(&"engagement"), "{top:?}");
     }
 
     /// The funnel's numbers have to say what they count and what they left out.
@@ -3771,5 +4108,210 @@ mod tests {
     /// need an arbitrary `Duration` offset, not a small integer seconds count.
     fn now_minus(now: chrono::DateTime<chrono::Utc>, offset: chrono::Duration) -> String {
         (now - offset).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    }
+    const IPHONE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) \
+        AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+
+    /// The direct ingest path stores the device class (never the agent
+    /// string), the bucketed viewport, and v3 telemetry re-sanitized.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn collect_stores_the_device_class_and_sanitized_v3_telemetry() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-analytics-device").await;
+        let (_, setup) = request(
+            &app,
+            "POST",
+            &format!("/api/projects/{}/analytics/first_party/enable", project.id),
+            None,
+        )
+        .await;
+        let site_key = setup["siteKey"].as_str().unwrap().to_string();
+        assert_eq!(setup["snippetVersion"], serde_json::json!(3));
+        let uri = format!("/collect/{site_key}");
+        for (body, ua) in [
+            (
+                serde_json::json!({ "k": "pv", "p": "/", "s": "m1", "d": { "vw": 360 } }),
+                IPHONE_UA,
+            ),
+            (
+                serde_json::json!({ "k": "pv", "p": "/", "s": "d1", "d": { "vw": 1366 } }),
+                CHROME_UA,
+            ),
+            (
+                serde_json::json!({
+                    "k": "ev", "p": "/checkout", "n": "js_error", "s": "m1",
+                    "d": { "msg": "card 4111 1111 1111 1111 for a@b.co", "file": "app.js", "line": 9 }
+                }),
+                IPHONE_UA,
+            ),
+            (
+                serde_json::json!({
+                    "k": "ev", "p": "/", "n": "web_vitals", "s": "d1",
+                    "d": { "lcp": 3100, "inp": "x", "cls": -0.5 }
+                }),
+                CHROME_UA,
+            ),
+            (
+                serde_json::json!({ "k": "pv", "p": "/bot", "s": "c1" }),
+                "curl/8.4.0",
+            ),
+        ] {
+            assert_eq!(
+                beacon_with_ua(&collect_app, &uri, body, ua).await,
+                StatusCode::ACCEPTED
+            );
+        }
+        let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT path, device, properties FROM analytics_events
+              WHERE project_id = ?1 ORDER BY id",
+        )
+        .bind(&project.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].1.as_deref(), Some("mobile"));
+        assert_eq!(rows[0].2.as_deref(), Some(r#"{"vw":360}"#));
+        assert_eq!(rows[1].1.as_deref(), Some("desktop"));
+        assert_eq!(
+            rows[1].2, None,
+            "an unbucketed width is dropped, not stored"
+        );
+        let err: serde_json::Value = serde_json::from_str(rows[2].2.as_deref().unwrap()).unwrap();
+        assert_eq!(err["msg"], "card # for <email>");
+        assert_eq!(err["line"], 9);
+        assert_eq!(rows[3].2.as_deref(), Some(r#"{"lcp":3100}"#));
+        assert_eq!(rows[4].1, None, "a non-browser agent gets no class");
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM analytics_events
+              WHERE coalesce(properties, '') LIKE '%Mozilla%' OR path LIKE '%Mozilla%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked, 0);
+    }
+
+    /// The two per-site opt-ins: off by default, set independently, and the
+    /// snippet and brief re-baked with them.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn snippet_opt_ins_are_per_site_and_rebake_the_snippet() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, _collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-analytics-optins").await;
+        let other = seed_project(&pool, "fp-analytics-optins-other").await;
+        for p in [&project, &other] {
+            request(
+                &app,
+                "POST",
+                &format!("/api/projects/{}/analytics/first_party/enable", p.id),
+                None,
+            )
+            .await;
+        }
+        let options_uri = format!("/api/projects/{}/analytics/first_party/options", project.id);
+        let (status, setup) = request(
+            &app,
+            "POST",
+            &options_uri,
+            Some(serde_json::json!({ "frustrationClicks": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(setup["frustrationClicks"], serde_json::json!(true));
+        assert_eq!(setup["identify"], serde_json::json!(false));
+        assert!(setup["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("\"pa-opts:frustration\""));
+        assert!(setup["agentPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("RAGE AND DEAD CLICKS are on"));
+
+        let (_, setup) = request(
+            &app,
+            "POST",
+            &options_uri,
+            Some(serde_json::json!({ "identify": true })),
+        )
+        .await;
+        assert_eq!(
+            setup["frustrationClicks"],
+            serde_json::json!(true),
+            "absent leaves it"
+        );
+        assert_eq!(setup["identify"], serde_json::json!(true));
+
+        // Persisted, and only for this project.
+        let (_, read) = request(
+            &app,
+            "GET",
+            &format!("/api/projects/{}/analytics/first_party", project.id),
+            None,
+        )
+        .await;
+        assert!(read["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("\"pa-opts:frustration,identify\""));
+        let (_, untouched) = request(
+            &app,
+            "GET",
+            &format!("/api/projects/{}/analytics/first_party", other.id),
+            None,
+        )
+        .await;
+        assert_eq!(untouched["frustrationClicks"], serde_json::json!(false));
+        assert_eq!(untouched["identify"], serde_json::json!(false));
+        assert!(untouched["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("\"pa-opts:\""));
+
+        // A drain pass that started before the change cannot undo it.
+        let stale = seed_stale_copy(&pool, &project.id).await;
+        let mut drained = config_from_project(&stale).unwrap();
+        drained.cursor = Some("7".into());
+        persist_drain_state(&pool, &stale, &drained).await.unwrap();
+        let after = projects::get_project_by_id_or_slug(&pool, &project.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let after = config_from_project(&after).unwrap();
+        assert_eq!(after.cursor.as_deref(), Some("7"));
+        assert!(after.frustration_clicks && after.identify);
+    }
+
+    /// A copy of the project as a drain pass would have read it before the
+    /// opt-ins changed: the same row with both opt-ins off.
+    async fn seed_stale_copy(pool: &Pool<Sqlite>, project_id: &str) -> Project {
+        let mut stale = projects::get_project_by_id_or_slug(pool, project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut config = config_from_project(&stale).unwrap();
+        config.frustration_clicks = false;
+        config.identify = false;
+        if let Some(obj) = stale.metadata_json.as_object_mut() {
+            obj.insert(
+                METADATA_KEY.to_string(),
+                serde_json::to_value(&config).unwrap(),
+            );
+        }
+        stale
     }
 }

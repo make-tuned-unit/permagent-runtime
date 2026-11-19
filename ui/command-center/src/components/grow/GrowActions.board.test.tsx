@@ -555,6 +555,183 @@ describe('the suggestions that were dropped', () => {
   });
 });
 
+// ── Phase 3: what each action rests on, and how the review was run ──────────
+
+/** A phase-3 action as `board_action` sends it. */
+function analysed(over: Record<string, unknown> = {}, identity: Identity = {}) {
+  return action({
+    title: 'Fix the broken signup form',
+    category: 'conversion',
+    bucket: 'conversion',
+    effort: 'S',
+    impact: 'high',
+    confidence: 'high',
+    hypothesis: 'People who try to sign up hit an error and leave.',
+    whyItMoves: '300 sessions a month reach the form; fixing a broken step has the highest prior.',
+    impactDetail: { score: 42, leverage: ['removes_blocker'], leverageScore: 5, class: 'needle_moving' },
+    evidenceRefs: [{
+      key: 'D-FUNNEL-signup-2',
+      title: 'Biggest drop in the signup funnel',
+      detail: 'Of 300 sessions at signup_view, 90 reached signup_submit.',
+    }],
+    playbookRefs: [{
+      id: 'CRO-FORM-VALIDATION',
+      claim: 'errors next to the field',
+      title: 'Validate on blur, put errors next to the field, never clear the user’s input',
+      grade: 'C',
+      sources: [{ key: 'SRC-BAYMARD-INLINE-VALIDATION-2024', title: 'Baymard, inline form validation', url: 'https://baymard.com/blog/inline-form-validation' }],
+    }],
+    measurementPlan: {
+      metric: 'funnel_step_rate', fromEvent: 'signup_view', toEvent: 'signup_submit', dir: 'up',
+      windows: [14, 28], detectable: false, likelyInconclusive: true, mdeRel: 0.4,
+      guardrail: { metric: 'conversion_rate', event: 'signup_complete', mustNot: 'fall' },
+      notes: [],
+    },
+    instrumentation: [{ event: 'signup_submit', properties: ['error'], side: 'client', collected: false }],
+    council: {
+      status: 'agreed', reason: 'fix what is broken first', seats: 3,
+      dissent: [{ model: 'anthropic/claude-sonnet-5', claim: 'measure it first' }],
+    },
+    ...over,
+  }, { id: 'act-analysed', ...identity });
+}
+
+describe('what each action rests on', () => {
+  it('shows the bucket, the evidence, the research, the plan, the tracking and the Council', async () => {
+    routeTo(payload({ actions: [analysed()] }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    expect(container.querySelector('[data-testid="action-bucket"]')?.textContent)
+      .toBe('Activation / conversion');
+    expect(container.querySelector('[data-testid="action-council"]')?.textContent)
+      .toBe('Agreed by the Council (3 seats): fix what is broken first');
+    const text = container.textContent ?? '';
+    // The D-key renders readably: its title and figures first, the key as a reference.
+    expect(text).toContain('Biggest drop in the signup funnel');
+    expect(text).toContain('[D-FUNNEL-signup-2]');
+    // The play by its title and grade, with a real source link.
+    expect(text).toContain('Validate on blur, put errors next to the field');
+    expect(text).toContain('grade C');
+    const link = container.querySelector<HTMLAnchorElement>('[data-testid="action-playbook-refs"] a');
+    expect(link?.href).toBe('https://baymard.com/blog/inline-form-validation');
+    expect(link?.rel).toContain('noopener');
+    // The plan, honest about this traffic.
+    expect(text).toContain('Measures the step signup_view → signup_submit, up, over 14 and 28 days.');
+    expect(text).toContain('Guardrail: conversion rate (signup_complete) must not fall.');
+    expect(text).toContain('Likely inconclusive at this traffic');
+    // The events it needs, and that the prompt adds them.
+    expect(text).toContain('signup_submit (error), client-side · not collected yet');
+    expect(text).toContain('The prompt below adds the missing events');
+    // Dissent is kept, named.
+    expect(container.querySelector('[data-testid="action-council-dissent"]')?.textContent)
+      .toContain('anthropic/claude-sonnet-5: measure it first');
+    expect(text).toContain('effort S');
+  });
+
+  it('says plainly when an action was not debated by the Council', async () => {
+    routeTo(payload({
+      actions: [analysed({
+        council: {
+          status: 'not_debated', seats: 0, dissent: [],
+          reason: 'Not debated by the Council: the Council is off (turn on council_enabled under Settings → Features).',
+        },
+      })],
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    expect(container.querySelector('[data-testid="action-council"]')?.textContent)
+      .toContain('Not debated by the Council: the Council is off');
+  });
+
+  it('renders a card from before phase 3 with none of the new sections', async () => {
+    routeTo(payload());
+    await render(<GrowActions project={project} colors={colors} />);
+    expect(container.querySelector('[data-testid="action-bucket"]')).toBeNull();
+    expect(container.querySelector('[data-testid="action-council"]')).toBeNull();
+    expect(container.querySelector('[data-testid="action-measurement-plan"]')).toBeNull();
+  });
+
+  it('groups the quick wins into one collapsible group, out of the category tabs', async () => {
+    routeTo(payload({
+      actions: [
+        analysed(),
+        analysed({
+          title: 'Quick wins: 2 small fixes in one pass',
+          category: 'conversion',
+          quickWins: [
+            { title: 'Label the email field', change: 'Add a visible label', bucket: 'conversion', diagnosisRefs: [], playbookRefs: [], score: 1 },
+            { title: 'Fix the footer 404', change: 'Redirect /help', bucket: 'conversion', diagnosisRefs: [], playbookRefs: [], score: 1 },
+          ],
+        }, { id: 'act-quick' }),
+      ],
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    const group = container.querySelector<HTMLDetailsElement>('[data-testid="quick-wins"]');
+    expect(group, 'a collapsible quick-wins group').toBeTruthy();
+    expect(group?.open).toBe(false);
+    expect(group?.querySelector('summary')?.textContent).toContain('Quick wins (2 small fixes, one change)');
+    expect(group?.textContent).toContain('Label the email field');
+    expect(group?.textContent).toContain('Fix the footer 404');
+    // Only the needle-moving action is in the tabs.
+    const tab = container.querySelector('[role="tab"]');
+    expect(tab?.textContent).toContain('(1)');
+  });
+});
+
+describe('how the review was run', () => {
+  it('names the model, any fallback, the spend against the cap and the Council', async () => {
+    routeTo(payload({
+      lastReview: {
+        id: 'r1', startedAt: '2026-11-09T10:00:00Z', finishedAt: '2026-11-09T10:03:00Z',
+        windowStart: '2026-10-12T10:00:00Z', windowEnd: '2026-11-09T10:00:00Z',
+        dataThrough: '2026-11-09T09:58:00Z', drainStatus: 'drained', drainDetail: null,
+        outcome: 'ok', reason: null, supersededCount: 3, mintedCount: 2,
+        model: 'openai/gpt-6-mini',
+        modelFallback: 'The Grow analyst model anthropic/claude-opus-5-5 was not used (anthropic is not connected), so this review ran on your main model openai/gpt-6-mini instead.',
+        spendUsd: 0.2412, capUsd: 1,
+        council: { status: 'not_debated', reason: 'the $0.10 left of this review’s cap cannot seat two members and a chair' },
+        analysis: [
+          { question: 'drop_off', answer: 'Signup step 2 loses 70% of those who start it.', refs: ['D-FUNNEL-signup-2'] },
+          { question: 'stickiness', answer: 'Not measurable without a user_id.', refs: [] },
+        ],
+      },
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    const meta = container.querySelector('[data-testid="actions-review-meta"]')?.textContent ?? '';
+    expect(meta).toContain('Analyst: openai/gpt-6-mini · Spent $0.24 of the $1.00 cap');
+    expect(container.querySelector('[data-testid="actions-model-fallback"]')?.textContent)
+      .toContain('anthropic is not connected');
+    expect(container.querySelector('[data-testid="actions-council"]')?.textContent)
+      .toBe('Not debated by the Council: the $0.10 left of this review’s cap cannot seat two members and a chair.');    // The analyst's answers to the four questions, before any action.
+    const analysis = container.querySelector('[data-testid="actions-analysis"]')?.textContent ?? '';
+    expect(analysis).toContain('Where users drop off');
+    expect(analysis).toContain('Signup step 2 loses 70% of those who start it. [D-FUNNEL-signup-2]');
+    expect(analysis).toContain('What limits stickiness');
+  });
+
+  it('says a review stopped at its cap replaced nothing, and why validation dropped advice', async () => {
+    routeTo(payload({
+      droppedByValidation: 3,
+      lastReview: {
+        id: 'r2', startedAt: '2026-11-09T10:00:00Z', finishedAt: '2026-11-09T10:00:01Z',
+        windowStart: null, windowEnd: null, dataThrough: null, drainStatus: null, drainDetail: null,
+        outcome: 'cap', reason: 'This review stopped before calling the analyst.', supersededCount: 0, mintedCount: 0,
+        spendUsd: 0, capUsd: 0.05,
+        validation: {
+          parsed: true, proposed: 4, kept: 1, droppedMalformed: 0, droppedBadEvidence: 1,
+          droppedBadCitation: 2, droppedNoMeasurement: 0, refsRemoved: 0, flaggedInconclusive: 0,
+          notes: [], batched: 0, overCap: 0,
+        },
+      },
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('stopped at its spending cap');
+    expect(text).toContain('Spent $0.00 of the $0.05 cap');
+    expect(text).toContain('Last review dropped 3 suggestion(s)');
+    expect(text).toContain('1 cited no diagnosis finding that exists, 2 cited no play the playbook holds');
+  });
+});
+
 // ── Tracking: what we changed, and whether it worked ─────────────────────────
 //
 // The user, 2026-08-19: "once a verified action was taken it should disappear
@@ -809,6 +986,192 @@ describe('a review that outlives the tab', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// The owner, 2026-11-09: "When I hit Review again, I want it to wipe the
+// existing actions and reassess … it needs to use fresh data to get the latest
+// picture." The server supersedes untouched suggestions only when a review
+// succeeds; what the panel owes is saying how fresh everything is, asking
+// before it replaces anything, keeping the replaced advice one click away, and
+// telling the server which cards the owner has started.
+describe('a reassessment with fresh data', () => {
+  const review = (over: Record<string, unknown> = {}) => ({
+    id: 'rev-2',
+    startedAt: '2026-11-09T14:00:00Z',
+    finishedAt: '2026-11-09T14:01:10Z',
+    windowStart: '2026-10-10T14:00:00Z',
+    windowEnd: '2026-11-09T14:00:00Z',
+    dataThrough: '2026-11-09T13:58:00.000Z',
+    drainStatus: 'drained',
+    drainDetail: 'pulled 12 new event(s)',
+    outcome: 'ok',
+    reason: null,
+    supersededCount: 3,
+    mintedCount: 2,
+    ...over,
+  });
+  const fresh = (over: Record<string, unknown> = {}, identity: Identity = {}) => action(over, {
+    createdAt: '2026-11-09T14:01:00Z',
+    reviewId: 'rev-2',
+    dataWindow: {
+      start: '2026-10-10T14:00:00Z', end: '2026-11-09T14:00:00Z',
+      dataThrough: '2026-11-09T13:58:00.000Z',
+    },
+    ...identity,
+  });
+
+  it('says what data the board is as of, not when a review last ran', async () => {
+    routeTo(payload({ actions: [fresh()], lastReview: review() }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    const through = container.querySelector('[data-testid="actions-data-through"]');
+    expect(through?.textContent).toBe('Data through Nov 9');
+    expect(container.textContent).toContain('Reassessed Nov 9: 2 new, 3 replaced.');
+    // The review's own timestamp no longer stands in for freshness.
+    expect(container.textContent).not.toContain(new Date('2026-08-19T10:00:00Z').toLocaleString());
+  });
+
+  it('names the data window on every card, without opening it', async () => {
+    routeTo(payload({
+      actions: [
+        fresh({ title: 'Cut the signup form' }, { id: 'new-1' }),
+        // A row from before reviews were recorded: no window to name, so it
+        // says when it was suggested rather than inventing one.
+        action({ title: 'Instrument funnel events', category: 'aeo' }, {
+          id: 'old-1', createdAt: '2026-08-14T09:00:00Z',
+        }),
+      ],
+      lastReview: review(),
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    const lines = Array.from(container.querySelectorAll('[data-testid="action-data-window"]'))
+      .map((n) => n.textContent);
+    expect(lines).toContain('From data Oct 10 – Nov 9');
+    expect(lines).toContain('Suggested Aug 14 · data window not recorded');
+    // Visible on the closed card: age hidden behind "Review action" would not
+    // stop an August card passing for a November one.
+    const line = container.querySelector('[data-testid="action-data-window"]') as HTMLElement;
+    expect(line.closest('[hidden]')).toBeNull();
+  });
+
+  it('asks before replacing untouched suggestions, and says they are kept', async () => {
+    routeTo(payload({ actions: [fresh()], lastReview: review(), untouchedSuggestions: 3 }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    await act(async () => { button('Reassess with fresh data').click(); });
+    const confirm = container.querySelector('[data-testid="reassess-confirm"]');
+    expect(confirm?.textContent).toContain('replaces 3 untouched suggestions');
+    expect(confirm?.textContent).toContain('Previous reviews');
+    expect(confirm?.textContent).toContain('Work you started and anything being measured is kept');
+    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/generate'))).toBe(false);
+
+    await act(async () => { button('Cancel').click(); });
+    expect(container.querySelector('[data-testid="reassess-confirm"]')).toBeNull();
+    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/generate'))).toBe(false);
+
+    await act(async () => { button('Reassess with fresh data').click(); });
+    await act(async () => { button('Replace and reassess').click(); });
+    const posts = apiFetch.mock.calls.filter(([u]: [string]) => u.includes('/generate'));
+    expect(posts).toHaveLength(1);
+    expect(posts[0][1]).toMatchObject({ method: 'POST' });
+  });
+
+  it('does not ask when there is nothing to replace', async () => {
+    routeTo(payload({ actions: [fresh({}, { status: 'in_progress' })], untouchedSuggestions: 0 }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    await act(async () => { button('Reassess with fresh data').click(); });
+    expect(container.querySelector('[data-testid="reassess-confirm"]')).toBeNull();
+    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/generate'))).toBe(true);
+  });
+
+  it('says a failed reassessment kept the board, and when the pull failed', async () => {
+    routeTo(payload({
+      actions: [fresh()],
+      lastReview: review({
+        outcome: 'failed', reason: 'The model call failed: boom', supersededCount: 0,
+        mintedCount: 0, drainStatus: 'failed', drainDetail: 'network error',
+      }),
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    const line = container.querySelector('[data-testid="actions-last-review"]')?.textContent ?? '';
+    expect(line).toContain('failed — The model call failed: boom');
+    expect(line).toContain('Your board was kept as it was');
+    expect(line).toContain('Couldn’t pull fresh analytics (network error) — used data through Nov 9.');
+  });
+
+  it('keeps replaced suggestions under Previous reviews, collapsed and read-only', async () => {
+    routeTo(payload({
+      actions: [fresh()],
+      lastReview: review(),
+      superseded: [{
+        reviewId: 'rev-2',
+        replacedAt: '2026-11-09T14:00:00Z',
+        dataThrough: '2026-11-09T13:58:00.000Z',
+        actions: [action({ title: 'Rewrite the homepage hero', category: 'ux' }, {
+          id: 'old-2', status: 'superseded', createdAt: '2026-08-21T11:13:00Z',
+          supersededBy: 'rev-2', supersededAt: '2026-11-09T14:01:00Z',
+        })],
+      }],
+      supersededTotal: 4,
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    const section = container.querySelector('[data-testid="previous-reviews"]') as HTMLDetailsElement;
+    expect(section).toBeTruthy();
+    expect(section.open).toBe(false);
+    expect(section.textContent).toContain('Previous reviews (4)');
+    expect(section.textContent).toContain('Replaced Nov 9 by a reassessment of data through Nov 9 (1)');
+    expect(section.textContent).toContain('Rewrite the homepage hero');
+    expect(section.textContent).toContain('Suggested Aug 21');
+    expect(section.textContent).toContain('And 3 from earlier reviews.');
+    // A record, not work: no Start, no dismissal, no prompt to send.
+    const inSection = Array.from(section.querySelectorAll('button')).map((b) => b.textContent);
+    expect(inSection).not.toContain('Start');
+    expect(inSection).not.toContain('Not interested');
+    expect(section.textContent).not.toContain('Prompt for your coding agent');
+  });
+
+  it('marks a suggestion started with an explicit Start', async () => {
+    routeTo(payload({ actions: [fresh({}, { status: 'suggested' })] }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    await act(async () => { button('Start').click(); });
+    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
+    expect(post?.[0]).toContain('/growth-actions/act-1/status');
+    expect(JSON.parse(post[1].body)).toEqual({ status: 'in_progress' });
+  });
+
+  it('marks a suggestion started when it is sent to an agent, but not when copied', async () => {
+    const withRoot = { ...project, rootPath: '/tmp/grocerysaver' };
+    routeTo(payload({ actions: [fresh({}, { status: 'suggested' })] }));
+    await render(<GrowActions project={withRoot} colors={colors} />);
+
+    await act(async () => { button('Copy').click(); });
+    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/status'))).toBe(false);
+
+    await act(async () => { button('Send').click(); });
+    const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
+    expect(post, 'Send is the owner starting the action').toBeTruthy();
+    expect(JSON.parse(post[1].body)).toEqual({ status: 'in_progress' });
+  });
+
+  it('shows when a started action was started, and offers no second Start', async () => {
+    const withRoot = { ...project, rootPath: '/tmp/grocerysaver' };
+    routeTo(payload({
+      actions: [fresh({}, { status: 'in_progress', startedAt: '2026-11-10T09:00:00Z' })],
+    }));
+    await render(<GrowActions project={withRoot} colors={colors} />);
+
+    expect(container.querySelector('[data-testid="action-data-window"]')?.textContent)
+      .toBe('From data Oct 10 – Nov 9 · Started Nov 10');
+    expect(maybeButton('Start')).toBeUndefined();
+    // Re-sending work already in progress does not move it anywhere.
+    await act(async () => { button('Send').click(); });
+    expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/status'))).toBe(false);
   });
 });
 

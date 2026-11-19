@@ -1,18 +1,21 @@
 /**
  * Grow Actions are grouped by the category the generator assigned — Measurement,
  * Acquisition, UX, and the rest — so the panel is a set of tabs rather than one
- * long tagged list. The keys are the allowlist `parse_actions` in
- * `growth_actions.rs` accepts; anything else falls through to UX, matching the
- * backend fallback, so a garbled category cannot invent a tab.
+ * long tagged list. The keys are the categories the analyst's validation
+ * accepts (`CATEGORIES` in `crates/goose/src/growth/recommendation.rs`), plus
+ * `churn`, which rows from before phase 3 still carry; anything else falls
+ * through to UX, so a garbled category cannot invent a tab.
  */
 
 export const ACTION_CATEGORY_ORDER = [
   'measurement',
   'acquisition',
   'conversion',
+  'activation',
   'retention',
   'churn',
   'ux',
+  'performance',
   'content',
   'seo',
   'aeo',
@@ -24,9 +27,11 @@ export const ACTION_CATEGORY_LABELS: Record<ActionCategory, string> = {
   measurement: 'Measurement',
   acquisition: 'Acquisition',
   conversion: 'Conversion',
+  activation: 'Activation',
   retention: 'Retention',
   churn: 'Churn',
   ux: 'UX',
+  performance: 'Performance',
   content: 'Content',
   seo: 'SEO',
   aeo: 'AEO',

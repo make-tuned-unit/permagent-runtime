@@ -72,6 +72,7 @@ fn seed(title: &str) -> ActionSeed {
         artifact: None,
         target_metric: Some("sessions".into()),
         target_dir: Some("up".into()),
+        detail: None,
     }
 }
 
@@ -475,6 +476,80 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         "the frozen baseline has to reach the card: {board}"
     );
 
+    // ── Starting a suggestion: Send / Start mark it in progress ──
+    //
+    // Before this the server could not tell a card the owner was working on
+    // from one they never opened, and a Review that replaces untouched advice
+    // must never replace work in flight.
+    let to_start = growth_store::upsert_suggested(&pool, &project.id, &seed("Cut the signup form"))
+        .await
+        .unwrap();
+    let status_uri = |id: &str| format!("/api/projects/{}/growth-actions/{id}/status", project.id);
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &status_uri(&to_start.id),
+            Some(serde_json::json!({ "status": "in_progress" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let started = body_json(resp).await;
+    assert_eq!(started["status"], "in_progress");
+    assert!(
+        started["startedAt"].is_string(),
+        "starting records when: {started}"
+    );
+    // Starting freezes what it is measured on (phase 4): the claim and the
+    // baseline are fixed now, not when the change is later verified.
+    assert_eq!(started["tracking"]["frozenAtStart"], true, "{started}");
+    assert_eq!(started["tracking"]["metric"], "sessions", "{started}");
+
+    // Only a suggestion can be started: a done action is not dragged back.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &status_uri(&unfinished.id),
+            Some(serde_json::json!({ "status": "in_progress" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &unfinished.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_DONE
+    );
+
+    // Superseding is a review's write, never a hand-set status.
+    let untouched_now =
+        growth_store::upsert_suggested(&pool, &project.id, &seed("Put the answer above the fold"))
+            .await
+            .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &status_uri(&untouched_now.id),
+            Some(serde_json::json!({ "status": "superseded" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &untouched_now.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_SUGGESTED
+    );
+
     // ── A review outlives the request that asked for it ──
     //
     // REGRESSION for the user report of 2026-08-19: "I pressed Review my
@@ -532,4 +607,279 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         settled["reason"].is_string(),
         "a review that ran with nobody waiting still records what it found: {settled}"
     );
+
+    // ── A review that could not generate replaces nothing ──
+    //
+    // This project has no analytics, so the review stops before any model
+    // call. Untouched advice is only ever replaced by a review that produced
+    // something to replace it with; anything less leaves the board as it was.
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &untouched_now.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_SUGGESTED,
+        "a review that produced nothing must not wipe the board"
+    );
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &to_start.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_IN_PROGRESS
+    );
+    // …and it is still recorded, with what it read and how the fresh pull went,
+    // so the header can say why the board did not change.
+    let last = &settled["lastReview"];
+    assert_eq!(last["outcome"], "not_ready", "{settled}");
+    assert_eq!(last["supersededCount"], 0, "{settled}");
+    assert!(last["drainStatus"].is_string(), "{settled}");
+    assert!(last["windowStart"].is_string(), "{settled}");
+    assert!(last["finishedAt"].is_string(), "{settled}");
+    assert_eq!(settled["superseded"], serde_json::json!([]), "{settled}");
+    assert!(
+        settled["untouchedSuggestions"].as_u64().unwrap_or(0) >= 1,
+        "the panel can name what the next review would replace: {settled}"
+    );
+    let reviews = growth_store::reviews_for_project(&pool, &project.id)
+        .await
+        .unwrap();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].outcome, growth_store::REVIEW_NOT_READY);
+
+    // ── Phase 2: the diagnosis is stored and named even when nothing ran ──
+    //
+    // No analytics at all is itself a finding: collection has not started, so
+    // measurement is the bottleneck — said, not left blank.
+    assert!(
+        reviews[0].diagnosis_json.is_some(),
+        "the diagnosis is stored"
+    );
+    assert_eq!(last["bottleneck"], "measurement", "{settled}");
+    assert_eq!(
+        last["diagnosis"]["bottleneck"]["rule"], "R0_measurement",
+        "{settled}"
+    );
+
+    // ── The goal: overridable by the owner, handed back on request ──
+    let goal_uri = format!("/api/projects/{}/growth-goal", project.id);
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &goal_uri,
+            Some(serde_json::json!({ "event": "signup_completed" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let chosen = body_json(resp).await;
+    assert_eq!(chosen["goal"]["event"], "signup_completed", "{chosen}");
+    assert_eq!(chosen["goal"]["source"], "owner", "{chosen}");
+    // Stored exactly as the metadata contract names it.
+    let stored = projects::get_project(&pool, &project.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .metadata_json["growth_goal"]
+        .clone();
+    assert_eq!(stored["source"], "owner", "{stored}");
+    assert!(stored["inferred_at"].is_string(), "{stored}");
+
+    // A name no site could send is refused with a reason the panel can show.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &goal_uri,
+            Some(serde_json::json!({ "event": "drop table" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(resp).await["message"].is_string());
+
+    // The board carries it, so the panel needs no second request.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "GET",
+            &format!("/api/projects/{}/growth-actions", project.id),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["goal"]["event"], "signup_completed");
+
+    // Handing it back re-infers: nothing here names an outcome, so the goal is
+    // an explicit none, not the owner's leftover choice.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &goal_uri,
+            Some(serde_json::json!({ "event": null })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let handed_back = body_json(resp).await;
+    assert_eq!(handed_back["goal"]["source"], "inferred", "{handed_back}");
+    assert!(handed_back["goal"]["event"].is_null(), "{handed_back}");
+    assert!(handed_back["candidates"].is_array(), "{handed_back}");
+
+    // ── A review through the route, behind stub seams (Grow phase 3) ──
+    //
+    // POST /generate spawns the review and answers at once; GET then reports
+    // it running until the spawned task finishes. With the seams installed the
+    // analyst is a stub and the Council is off: nothing here can reach a
+    // provider, and nothing does. What comes back must be the analyst's
+    // validated, ranked set — an invented play ID dropped and counted — with
+    // the header naming the model, the spend against the cap, and why the
+    // Council did not sit.
+    let reviewed = projects::create_project(
+        &pool,
+        CreateProject {
+            name: "Evntally".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for i in 0..30 {
+        sqlx::query(
+            "INSERT INTO analytics_events (project_id, kind, path, session_id, is_bot)
+             VALUES (?1, 'pageview', '/', ?2, 0)",
+        )
+        .bind(&reviewed.id)
+        .bind(format!("s{}", i % 9))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let stale =
+        growth_store::upsert_suggested(&pool, &reviewed.id, &seed("Rewrite the homepage hero"))
+            .await
+            .unwrap();
+    let rec = |title: &str, play: &str| {
+        serde_json::json!({
+            "title": title,
+            "bucket": "traffic",
+            "category": "acquisition",
+            "hypothesis": "The pages that should earn search traffic are not indexable.",
+            "change": format!("recommendation for {title}"),
+            "evidence": "30 pageviews over 9 sessions",
+            "diagnosisRefs": ["D-TREND-sessions"],
+            "playbookRefs": [{"id": play, "claim": "make the pages indexable"}],
+            "artifactKind": "prompt",
+            "artifact": format!("In this repo, {title}."),
+            "effort": "S",
+            "impact": {"reach": 9, "liftLow": 0.1, "liftHigh": 0.3},
+            "measurementPlan": {"metric": "sessions", "dir": "up", "target": 20}
+        })
+    };
+    let reply = serde_json::json!({
+        "diagnoses": [{"question": "drop_off", "answer": "Too little traffic to tell.",
+                       "refs": ["D-TREND-sessions"]}],
+        "recommendations": [
+            rec("Make the blog indexable and linked", "ACQ-INDEXATION-FIX"),
+            rec("Invented advice", "GEP-UX-04")
+        ]
+    })
+    .to_string();
+    use permagent::council::debate::{MemberCallResult, MemberCaller};
+    use permagent_daemon::routes::growth_actions::{
+        install_review_seams, AnalystRequest, GenerateFuture, Generated, ReviewSeams,
+    };
+    struct NoSeat;
+    #[async_trait::async_trait]
+    impl MemberCaller for NoSeat {
+        async fn complete(
+            &self,
+            _provider: &str,
+            _model: &str,
+            _system: &str,
+            _user: &str,
+        ) -> Result<MemberCallResult, String> {
+            panic!("the Council is off; no seat may be called")
+        }
+    }
+    install_review_seams(Some(ReviewSeams {
+        analyst: std::sync::Arc::new(move |_req: AnalystRequest| -> GenerateFuture {
+            let text = reply.clone();
+            Box::pin(async move {
+                Ok(Generated {
+                    text,
+                    model: Some("anthropic/claude-opus-5-5".into()),
+                    input_tokens: Some(2_000),
+                    output_tokens: Some(500),
+                })
+            })
+        }),
+        route: Ok(permagent::growth::analyst::AnalystRoute {
+            route: permagent::growth::analyst::ModelRoute {
+                provider: "anthropic".into(),
+                model: "claude-opus-5-5".into(),
+            },
+            requested: permagent::growth::analyst::DEFAULT_ANALYST_MODEL.into(),
+            fallback: None,
+        }),
+        cap_usd: 1.0,
+        council: std::sync::Arc::new(NoSeat),
+        roster: permagent::council::grow::Roster::default(),
+    }));
+
+    // A review replaces only suggestions created BEFORE it started; make sure
+    // the clock has moved past the seeded one.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let board_uri = format!("/api/projects/{}/growth-actions", reviewed.id);
+    let resp = app
+        .clone()
+        .oneshot(req("POST", &format!("{board_uri}/generate"), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut board = serde_json::Value::Null;
+    for _ in 0..300 {
+        let resp = app
+            .clone()
+            .oneshot(req("GET", &board_uri, None))
+            .await
+            .unwrap();
+        board = body_json(resp).await;
+        if board["generating"] == false && board["lastReview"].is_object() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    install_review_seams(None);
+    let header = &board["lastReview"];
+    assert_eq!(header["outcome"], "ok", "{board}");
+    assert_eq!(header["model"], "anthropic/claude-opus-5-5", "{board}");
+    assert_eq!(header["capUsd"], 1.0, "{board}");
+    // 2,000 in at $4/M plus 500 out at $20/M.
+    let spent = header["spendUsd"].as_f64().unwrap();
+    assert!((spent - 0.018).abs() < 1e-6, "{board}");
+    assert_eq!(header["council"]["status"], "not_debated", "{board}");
+    assert_eq!(header["validation"]["droppedBadCitation"], 1, "{board}");
+    assert_eq!(header["supersededCount"], 1, "{board}");
+    assert_eq!(board["droppedByValidation"], 1, "{board}");
+    let actions = board["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{board}");
+    let card = &actions[0];
+    assert_eq!(card["title"], "Make the blog indexable and linked");
+    assert_eq!(card["bucket"], "traffic");
+    assert_eq!(card["playbookRefs"][0]["id"], "ACQ-INDEXATION-FIX");
+    assert!(card["playbookRefs"][0]["title"].is_string(), "{card}");
+    assert_eq!(card["evidenceRefs"][0]["key"], "D-TREND-sessions");
+    assert_eq!(card["measurementPlan"]["metric"], "sessions");
+    assert_eq!(card["council"]["status"], "not_debated");
+    assert!(card["impactDetail"]["score"].is_number(), "{card}");
+    let replaced = growth_store::get(&pool, &reviewed.id, &stale.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replaced.status, growth_store::STATUS_SUPERSEDED);
 }

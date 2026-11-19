@@ -426,6 +426,7 @@ fn copy_hypothesis(context: &EvidenceContext, item: &Value) -> GrowthAction {
         artifact: Some(serde_json::to_string(&payload).expect("copy payload serializes")),
         category: "ux".into(), impact: "low".into(), confidence: "low".into(),
         target_metric: None, target_dir: None, transfer: None, identity: None,
+        ..Default::default()
     }
 }
 
@@ -601,6 +602,7 @@ fn measurement_proposal(context: &EvidenceContext, item: &Value) -> GrowthAction
         target_dir: None,
         transfer: None,
         identity: None,
+        ..Default::default()
     }
 }
 
@@ -669,6 +671,7 @@ fn source_route_review(context: &EvidenceContext, item: &Value) -> GrowthAction 
         target_dir: None,
         transfer: None,
         identity: None,
+        ..Default::default()
     }
 }
 
@@ -727,6 +730,21 @@ fn source_event_review(context: &EvidenceContext, item: &Value) -> GrowthAction 
         target_dir: None,
         transfer: None,
         identity: None,
+        ..Default::default()
+    }
+}
+
+/// Whether `receipt` is one this server stamps. A card without one is a
+/// suggestion only: unverified, no artifact, no target, no Send.
+pub fn is_known_receipt(receipt: Option<&str>) -> bool {
+    matches!(receipt, Some(ADMISSION_RECEIPT) | Some(COPY_HYPOTHESIS_RECEIPT))
+}
+
+/// The action mode a receipt entitles a card to.
+pub fn mode_for_receipt(receipt: Option<&str>) -> &'static str {
+    match receipt {
+        Some(COPY_HYPOTHESIS_RECEIPT) => ACTION_MODE_IMPLEMENTATION,
+        _ => ACTION_MODE_REVIEW_ONLY,
     }
 }
 
@@ -898,9 +916,7 @@ mod tests {
         assert!(actions[0].evidence.contains("download"));
         assert!(actions[0].artifact.is_none());
         assert!(is_measurement_prerequisite(&actions[0]));
-        let (kept, dropped) = super::super::growth_actions::split_targeted(actions);
-        assert_eq!(kept.len(), 1);
-        assert!(dropped.is_empty());
+        assert_eq!(actions.len(), 1);
     }
 
     #[test]
