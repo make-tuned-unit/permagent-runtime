@@ -21,16 +21,19 @@ export function CallOfferSettings() {
   // The shell holds the list; read it whenever this pane opens.
   useEffect(() => { let on = true; void neverList().then(l => { if (on && l) setNever(l); }); return () => { on = false; }; }, [setNever]);
   return (
-    <Section title="Meetings" sub="Permagent can notice when a call starts and offer to take notes. It only looks at which app or tab is using the microphone, on this Mac. Nothing is recorded until you press Start.">
-      <Row label="Offer to take notes when a call starts" hint="The Record button always works, whatever this is set to.">
-        <Toggle on={enabled} onChange={setEnabled} label="Offer to take notes when a call starts" />
-      </Row>
-      <Row label="Calls Permagent stays quiet about" hint={never.length === 0 ? 'Nothing yet. When you choose Never for a site or app on an offer, it is listed here.' : undefined} />
-      {never.map(n => (
-        <Row key={`${n.kind}:${n.id}`} label={n.label} hint={n.kind === 'host' ? 'Website' : 'App'}>
-          <Button colors={colors} variant="bare" size="regular" flashSuccess={false} aria-label={`Remove ${n.label}`} onClick={() => removeNever(n)} style={{ '--pa-btn-fg': colors.accentText } as React.CSSProperties}>Remove</Button>
+    <>
+      <Section title="Meetings" sub="Permagent only looks at which tab or app is using the microphone or camera, and at your calendar. Nothing is recorded until you press Start.">
+        <Row label="Offer to take notes when a call starts" hint="The Record button always works, whatever this is set to.">
+          <Toggle on={enabled} onChange={setEnabled} label="Offer to take notes when a call starts" />
         </Row>
-      ))}
-    </Section>
+      </Section>
+      <Section title="Calls Permagent stays quiet about" sub={never.length === 0 ? 'Nothing yet. When you choose Never for a site or app on an offer, it is listed here.' : undefined}>
+        {never.map(n => (
+          <Row key={`${n.kind}:${n.id}`} label={n.label} hint={n.kind === 'host' ? 'Website' : 'App'}>
+            <Button colors={colors} variant="bare" size="regular" flashSuccess={false} aria-label={`Remove ${n.label}`} onClick={() => removeNever(n)} style={{ '--pa-btn-fg': colors.accentText } as React.CSSProperties}>Remove</Button>
+          </Row>
+        ))}
+      </Section>
+    </>
   );
 }

@@ -50,6 +50,7 @@ import { anchorFromRect, onNewMeeting, type NewMeetingAnchor } from '../meetings
 import { meetingSoundBlocked, subscribeMeetingSound } from '../../lib/meetingRecorder';
 import { panelVisibleFor, prefillForEvent, prefillForOffer, type StartPrefill } from '../../lib/callDecider';
 import { useCallDecision, useCallOfferStore } from '../../lib/callOfferStore';
+import { FadePresence, useLastValue } from './CallOfferSurfaces';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
@@ -488,6 +489,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   // Call detection's two lines (design 4d). The countdown outranks everything (it must never run
   // unseen); "the call looks over" sits below the failing-recording lines.
   const call = useCallDecision();
+  const calLine = useLastValue(call.calendarLine);
   const keep = () => useCallOfferStore.getState().dispatch({ type: 'keep' });
   // Hint table rows 1 to 3 (cannot hear the other side, cannot hear you, no safety copy) and the other lines that say the
   // recording itself is at risk outrank "the call looks over"; rows 4 to 8 (soft, self-clearing) sit below it.
@@ -667,9 +669,9 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         >
           <span style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
             <FiMic size={18} />
-            {call.surface === 'rail-dot' && !recording && !paused && (
-              <span aria-hidden data-call-dot="" className="pa-mtg-fade" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
-            )}
+            <FadePresence show={call.surface === 'rail-dot' && !recording && !paused}>
+              <span aria-hidden data-call-dot="" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
+            </FadePresence>
             {(recording || paused) && (
               <span aria-hidden data-rec-dot="" style={{
                 position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
@@ -685,13 +687,13 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
                   : state === 'finishing' ? 'Saving…' : 'Record'}
               </span>
               {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
-              {call.calendarLine && !recording && !paused && state !== 'finishing' && (
-                <span data-calendar-line="" className="pa-mtg-fade" style={{ display: 'flex', minWidth: 0, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
-                  {/* The time is the part that matters: the title gives way first. */}
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{call.calendarLine.event.title}</span>
-                  <span style={{ flexShrink: 0 }}>, {eventTime(call.calendarLine.event.startMs)}</span>
+              <FadePresence show={Boolean(call.calendarLine) && !recording && !paused && state !== 'finishing'}>
+                <span data-calendar-line="" style={{ display: 'flex', minWidth: 0, marginRight: -space.xl, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
+                  {/* The time is the part that matters: the title gives way first. It may run into the row's right padding. */}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{calLine?.event.title}</span>
+                  <span style={{ flexShrink: 0 }}>, {calLine ? eventTime(calLine.event.startMs) : ''}</span>
                 </span>
-              )}
+              </FadePresence>
             </span>
           )}
         </Button>

@@ -57,8 +57,12 @@ describe('A. the strip', () => {
     expect(s.querySelector('button[aria-label="Not this one"]')).not.toBeNull();
     expect(s.textContent).toContain('Google Meet call');
     expect(s.textContent).toContain('Looks at this Mac only. Not recording yet.'); // the first offer ever
-    expect(s.getAttribute('role')).toBe('status');
-    expect(s.getAttribute('aria-live')).toBe('polite');
+    // The live region is the words alone: the buttons are not announced each time it changes.
+    const live = s.querySelector('[role="status"]')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toBe('Google Meet callLooks at this Mac only. Not recording yet.');
+    expect(live.querySelector('button')).toBeNull();
+    expect(s.getAttribute('role')).toBeNull();
   });
   it('lies over the bookmarks row, which stays mounted, inert and invisible, so the row\'s height cannot change', () => {
     mountStrip(); call();
@@ -140,6 +144,36 @@ describe('A. the strip', () => {
     call();
     expect(document.activeElement).toBe(input);
     input.remove();
+  });
+});
+
+describe('Start open: one filled accent', () => {
+  it('Take notes steps back to ghost while its Start popover is open (strip and block)', () => {
+    mountStrip(); call();
+    expect(filled(strip()!)).toHaveLength(1);
+    act(() => st().patchEnv({ startOpen: true }));
+    expect(filled(strip()!)).toHaveLength(0);
+    expect(strip()!.querySelector('button.pa-btn--ghost')!.textContent).toBe('Take notes');
+    act(() => st().patchEnv({ startOpen: false }));
+    expect(filled(strip()!)).toHaveLength(1);
+  });
+  it('the same in the rail block', () => {
+    call('browser-2'); mountRail();
+    act(() => st().patchEnv({ startOpen: true }));
+    expect(filled(block()!)).toHaveLength(0);
+    expect(controls(block()!)).toHaveLength(2);
+  });
+});
+
+describe('the rail note (design 4e): caption size, textMuted, centred in the offer\'s height', () => {
+  it('is not the offer\'s bold line, and keeps a min height', () => {
+    call('browser-2'); mountRail();
+    act(() => block()!.querySelector<HTMLButtonElement>('button[aria-label="Not this one"]')!.click());
+    const line = Array.from(block()!.querySelectorAll<HTMLElement>('[role="status"]'))[0];
+    expect(line.textContent).toBe('Okay, not this call.');
+    expect(line.style.fontWeight).toBe('');
+    expect(line.style.color).toMatch(/./);
+    expect(line.parentElement!.style.justifyContent).toBe('center');
   });
 });
 

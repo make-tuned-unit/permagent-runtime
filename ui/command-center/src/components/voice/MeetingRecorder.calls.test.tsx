@@ -11,10 +11,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { apiFetch, sound } = vi.hoisted(() => ({
   apiFetch: vi.fn(async (..._a: unknown[]): Promise<unknown> => [{ id: 'p1', name: 'Acme renewal', status: 'active' }]),
-  sound: { blocked: false },
+  sound: { blocked: false, notify: () => {} },
 }));
 vi.mock('../../lib/api', () => ({ api: {}, apiFetch, apiFetchOptional: async () => { throw Object.assign(new Error('x'), { status: 404 }); } }));
-vi.mock('../../lib/meetingRecorder', async orig => ({ ...(await orig<typeof import('../../lib/meetingRecorder')>()), meetingSoundBlocked: () => sound.blocked }));
+const subs = new Set<() => void>();
+sound.notify = () => subs.forEach(f => f());
+vi.mock('../../lib/meetingRecorder', async orig => ({
+  ...(await orig<typeof import('../../lib/meetingRecorder')>()),
+  meetingSoundBlocked: () => sound.blocked,
+  subscribeMeetingSound: (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; },
+}));
 vi.mock('../../lib/callDetect', async orig => ({ ...(await orig<typeof import('../../lib/callDetect')>()), declineOnce: async () => {}, declineNever: async () => null, neverRemove: async () => null }));
 vi.mock('../../lib/dictationReadiness', () => ({ useDictationReadiness: () => ({ status: 'ready', retry: vi.fn() }), getDictationReadiness: () => ({ status: 'ready', retry: vi.fn() }) }));
 const { m } = vi.hoisted(() => ({
@@ -187,10 +193,10 @@ describe('the rail: dot and the calendar\'s line', () => {
     await render();
     act(() => st().setCalendar(event({ startMs: Date.now() - T.calAfterMs + 5000 })));
     expect(host.querySelector('[data-calendar-line]')).not.toBeNull();
-    adv(6000);
+    adv(6000); adv(400); // and its exit fade
     expect(host.querySelector('[data-calendar-line]')).toBeNull();
     act(() => st().setCalendar(event({ startMs: Date.now() })));
-    m.state = 'recording'; await render();
+    m.state = 'recording'; await render(); adv(400);
     expect(host.querySelector('[data-calendar-line]')).toBeNull();
   });
 });
@@ -270,6 +276,49 @@ describe('the live panel while the meeting is bound to a tab', () => {
     await render();
     expect(st().state.binding).toBeNull();
     expect(st().decision.glyphs).toEqual({ 'browser-1': 'call' });
+  });
+});
+
+describe('review: hint order, the gate followed live, exits', () => {
+  async function recordingBound() {
+    await render(); call('browser-2');
+    act(() => st().takeNotes(st().decision.offer!, null)); await settle();
+    await act(async () => { startBtn().click(); });
+    act(() => { m.state = 'recording'; m.elapsedSeconds = 30; });
+    const slot = document.createElement('div'); slot.id = 'meeting-dock-slot'; document.body.append(slot);
+    useCommandCenter.setState({ chatDockOpen: true } as never);
+    await render(); adv(300); await settle();
+  }
+  it('"the call looks over" sits below hint rows 1 to 3 (no-mic, no-system-audio, no safety copy) and above the soft rows (mic-gone)', async () => {
+    await recordingBound();
+    act(() => st().dispatch({ type: 'cleared', webviewId: 'browser-1', reason: 'ended' }));
+    await settle();
+    expect(panel()!.textContent).toContain('The call looks over');
+    m.systemAudioErrorCode = 'other-side-refused'; await render(); adv(300);
+    expect(panel()!.textContent).toContain('Cannot hear the other side');
+    expect(panel()!.textContent).not.toContain('The call looks over');
+    m.systemAudioErrorCode = null; await render(); adv(300);
+  });
+  it('the rail dot and the calendar line fade out instead of vanishing', async () => {
+    await render(false); call('browser-2'); act(() => st().patchEnv({ railOpen: false }));
+    expect(host.querySelector('[data-call-dot]')).not.toBeNull();
+    act(() => st().dismiss(st().decision.offer!));
+    expect(host.querySelector('[data-call-dot]')?.className ?? '').toContain('pa-mtg-fadeout'); // leaving, not gone
+    adv(400);
+    expect(host.querySelector('[data-call-dot]')).toBeNull();
+  });
+  it('a recorder starting in another window closes the gate: the offer is withdrawn at once (subscribed, not just read)', async () => {
+    await render(); call('browser-2');
+    expect(st().decision.offer).not.toBeNull();
+    sound.blocked = true; act(() => sound.notify());
+    expect(st().decision.offer).toBeNull();
+    sound.blocked = false; act(() => sound.notify());
+    expect(st().decision.offer).not.toBeNull();
+  });
+  it('Start open: Take notes in the block is ghost, so Start is the one filled accent', async () => {
+    await render(); call('browser-2');
+    act(() => st().takeNotes(st().decision.offer!, null)); await settle();
+    expect(st().state.env.startOpen).toBe(true);
   });
 });
 

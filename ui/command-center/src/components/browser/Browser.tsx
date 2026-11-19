@@ -271,6 +271,22 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     );
   }, [tabs, activeTab?.webviewId, detached, callViewId]);
   useEffect(() => () => { if (!detached) useCallOfferStore.getState().clearBrowser(callViewId); }, [detached, callViewId]);
+  // Is this Browser on screen? A workspace that is not current stays mounted with display:none, so its content area has no
+  // size. Its own observer, apart from the frozen `syncBounds` (gate 6): a popover over the pane does not hide the pane.
+  useEffect(() => {
+    if (detached) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const report = () => {
+      const r = el.getBoundingClientRect();
+      useCallOfferStore.getState().setBrowserVisible(callViewId, r.width > 0 && r.height > 0);
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [detached, callViewId]);
 
   // ── The address bar mirrors the ACTIVE TAB'S URL. One source of truth ──
   //
@@ -422,13 +438,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   const syncBounds = useCallback(() => {
     const inv = apiRef.current;
     if (!containerRef.current || !inv) return;
-    // Is this Browser on screen? A workspace that is not current stays mounted with display:none, so its container has no
-    // size. Call detection needs this (the offer must not be drawn into a pane nobody can see). Before the overlay check:
-    // a popover over the pane does not make the pane invisible.
-    if (!detached) {
-      const r = containerRef.current.getBoundingClientRect();
-      useCallOfferStore.getState().setBrowserVisible(callViewId, r.width > 0 && r.height > 0);
-    }
 
     // A transient DOM overlay is up (record-meeting picker, modals): the
     // native webview always composites above DOM, so the only correct bounds
@@ -515,7 +524,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         inv.invoke('hide_browser', { webviewId: t.webviewId }).catch(() => {});
       }
     });
-  }, [detached, callViewId]);
+  }, []);
   syncBoundsRef.current = syncBounds;
 
   // ── ResizeObserver + visibility polling keeps webview in sync ──

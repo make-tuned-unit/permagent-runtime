@@ -86,7 +86,7 @@ export function LiveHint({ hint, onOpen }: { hint: LiveHintValue | null; onOpen?
             {' '}
             <Button colors={colors} variant="bare" size="small" flashSuccess={false}
               onClick={() => { if (act.opens) onOpen?.(act.opens); act.onClick?.(); }}
-              style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-pad': `0 ${space.xs}px`, verticalAlign: 'baseline' } as React.CSSProperties}>
+              style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-pad': '0', verticalAlign: 'baseline' } as React.CSSProperties}>
               {act.label}
             </Button>
           </>

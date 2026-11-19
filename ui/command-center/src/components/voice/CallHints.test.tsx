@@ -106,6 +106,7 @@ describe('the Browser\'s wiring to the detector (source pins)', () => {
     expect(src).toMatch(/if \(detached\) return;\s*useCallOfferStore\.getState\(\)\.publishBrowser/);
     // Visibility comes from the pane's own rectangle (a hidden workspace is zero-size), per Browser instance.
     expect(src).toMatch(/setBrowserVisible\(callViewId, r\.width > 0 && r\.height > 0\)/);
+    expect(src).toMatch(/new ResizeObserver\(report\)/); // its own observer: the frozen syncBounds body is not touched
     expect(src).toMatch(/clearBrowser\(callViewId\)/);
     expect(src).toMatch(/<BookmarksSlot>\s*<BookmarksBar/);
   });

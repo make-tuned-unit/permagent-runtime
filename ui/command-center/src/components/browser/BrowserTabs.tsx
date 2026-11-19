@@ -8,6 +8,7 @@ import { CHROME_GEOM, chromeBareVars, dangerWash } from './browserChrome';
 
 import { Tooltip } from '../common/Tooltip';
 import { glyphTooltip } from '../../lib/callDecider';
+import { FadePresence, useLastValue } from '../voice/CallOfferSurfaces';
 export interface BrowserTab {
   id: string;
   label: string;
@@ -27,6 +28,19 @@ interface BrowserTabsProps {
   onPopOut?: () => void;
   /** Tabs using the microphone: `call` while one is, `notes` while notes are taken on it (call detection). */
   callGlyphs?: Record<string, 'call' | 'notes'>;
+}
+
+/** The mic glyph on the calling tab: opacity in, opacity out (design 4a, rule 6). */
+function TabCallGlyph({ kind, active }: { kind: 'call' | 'notes' | null; active: boolean }) {
+  const { colors } = useTheme();
+  const shown = useLastValue(kind);
+  return (
+    <FadePresence show={kind !== null}>
+      <span role="img" aria-label={shown ? glyphTooltip(shown) : undefined} title={shown ? glyphTooltip(shown) : undefined} data-call-glyph={shown ?? undefined} style={{ display: 'inline-flex', color: active ? colors.cyan : colors.textMutedOnGlass }}>
+        <FiMic size={11} aria-hidden="true" />
+      </span>
+    </FadePresence>
+  );
 }
 
 export function BrowserTabs({
@@ -63,6 +77,7 @@ export function BrowserTabs({
             <div
               key={tab.id}
               className="pa-btn group shrink-0"
+              data-tab-webview={tab.webviewId ?? undefined}
               style={{
                 ...chromeBareVars(colors, {
                   bg: isActive ? colors.fillSubtle : 'transparent',
@@ -86,11 +101,7 @@ export function BrowserTabs({
               } as CSSProperties}
             >
               <Button size="legacy" colors={colors} variant="bare" aria-label={`Switch to tab: ${tab.label || 'New Tab'}`} onClick={() => onSelectTab(tab.id)} style={{ ...chromeBareVars(colors, { pad: "0", radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, minWidth: 0 }}>
-              {tab.webviewId && callGlyphs?.[tab.webviewId] && (
-                <span role="img" aria-label={glyphTooltip(callGlyphs[tab.webviewId])} title={glyphTooltip(callGlyphs[tab.webviewId])} data-call-glyph={callGlyphs[tab.webviewId]} className="pa-mtg-fade" style={{ display: 'inline-flex', color: isActive ? colors.cyan : colors.textMutedOnGlass }}>
-                  <FiMic size={11} aria-hidden="true" />
-                </span>
-              )}
+              <TabCallGlyph kind={tab.webviewId ? callGlyphs?.[tab.webviewId] ?? null : null} active={isActive} />
               <FiGlobe size={11} className={tab.loading ? 'animate-spin' : ''} />
               <span className="truncate max-w-[120px]">
                 {tab.label || 'New Tab'}
