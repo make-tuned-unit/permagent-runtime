@@ -21,7 +21,7 @@ import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/ap
  * portals so the collapsed sidebar never clips them.
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { api, apiFetch, apiFetchOptional, type MeetingTriageReceipt } from '../../lib/api';
@@ -47,7 +47,7 @@ import { PanelFrame } from './PanelFrame';
 import { RecoveredMeetingCardBody, recoveredSummary } from './RecoveredMeetingCard';
 import { openMeeting } from './openMeeting';
 import { anchorFromRect, onNewMeeting, type NewMeetingAnchor } from '../meetings/newMeeting';
-import { meetingSoundBlocked } from '../../lib/meetingRecorder';
+import { meetingSoundBlocked, subscribeMeetingSound } from '../../lib/meetingRecorder';
 import { panelVisibleFor, prefillForEvent, prefillForOffer, type StartPrefill } from '../../lib/callDecider';
 import { useCallDecision, useCallOfferStore } from '../../lib/callOfferStore';
 
@@ -405,9 +405,12 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const browserOnScreen = useCallOfferStore(s => s.state.env.buildVisible);
   const meetingExists = state !== 'idle' && state !== 'error';
   const panelOn = panelVisibleFor({ live, docked, browserOnScreen, documentVisible: typeof document === 'undefined' || document.visibilityState !== 'hidden' });
+  // The own-sound gate is followed, not just read: it closes the moment any window's recorder starts.
+  const soundBlocked = useSyncExternalStore(subscribeMeetingSound, meetingSoundBlocked, () => false);
   useEffect(() => {
-    useCallOfferStore.getState().patchEnv({ recorderIdle: !meetingExists && !meetingSoundBlocked(), panelVisible: panelOn });
-  }, [meetingExists, panelOn]);
+    useCallOfferStore.getState().patchEnv({ recorderIdle: !meetingExists && !soundBlocked, panelVisible: panelOn });
+  }, [meetingExists, soundBlocked, panelOn]);
+  useEffect(() => { useCallOfferStore.getState().patchEnv({ startOpen }); }, [startOpen]);
   // A finished or failed meeting forgets its call.
   const wasBusy = useRef(false);
   useEffect(() => {
@@ -486,7 +489,9 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   // unseen); "the call looks over" sits below the failing-recording lines.
   const call = useCallDecision();
   const keep = () => useCallOfferStore.getState().dispatch({ type: 'keep' });
-  const failing = hint && ['stop-unconfirmed', 'save-failing', 'pause-resume-failed', 'end-failed'].includes(hint.code);
+  // Hint table rows 1 to 3 (cannot hear the other side, cannot hear you, no safety copy) and the other lines that say the
+  // recording itself is at risk outrank "the call looks over"; rows 4 to 8 (soft, self-clearing) sit below it.
+  const failing = hint && ['no-system-audio', 'no-mic', 'save-failing', 'stop-unconfirmed', 'pause-resume-failed', 'end-failed', 'other-side-lost', 'audio-not-saved', 'transcription-unavailable'].includes(hint.code);
   const shownHint: LiveHintValue | null = call.hint?.code === 'tab-closed'
     ? { code: 'tab-closed', detail: String(call.hint.seconds ?? 8), action: { label: 'Keep recording', onClick: keep } }
     : failing ? hint : call.hint?.code === 'call-over' ? { code: 'call-over' } : hint;

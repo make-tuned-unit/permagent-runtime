@@ -33,27 +33,36 @@ export function CallDetectHost() {
     void refreshCalendar(true);
     const poll = setInterval(() => { void refreshCalendar(true); }, CALENDAR_POLL_MS);
 
-    // Events first, snapshot after: whatever a late mount missed is in the snapshot, and a repeated
-    // session is the same session (its `sinceMs` is its id).
+    // Events first, and the snapshot only AFTER the listeners are registered (an event in the gap would be lost). Anything an
+    // event has already said about a tab beats the snapshot, which was read earlier and may be stale (a tab that ended must
+    // not come back as capturing).
+    const evented = new Set<string>();
     let unlisten: (() => void) | null = null;
-    void listenCallEvents({
-      signal: s => {
-        const known = store().state.tabs[s.webviewId];
-        store().dispatch({ type: 'signal', webviewId: s.webviewId, mic: s.mic, cam: s.cam, sinceMs: s.sinceMs });
-        if (!known || known.session !== s.sinceMs) void refreshCalendar();
-      },
-      cleared: c => {
-        store().dispatch({ type: 'cleared', webviewId: c.webviewId, reason: c.reason });
-        if (c.reason === 'closed') store().noteShellClosed(c.webviewId);
-      },
-    }).then(off => { if (alive) unlisten = off; else off(); }, () => { /* no events: the glyph and offers stay quiet */ });
-    void callSnapshot().then(snap => {
+    void (async () => {
+      try {
+        const off = await listenCallEvents({
+          signal: s => {
+            evented.add(s.webviewId);
+            const known = store().state.tabs[s.webviewId];
+            store().dispatch({ type: 'signal', webviewId: s.webviewId, mic: s.mic, cam: s.cam, sinceMs: s.sinceMs });
+            if (!known || known.session !== s.sinceMs) void refreshCalendar();
+          },
+          cleared: c => {
+            evented.add(c.webviewId);
+            store().dispatch({ type: 'cleared', webviewId: c.webviewId, reason: c.reason });
+            if (c.reason === 'closed') store().noteShellClosed(c.webviewId);
+          },
+        });
+        if (alive) unlisten = off; else { off(); return; }
+      } catch { return; /* no events: the glyph and offers stay quiet, and no snapshot is trusted without them */ }
+      const snap = await callSnapshot();
       if (!alive || !snap) return;
       for (const t of snap.tabs) {
+        if (evented.has(t.webviewId) || store().state.tabs[t.webviewId]) continue;
         if (t.dismissed) store().dispatch({ type: 'markDismissed', keys: [tabOfferKey(t.webviewId, t.sinceMs)] });
         store().dispatch({ type: 'signal', webviewId: t.webviewId, mic: t.mic, cam: t.cam, sinceMs: t.sinceMs });
       }
-    });
+    })();
     return () => { alive = false; clearInterval(poll); stopFront(); unlisten?.(); };
   }, []);
   return null;

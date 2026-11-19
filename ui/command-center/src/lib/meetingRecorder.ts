@@ -145,8 +145,21 @@ export async function listenMeetingEvents(h: MeetingEventHandlers): Promise<() =
 let blocked = false;
 let watching: Promise<void> | null = null;
 
+const soundListeners = new Set<() => void>();
+/** Be told when the own-sound gate opens or closes (for `useSyncExternalStore`). */
+export function subscribeMeetingSound(cb: () => void): () => void {
+  soundListeners.add(cb);
+  return () => { soundListeners.delete(cb); };
+}
+
+function setBlocked(next: boolean): void {
+  if (blocked === next) return;
+  blocked = next;
+  soundListeners.forEach(cb => cb());
+}
+
 function applyState(s: RecorderState): void {
-  blocked = s === 'starting' || s === 'recording' || s === 'paused' || s === 'stopping';
+  setBlocked(s === 'starting' || s === 'recording' || s === 'paused' || s === 'stopping');
 }
 
 /** Start mirroring the recorder's state into `meetingSoundBlocked()` (once per window). */
@@ -157,7 +170,7 @@ export function watchMeetingSound(): void {
       eventPromise ??= import('@tauri-apps/api/event');
       const { listen } = await eventPromise;
       await listen<MeetingStateEvent>(MEETING_EVENTS.state, e => applyState(e.payload.state));
-      blocked = (await invoke<unknown>('meeting_is_recording')) === true;
+      setBlocked((await invoke<unknown>('meeting_is_recording')) === true);
     } catch { watching = null; }
   })();
 }
@@ -180,4 +193,4 @@ export async function meetingIsRecording(): Promise<boolean> {
 export function noteRecorderState(s: RecorderState): void { applyState(s); }
 
 /** For tests. */
-export function resetMeetingSoundGate(): void { blocked = false; watching = null; }
+export function resetMeetingSoundGate(): void { blocked = false; watching = null; soundListeners.clear(); }

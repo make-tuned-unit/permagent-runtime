@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { invoke, listen } = vi.hoisted(() => ({ invoke: vi.fn(async (..._a: unknown[]): Promise<unknown> => null), listen: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen }));
+const { win } = vi.hoisted(() => ({ win: { focused: true, cb: null as null | ((e: { payload: boolean }) => void) } }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ isFocused: async () => win.focused, onFocusChanged: async (cb: (e: { payload: boolean }) => void) => { win.cb = cb; return () => {}; } }) }));
 
 import {
   calendarNow, callSnapshot, declineNever, declineOnce, listenCallEvents, loadOfferEnabled, loadOfferSeen, neverList, neverRemove,
-  parseCalendarNow, parseCleared, parseNeverList, parseSignal, parseSnapshot, saveOfferEnabled, saveOfferSeen, tabIdOf, webviewIdOf,
+  watchAppFrontmost, parseCalendarNow, parseCleared, parseNeverList, parseSignal, parseSnapshot, saveOfferEnabled, saveOfferSeen, tabIdOf, webviewIdOf,
 } from './callDetect';
 
 const inApp = (on: boolean) => { if (on) (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}; else delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__; };
@@ -135,5 +137,29 @@ describe('what stays in this window', () => {
     saveOfferEnabled(true); expect(loadOfferEnabled()).toBe(true);
     expect(loadOfferSeen()).toBe(false);
     saveOfferSeen(); expect(loadOfferSeen()).toBe(true);
+  });
+});
+
+describe('"in front" is the WINDOW\'s focus (review focus rule)', () => {
+  it('clicking into the call page (a child web view) moves the document\'s focus away but not the window\'s: still in front', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    win.focused = true;
+    const seen: boolean[] = [];
+    const stop = watchAppFrontmost(f => seen.push(f));
+    await new Promise(r => setTimeout(r, 0));
+    expect(seen).toEqual([true]);
+    win.cb!({ payload: false }); win.cb!({ payload: true });
+    expect(seen).toEqual([true, false, true]);
+    stop();
+    vi.restoreAllMocks();
+  });
+  it('outside the app it falls back to the document', () => {
+    inApp(false);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const seen: boolean[] = [];
+    const stop = watchAppFrontmost(f => seen.push(f));
+    expect(seen).toEqual([true]);
+    stop();
+    vi.restoreAllMocks();
   });
 });
