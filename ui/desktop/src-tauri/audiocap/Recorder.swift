@@ -93,7 +93,7 @@ final class Recorder {
         let suffix = args.part == 0 ? "" : ".\(args.part)"
         if args.sides.hasMic {
             me = Track(name: "me", fileName: "me\(suffix).m4a", directory: directory,
-                       startOffsetMs: args.startMs, output: output)
+                       startOffsetMs: args.startMs, output: output, holdMs: MicChannelPicker.patienceMs)
         }
         if args.sides.hasSystem {
             them = Track(name: "them", fileName: "them\(suffix).m4a", directory: directory,

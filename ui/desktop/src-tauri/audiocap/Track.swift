@@ -40,6 +40,9 @@ final class Track {
     private let queue: DispatchQueue
     /// Channels of the silent file made when nothing was heard (the tap is stereo, the microphone mono).
     private let lateChannels: Int
+    /// How long this side's first buffers may be held before delivery (the microphone's input choice):
+    /// silence is only written this much further behind the clock, so a held run lands at its own time.
+    private let holdMs: Double
     /// Encoder bit depths to try, in order (a parameter so the fallback can be tested).
     private let bitDepths: [Int]
 
@@ -102,8 +105,9 @@ final class Track {
     }
 
     init(name: String, fileName: String, directory: URL, startOffsetMs: Int64, output: Output,
-         lateChannels: Int = 1, bitDepths: [Int] = Archive.bitDepths) {
+         lateChannels: Int = 1, holdMs: Double = 0, bitDepths: [Int] = Archive.bitDepths) {
         self.lateChannels = lateChannels
+        self.holdMs = holdMs
         self.bitDepths = bitDepths
         self.name = name
         self.fileName = fileName
@@ -199,7 +203,7 @@ final class Track {
             }
             // no run is waiting to restart on a replaced file: the new file only needs its silence
             self.fileReopened = false
-            let target = Int64(((nowMs - 2_000) * self.fileRate / 1000).rounded())
+            let target = Int64(((nowMs - 2_000 - self.holdMs) * self.fileRate / 1000).rounded())
             if target > self.filePts { self.pad(to: target) }
         }
     }

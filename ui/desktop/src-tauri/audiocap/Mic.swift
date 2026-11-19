@@ -230,6 +230,22 @@ final class MicChannelChooser {
     }
 }
 
+/// Keeps one `MicChannelChooser` per microphone device: a reinstalled tap on the same device (a
+/// configuration change, a rebuild) keeps the decision, so the archive never switches input
+/// inside one file; a different device decides afresh.
+struct MicChannelKeeper {
+    private var key: String?
+    private var current = MicChannelChooser()
+
+    mutating func chooser(forDevice device: String) -> MicChannelChooser {
+        if key != device {
+            key = device
+            current = MicChannelChooser()
+        }
+        return current
+    }
+}
+
 enum MicBuffers {
     /// The first channel of a tap buffer as float32 (a many-channel interface's first input).
     static func firstChannel(_ buffer: AVAudioPCMBuffer) -> [Float]? { channel(buffer, 0) }
@@ -295,6 +311,8 @@ final class Mic {
     private var engine: AVAudioEngine?
     /// nil is Auto.
     private var selectedUID: String?
+    /// The input-choice decision, kept across tap reinstalls on the same device.
+    private var channelKeeper = MicChannelKeeper()
     private var started = false
     private var stopped = false
     private var failures = 0
@@ -606,7 +624,8 @@ final class Mic {
         let clock = self.clock
         let monitor = self.monitor
         let deliver = self.onBuffer
-        let chooser = MicChannelChooser()
+        let device = selectedUID.flatMap(HAL.inputDevice(forUID:)) ?? HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
+        let chooser = channelKeeper.chooser(forDevice: device.flatMap(HAL.uid(of:)) ?? "unknown")
         Log.info("microphone input: \(format.channelCount) channel(s) at \(Int(format.sampleRate)) Hz")
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 10), format: nil) { buffer, when in
             let arrivalMs = clock.partMs(host: mach_absolute_time())

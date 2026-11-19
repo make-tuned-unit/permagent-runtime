@@ -299,9 +299,9 @@ extension SelfTest {
     }
 
     private static func checkArchiveMore(_ c: Checker, folder: URL, output: Output) {
-        func track(_ file: String, lateChannels: Int = 1, bitDepths: [Int] = Archive.bitDepths) -> Track {
+        func track(_ file: String, lateChannels: Int = 1, holdMs: Double = 0, bitDepths: [Int] = Archive.bitDepths) -> Track {
             Track(name: "me", fileName: file, directory: folder, startOffsetMs: 0, output: output,
-                  lateChannels: lateChannels, bitDepths: bitDepths)
+                  lateChannels: lateChannels, holdMs: holdMs, bitDepths: bitDepths)
         }
         func close(_ track: Track) -> Bool {
             let end = track.settle().endMs
@@ -443,6 +443,32 @@ extension SelfTest {
         let direct = MicChannelChooser()
         c.check("mic input: a live input 1 delivers its first buffer without waiting",
                 direct.feed(first: voice, second: quiet, rate: 48_000, heardMs: 0).count == 1 && direct.chosen == 0)
+
+        // the decision survives a tap reinstall on the same device, and a new device decides afresh
+        var keeper = MicChannelKeeper()
+        let onA = keeper.chooser(forDevice: "A")
+        for step in 0..<21 { _ = onA.feed(first: quiet, second: voice, rate: 48_000, heardMs: Double(step) * 100) }
+        let again = keeper.chooser(forDevice: "A")
+        c.check("mic input: a reinstall on the same device keeps the choice (input 2)", again === onA && again.chosen == 1)
+        let onB = keeper.chooser(forDevice: "B")
+        c.check("mic input: a different device decides afresh", onB !== onA && onB.chosen == nil)
+
+        // a held run, after keepUp has padded a late mic's side: it lands at its own time, not at the padded floor
+        let held = track("held.m4a", holdMs: MicChannelPicker.patienceMs)
+        try? held.open()
+        held.keepUp(nowMs: 31_000)
+        held.barrier()
+        feed(held, [wide[0]], rate: 48_000, startMs: 28_000)
+        let heldEnd = held.settle().endMs
+        c.check("hold: a held run finishes", held.finish(padToMs: heldEnd))
+        if let back = read(folder.appendingPathComponent("held.m4a")), back.channels.count == 1 {
+            let line = back.channels[0]
+            let at = 28 * 48_000
+            c.check("hold: the held audio sits exactly at its timestamp", line.count == at + wide[0].count
+                    && line[0..<at].allSatisfy { $0 == 0 } && Array(line[at...]) == wide[0])
+        } else {
+            c.check("hold: the held file reads back", false)
+        }
 
         // the protocol: the over-range counts are an addition, absent when not given
         c.check("json: stopped with over-range counts", Message.stopped(durationMs: 5, files: [], capturedMe: true, capturedThem: true,
