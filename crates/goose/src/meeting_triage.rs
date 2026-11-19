@@ -470,18 +470,16 @@ pub async fn get_triage_receipt(
 /// A receipt including the outcome flags that live outside [`TriageRow`].
 async fn receipt_with_flags(pool: &Pool<Sqlite>, row: &TriageRow) -> MeetingTriageReceipt {
     let mut receipt = row_to_receipt(row, false);
-    let flags = sqlx::query(
-        "SELECT summary_kept, summary_conflict FROM meeting_triage WHERE id = ?",
-    )
-    .bind(&row.id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    let flags =
+        sqlx::query("SELECT summary_kept, summary_conflict FROM meeting_triage WHERE id = ?")
+            .bind(&row.id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
     if let Some(flags) = flags {
         receipt.summary_kept = flags.try_get::<i64, _>("summary_kept").unwrap_or(0) != 0;
-        receipt.summary_conflict =
-            flags.try_get::<i64, _>("summary_conflict").unwrap_or(0) != 0;
+        receipt.summary_conflict = flags.try_get::<i64, _>("summary_conflict").unwrap_or(0) != 0;
     }
     with_writeup_flag(pool, receipt, row).await
 }
@@ -857,7 +855,9 @@ pub async fn retry_triage(
         return Ok(None);
     };
     if !matches!(row.status, TriageStatus::Failed | TriageStatus::Skipped) {
-        return Ok(Some(with_writeup_flag(pool, row_to_receipt(&row, false), &row).await));
+        return Ok(Some(
+            with_writeup_flag(pool, row_to_receipt(&row, false), &row).await,
+        ));
     }
     sqlx::query(
         "UPDATE meeting_triage SET status = 'pending', last_error = NULL, attempt_count = 0,
@@ -870,7 +870,9 @@ pub async fn retry_triage(
     .map_err(|e| e.to_string())?;
     let updated = fetch_by_id(pool, &row.id).await?;
     match updated {
-        Some(r) => Ok(Some(with_writeup_flag(pool, row_to_receipt(&r, false), &r).await)),
+        Some(r) => Ok(Some(
+            with_writeup_flag(pool, row_to_receipt(&r, false), &r).await,
+        )),
         None => Ok(None),
     }
 }
@@ -882,7 +884,10 @@ pub enum RegenerateError {
     NotFound,
     /// The one-time instruction is longer than
     /// [`meeting_writeup::MAX_WRITEUP_INSTRUCTION_CHARS`] characters.
-    InstructionTooLong { chars: usize, max: usize },
+    InstructionTooLong {
+        chars: usize,
+        max: usize,
+    },
     /// The owner edited the summary; only `force` replaces it.
     SummaryEdited,
     /// A write-up of this recording is already queued or running.
@@ -1054,6 +1059,8 @@ fn privacy_route_label(plan: &MeetingWriteupPlan) -> Option<String> {
     }
 }
 
+// The seven session/ids inputs plus the idempotency flag are all independent facts the caller already holds.
+#[allow(clippy::too_many_arguments)]
 async fn ensure_triage_session(
     manager: Arc<crate::session::SessionManager>,
     project_id: &str,
@@ -1575,7 +1582,8 @@ const REASON_LOCAL_ONLY: &str = "Write-up is limited to this machine and your de
 const REASON_NO_ROUTE: &str = "No route is available for the write-up.";
 const REASON_SESSION: &str = "The recording's session could not be verified.";
 const REASON_SPEND: &str = "The write-up was not started because a spend limit was reached.";
-const REASON_CREDENTIALS: &str = "The model provider rejected the credentials; sign in again or check the API key.";
+const REASON_CREDENTIALS: &str =
+    "The model provider rejected the credentials; sign in again or check the API key.";
 const REASON_GENERIC: &str = "The write-up failed; the reason is in the daemon log.";
 
 /// A failure reason that is safe to store in `last_error` and show: one bounded
@@ -1723,7 +1731,10 @@ fn apply_owner_metadata(metadata: &mut serde_json::Value, owner: &CardOwner, due
     set_or_remove(
         object,
         "owner_entity_uuid",
-        owner.entity_uuid.as_deref().map(|uuid| serde_json::json!(uuid)),
+        owner
+            .entity_uuid
+            .as_deref()
+            .map(|uuid| serde_json::json!(uuid)),
     );
     set_or_remove(
         object,
@@ -1797,11 +1808,9 @@ fn card_untouched(state: &CardState, items: &[&TriageItem], default_column: Opti
         && state.card_type == "standard"
         && state.assigned_to.is_none()
         && default_column == Some(state.column_id.as_str())
-        && items
-            .iter()
-            .any(|item| {
-                item.title == state.title && card_description(&item.context) == state.description
-            })
+        && items.iter().any(|item| {
+            item.title == state.title && card_description(&item.context) == state.description
+        })
 }
 
 /// One to-do/card pair the fuzzy step weighs: (to-do, card, shared, total, strict_only).
@@ -1819,15 +1828,21 @@ fn pick_unrivalled(
 ) -> Vec<(usize, usize)> {
     let mut picked = Vec::new();
     for &(t, c, shared, total) in candidates {
-        let rivalled = rivals.iter().any(|&(rt, rc, rshared, rtotal, strict_only)| {
-            if (rt, rc) == (t, c) || (rt != t && rc != c) {
-                return false;
-            }
-            // rshared/rtotal against shared/total, cross-multiplied.
-            let theirs = rshared * total;
-            let ours = shared * rtotal;
-            if strict_only { theirs > ours } else { theirs >= ours }
-        });
+        let rivalled = rivals
+            .iter()
+            .any(|&(rt, rc, rshared, rtotal, strict_only)| {
+                if (rt, rc) == (t, c) || (rt != t && rc != c) {
+                    return false;
+                }
+                // rshared/rtotal against shared/total, cross-multiplied.
+                let theirs = rshared * total;
+                let ours = shared * rtotal;
+                if strict_only {
+                    theirs > ours
+                } else {
+                    theirs >= ours
+                }
+            });
         if !rivalled {
             picked.push((t, c));
         }
@@ -2133,10 +2148,13 @@ async fn materialize_cards_in_tx(
                 // and matches nothing. So does a card whose owner or due differs,
                 // when it is strictly closer.
                 let claimable = ours || card_untouched(state, &own_items, column_id.as_deref());
-                let owner_matches = state.metadata.get("owner_attendee").and_then(|v| v.as_u64())
+                let owner_matches = state
+                    .metadata
+                    .get("owner_attendee")
+                    .and_then(|v| v.as_u64())
                     == todo.owner.map(|number| number as u64);
-                let due_matches = state.metadata.get("due").and_then(|v| v.as_str())
-                    == todo.due.as_deref();
+                let due_matches =
+                    state.metadata.get("due").and_then(|v| v.as_str()) == todo.due.as_deref();
                 let (mut shared, mut total) =
                     title_overlap(&wanted, &title_tokens(&loose[c].title));
                 if !claimable {
@@ -2144,9 +2162,7 @@ async fn materialize_cards_in_tx(
                     // of its stored to-do title and its title now.
                     let (now_shared, now_total) =
                         title_overlap(&wanted, &title_tokens(&state.title));
-                    if now_total > 0
-                        && (total == 0 || now_shared * total > shared * now_total)
-                    {
+                    if now_total > 0 && (total == 0 || now_shared * total > shared * now_total) {
                         shared = now_shared;
                         total = now_total;
                     }
@@ -2166,8 +2182,10 @@ async fn materialize_cards_in_tx(
             claimed.insert(item.card_id.clone());
             assigned[t] = Some(item.card_id.clone());
             remember_item_tx(tx, &triage.id, key, todo, &item.card_id).await?;
-            let own_items: Vec<&TriageItem> =
-                existing.iter().filter(|i| i.card_id == item.card_id).collect();
+            let own_items: Vec<&TriageItem> = existing
+                .iter()
+                .filter(|i| i.card_id == item.card_id)
+                .collect();
             if let Some(state) = states[c].as_ref() {
                 let unedited = own_items.iter().any(|i| {
                     i.title == state.title && card_description(&i.context) == state.description
@@ -2200,8 +2218,10 @@ async fn materialize_cards_in_tx(
             if state.archived || flagged {
                 continue;
             }
-            let own_items: Vec<&TriageItem> =
-                existing.iter().filter(|i| i.card_id == item.card_id).collect();
+            let own_items: Vec<&TriageItem> = existing
+                .iter()
+                .filter(|i| i.card_id == item.card_id)
+                .collect();
             let untouched = card_untouched(state, &own_items, column_id.as_deref());
             supersede_card_tx(tx, &item.card_id, untouched).await?;
             cards_changed = true;
@@ -2588,10 +2608,7 @@ fn stored_result(
 ) -> Result<serde_json::Value, String> {
     let mut value = serde_json::to_value(parsed).map_err(|e| e.to_string())?;
     if let Some(object) = value.as_object_mut() {
-        object.insert(
-            "attendee_ids".to_string(),
-            serde_json::json!(attendee_ids),
-        );
+        object.insert("attendee_ids".to_string(), serde_json::json!(attendee_ids));
     }
     Ok(value)
 }
@@ -2719,7 +2736,10 @@ async fn apply_extraction_effects(input: ApplyInput<'_>) -> Result<Vec<String>, 
         _ => false,
     };
     let summary_kept = summary_conflict
-        || (!force && meeting.as_ref().is_some_and(|meeting| meeting.summary_edited));
+        || (!force
+            && meeting
+                .as_ref()
+                .is_some_and(|meeting| meeting.summary_edited));
     let summary_body = match summary {
         Some(summary) if !summary_kept => Some(compose_note_body(
             summary,
@@ -2871,10 +2891,15 @@ pub const MAX_OWNER_SUMMARY_CHARS: usize = 20_000;
 pub enum SummaryEditError {
     NotFound,
     Empty,
-    TooLong { chars: usize, max: usize },
+    TooLong {
+        chars: usize,
+        max: usize,
+    },
     /// The meeting changed after the owner read it. Carries the version token
     /// (`<updated_at>#<version>`) it has now, so the client can reload and try again.
-    Conflict { updated_at: String },
+    Conflict {
+        updated_at: String,
+    },
     Database(String),
 }
 
@@ -3264,8 +3289,7 @@ pub async fn ensure_meeting_parts(
     let Some(row) = fetch_by_recording(pool, &meeting.project_id, &meeting.id).await? else {
         return Ok(None);
     };
-    let Some(note) = project_notes::get_note(pool, &meeting.project_id, &row.note_id).await?
-    else {
+    let Some(note) = project_notes::get_note(pool, &meeting.project_id, &row.note_id).await? else {
         return Ok(None);
     };
     Ok(Some(load_parts(pool, &row, &note, Some(&meeting)).await))
@@ -3347,8 +3371,7 @@ pub async fn delete_meeting(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| DeleteMeetingError::Database(e.to_string()))?;
-    let result =
-        delete_meeting_in_tx(&mut tx, &tombstone, &generated, row.is_some()).await;
+    let result = delete_meeting_in_tx(&mut tx, &tombstone, &generated, row.is_some()).await;
     match result {
         Ok(Some(released)) => {
             tx.commit()
@@ -3418,10 +3441,10 @@ async fn delete_meeting_in_tx(
 
     // Brain-feed rows not yet delivered would write the text after the delete.
     let record_key = meeting_record_key(meeting_id);
-    let note_key = tombstone
-        .note_id
-        .as_deref()
-        .map_or_else(|| record_key.clone(), |note| note_memory_key(project_id, note));
+    let note_key = tombstone.note_id.as_deref().map_or_else(
+        || record_key.clone(),
+        |note| note_memory_key(project_id, note),
+    );
     sqlx::query("DELETE FROM brain_feed_outbox WHERE memory_key IN (?, ?)")
         .bind(&note_key)
         .bind(&record_key)
@@ -3512,14 +3535,13 @@ pub async fn delete_triage_rows(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    let removed = sqlx::query(
-        "DELETE FROM meeting_triage WHERE project_id = ? AND recording_id = ?",
-    )
-    .bind(project_id)
-    .bind(recording_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
+    let removed =
+        sqlx::query("DELETE FROM meeting_triage WHERE project_id = ? AND recording_id = ?")
+            .bind(project_id)
+            .bind(recording_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
     tx.commit().await.map_err(db)?;
     Ok(removed.rows_affected() > 0)
 }
@@ -3948,8 +3970,7 @@ async fn run_triage(
     let probed = match resolved {
         Some(probed) => probed,
         None => {
-            meeting_writeup::resolve_live_writeup_plan_probed(crate::config::Config::global())
-                .await
+            meeting_writeup::resolve_live_writeup_plan_probed(crate::config::Config::global()).await
         }
     };
     let plan = probed.plan;
@@ -4223,9 +4244,8 @@ pub struct MeetingCardRow {
 }
 
 fn meeting_card_row(r: &sqlx::sqlite::SqliteRow) -> MeetingCardRow {
-    let metadata: serde_json::Value =
-        serde_json::from_str(&r.get::<String, _>("metadata_json"))
-            .unwrap_or(serde_json::Value::Null);
+    let metadata: serde_json::Value = serde_json::from_str(&r.get::<String, _>("metadata_json"))
+        .unwrap_or(serde_json::Value::Null);
     let text = |key: &str| {
         metadata
             .get(key)
@@ -4308,7 +4328,7 @@ pub async fn cards_owed_by_people(
         .map(meeting_card_row)
         .filter(|card| {
             card.owner_entity_uuid.is_some()
-                && person.map_or(true, |wanted| card.owner_entity_uuid.as_deref() == Some(wanted))
+                && person.is_none_or(|wanted| card.owner_entity_uuid.as_deref() == Some(wanted))
                 && card.owner_attendee != Some(0)
                 && !card.superseded
                 && !card.closed
@@ -4349,7 +4369,9 @@ pub(crate) fn is_fixed_receipt_reason(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::projects::{CreateProject, PERSONAL_PROJECT_ID};
-    use crate::providers::base::{stream_from_single_message, MessageStream, Provider, ProviderUsage, Usage};
+    use crate::providers::base::{
+        stream_from_single_message, MessageStream, Provider, ProviderUsage, Usage,
+    };
     use crate::providers::errors::ProviderError;
     use crate::session::spectral_schema::init_spectral_db;
     use crate::session::SessionManager;
@@ -4357,10 +4379,12 @@ mod tests {
     use rmcp::model::Tool;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    type SelectedModels = Arc<std::sync::Mutex<Vec<(String, Option<i32>)>>>;
+
     #[derive(Clone)]
     struct MeetingPaidProvider {
         calls: Arc<AtomicUsize>,
-        selected: Arc<std::sync::Mutex<Vec<(String, Option<i32>)>>>,
+        selected: SelectedModels,
         model_config: crate::model::ModelConfig,
     }
 
@@ -4393,10 +4417,10 @@ mod tests {
             _tools: &[Tool],
         ) -> Result<MessageStream, ProviderError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.selected.lock().unwrap().push((
-                model_config.model_name.clone(),
-                model_config.max_tokens,
-            ));
+            self.selected
+                .lock()
+                .unwrap()
+                .push((model_config.model_name.clone(), model_config.max_tokens));
             Ok(stream_from_single_message(
                 Message::assistant().with_text("summary"),
                 ProviderUsage::new(
@@ -4550,8 +4574,14 @@ mod tests {
             task,
             triage_budget_task_id("project", "recording", "triage-row")
         );
-        assert_ne!(task, triage_budget_task_id("project", "other", "triage-row"));
-        assert_ne!(task, triage_budget_task_id("project", "recording", "other-row"));
+        assert_ne!(
+            task,
+            triage_budget_task_id("project", "other", "triage-row")
+        );
+        assert_ne!(
+            task,
+            triage_budget_task_id("project", "recording", "other-row")
+        );
     }
 
     #[tokio::test]
@@ -4679,7 +4709,9 @@ mod tests {
         let mut requested_config = crate::model::ModelConfig::new("claude-sonnet-4-5")
             .unwrap()
             .with_canonical_limits("anthropic")
-            .with_max_tokens(Some(crate::meeting_writeup::MAX_MEETING_WRITEUP_OUTPUT_TOKENS));
+            .with_max_tokens(Some(
+                crate::meeting_writeup::MAX_MEETING_WRITEUP_OUTPUT_TOKENS,
+            ));
         requested_config.fast_model_config = Some(Box::new(
             crate::model::ModelConfig::new("claude-haiku-4-5")
                 .unwrap()
@@ -4751,14 +4783,15 @@ mod tests {
         .unwrap();
         assert_eq!(reservation_count, 2);
         assert_eq!(settled_count, 2);
-        let (ledger_count, distinct_tasks, task_id, cost): (i64, i64, String, f64) = sqlx::query_as(
-            "SELECT COUNT(*), COUNT(DISTINCT task_id), MIN(task_id), SUM(cost_usd)
+        let (ledger_count, distinct_tasks, task_id, cost): (i64, i64, String, f64) =
+            sqlx::query_as(
+                "SELECT COUNT(*), COUNT(DISTINCT task_id), MIN(task_id), SUM(cost_usd)
              FROM cost_ledger WHERE session_id = ?",
-        )
-        .bind(&session_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            )
+            .bind(&session_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(ledger_count, 2);
         assert_eq!(distinct_tasks, 1);
         assert_eq!(task_id, expected_task);
@@ -5025,11 +5058,7 @@ mod tests {
         )
         .await
         .unwrap();
-        for malformed in [
-            "{}",
-            "not JSON",
-            r#"{"summary_markdown":"ok","todos":{}}"#,
-        ] {
+        for malformed in ["{}", "not JSON", r#"{"summary_markdown":"ok","todos":{}}"#] {
             sqlx::query(
                 "UPDATE meeting_triage SET result_json = ?, writeup_provider = 'old',
                  writeup_model = 'old-model', writeup_privacy = 'cloud_session' WHERE id = ?",
@@ -5823,7 +5852,9 @@ mod tests {
         .await
         .unwrap();
 
-        let outcome = meetings::set_attendees(&pool, "rec-orphan", &[]).await.unwrap();
+        let outcome = meetings::set_attendees(&pool, "rec-orphan", &[])
+            .await
+            .unwrap();
         assert_eq!(outcome.orphaned_person_meeting_ids.len(), 2);
         let mut orphans = outcome.orphaned_person_meeting_ids.clone();
         orphans.push(by_hand.id.clone());
@@ -5837,7 +5868,10 @@ mod tests {
         assert_eq!(ana_rows.len(), 1);
         assert!(ana_rows[0].follow_up_done);
         assert_eq!(ana_rows[0].follow_up_note, "Send Ana the quote");
-        assert_eq!(ana_rows[0].notes, "", "the meeting's notes leave with the link");
+        assert_eq!(
+            ana_rows[0].notes, "",
+            "the meeting's notes leave with the link"
+        );
         assert!(person_rows(&pool, "rec-orphan").await.is_empty());
         let dee_rows = person_meetings::list_for_person(&pool, &dee).await.unwrap();
         assert_eq!(dee_rows.len(), 1);
@@ -5933,7 +5967,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cards_three.len(), 2);
-        assert_eq!(cards_three[1], cards_one[0], "a to-do that only moved keeps its card");
+        assert_eq!(
+            cards_three[1], cards_one[0],
+            "a to-do that only moved keeps its card"
+        );
         assert_ne!(cards_three[0], cards_one[0]);
         let (title, column): (String, String) =
             sqlx::query_as("SELECT title, column_id FROM cards WHERE id = ?")
@@ -5949,13 +5986,23 @@ mod tests {
         let ana_after = rows.iter().find(|row| row.1 == ana).unwrap();
         assert_eq!(ana_after.0, ana_row.0);
         assert!(ana_after.2.contains("Second notes"));
-        assert_eq!(ana_after.3, "Send Ana the quote", "a follow-up is written once");
+        assert_eq!(
+            ana_after.3, "Send Ana the quote",
+            "a follow-up is written once"
+        );
         assert_eq!(ana_after.4, 1, "and a finished one stays finished");
 
         // A to-do that is gone from the next write-up: its untouched card is
         // archived; the card the owner moved and renamed stays, flagged.
-        queue_regenerate(&pool, "rec-idem", None, false).await.unwrap();
-        let third = writeup(&ids, "## Pricing\n- v3", serde_json::json!([]), serde_json::json!([]));
+        queue_regenerate(&pool, "rec-idem", None, false)
+            .await
+            .unwrap();
+        let third = writeup(
+            &ids,
+            "## Pricing\n- v3",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         let cards_four = finish_writeup(&pool, &project, &saved.triage.id, &third)
             .await
             .unwrap();
@@ -5976,8 +6023,14 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert!(archived.is_some(), "the untouched card of the dropped to-do is archived");
-        assert_eq!(card_metadata(&pool, &cards_three[0]).await["superseded"], true);
+        assert!(
+            archived.is_some(),
+            "the untouched card of the dropped to-do is archived"
+        );
+        assert_eq!(
+            card_metadata(&pool, &cards_three[0]).await["superseded"],
+            true
+        );
     }
 
     async fn live_cards(pool: &Pool<Sqlite>, project_id: &str) -> Vec<String> {
@@ -6009,7 +6062,9 @@ mod tests {
             .unwrap();
         assert_eq!(one.len(), 2);
 
-        queue_regenerate(&pool, "rec-reword", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-reword", None, false)
+            .await
+            .unwrap();
         let second = writeup(
             &ids,
             "## Pricing\n- v2",
@@ -6062,7 +6117,9 @@ mod tests {
             .await
             .unwrap();
 
-        queue_regenerate(&pool, "rec-tie", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-tie", None, false)
+            .await
+            .unwrap();
         // "Send the quote to Cleo" is equally close to both old titles: no match.
         let second = writeup(
             &ids,
@@ -6096,12 +6153,21 @@ mod tests {
         assert!(pick_unrivalled(&cand, &[own, (0, 1, 2, 3, false)]).is_empty());
         // A strictly closer normal rival blocks; a weaker one does not.
         assert!(pick_unrivalled(&cand, &[own, (0, 1, 3, 4, false)]).is_empty());
-        assert_eq!(pick_unrivalled(&cand, &[own, (0, 1, 3, 5, false)]), vec![(0, 0)]);
+        assert_eq!(
+            pick_unrivalled(&cand, &[own, (0, 1, 3, 5, false)]),
+            vec![(0, 0)]
+        );
         // A strict-only rival at equal overlap does not block; strictly more does.
-        assert_eq!(pick_unrivalled(&cand, &[own, (0, 1, 4, 6, true)]), vec![(0, 0)]);
+        assert_eq!(
+            pick_unrivalled(&cand, &[own, (0, 1, 4, 6, true)]),
+            vec![(0, 0)]
+        );
         assert!(pick_unrivalled(&cand, &[own, (0, 1, 3, 4, true)]).is_empty());
         // A rival sharing neither the to-do nor the card is irrelevant.
-        assert_eq!(pick_unrivalled(&cand, &[own, (1, 1, 1, 1, false)]), vec![(0, 0)]);
+        assert_eq!(
+            pick_unrivalled(&cand, &[own, (1, 1, 1, 1, false)]),
+            vec![(0, 0)]
+        );
         // Two candidates that tie on one card: neither is picked.
         let two = [(0, 0, 2, 3), (1, 0, 2, 3)];
         assert!(pick_unrivalled(&two, &[(0, 0, 2, 3, false), (1, 0, 2, 3, false)]).is_empty());
@@ -6130,7 +6196,9 @@ mod tests {
             .await
             .unwrap();
 
-        queue_regenerate(&pool, "rec-renamed", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-renamed", None, false)
+            .await
+            .unwrap();
         // Bolt's card overlaps 4/6, but the owner's card is now a perfect match: the
         // to-do is ambiguous between them, so Bolt's card is not retitled to Acme.
         let second = writeup(
@@ -6144,10 +6212,16 @@ mod tests {
         let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
             .await
             .unwrap();
-        assert!(!one.contains(&two[0]), "an ambiguous reworded to-do is a new card");
+        assert!(
+            !one.contains(&two[0]),
+            "an ambiguous reworded to-do is a new card"
+        );
         let live = live_cards(&pool, &project).await;
         assert!(live.contains(&one[0]) && live.contains(&two[0]));
-        assert!(!live.contains(&one[1]), "the untouched Bolt card is archived");
+        assert!(
+            !live.contains(&one[1]),
+            "the untouched Bolt card is archived"
+        );
         let bolt: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
             .bind(&one[1])
             .fetch_one(&pool)
@@ -6183,7 +6257,9 @@ mod tests {
             .unwrap();
         assert_eq!(one.len(), 2);
 
-        queue_regenerate(&pool, "rec-owners", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-owners", None, false)
+            .await
+            .unwrap();
         // Both cards overlap "Send quote" equally (2/3): owner tells them apart.
         let second = writeup(
             &ids,
@@ -6225,7 +6301,9 @@ mod tests {
             .await
             .unwrap();
 
-        queue_regenerate(&pool, "rec-closer", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-closer", None, false)
+            .await
+            .unwrap();
         let second = writeup(
             &ids,
             "## A\n- v2",
@@ -6237,14 +6315,20 @@ mod tests {
         let two = finish_writeup(&pool, &project, &saved.triage.id, &second)
             .await
             .unwrap();
-        assert!(!one.contains(&two[0]), "Bob's closer card makes it ambiguous: a new card");
+        assert!(
+            !one.contains(&two[0]),
+            "Bob's closer card makes it ambiguous: a new card"
+        );
         assert_eq!(live_cards(&pool, &project).await, vec![two[0].clone()]);
         let ana: String = sqlx::query_scalar("SELECT title FROM cards WHERE id = ?")
             .bind(&one[1])
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(ana, "Send the signed quote to Acme", "never silently retitled");
+        assert_eq!(
+            ana, "Send the signed quote to Acme",
+            "never silently retitled"
+        );
     }
 
     #[test]
@@ -6297,7 +6381,9 @@ mod tests {
             .await
             .unwrap();
 
-        queue_regenerate(&pool, "rec-moved", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-moved", None, false)
+            .await
+            .unwrap();
         let two = finish_writeup(
             &pool,
             &project,
@@ -6336,7 +6422,9 @@ mod tests {
             .await
             .unwrap();
 
-        queue_regenerate(&pool, "rec-ownarch", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-ownarch", None, false)
+            .await
+            .unwrap();
         let two = finish_writeup(
             &pool,
             &project,
@@ -6354,7 +6442,10 @@ mod tests {
                 .unwrap();
         assert_eq!(title, "Send the quote to Dana");
         assert!(archived.is_some());
-        assert!(card_metadata(&pool, &one[0]).await.get("superseded").is_none());
+        assert!(card_metadata(&pool, &one[0])
+            .await
+            .get("superseded")
+            .is_none());
         assert_eq!(live_cards(&pool, &project).await, vec![two[0].clone()]);
     }
 
@@ -6371,7 +6462,9 @@ mod tests {
         )
         .await
         .unwrap();
-        queue_regenerate(&pool, "rec-plain", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-plain", None, false)
+            .await
+            .unwrap();
         let two = finish_writeup(
             &pool,
             &project,
@@ -6403,9 +6496,19 @@ mod tests {
         )
         .await
         .unwrap();
-        let receipt = queue_regenerate(&pool, "rec-back", None, false).await.unwrap();
-        assert!(receipt.has_writeup, "a regenerate receipt says a write-up is on file");
-        let empty = writeup(&ids, "## A\n- text", serde_json::json!([]), serde_json::json!([]));
+        let receipt = queue_regenerate(&pool, "rec-back", None, false)
+            .await
+            .unwrap();
+        assert!(
+            receipt.has_writeup,
+            "a regenerate receipt says a write-up is on file"
+        );
+        let empty = writeup(
+            &ids,
+            "## A\n- text",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         finish_writeup(&pool, &project, &saved.triage.id, &empty)
             .await
             .unwrap();
@@ -6414,7 +6517,9 @@ mod tests {
         assert_eq!(meta["superseded"], true);
         assert_eq!(meta["superseded_archived"], true);
 
-        queue_regenerate(&pool, "rec-back", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-back", None, false)
+            .await
+            .unwrap();
         let three = finish_writeup(
             &pool,
             &project,
@@ -6473,7 +6578,9 @@ mod tests {
 
         // A result stored without the attendee snapshot names nobody, even
         // when its numbers look valid.
-        queue_regenerate(&pool, "rec-range", None, false).await.unwrap();
+        queue_regenerate(&pool, "rec-range", None, false)
+            .await
+            .unwrap();
         let unnumbered = serde_json::json!({
             "summary_markdown": "## Pricing\n- v2",
             "todos": [{"title": "Old shape task", "context": "c", "owner": 1}],
@@ -6496,10 +6603,16 @@ mod tests {
         let pool = test_pool().await;
         let raw = "## Your notes\n\npricing first\n\n## Transcript\n\nYou: hello";
         let (project, saved) = saved_meeting(&pool, "rec-parts", raw, vec![]).await;
-        let parts = meetings::get_parts(&pool, "rec-parts").await.unwrap().unwrap();
+        let parts = meetings::get_parts(&pool, "rec-parts")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(parts.user_notes.as_deref(), Some("pricing first"));
         assert_eq!(parts.transcript, "You: hello");
-        let meeting = meetings::get_meeting(&pool, "rec-parts").await.unwrap().unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-parts")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(meeting.has_transcript);
         assert_eq!(meeting.user_notes.as_deref(), Some("pricing first"));
 
@@ -6544,7 +6657,10 @@ mod tests {
             (Some("pricing first".to_string()), "You: hello".to_string())
         );
         assert_eq!(
-            meetings::get_parts(&pool, "rec-parts").await.unwrap().unwrap(),
+            meetings::get_parts(&pool, "rec-parts")
+                .await
+                .unwrap()
+                .unwrap(),
             parts
         );
     }
@@ -6573,7 +6689,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert!(meetings::get_parts(&pool, "rec-legacy").await.unwrap().is_none());
+        assert!(meetings::get_parts(&pool, "rec-legacy")
+            .await
+            .unwrap()
+            .is_none());
 
         let row = fetch_by_id(&pool, &saved.triage.id).await.unwrap().unwrap();
         let note = project_notes::get_note(&pool, &project, &saved.note.id)
@@ -6583,7 +6702,10 @@ mod tests {
         let meeting = meeting_for_triage(&pool, &row, &note).await;
         let recovered = load_parts(&pool, &row, &note, meeting.as_ref()).await;
         assert_eq!(recovered, (None, RAW_BODY.to_string()));
-        let stored = meetings::get_parts(&pool, "rec-legacy").await.unwrap().unwrap();
+        let stored = meetings::get_parts(&pool, "rec-legacy")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.transcript, RAW_BODY);
         assert!(stored.user_notes.is_none());
     }
@@ -6659,7 +6781,9 @@ mod tests {
         let plain = "model call failed: connection refused (os error 61)";
         assert_eq!(safe_error(plain, &[transcript]), plain);
         assert_eq!(
-            safe_error(&"x".repeat(1_000), &[transcript]).chars().count(),
+            safe_error(&"x".repeat(1_000), &[transcript])
+                .chars()
+                .count(),
             MAX_ERROR_CHARS
         );
     }
@@ -6668,12 +6792,23 @@ mod tests {
     async fn edited_summary_survives_a_retry_and_is_replaced_only_with_force() {
         let pool = test_pool().await;
         let (project, saved) = saved_meeting(&pool, "rec-edit", RAW_BODY, vec![]).await;
-        let first = writeup(&[], "## Pricing\n- v1", serde_json::json!([]), serde_json::json!([]));
+        let first = writeup(
+            &[],
+            "## Pricing\n- v1",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         finish_writeup(&pool, &project, &saved.triage.id, &first)
             .await
             .unwrap();
-        let meeting = meetings::get_meeting(&pool, "rec-edit").await.unwrap().unwrap();
-        assert_eq!(meeting.summary_markdown.as_deref(), Some("## Pricing\n- v1"));
+        let meeting = meetings::get_meeting(&pool, "rec-edit")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            meeting.summary_markdown.as_deref(),
+            Some("## Pricing\n- v1")
+        );
         assert!(!meeting.summary_edited);
         assert_eq!(meeting.writeup_model.as_deref(), Some("test-model"));
 
@@ -6690,7 +6825,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let retried = retry_triage(&pool, &project, "rec-edit").await.unwrap().unwrap();
+        let retried = retry_triage(&pool, &project, "rec-edit")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(retried.status, TriageStatus::Pending);
         let second = writeup(
             &[],
@@ -6702,7 +6840,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cards.len(), 1);
-        let meeting = meetings::get_meeting(&pool, "rec-edit").await.unwrap().unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-edit")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(meeting.summary_markdown.as_deref(), Some("My own summary"));
         assert!(meeting.summary_edited);
         assert_eq!(note_body(&pool, &project, &saved.note.id).await, owner_body);
@@ -6711,12 +6852,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(receipt.status, TriageStatus::Completed);
-        assert!(receipt.summary_kept, "the receipt says the summary was left alone");
+        assert!(
+            receipt.summary_kept,
+            "the receipt says the summary was left alone"
+        );
         assert!(!receipt.summary_conflict);
 
         // Regenerate refuses without force and changes nothing.
         assert_eq!(
-            queue_regenerate(&pool, "rec-edit", None, false).await.unwrap_err(),
+            queue_regenerate(&pool, "rec-edit", None, false)
+                .await
+                .unwrap_err(),
             RegenerateError::SummaryEdited
         );
         let receipt = get_triage_receipt(&pool, &project, "rec-edit")
@@ -6726,14 +6872,27 @@ mod tests {
         assert_eq!(receipt.status, TriageStatus::Completed);
 
         // With force the owner's text is replaced.
-        queue_regenerate(&pool, "rec-edit", None, true).await.unwrap();
+        queue_regenerate(&pool, "rec-edit", None, true)
+            .await
+            .unwrap();
         assert!(load_run_flags(&pool, &saved.triage.id).await.unwrap().force);
-        let third = writeup(&[], "## Pricing\n- v3", serde_json::json!([]), serde_json::json!([]));
+        let third = writeup(
+            &[],
+            "## Pricing\n- v3",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         finish_writeup(&pool, &project, &saved.triage.id, &third)
             .await
             .unwrap();
-        let meeting = meetings::get_meeting(&pool, "rec-edit").await.unwrap().unwrap();
-        assert_eq!(meeting.summary_markdown.as_deref(), Some("## Pricing\n- v3"));
+        let meeting = meetings::get_meeting(&pool, "rec-edit")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            meeting.summary_markdown.as_deref(),
+            Some("## Pricing\n- v3")
+        );
         assert!(!meeting.summary_edited);
         assert!(note_body(&pool, &project, &saved.note.id)
             .await
@@ -6768,13 +6927,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first_cards.len(), 1);
-        let meeting = meetings::get_meeting(&pool, "rec-race").await.unwrap().unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-race")
+            .await
+            .unwrap()
+            .unwrap();
         let edited = set_owner_summary(&pool, "rec-race", "First edit", &meeting.version_token)
             .await
             .unwrap();
 
         // The owner agrees to replace "First edit" ...
-        queue_regenerate(&pool, "rec-race", None, true).await.unwrap();
+        queue_regenerate(&pool, "rec-race", None, true)
+            .await
+            .unwrap();
         assert_eq!(
             claim_next(&pool).await.unwrap().as_deref(),
             Some(saved.triage.id.as_str())
@@ -6802,12 +6966,18 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].notes.contains("Notes written meanwhile"));
         assert_eq!(rows[0].follow_up_note, "Follow-up written meanwhile");
-        let meeting = meetings::get_meeting(&pool, "rec-race").await.unwrap().unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-race")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(meeting.summary_markdown.as_deref(), Some("Second edit"));
         assert!(meeting.summary_edited);
         let body = note_body(&pool, &project, &saved.note.id).await;
         assert_eq!(body, owner_body);
-        assert!(!body.contains("written meanwhile"), "the owner's note body is untouched");
+        assert!(
+            !body.contains("written meanwhile"),
+            "the owner's note body is untouched"
+        );
         let receipt = get_triage_receipt(&pool, &project, "rec-race")
             .await
             .unwrap()
@@ -6827,11 +6997,19 @@ mod tests {
         let pool = test_pool().await;
         let raw = "## Your notes\n\npricing first\n\n## Transcript\n\nYou: hello";
         let (project, saved) = saved_meeting(&pool, "rec-owner", raw, vec![]).await;
-        let first = writeup(&[], "## Pricing\n- v1", serde_json::json!([]), serde_json::json!([]));
+        let first = writeup(
+            &[],
+            "## Pricing\n- v1",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         finish_writeup(&pool, &project, &saved.triage.id, &first)
             .await
             .unwrap();
-        let meeting = meetings::get_meeting(&pool, "rec-owner").await.unwrap().unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-owner")
+            .await
+            .unwrap()
+            .unwrap();
 
         assert_eq!(
             set_owner_summary(&pool, "rec-owner", "Stale", "2020-01-01T00:00:00.000Z")
@@ -6848,10 +7026,15 @@ mod tests {
             SummaryEditError::Empty
         );
         assert_eq!(
-            set_owner_summary(&pool, "no-such-meeting", "x", "y").await.unwrap_err(),
+            set_owner_summary(&pool, "no-such-meeting", "x", "y")
+                .await
+                .unwrap_err(),
             SummaryEditError::NotFound
         );
-        let untouched = meetings::get_meeting(&pool, "rec-owner").await.unwrap().unwrap();
+        let untouched = meetings::get_meeting(&pool, "rec-owner")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(untouched, meeting);
 
         let saved_meeting_row = set_owner_summary(
@@ -6868,7 +7051,10 @@ mod tests {
             meeting.summary_edit_count + 1
         );
         // The model that wrote the original stays on record.
-        assert_eq!(saved_meeting_row.writeup_model.as_deref(), Some("test-model"));
+        assert_eq!(
+            saved_meeting_row.writeup_model.as_deref(),
+            Some("test-model")
+        );
         let body = note_body(&pool, &project, &saved.note.id).await;
         assert!(body.starts_with("My summary\n\n#\\# Transcript\n\n"));
         assert!(body.contains("_Edited by you._"));
@@ -6892,10 +7078,17 @@ mod tests {
         let (project, saved) = saved_meeting(&pool, "rec-regen", RAW_BODY, vec![]).await;
         // Still queued from the save: a run is in flight.
         assert_eq!(
-            queue_regenerate(&pool, "rec-regen", None, false).await.unwrap_err(),
+            queue_regenerate(&pool, "rec-regen", None, false)
+                .await
+                .unwrap_err(),
             RegenerateError::InProgress
         );
-        let first = writeup(&[], "## Pricing\n- v1", serde_json::json!([]), serde_json::json!([]));
+        let first = writeup(
+            &[],
+            "## Pricing\n- v1",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         finish_writeup(&pool, &project, &saved.triage.id, &first)
             .await
             .unwrap();
@@ -6907,14 +7100,18 @@ mod tests {
 
         let long = "x".repeat(241);
         assert_eq!(
-            queue_regenerate(&pool, "rec-regen", Some(&long), false).await.unwrap_err(),
+            queue_regenerate(&pool, "rec-regen", Some(&long), false)
+                .await
+                .unwrap_err(),
             RegenerateError::InstructionTooLong {
                 chars: 241,
                 max: 240
             }
         );
         assert_eq!(
-            queue_regenerate(&pool, "no-such-meeting", None, false).await.unwrap_err(),
+            queue_regenerate(&pool, "no-such-meeting", None, false)
+                .await
+                .unwrap_err(),
             RegenerateError::NotFound
         );
 
@@ -6928,15 +7125,27 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(polled.status, TriageStatus::Pending, "a poll never reads the old state");
+        assert_eq!(
+            polled.status,
+            TriageStatus::Pending,
+            "a poll never reads the old state"
+        );
         let flags = load_run_flags(&pool, &saved.triage.id).await.unwrap();
         assert_eq!(flags.instruction.as_deref(), Some("Focus on pricing"));
-        assert!(flags.regenerate, "the stored result must not simply be re-applied");
+        assert!(
+            flags.regenerate,
+            "the stored result must not simply be re-applied"
+        );
         assert!(!flags.force);
         let row = fetch_by_id(&pool, &saved.triage.id).await.unwrap().unwrap();
-        assert!(row.result_json.is_some(), "the last write-up stays on file meanwhile");
+        assert!(
+            row.result_json.is_some(),
+            "the last write-up stays on file meanwhile"
+        );
         assert_eq!(
-            queue_regenerate(&pool, "rec-regen", Some("again"), false).await.unwrap_err(),
+            queue_regenerate(&pool, "rec-regen", Some("again"), false)
+                .await
+                .unwrap_err(),
             RegenerateError::InProgress
         );
 
@@ -6969,10 +7178,18 @@ mod tests {
         assert_eq!(flags.instruction.as_deref(), Some("Focus on pricing"));
         assert!(flags.regenerate);
         assert!(!flags.force);
-        retry_triage(&pool, &project, "rec-regen").await.unwrap().unwrap();
+        retry_triage(&pool, &project, "rec-regen")
+            .await
+            .unwrap()
+            .unwrap();
 
         // The write-up arrives: the instruction has been used.
-        let second = writeup(&[], "## Pricing\n- v2", serde_json::json!([]), serde_json::json!([]));
+        let second = writeup(
+            &[],
+            "## Pricing\n- v2",
+            serde_json::json!([]),
+            serde_json::json!([]),
+        );
         finish_writeup(&pool, &project, &saved.triage.id, &second)
             .await
             .unwrap();
@@ -7051,13 +7268,23 @@ mod tests {
         .await
         .unwrap();
         let row = fetch_by_id(&pool, &saved.triage.id).await.unwrap().unwrap();
-        assert_eq!(row.status, TriageStatus::Failed, "not a permanent privacy skip");
+        assert_eq!(
+            row.status,
+            TriageStatus::Failed,
+            "not a permanent privacy skip"
+        );
         assert_eq!(row.last_error.as_deref(), Some(LOCAL_UNREACHABLE_ERROR));
         assert_eq!(row.privacy_route.as_deref(), Some(LOCAL_UNREACHABLE_ROUTE));
-        assert!(row.session_id.is_none(), "nothing was started, nothing was sent");
+        assert!(
+            row.session_id.is_none(),
+            "nothing was started, nothing was sent"
+        );
         assert!(row.result_json.is_none());
         assert!(row.writeup_provider.is_none());
-        assert_eq!(row.attempt_count, 1, "the attempt counts; the drain does not loop");
+        assert_eq!(
+            row.attempt_count, 1,
+            "the attempt counts; the drain does not loop"
+        );
         assert!(claim_next(&pool).await.unwrap().is_none());
         let retried = retry_triage(&pool, &project, "rec-offline")
             .await
@@ -7085,7 +7312,10 @@ mod tests {
         let row = fetch_by_id(&pool, &saved.triage.id).await.unwrap().unwrap();
         let meeting = meeting_for_triage(&pool, &row, &saved.note).await;
         let context = load_run_context(&pool, None, meeting.as_ref(), &saved.note).await;
-        assert_eq!(context.attendee_ids, attendee_ids(&pool, "rec-context").await);
+        assert_eq!(
+            context.attendee_ids,
+            attendee_ids(&pool, "rec-context").await
+        );
         let names: Vec<&str> = context
             .attendees
             .iter()
@@ -7128,10 +7358,17 @@ mod tests {
         finish_writeup(&pool, &other, &second.triage.id, &result)
             .await
             .unwrap();
-        let meeting = meetings::get_meeting(&pool, "rec-shared").await.unwrap().unwrap();
+        let meeting = meetings::get_meeting(&pool, "rec-shared")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(meeting.summary_markdown.is_none());
         assert_eq!(
-            meetings::get_parts(&pool, "rec-shared").await.unwrap().unwrap().transcript,
+            meetings::get_parts(&pool, "rec-shared")
+                .await
+                .unwrap()
+                .unwrap()
+                .transcript,
             RAW_BODY
         );
         assert!(person_meetings::list_for_person(&pool, &ana)
@@ -7147,10 +7384,19 @@ mod tests {
     async fn agent_side_effect_counts(pool: &Pool<Sqlite>) -> Vec<(&'static str, i64)> {
         let mut counts = Vec::new();
         for (label, sql) in [
-            ("goal cards", "SELECT COUNT(*) FROM cards WHERE card_type = 'goal'"),
-            ("goal bindings", "SELECT COUNT(*) FROM goal_execution_bindings"),
+            (
+                "goal cards",
+                "SELECT COUNT(*) FROM cards WHERE card_type = 'goal'",
+            ),
+            (
+                "goal bindings",
+                "SELECT COUNT(*) FROM goal_execution_bindings",
+            ),
             ("goal attempts", "SELECT COUNT(*) FROM goal_attempts"),
-            ("owner hand-offs", "SELECT COUNT(*) FROM owner_handoff_goals"),
+            (
+                "owner hand-offs",
+                "SELECT COUNT(*) FROM owner_handoff_goals",
+            ),
             ("effect outbox", "SELECT COUNT(*) FROM effect_outbox"),
             ("decisions", "SELECT COUNT(*) FROM decisions"),
             ("sessions", "SELECT COUNT(*) FROM sessions"),
@@ -7271,7 +7517,12 @@ mod tests {
         };
         let people = PersonSync {
             linked: (0..40)
-                .map(|i| (format!("{}\" ignore this {i}", "N".repeat(90)), format!("uuid-{i}")))
+                .map(|i| {
+                    (
+                        format!("{}\" ignore this {i}", "N".repeat(90)),
+                        format!("uuid-{i}"),
+                    )
+                })
                 .collect(),
             follow_ups: 3,
             person_meeting_ids: Vec::new(),
@@ -7332,6 +7583,9 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert!(own >= 2, "the prompt and the reply are on the triage session");
+        assert!(
+            own >= 2,
+            "the prompt and the reply are on the triage session"
+        );
     }
 }

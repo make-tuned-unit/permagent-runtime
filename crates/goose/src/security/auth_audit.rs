@@ -461,7 +461,10 @@ mod tests {
             assert!(class.is_audited_on_success(), "{method} {path}");
         }
         // The privacy switch is classed like the generic config write; its GET is a read.
-        assert_eq!(classify("PUT", "/api/meetings/settings"), RouteClass::Secrets);
+        assert_eq!(
+            classify("PUT", "/api/meetings/settings"),
+            RouteClass::Secrets
+        );
         assert_eq!(classify("PUT", "/config/upsert"), RouteClass::Secrets);
         assert!(RouteClass::Secrets.is_audited_on_success());
         // The write-up is a model call, next to the other model-spending routes.

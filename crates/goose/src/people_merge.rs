@@ -669,7 +669,10 @@ async fn same_meeting_rows(
         let survivor_has_none =
             s_done == 0 && s_note.trim().is_empty() && s_at.is_none_or(|a| a.trim().is_empty());
         let dup_has_one = !row.follow_up_note.trim().is_empty()
-            || row.follow_up_at.as_deref().is_some_and(|a| !a.trim().is_empty());
+            || row
+                .follow_up_at
+                .as_deref()
+                .is_some_and(|a| !a.trim().is_empty());
         if survivor_has_none && dup_has_one {
             sqlx::query(
                 "UPDATE person_meetings SET follow_up_at = ?, follow_up_note = ?, \

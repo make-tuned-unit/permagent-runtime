@@ -132,7 +132,10 @@ pub fn browser_may_navigate(url: &Url, dev_url: Option<&Url>) -> bool {
     }
     if matches!(url.scheme(), "http" | "https") {
         if let Some(host) = url.host_str() {
-            if host.trim_end_matches('.').eq_ignore_ascii_case("tauri.localhost") {
+            if host
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case("tauri.localhost")
+            {
                 return false;
             }
         }
@@ -185,7 +188,9 @@ fn app_window_target_allowed(target: &Url, dev_url: Option<&Url>) -> bool {
     }
     match target.scheme() {
         "about" => matches!(target.as_str(), "about:blank" | "about:srcdoc"),
-        "blob" => Url::parse(target.path()).map(|inner| is_app_origin(&inner, dev_url)).unwrap_or(false),
+        "blob" => Url::parse(target.path())
+            .map(|inner| is_app_origin(&inner, dev_url))
+            .unwrap_or(false),
         _ => false,
     }
 }
@@ -240,7 +245,10 @@ pub fn current_url_nil_safe<R: Runtime>(webview: &tauri::Webview<R>) -> Option<U
             unsafe { release_platform_webview(&w) };
         })
         .ok()?;
-    let text = rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten()?;
+    let text = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .ok()
+        .flatten()?;
     Url::parse(&text).ok()
 }
 
@@ -295,7 +303,9 @@ pub fn app_window_hook<R: Runtime>(webview: &tauri::Webview<R>, target: &Url) ->
 fn log_refused_navigation(url: &Url) {
     let origin = origin_label(url);
     if !already_logged("navigation", &origin) {
-        eprintln!("[permagent-app] browser: navigation to {origin} refused (app origin or protocol)");
+        eprintln!(
+            "[permagent-app] browser: navigation to {origin} refused (app origin or protocol)"
+        );
     }
 }
 
@@ -332,7 +342,9 @@ pub fn origin_label(url: &Url) -> String {
 /// Keep only characters that are safe in a log line, and cap the length.
 pub fn sanitize(raw: &str, max: usize) -> String {
     raw.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/' | '|' | '[' | ']'))
+        .filter(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/' | '|' | '[' | ']')
+        })
         .take(max)
         .collect()
 }
@@ -438,7 +450,10 @@ mod tests {
 
     #[test]
     fn http_tauri_localhost_is_app_origin_only_on_windows() {
-        for s in ["http://tauri.localhost/", "https://tauri.localhost/index.html"] {
+        for s in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+        ] {
             assert_eq!(is_app_origin(&u(s), None), cfg!(windows), "{s}");
         }
         // Look-alikes are refused everywhere.
@@ -461,7 +476,10 @@ mod tests {
             "HTTP://LOCALHOST:5273/",
         ] {
             assert!(is_app_origin(&u(s), Some(&d)), "{s} must be the dev origin");
-            assert!(!is_app_origin(&u(s), None), "{s} must be refused without a dev url");
+            assert!(
+                !is_app_origin(&u(s), None),
+                "{s} must be refused without a dev url"
+            );
         }
     }
 
@@ -489,7 +507,12 @@ mod tests {
 
     #[test]
     fn dev_url_that_is_not_http_never_widens_the_guard() {
-        for bad in ["file:///tmp/x", "data:text/plain,hi", "tauri://localhost", "about:blank"] {
+        for bad in [
+            "file:///tmp/x",
+            "data:text/plain,hi",
+            "tauri://localhost",
+            "about:blank",
+        ] {
             let d = u(bad);
             assert!(!is_app_origin(&u("file:///tmp/x"), Some(&d)), "{bad}");
             assert!(!is_app_origin(&u("about:blank"), Some(&d)), "{bad}");
@@ -532,7 +555,10 @@ mod tests {
     #[test]
     fn sanitize_strips_control_and_hostile_characters_and_caps_length() {
         assert_eq!(sanitize("get_daemon_token", 64), "get_daemon_token");
-        assert_eq!(sanitize("plugin:fs|read\n\x1b[31m evil", 64), "plugin:fs|read[31mevil");
+        assert_eq!(
+            sanitize("plugin:fs|read\n\x1b[31m evil", 64),
+            "plugin:fs|read[31mevil"
+        );
         assert_eq!(sanitize(&"a".repeat(500), 64).len(), 64);
     }
 
@@ -568,7 +594,10 @@ mod tests {
             "ws://example.com/",
         ] {
             assert!(browser_may_navigate(&u(s), None), "{s} must be allowed");
-            assert!(popup_may_navigate(&u(s), None), "{s} must be allowed (popup)");
+            assert!(
+                popup_may_navigate(&u(s), None),
+                "{s} must be allowed (popup)"
+            );
         }
     }
 
@@ -589,17 +618,32 @@ mod tests {
             "file:///etc/hosts",
         ] {
             assert!(!browser_may_navigate(&u(s), None), "{s} must be refused");
-            assert!(!popup_may_navigate(&u(s), None), "{s} must be refused (popup)");
+            assert!(
+                !popup_may_navigate(&u(s), None),
+                "{s} must be refused (popup)"
+            );
         }
     }
 
     #[test]
     fn browsers_may_not_navigate_to_the_dev_origin_when_given() {
         let d = dev();
-        for s in ["http://localhost:5273/", "HTTP://LOCALHOST:5273/index.html?view=pane"] {
-            assert!(!browser_may_navigate(&u(s), Some(&d)), "{s} must be refused");
-            assert!(!popup_may_navigate(&u(s), Some(&d)), "{s} must be refused (popup)");
-            assert!(browser_may_navigate(&u(s), None), "{s} is an ordinary site without a dev url");
+        for s in [
+            "http://localhost:5273/",
+            "HTTP://LOCALHOST:5273/index.html?view=pane",
+        ] {
+            assert!(
+                !browser_may_navigate(&u(s), Some(&d)),
+                "{s} must be refused"
+            );
+            assert!(
+                !popup_may_navigate(&u(s), Some(&d)),
+                "{s} must be refused (popup)"
+            );
+            assert!(
+                browser_may_navigate(&u(s), None),
+                "{s} is an ordinary site without a dev url"
+            );
         }
         assert!(browser_may_navigate(&u("http://localhost:5274/"), Some(&d)));
     }
@@ -619,10 +663,16 @@ mod tests {
             "TAURI:localhost",
         ] {
             assert!(!browser_may_navigate(&u(s), None), "{s} must be refused");
-            assert!(!browser_may_navigate(&u(s), Some(&d)), "{s} must be refused (dev)");
+            assert!(
+                !browser_may_navigate(&u(s), Some(&d)),
+                "{s} must be refused (dev)"
+            );
             // None of these may count as a caller either (on Windows the
             // normalised tauri.localhost forms ARE the app).
-            assert!(!is_app_origin(&u(s), None) || cfg!(windows), "{s} must not be a caller");
+            assert!(
+                !is_app_origin(&u(s), None) || cfg!(windows),
+                "{s} must not be a caller"
+            );
         }
         // The IPv6 loopback is a different host from the dev `localhost`: not a
         // caller, and an ordinary navigation target.
@@ -641,7 +691,10 @@ mod tests {
             "about:srcdoc",
             "blob:tauri://localhost/3f1c2d6a-0000-0000-0000-000000000000",
         ] {
-            assert!(app_window_may_navigate(&cur, &u(t), None), "{t} must be allowed");
+            assert!(
+                app_window_may_navigate(&cur, &u(t), None),
+                "{t} must be allowed"
+            );
         }
         for t in [
             "https://example.com/",
@@ -658,7 +711,10 @@ mod tests {
             "about:blank#x",
             "view-source:tauri://localhost/",
         ] {
-            assert!(!app_window_may_navigate(&cur, &u(t), None), "{t} must be refused");
+            assert!(
+                !app_window_may_navigate(&cur, &u(t), None),
+                "{t} must be refused"
+            );
         }
     }
 
@@ -666,16 +722,38 @@ mod tests {
     fn app_window_rule_follows_the_dev_origin_when_given() {
         let d = dev();
         let cur = u("http://localhost:5273/");
-        assert!(app_window_may_navigate(&cur, &u("http://localhost:5273/index.html?view=chat"), Some(&d)));
-        assert!(app_window_may_navigate(&cur, &u("blob:http://localhost:5273/abc"), Some(&d)));
-        assert!(!app_window_may_navigate(&cur, &u("https://example.com/"), Some(&d)));
+        assert!(app_window_may_navigate(
+            &cur,
+            &u("http://localhost:5273/index.html?view=chat"),
+            Some(&d)
+        ));
+        assert!(app_window_may_navigate(
+            &cur,
+            &u("blob:http://localhost:5273/abc"),
+            Some(&d)
+        ));
+        assert!(!app_window_may_navigate(
+            &cur,
+            &u("https://example.com/"),
+            Some(&d)
+        ));
         // Without a dev url that page is simply a remote one: hook stays out.
-        assert!(app_window_may_navigate(&cur, &u("https://example.com/"), None));
+        assert!(app_window_may_navigate(
+            &cur,
+            &u("https://example.com/"),
+            None
+        ));
     }
 
     #[test]
     fn app_window_hook_leaves_non_app_pages_to_their_own_filters() {
-        for c in ["https://evil.com/", "about:blank", "data:text/html,x", "tauri://localhost.evil.com/", "file:///x"] {
+        for c in [
+            "https://evil.com/",
+            "about:blank",
+            "data:text/html,x",
+            "tauri://localhost.evil.com/",
+            "file:///x",
+        ] {
             for t in ["https://example.com/", "tauri://localhost/", "about:blank"] {
                 assert!(app_window_may_navigate(&u(c), &u(t), None), "{c} -> {t}");
             }
@@ -687,11 +765,19 @@ mod tests {
         // The first load targets the app origin whatever the (nil/pending)
         // current URL reads as.
         let t = u("tauri://localhost/index.html");
-        for c in ["about:blank", "tauri://localhost/index.html", "tauri://localhost/"] {
+        for c in [
+            "about:blank",
+            "tauri://localhost/index.html",
+            "tauri://localhost/",
+        ] {
             assert!(app_window_may_navigate(&u(c), &t, None), "{c}");
         }
         let d = dev();
-        assert!(app_window_may_navigate(&u("about:blank"), &u("http://localhost:5273/"), Some(&d)));
+        assert!(app_window_may_navigate(
+            &u("about:blank"),
+            &u("http://localhost:5273/"),
+            Some(&d)
+        ));
     }
 
     /// Source guard: the handler must stay wrapped, otherwise the whole file
@@ -702,21 +788,62 @@ mod tests {
         let remote = u("https://example.com/");
         // Never seen on the app: left to its own filters, even if unreadable.
         assert!(app_window_may_navigate_sticky(None, false, &remote, None));
-        assert!(app_window_may_navigate_sticky(Some(&u("about:blank")), false, &remote, None));
+        assert!(app_window_may_navigate_sticky(
+            Some(&u("about:blank")),
+            false,
+            &remote,
+            None
+        ));
         // Seen on the app before: unreadable, top-level about:blank and an app
         // blob: page all keep the restriction.
-        for cur in [None, Some(u("about:blank")), Some(u("blob:tauri://localhost/abc")), Some(u("https://evil.com/"))] {
-            assert!(!app_window_may_navigate_sticky(cur.as_ref(), true, &remote, None), "{cur:?}");
-            assert!(!app_window_may_navigate_sticky(cur.as_ref(), true, &u("tauri.localhost://x/"), None));
-            assert!(app_window_may_navigate_sticky(cur.as_ref(), true, &app_target, None), "{cur:?}");
-            assert!(app_window_may_navigate_sticky(cur.as_ref(), true, &u("about:blank"), None));
+        for cur in [
+            None,
+            Some(u("about:blank")),
+            Some(u("blob:tauri://localhost/abc")),
+            Some(u("https://evil.com/")),
+        ] {
+            assert!(
+                !app_window_may_navigate_sticky(cur.as_ref(), true, &remote, None),
+                "{cur:?}"
+            );
+            assert!(!app_window_may_navigate_sticky(
+                cur.as_ref(),
+                true,
+                &u("tauri.localhost://x/"),
+                None
+            ));
+            assert!(
+                app_window_may_navigate_sticky(cur.as_ref(), true, &app_target, None),
+                "{cur:?}"
+            );
+            assert!(app_window_may_navigate_sticky(
+                cur.as_ref(),
+                true,
+                &u("about:blank"),
+                None
+            ));
         }
         // Currently on the app origin counts as "ever" even if the flag is unset.
-        assert!(!app_window_may_navigate_sticky(Some(&u("tauri://localhost/")), false, &remote, None));
+        assert!(!app_window_may_navigate_sticky(
+            Some(&u("tauri://localhost/")),
+            false,
+            &remote,
+            None
+        ));
         // Dev origin.
         let d = dev();
-        assert!(!app_window_may_navigate_sticky(None, true, &remote, Some(&d)));
-        assert!(app_window_may_navigate_sticky(None, true, &u("http://localhost:5273/x"), Some(&d)));
+        assert!(!app_window_may_navigate_sticky(
+            None,
+            true,
+            &remote,
+            Some(&d)
+        ));
+        assert!(app_window_may_navigate_sticky(
+            None,
+            true,
+            &u("http://localhost:5273/x"),
+            Some(&d)
+        ));
     }
 
     /// The Allow response to a new-window request makes wry build a bare WKWebView from the
@@ -741,17 +868,30 @@ mod tests {
             }
         }
         let mut files = Vec::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        assert!(files.len() >= 10, "source walk found only {} files", files.len());
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        assert!(
+            files.len() >= 10,
+            "source walk found only {} files",
+            files.len()
+        );
         let mut browser_hooks = 0;
         for path in &files {
             let src = std::fs::read_to_string(path).expect("read source");
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-            assert!(!src.contains(allow), "{name} must never return the new-window Allow response");
+            assert!(
+                !src.contains(allow),
+                "{name} must never return the new-window Allow response"
+            );
             if name == "browser.rs" {
                 browser_hooks += src.matches(hook).count();
             } else {
-                assert!(!src.contains(hook), "{name}: app windows must install no on_new_window");
+                assert!(
+                    !src.contains(hook),
+                    "{name}: app windows must install no on_new_window"
+                );
             }
         }
         assert_eq!(browser_hooks, 1);

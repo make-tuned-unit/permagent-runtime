@@ -832,11 +832,12 @@ pub async fn note_version_tokens(
     pool: &Pool<Sqlite>,
     project_id: &str,
 ) -> Result<std::collections::HashMap<String, String>, String> {
-    let rows = sqlx::query("SELECT id, updated_at, version FROM project_notes WHERE project_id = ?")
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows =
+        sqlx::query("SELECT id, updated_at, version FROM project_notes WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
         .map(|r| {
@@ -878,7 +879,9 @@ pub async fn note_version_token(
 pub enum NoteEdit {
     Saved,
     /// The note changed since the client read it; carries the current token.
-    Conflict { current: String },
+    Conflict {
+        current: String,
+    },
     NotFound,
 }
 

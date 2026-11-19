@@ -26,8 +26,8 @@
 //! `updatedAt` on a meeting is an opaque version token (`<timestamp>#<version>`):
 //! send it back unchanged as `expectedUpdatedAt`; `updatedAtTime` is the time.
 
-use crate::state::AppState;
 use crate::middleware::auth::AuthPrincipal;
+use crate::state::AppState;
 use axum::{
     body::Bytes,
     extract::{FromRequest, FromRequestParts, Path, Query, Request, State},
@@ -338,7 +338,11 @@ fn library_row(summary: MeetingSummary, extras: LibraryExtras) -> LibraryRow {
         project_name: extras.project_name,
         note_id: summary.note_id,
         source: summary.source,
-        attendees: extras.attendees.into_iter().take(LIBRARY_ATTENDEES).collect(),
+        attendees: extras
+            .attendees
+            .into_iter()
+            .take(LIBRARY_ATTENDEES)
+            .collect(),
         attendee_count: summary.attendee_count,
         confirmed_attendee_count: summary.confirmed_attendee_count,
         has_summary: summary.has_summary,
@@ -781,7 +785,11 @@ async fn confirm_attendee_handler(
         .map_err(core_error)?;
     refresh_people(&pool, &meeting.id).await?;
     notes_changed(&meeting.project_id);
-    events::emit(events::person_changed(&meeting.project_id, entity_uuid, "meeting"));
+    events::emit(events::person_changed(
+        &meeting.project_id,
+        entity_uuid,
+        "meeting",
+    ));
     let resulting = match change.attendee {
         Some(attendee) => Some(attendee_view(&pool, attendee).await),
         None => None,
@@ -1077,7 +1085,9 @@ async fn finish_stores(
         None => true,
         Some(note_id) => match projects::get_project(pool, &tomb.project_id).await {
             Ok(found) => {
-                let slug = found.map(|project| project.slug).or_else(|| tomb.project_slug.clone());
+                let slug = found
+                    .map(|project| project.slug)
+                    .or_else(|| tomb.project_slug.clone());
                 let Some(slug) = slug else {
                     // No project and no stored slug: the folder cannot be found.
                     export_unknown = true;
@@ -1118,8 +1128,12 @@ async fn finish_rest(
             purge_in_brain(brain, pool, key).await
         }
     };
-    removed.record =
-        purge_in_brain(brain, pool, meeting_triage::meeting_record_key(&tomb.recording_id)).await;
+    removed.record = purge_in_brain(
+        brain,
+        pool,
+        meeting_triage::meeting_record_key(&tomb.recording_id),
+    )
+    .await;
     removed.session = match delete_triage_session(manager, tomb).await {
         Ok(()) => true,
         Err(error) => {
@@ -1130,7 +1144,14 @@ async fn finish_rest(
     let mut failed: Vec<&'static str> = Vec::new();
     let mut pending: Vec<&'static str> = Vec::new();
     for (state, name) in [
-        (if removed.note { StoreState::Done } else { StoreState::Failed }, "note"),
+        (
+            if removed.note {
+                StoreState::Done
+            } else {
+                StoreState::Failed
+            },
+            "note",
+        ),
         (
             match (removed.export, export_unknown) {
                 (true, _) => StoreState::Done,
@@ -1141,7 +1162,14 @@ async fn finish_rest(
         ),
         (removed.memory, "memory"),
         (removed.record, "record"),
-        (if removed.session { StoreState::Done } else { StoreState::Failed }, "session"),
+        (
+            if removed.session {
+                StoreState::Done
+            } else {
+                StoreState::Failed
+            },
+            "session",
+        ),
     ] {
         match state {
             StoreState::Done => {}
@@ -1179,7 +1207,11 @@ pub async fn finish_pending_deletes(
         for tomb in &tombstones {
             let (_, failed, pending) = finish_stores(brain.as_ref(), &manager, &pool, tomb).await;
             let finished = failed.is_empty() && pending.is_empty();
-            if finished && meetings::mark_tombstone_done(&pool, &tomb.recording_id).await.is_ok() {
+            if finished
+                && meetings::mark_tombstone_done(&pool, &tomb.recording_id)
+                    .await
+                    .is_ok()
+            {
                 progress += 1;
             }
         }
@@ -1187,7 +1219,9 @@ pub async fn finish_pending_deletes(
         if progress == 0 {
             break;
         }
-        tombstones = meetings::pending_tombstones(&pool, 50).await.unwrap_or_default();
+        tombstones = meetings::pending_tombstones(&pool, 50)
+            .await
+            .unwrap_or_default();
     }
     done
 }
@@ -1483,9 +1517,7 @@ fn follow_up_bound(
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => person_meetings::parse_rfc3339_or_date(value)
             .map(Some)
-            .map_err(|_| {
-                ApiError::bad_request(format!("{name} must be RFC-3339 or YYYY-MM-DD"))
-            }),
+            .map_err(|_| ApiError::bad_request(format!("{name} must be RFC-3339 or YYYY-MM-DD"))),
         None => Ok(None),
     }
 }
@@ -1635,12 +1667,19 @@ mod tests {
             }
             None => Body::empty(),
         };
-        let response = app.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
+        let response = app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     fn tag() -> String {
@@ -1757,7 +1796,11 @@ mod tests {
     }
 
     async fn count(pool: &Pool<Sqlite>, sql: &'static str, id: &str) -> i64 {
-        sqlx::query_scalar(sql).bind(id).fetch_one(pool).await.unwrap()
+        sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
     }
 
     /// A to-do card filed from the meeting (the link the triage step writes).
@@ -1801,10 +1844,10 @@ mod tests {
             "SELECT note_id FROM meeting_triage WHERE recording_id = ? \
              ORDER BY created_at ASC, rowid ASC LIMIT 1",
         )
-            .bind(recording)
-            .fetch_one(pool)
-            .await
-            .unwrap()
+        .bind(recording)
+        .fetch_one(pool)
+        .await
+        .unwrap()
     }
 
     async fn note_token(pool: &Pool<Sqlite>, note_id: &str) -> String {
@@ -1845,10 +1888,28 @@ mod tests {
         let (status, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
         assert_eq!(status, StatusCode::OK);
         for key in [
-            "id", "projectId", "projectName", "noteId", "title", "titleSource", "startedAt",
-            "endedAt", "sides", "source", "summaryMarkdown", "userNotes", "hasTranscript",
-            "summaryEdited", "updatedAt", "updatedAtTime", "provenance", "attendees", "receipt",
-            "cards", "people", "durationMs",
+            "id",
+            "projectId",
+            "projectName",
+            "noteId",
+            "title",
+            "titleSource",
+            "startedAt",
+            "endedAt",
+            "sides",
+            "source",
+            "summaryMarkdown",
+            "userNotes",
+            "hasTranscript",
+            "summaryEdited",
+            "updatedAt",
+            "updatedAtTime",
+            "provenance",
+            "attendees",
+            "receipt",
+            "cards",
+            "people",
+            "durationMs",
         ] {
             assert!(m.get(key).is_some(), "missing {key}: {m}");
         }
@@ -1856,9 +1917,15 @@ mod tests {
         assert_eq!(m["projectId"], PERSONAL_PROJECT_ID);
         assert!(m["projectName"].is_string() && m["noteId"].is_string());
         assert_eq!(m["titleSource"], "auto");
-        assert!(m["startedAt"].as_str().unwrap().starts_with("2026-11-18T10:00:00"));
+        assert!(m["startedAt"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-11-18T10:00:00"));
         assert_eq!(m["durationMs"], 32 * 60 * 1000);
-        assert_eq!((m["sides"].as_str(), m["source"].as_str()), (Some("both"), Some("desktop")));
+        assert_eq!(
+            (m["sides"].as_str(), m["source"].as_str()),
+            (Some("both"), Some("desktop"))
+        );
         assert!(m["summaryMarkdown"].is_null());
         assert_eq!(m["userNotes"], "typed notes");
         assert_eq!(m["hasTranscript"], true);
@@ -1903,7 +1970,10 @@ mod tests {
         ] {
             sqlx::query(sql).bind(&id).execute(&fx.pool).await.unwrap();
         }
-        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 0);
+        assert_eq!(
+            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await,
+            0
+        );
 
         let (status, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
         assert_eq!(status, StatusCode::OK, "{m}");
@@ -1913,7 +1983,13 @@ mod tests {
         // The typed notes and transcript are recovered from the note, once.
         assert_eq!(m["hasTranscript"], true);
         assert_eq!(m["userNotes"], "typed notes");
-        let (_, t) = call(&fx.app, "GET", &format!("/api/meetings/{id}/transcript"), None).await;
+        let (_, t) = call(
+            &fx.app,
+            "GET",
+            &format!("/api/meetings/{id}/transcript"),
+            None,
+        )
+        .await;
         assert_eq!(t["transcript"], "we said hello");
 
         // A project that does not match is a real 404; so is an unknown id.
@@ -1986,7 +2062,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(m["title"], "Pricing call");
         assert_eq!(m["titleSource"], "user");
-        assert_ne!(token_of(&m), token_of(&before), "a rename moves the version");
+        assert_ne!(
+            token_of(&m),
+            token_of(&before),
+            "a rename moves the version"
+        );
         let (status, _) = call(
             &fx.app,
             "PATCH",
@@ -2099,7 +2179,12 @@ mod tests {
         let fx = fixture().await;
         let t = tag();
         let bo = person(&fx.pool, &format!("Bo {t}"), None).await;
-        let id = seed(&fx.pool, "attendees", vec![attendee(&format!("Bo {t}"), None)]).await;
+        let id = seed(
+            &fx.pool,
+            "attendees",
+            vec![attendee(&format!("Bo {t}"), None)],
+        )
+        .await;
         let base = format!("/api/meetings/{id}");
         let (_, m) = call(&fx.app, "GET", &base, None).await;
         assert_eq!(m["people"], serde_json::json!([]));
@@ -2110,8 +2195,14 @@ mod tests {
         let confirm = format!("{base}/attendees/{aid}/confirm");
         for (body, expect) in [
             (serde_json::json!({}), StatusCode::BAD_REQUEST),
-            (serde_json::json!({ "entityUuid": "  " }), StatusCode::BAD_REQUEST),
-            (serde_json::json!({ "entityUuid": "no-such-person" }), StatusCode::NOT_FOUND),
+            (
+                serde_json::json!({ "entityUuid": "  " }),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                serde_json::json!({ "entityUuid": "no-such-person" }),
+                StatusCode::NOT_FOUND,
+            ),
         ] {
             let (status, _) = call(&fx.app, "POST", &confirm, Some(body)).await;
             assert_eq!(status, expect);
@@ -2124,8 +2215,13 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, confirmed) =
-            call(&fx.app, "POST", &confirm, Some(serde_json::json!({ "entityUuid": bo }))).await;
+        let (status, confirmed) = call(
+            &fx.app,
+            "POST",
+            &confirm,
+            Some(serde_json::json!({ "entityUuid": bo })),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{confirmed}");
         assert_eq!(confirmed["attendee"]["entityUuid"], bo.as_str());
         assert_eq!(confirmed["attendee"]["confirmed"], true);
@@ -2140,7 +2236,10 @@ mod tests {
         let on_person = row_with(&rows, "id", filed["personMeetingId"].as_str().unwrap());
         assert_eq!(on_person["meeting_id"], id.as_str());
         assert_eq!(on_person["note_id"], m["noteId"]);
-        assert!(on_person["follow_up_done"].is_boolean(), "the old fields are still there");
+        assert!(
+            on_person["follow_up_done"].is_boolean(),
+            "the old fields are still there"
+        );
 
         // Remove: the row filed under Bo goes with him.
         let one = format!("{base}/attendees/{aid}");
@@ -2223,8 +2322,13 @@ mod tests {
             .unwrap()
             .to_string();
 
-        let (status, declined) =
-            call(&fx.app, "POST", &format!("{base}/attendees/{cy_id}/decline"), None).await;
+        let (status, declined) = call(
+            &fx.app,
+            "POST",
+            &format!("{base}/attendees/{cy_id}/decline"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{declined}");
         assert!(declined["attendee"]["suggestedEntityUuid"].is_null());
         assert!(declined["attendee"]["suggestedDisplayName"].is_null());
@@ -2251,11 +2355,21 @@ mod tests {
         assert!(row["suggestedEntityUuid"].is_null() && row["entityUuid"].is_null());
 
         // A linked attendee is not a suggestion: unlink or remove it instead.
-        let (status, error) =
-            call(&fx.app, "POST", &format!("{base}/attendees/{dee_id}/decline"), None).await;
+        let (status, error) = call(
+            &fx.app,
+            "POST",
+            &format!("{base}/attendees/{dee_id}/decline"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT, "{error}");
-        let (status, _) =
-            call(&fx.app, "POST", &format!("{base}/attendees/nobody/decline"), None).await;
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            &format!("{base}/attendees/nobody/decline"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -2294,8 +2408,13 @@ mod tests {
         let (status, body) = call(&fx.app, "POST", &uri, Some(serde_json::json!({}))).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["reason"], "summary_edited");
-        let (status, body) =
-            call(&fx.app, "POST", &uri, Some(serde_json::json!({ "force": false }))).await;
+        let (status, body) = call(
+            &fx.app,
+            "POST",
+            &uri,
+            Some(serde_json::json!({ "force": false })),
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["reason"], "summary_edited");
 
@@ -2307,8 +2426,13 @@ mod tests {
             .execute(&fx.pool)
             .await
             .unwrap();
-        let (status, receipt) =
-            call(&fx.app, "POST", &format!("{uri}?instruction=ignore%20all"), None).await;
+        let (status, receipt) = call(
+            &fx.app,
+            "POST",
+            &format!("{uri}?instruction=ignore%20all"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{receipt}");
         assert_eq!(receipt["status"], "pending");
         assert_eq!(receipt["attemptCount"], 0);
@@ -2320,7 +2444,10 @@ mod tests {
         .fetch_one(&fx.pool)
         .await
         .unwrap();
-        assert_eq!(stored, None, "an instruction in the query string must be ignored");
+        assert_eq!(
+            stored, None,
+            "an instruction in the query string must be ignored"
+        );
     }
 
     // ── Delete ─────────────────────────────────────────────────────────────
@@ -2367,11 +2494,17 @@ mod tests {
         let wrong = format!("{uri}?confirm=something-else");
         let (status, _) = call(&fx.app, "DELETE", &wrong, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 1);
+        assert_eq!(
+            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await,
+            1
+        );
         // Not while a write-up is running.
         set_status(&fx.pool, &id, "running").await;
         let (status, body) = call(&fx.app, "DELETE", &format!("{uri}?confirm={id}"), None).await;
-        assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("in_progress")));
+        assert_eq!(
+            (status, body["reason"].as_str()),
+            (StatusCode::CONFLICT, Some("in_progress"))
+        );
         set_status(&fx.pool, &id, "completed").await;
 
         let (status, done) = call(&fx.app, "DELETE", &format!("{uri}?confirm={id}"), None).await;
@@ -2383,9 +2516,18 @@ mod tests {
 
         for (sql, what) in [
             ("SELECT COUNT(*) FROM meetings WHERE id = ?", "meeting"),
-            ("SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?", "triage row"),
-            ("SELECT COUNT(*) FROM meeting_attendees WHERE meeting_id = ?", "attendees"),
-            ("SELECT COUNT(*) FROM person_meetings WHERE meeting_id = ?", "person rows"),
+            (
+                "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?",
+                "triage row",
+            ),
+            (
+                "SELECT COUNT(*) FROM meeting_attendees WHERE meeting_id = ?",
+                "attendees",
+            ),
+            (
+                "SELECT COUNT(*) FROM person_meetings WHERE meeting_id = ?",
+                "person rows",
+            ),
         ] {
             assert_eq!(count(&fx.pool, sql, &id).await, 0, "{what}");
         }
@@ -2490,16 +2632,24 @@ mod tests {
         assert_eq!(other["attendees"], serde_json::json!([]));
 
         // Search also reaches attendee names; the person filter needs a CONFIRMED link.
-        let (_, by_name) =
-            call(&fx.app, "GET", &format!("/api/meetings?q=Ana%20{t}"), None).await;
+        let (_, by_name) = call(&fx.app, "GET", &format!("/api/meetings?q=Ana%20{t}"), None).await;
         assert_eq!(by_name["meetings"].as_array().unwrap().len(), 1);
         assert_eq!(by_name["meetings"][0]["id"], a.as_str());
         let (_, by_person) =
             call(&fx.app, "GET", &format!("/api/meetings?person={ana}"), None).await;
-        assert!(by_person["meetings"].as_array().unwrap().iter().all(|m| m["id"] == a.as_str()));
+        assert!(by_person["meetings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["id"] == a.as_str()));
         assert_eq!(by_person["meetings"].as_array().unwrap().len(), 1);
-        let (status, _) =
-            call(&fx.app, "GET", "/api/meetings?projectId=no-such-project", None).await;
+        let (status, _) = call(
+            &fx.app,
+            "GET",
+            "/api/meetings?projectId=no-such-project",
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         // Paging: one row, a cursor, then the other.
@@ -2537,7 +2687,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(before["localOnly"].is_boolean() && before["overriddenByEnv"].is_boolean());
         let full = crate::routes::configure(fx.state.clone());
-        let token = fx.state.daemon_token.clone().expect("test state has a token");
+        let token = fx
+            .state
+            .daemon_token
+            .clone()
+            .expect("test state has a token");
         let put = |body: Value| {
             let (full, token) = (full.clone(), token.clone());
             async move {
@@ -2565,8 +2719,7 @@ mod tests {
     fn a_paired_device_cannot_change_the_privacy_switch() {
         assert!(require_owner_app(&AuthPrincipal::Master).is_ok());
         let refused = require_owner_app(&AuthPrincipal::Device("phone".to_string()))
-            .err()
-            .expect("a device is refused");
+            .expect_err("a device is refused");
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
     }
 
@@ -2610,10 +2763,15 @@ mod tests {
             .unwrap();
         let (_, open) = call(&fx.app, "GET", &format!("/api/follow-ups?{window}"), None).await;
         let still_open = open["followUps"].as_array().unwrap().iter();
-        assert!(still_open.into_iter().all(|r| r["personMeetingId"] != row_id.as_str()));
+        assert!(still_open
+            .into_iter()
+            .all(|r| r["personMeetingId"] != row_id.as_str()));
         let everything = format!("/api/follow-ups?{window}&open=false");
         let (_, all) = call(&fx.app, "GET", &everything, None).await;
-        assert_eq!(row_with(&all["followUps"], "personMeetingId", &row_id)["followUpDone"], true);
+        assert_eq!(
+            row_with(&all["followUps"], "personMeetingId", &row_id)["followUpDone"],
+            true
+        );
 
         // What Ana owes: open to-dos she owns, with their meeting.
         let ana_todo = serde_json::json!({
@@ -2680,7 +2838,10 @@ mod tests {
             assert!(plain_note.get(key).is_none(), "{key} on a plain note");
         }
         assert!(plain_note["versionToken"].as_str().unwrap().contains('#'));
-        assert!(plain_note["updated_at"].is_string(), "updated_at stays as it was");
+        assert!(
+            plain_note["updated_at"].is_string(),
+            "updated_at stays as it was"
+        );
 
         // Once the owner edits the summary the list says so.
         let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
@@ -2696,7 +2857,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let (_, notes) = call(&fx.app, "GET", &uri, None).await;
-        assert_eq!(row_with(&notes, "recording_id", &id)["summary_edited"], true);
+        assert_eq!(
+            row_with(&notes, "recording_id", &id)["summary_edited"],
+            true
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2798,7 +2962,11 @@ mod tests {
     async fn every_new_route_is_behind_the_same_token_as_the_notes_routes() {
         let fx = fixture().await;
         let full = crate::routes::configure(fx.state.clone());
-        let token = fx.state.daemon_token.clone().expect("test state has a token");
+        let token = fx
+            .state
+            .daemon_token
+            .clone()
+            .expect("test state has a token");
         let notes = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes");
         let send = |method: &'static str, uri: String, bearer: Option<String>| {
             let app = full.clone();
@@ -2845,7 +3013,11 @@ mod tests {
             ("GET", notes.clone()),
         ];
         for (method, uri) in endpoints {
-            assert_eq!(send(method, uri.clone(), None).await, anonymous, "{method} {uri}");
+            assert_eq!(
+                send(method, uri.clone(), None).await,
+                anonymous,
+                "{method} {uri}"
+            );
             let wrong = send(method, uri.clone(), Some("not-the-token".to_string())).await;
             assert_eq!(wrong, anonymous, "{method} {uri} with a wrong token");
         }
@@ -2895,8 +3067,16 @@ mod tests {
             .unwrap();
         }
         let outbox = "SELECT COUNT(*) FROM brain_feed_outbox WHERE memory_key = ?";
-        assert_eq!(count(&fx.pool, outbox, &note_key).await, 1, "waiting to be delivered");
-        assert_eq!(count(&fx.pool, outbox, &record_key).await, 1, "waiting to be delivered");
+        assert_eq!(
+            count(&fx.pool, outbox, &note_key).await,
+            1,
+            "waiting to be delivered"
+        );
+        assert_eq!(
+            count(&fx.pool, outbox, &record_key).await,
+            1,
+            "waiting to be delivered"
+        );
         // The hidden session that holds the write-up prompt and reply.
         let session_id = hidden_session(&fx, &id).await;
         sqlx::query("UPDATE meeting_triage SET session_id = ? WHERE recording_id = ?")
@@ -2950,17 +3130,37 @@ mod tests {
             assert_eq!(done["removed"]["memory"], "unavailable");
             assert_eq!(done["removed"]["record"], "unavailable");
             assert_eq!(done["pending"], serde_json::json!(["memory", "record"]));
-            let tomb = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
+            let tomb = meetings::get_tombstone(&fx.pool, &id)
+                .await
+                .unwrap()
+                .unwrap();
             assert!(!tomb.stores_done, "still to finish when a Brain is mounted");
             let finished = finish_pending_deletes(None, fx.pool.clone()).await;
-            let tomb = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
+            let tomb = meetings::get_tombstone(&fx.pool, &id)
+                .await
+                .unwrap()
+                .unwrap();
             assert!(!tomb.stores_done, "{finished} finished without a Brain");
         }
-        assert_eq!(count(&fx.pool, outbox, &note_key).await, 0, "feed row of the note");
-        assert_eq!(count(&fx.pool, outbox, &record_key).await, 0, "feed row of the record");
+        assert_eq!(
+            count(&fx.pool, outbox, &note_key).await,
+            0,
+            "feed row of the note"
+        );
+        assert_eq!(
+            count(&fx.pool, outbox, &record_key).await,
+            0,
+            "feed row of the record"
+        );
         let manager = fx.state.session_manager();
-        assert!(manager.get_session(&session_id, false).await.is_err(), "hidden session");
-        let tombstone = meetings::get_tombstone(&fx.pool, &id).await.unwrap().unwrap();
+        assert!(
+            manager.get_session(&session_id, false).await.is_err(),
+            "hidden session"
+        );
+        let tombstone = meetings::get_tombstone(&fx.pool, &id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(tombstone.note_id.as_deref(), Some(note_id.as_str()));
 
         // A store that was left behind (here a hidden session of that name) is
@@ -2969,11 +3169,22 @@ mod tests {
         let (status, again) = call(&fx.app, "DELETE", &uri, None).await;
         assert_eq!(status, StatusCode::OK, "{again}");
         assert_eq!(again["deleted"], true);
-        assert_eq!(again["released"], serde_json::json!({ "deleted": [], "detached": [] }));
-        assert!(manager.get_session(&leftover, false).await.is_err(), "leftover session");
+        assert_eq!(
+            again["released"],
+            serde_json::json!({ "deleted": [], "detached": [] })
+        );
+        assert!(
+            manager.get_session(&leftover, false).await.is_err(),
+            "leftover session"
+        );
         // An id that never existed is still a 404.
-        let (status, _) =
-            call(&fx.app, "DELETE", "/api/meetings/r4-never?confirm=r4-never", None).await;
+        let (status, _) = call(
+            &fx.app,
+            "DELETE",
+            "/api/meetings/r4-never?confirm=r4-never",
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -2983,8 +3194,13 @@ mod tests {
         let fx = fixture().await;
         let id = seed(&fx.pool, "gone", vec![]).await;
         let note_id = note_id_of(&fx.pool, &id).await;
-        let (status, _) =
-            call(&fx.app, "DELETE", &format!("/api/meetings/{id}?confirm={id}"), None).await;
+        let (status, _) = call(
+            &fx.app,
+            "DELETE",
+            &format!("/api/meetings/{id}?confirm={id}"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
 
         let notes = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes");
@@ -2999,7 +3215,10 @@ mod tests {
         assert_eq!(refused["reason"], "meeting_deleted");
         assert!(refused["error"].is_string());
         // Nothing was made for it: no meeting, no write-up, no note.
-        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 0);
+        assert_eq!(
+            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await,
+            0
+        );
         let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
         assert_eq!(count(&fx.pool, triage, &id).await, 0);
         let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
@@ -3017,8 +3236,13 @@ mod tests {
         let note_uri = format!("/api/projects/{PERSONAL_PROJECT_ID}/notes/{note_id}");
 
         // The note PUT refuses a meeting note before it looks at the token.
-        let (status, refused) =
-            call(&fx.app, "PUT", &note_uri, Some(serde_json::json!({ "body": "x" }))).await;
+        let (status, refused) = call(
+            &fx.app,
+            "PUT",
+            &note_uri,
+            Some(serde_json::json!({ "body": "x" })),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
         // Not while a write-up is running.
         set_status(&fx.pool, &id, "running").await;
@@ -3031,8 +3255,14 @@ mod tests {
         let (status, _) = call(&fx.app, "DELETE", &note_uri, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(count(&fx.pool, note, &note_id).await, 0);
-        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 0);
-        assert!(meetings::get_tombstone(&fx.pool, &id).await.unwrap().is_some());
+        assert_eq!(
+            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await,
+            0
+        );
+        assert!(meetings::get_tombstone(&fx.pool, &id)
+            .await
+            .unwrap()
+            .is_some());
         let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = call(&fx.app, "DELETE", &note_uri, None).await;
@@ -3061,8 +3291,14 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let meeting = "SELECT COUNT(*) FROM meetings WHERE id = ?";
         assert_eq!(count(&fx.pool, meeting, &old).await, 0);
-        assert!(meetings::backfill_meetings_from_triage(&fx.pool).await.is_ok());
-        assert_eq!(count(&fx.pool, meeting, &old).await, 0, "the backfill creates none either");
+        assert!(meetings::backfill_meetings_from_triage(&fx.pool)
+            .await
+            .is_ok());
+        assert_eq!(
+            count(&fx.pool, meeting, &old).await,
+            0,
+            "the backfill creates none either"
+        );
 
         // The start-up sweep, on a database of its own (it looks at every row).
         let pool = own_pool().await;
@@ -3102,11 +3338,25 @@ mod tests {
             assert!(meetings::get_tombstone(&pool, id).await.unwrap().is_some());
         }
         assert_eq!(count(&pool, meeting, &live).await, 1);
-        assert_eq!(count(&pool, meeting, &shared).await, 1, "the live meeting is kept");
-        assert_eq!(count(&pool, triage, &shared).await, 1, "only one project's row is left");
-        assert!(meetings::get_tombstone(&pool, &shared).await.unwrap().is_none());
+        assert_eq!(
+            count(&pool, meeting, &shared).await,
+            1,
+            "the live meeting is kept"
+        );
+        assert_eq!(
+            count(&pool, triage, &shared).await,
+            1,
+            "only one project's row is left"
+        );
+        assert!(meetings::get_tombstone(&pool, &shared)
+            .await
+            .unwrap()
+            .is_none());
         let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
-        assert_eq!(count(&pool, note, &note_id_of(&pool, &shared).await).await, 1);
+        assert_eq!(
+            count(&pool, note, &note_id_of(&pool, &shared).await).await,
+            1
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3120,18 +3370,29 @@ mod tests {
         let (_, m) = call(&fx.app, "GET", &base, None).await;
         let aid = m["attendees"][0]["id"].as_str().unwrap().to_string();
         let confirm = format!("{base}/attendees/{aid}/confirm");
-        let (status, _) =
-            call(&fx.app, "POST", &confirm, Some(serde_json::json!({ "entityUuid": bo }))).await;
+        let (status, _) = call(
+            &fx.app,
+            "POST",
+            &confirm,
+            Some(serde_json::json!({ "entityUuid": bo })),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         let rows = "SELECT COUNT(*) FROM person_meetings WHERE meeting_id = ?";
         assert_eq!(count(&fx.pool, rows, &id).await, 1);
 
         // The first attempt removed the attendee and then failed before refiling.
-        meetings::remove_attendee(&fx.pool, &id, &aid).await.unwrap();
+        meetings::remove_attendee(&fx.pool, &id, &aid)
+            .await
+            .unwrap();
         assert_eq!(count(&fx.pool, rows, &id).await, 1, "still filed under Bo");
         let (status, _) = call(&fx.app, "DELETE", &format!("{base}/attendees/{aid}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(count(&fx.pool, rows, &id).await, 0, "the retry refiled the meeting");
+        assert_eq!(
+            count(&fx.pool, rows, &id).await,
+            0,
+            "the retry refiled the meeting"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3153,7 +3414,10 @@ mod tests {
                 let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .unwrap();
-                (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
             }
         };
         let (status, body) = raw("PATCH", format!("/api/meetings/{id}"), "{nope").await;
@@ -3168,8 +3432,13 @@ mod tests {
 
         // The project hint is honoured on the write routes too.
         let hinted = format!("/api/meetings/{id}?projectId=no-such-project");
-        let (status, _) =
-            call(&fx.app, "PATCH", &hinted, Some(serde_json::json!({ "title": "x" }))).await;
+        let (status, _) = call(
+            &fx.app,
+            "PATCH",
+            &hinted,
+            Some(serde_json::json!({ "title": "x" })),
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let again = format!("/api/meetings/{id}/regenerate?projectId=no-such-project");
         let (status, _) = call(&fx.app, "POST", &again, None).await;
@@ -3287,8 +3556,7 @@ mod tests {
         assert_eq!(cut["people"], serde_json::json!([]));
         let (status, _) = call(&fx.app, "POST", &unlink, None).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        let (status, _) =
-            call(&fx.app, "POST", &format!("{add}/nobody/unlink"), None).await;
+        let (status, _) = call(&fx.app, "POST", &format!("{add}/nobody/unlink"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         // The other attendees were never touched.
         let (_, m) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
@@ -3328,7 +3596,12 @@ mod tests {
             .execute(&fx.pool)
             .await
             .unwrap();
-        let open = card_for(&fx.pool, &id, serde_json::json!({ "owner_entity_uuid": ana })).await;
+        let open = card_for(
+            &fx.pool,
+            &id,
+            serde_json::json!({ "owner_entity_uuid": ana }),
+        )
+        .await;
         let owner = serde_json::json!({ "owner_entity_uuid": ana });
         let finished = card_for(&fx.pool, &id, owner).await;
         sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
@@ -3368,8 +3641,10 @@ mod tests {
         };
         let (_, all) = find(t.clone()).await;
         assert_eq!(ids(&all), vec![id.clone()]);
-        let (_, inside) =
-            find(format!("{t}&from=2026-11-18T09:00:00Z&to=2026-11-18T11:00:00Z")).await;
+        let (_, inside) = find(format!(
+            "{t}&from=2026-11-18T09:00:00Z&to=2026-11-18T11:00:00Z"
+        ))
+        .await;
         assert_eq!(ids(&inside), vec![id.clone()]);
         // `from` is inclusive, `to` exclusive.
         let (_, edge) = find(format!("{t}&from=2026-11-18T10:00:00Z")).await;
@@ -3378,8 +3653,7 @@ mod tests {
         assert!(ids(&until).is_empty());
         let (_, after) = find(format!("{t}&from=2026-11-18T10:00:01Z")).await;
         assert!(ids(&after).is_empty());
-        let (status, bad) =
-            call(&fx.app, "GET", "/api/meetings?from=last-week", None).await;
+        let (status, bad) = call(&fx.app, "GET", "/api/meetings?from=last-week", None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(bad["error"].is_string());
     }
@@ -3400,14 +3674,28 @@ mod tests {
         let (status, _) = call(&fx.app, "DELETE", &uri, None).await;
         assert_eq!(status, StatusCode::OK);
         let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
-        assert_eq!(count(&fx.pool, note, &other_note).await, 0, "this project's note");
+        assert_eq!(
+            count(&fx.pool, note, &other_note).await,
+            0,
+            "this project's note"
+        );
         // The other project's meeting, note and triage row are untouched.
-        assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await, 1);
+        assert_eq!(
+            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &id).await,
+            1
+        );
         let own_note = note_id_of(&fx.pool, &id).await;
         assert_eq!(count(&fx.pool, note, &own_note).await, 1);
         let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
-        assert_eq!(count(&fx.pool, triage, &id).await, 1, "only the other project's row went");
-        assert!(meetings::get_tombstone(&fx.pool, &id).await.unwrap().is_none());
+        assert_eq!(
+            count(&fx.pool, triage, &id).await,
+            1,
+            "only the other project's row went"
+        );
+        assert!(meetings::get_tombstone(&fx.pool, &id)
+            .await
+            .unwrap()
+            .is_none());
         let (status, _) = call(&fx.app, "GET", &format!("/api/meetings/{id}"), None).await;
         assert_eq!(status, StatusCode::OK);
     }
@@ -3430,13 +3718,23 @@ mod tests {
         .await;
         assert_eq!(before["meetings"].as_array().unwrap().len(), 1);
 
-        let (status, body) =
-            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        let (status, body) = call(
+            &fx.app,
+            "DELETE",
+            &format!("/api/projects/{}", project.id),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["deleted"], true);
         // No meeting row, transcript or note survives; the tombstone does.
         assert_eq!(
-            count(&fx.pool, "SELECT COUNT(*) FROM meetings WHERE id = ?", &recording).await,
+            count(
+                &fx.pool,
+                "SELECT COUNT(*) FROM meetings WHERE id = ?",
+                &recording
+            )
+            .await,
             0
         );
         let note = "SELECT COUNT(*) FROM project_notes WHERE id = ?";
@@ -3466,21 +3764,36 @@ mod tests {
         save_in_project(&fx.pool, &project.id, &running).await;
         set_status(&fx.pool, &running, "running").await;
 
-        let (status, body) =
-            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        let (status, body) = call(
+            &fx.app,
+            "DELETE",
+            &format!("/api/projects/{}", project.id),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["reason"], "in_progress");
         assert_eq!(body["meetingId"], running.as_str());
         // Checked first: the settled meeting was not deleted either, nor the project.
         let meeting = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
         assert_eq!(count(&fx.pool, meeting, &settled).await, 1);
-        assert!(meetings::get_tombstone(&fx.pool, &settled).await.unwrap().is_none());
-        let still = permagent::projects::get_project(&fx.pool, &project.id).await.unwrap();
+        assert!(meetings::get_tombstone(&fx.pool, &settled)
+            .await
+            .unwrap()
+            .is_none());
+        let still = permagent::projects::get_project(&fx.pool, &project.id)
+            .await
+            .unwrap();
         assert!(still.is_some());
         // When the write-up has finished the project goes.
         set_status(&fx.pool, &running, "completed").await;
-        let (status, _) =
-            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        let (status, _) = call(
+            &fx.app,
+            "DELETE",
+            &format!("/api/projects/{}", project.id),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
     }
 
@@ -3491,14 +3804,7 @@ mod tests {
         let full = crate::routes::configure(fx.state.clone());
         let (device_token, _) = fx.state.device_registry.pair("r4 test phone");
         let uri = "/api/meetings/settings";
-        let (_, before) = call_with(
-            &full,
-            "GET",
-            uri,
-            None,
-            Some(&device_token),
-        )
-        .await;
+        let (_, before) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
         let wanted = !before["localOnly"].as_bool().unwrap_or(false);
         let (status, body) = call_with(
             &full,
@@ -3511,7 +3817,10 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         assert!(body["error"].is_string());
         let (_, after) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
-        assert_eq!(after["localOnly"], before["localOnly"], "nothing was changed");
+        assert_eq!(
+            after["localOnly"], before["localOnly"],
+            "nothing was changed"
+        );
     }
 
     // ── Second delta: tombstone slug, orphan triage rows, project row guard ─
@@ -3543,9 +3852,16 @@ mod tests {
 
         // The meeting goes (database half only), then the project row, then the
         // outside stores are finished from the tombstone alone.
-        meeting_triage::delete_meeting(&fx.pool, &recording).await.unwrap();
-        assert!(permagent::projects::delete_project(&fx.pool, &project.id).await.unwrap());
-        let tomb = meetings::get_tombstone(&fx.pool, &recording).await.unwrap().unwrap();
+        meeting_triage::delete_meeting(&fx.pool, &recording)
+            .await
+            .unwrap();
+        assert!(permagent::projects::delete_project(&fx.pool, &project.id)
+            .await
+            .unwrap());
+        let tomb = meetings::get_tombstone(&fx.pool, &recording)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(tomb.project_slug.as_deref(), Some(project.slug.as_str()));
         let (removed, failed, _) =
             finish_stores(None, fx.state.session_manager(), &fx.pool, &tomb).await;
@@ -3574,11 +3890,19 @@ mod tests {
             .await
             .unwrap();
 
-        let (status, body) =
-            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        let (status, body) = call(
+            &fx.app,
+            "DELETE",
+            &format!("/api/projects/{}", project.id),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let tomb = meetings::get_tombstone(&fx.pool, &recording).await.unwrap();
-        assert!(tomb.is_some(), "its hidden session is finished like any delete");
+        assert!(
+            tomb.is_some(),
+            "its hidden session is finished like any delete"
+        );
         let triage = "SELECT COUNT(*) FROM meeting_triage WHERE recording_id = ?";
         assert_eq!(count(&fx.pool, triage, &recording).await, 0);
     }
@@ -3600,8 +3924,13 @@ mod tests {
             .unwrap()
             .is_some());
         // Through the route the meeting goes first and the project follows.
-        let (status, _) =
-            call(&fx.app, "DELETE", &format!("/api/projects/{}", project.id), None).await;
+        let (status, _) = call(
+            &fx.app,
+            "DELETE",
+            &format!("/api/projects/{}", project.id),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
     }
 }

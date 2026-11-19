@@ -1168,7 +1168,11 @@ fn attach_recording_details(
         let Some(object) = entry.as_object_mut() else {
             continue;
         };
-        let Some(row_id) = object.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
+        let Some(row_id) = object
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        else {
             continue;
         };
         let Some(link) = links.iter().find(|link| link.id == row_id) else {
@@ -1195,7 +1199,10 @@ fn attach_recording_details(
         object.insert("from_recording".into(), serde_json::json!(true));
         object.insert("meeting_id".into(), serde_json::json!(safe_id(meeting_id)));
         object.insert("content_ref".into(), serde_json::json!(tag));
-        object.insert("notes_truncated".into(), serde_json::json!(link.notes_truncated));
+        object.insert(
+            "notes_truncated".into(),
+            serde_json::json!(link.notes_truncated),
+        );
     }
     fence.render()
 }
@@ -1483,7 +1490,10 @@ mod profile_tool_tests {
         // A row the owner logged by hand, or one with no link, is untouched.
         assert_eq!(response["recent_meetings"][1]["title"], "Coffee with Dana");
         assert!(response["recent_meetings"][1].get("meeting_id").is_none());
-        assert_eq!(response["recent_meetings"][2]["follow_up_note"], "kept by the owner");
+        assert_eq!(
+            response["recent_meetings"][2]["follow_up_note"],
+            "kept by the owner"
+        );
 
         let mut none = serde_json::json!({"recent_meetings": [summary_row("a", "t", "n")]});
         assert!(attach_recording_details(&mut none, &[]).is_none());
@@ -1505,7 +1515,9 @@ mod profile_tool_tests {
                 spectral::Brain::builder()
                     .data_dir(brain_data)
                     .ontology_path(&ontology)
-                    .device_id(spectral::DeviceId::from_descriptor("people-tool-recording-fixture"))
+                    .device_id(spectral::DeviceId::from_descriptor(
+                        "people-tool-recording-fixture",
+                    ))
                     .build()
                     .unwrap(),
             )
@@ -1551,11 +1563,13 @@ mod profile_tool_tests {
         .await
         .unwrap();
 
-        let client = PeopleClient::new(crate::agents::platform_extensions::PlatformExtensionContext {
-            extension_manager: None,
-            session_manager: manager,
-            session: None,
-        })
+        let client = PeopleClient::new(
+            crate::agents::platform_extensions::PlatformExtensionContext {
+                extension_manager: None,
+                session_manager: manager,
+                session: None,
+            },
+        )
         .unwrap();
         let arguments = serde_json::json!({ "entity_uuid": person.entity_uuid })
             .as_object()
@@ -1570,11 +1584,17 @@ mod profile_tool_tests {
             serde_json::from_str(&content[0].as_text().unwrap().text).unwrap();
         assert_eq!(value["total_meetings"], 2);
         let rows = value["recent_meetings"].as_array().unwrap();
-        let recorded = rows.iter().find(|row| row["from_recording"] == true).unwrap();
+        let recorded = rows
+            .iter()
+            .find(|row| row["from_recording"] == true)
+            .unwrap();
         assert_eq!(recorded["meeting_id"], "rec-people-tool");
         assert_eq!(recorded["follow_up_done"], false);
         assert!(recorded.get("title").is_none());
-        let logged = rows.iter().find(|row| row["title"] == "Coffee chat").unwrap();
+        let logged = rows
+            .iter()
+            .find(|row| row["title"] == "Coffee chat")
+            .unwrap();
         assert!(logged.get("meeting_id").is_none());
 
         let block = &content[1].as_text().unwrap().text;
@@ -1582,6 +1602,10 @@ mod profile_tool_tests {
         assert!(block.contains("| Send the quote"));
         assert!(block.contains("| - Wants the price held"));
         assert_eq!(block.matches("<<<MEETING-DATA END>>>").count(), 1);
-        assert!(!content[0].as_text().unwrap().text.contains("Wants the price held"));
+        assert!(!content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("Wants the price held"));
     }
 }

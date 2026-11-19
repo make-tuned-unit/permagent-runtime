@@ -760,7 +760,9 @@ fn create_opener_preserving_popup(
         .focused(true)
         .visible(true)
         .resizable(true)
-        .on_navigation(crate::ipc_origin::popup_navigation_filter(popup_dev_url.clone()))
+        .on_navigation(crate::ipc_origin::popup_navigation_filter(
+            popup_dev_url.clone(),
+        ))
         .on_document_title_changed(|window, title| {
             if !title.trim().is_empty() {
                 let _ = window.set_title(&title);
@@ -1150,7 +1152,10 @@ fn guard_browser_url(raw: &str, dev_url: Option<&url::Url>) -> Result<url::Url, 
     // app's own origin (tauri.localhost on Windows, the dev server in debug),
     // not even briefly: WebKit's live URL names a pending load's destination.
     if !crate::ipc_origin::browser_may_navigate(&parsed, dev_url) {
-        return Err("That address belongs to the app itself and cannot be opened in a browser tab".to_string());
+        return Err(
+            "That address belongs to the app itself and cannot be opened in a browser tab"
+                .to_string(),
+        );
     }
     Ok(parsed)
 }
@@ -1975,7 +1980,10 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 2, "child webview and sign-in popup must both be filtered");
+        assert_eq!(
+            count, 2,
+            "child webview and sign-in popup must both be filtered"
+        );
     }
 
     /// The event name is a contract with Browser.tsx, which has a matching

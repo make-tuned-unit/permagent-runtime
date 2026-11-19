@@ -851,8 +851,8 @@ impl ParsedWriteup {
     /// `attendee_count` is the number of listed attendees (the owner, 0, is extra).
     pub fn from_value(value: &serde_json::Value, attendee_count: usize) -> Self {
         let count = attendee_count.min(MAX_WRITEUP_ATTENDEES);
-        let summary_markdown = nonempty_text(value.get("summary_markdown"), MAX_SUMMARY_CHARS)
-            .unwrap_or_default();
+        let summary_markdown =
+            nonempty_text(value.get("summary_markdown"), MAX_SUMMARY_CHARS).unwrap_or_default();
         let todos: Vec<WriteupTodo> = value
             .get("todos")
             .and_then(|v| v.as_array())
@@ -1033,9 +1033,7 @@ pub fn context_limit_for_plan(plan: &MeetingWriteupPlan) -> usize {
         MeetingWriteupPlan::ViaMesh {
             provider, model, ..
         } => model_context_limit(provider, model).min(LOCAL_NUM_CTX_CAP),
-        MeetingWriteupPlan::ViaSession { provider, model } => {
-            model_context_limit(provider, model)
-        }
+        MeetingWriteupPlan::ViaSession { provider, model } => model_context_limit(provider, model),
         MeetingWriteupPlan::Skip => DEFAULT_CONTEXT_LIMIT,
     }
 }
@@ -1156,9 +1154,7 @@ pub struct ProbedWriteupPlan {
 }
 
 /// [`resolve_live_writeup_plan`] plus a reachability probe of the local route.
-pub async fn resolve_live_writeup_plan_probed(
-    config: &crate::config::Config,
-) -> ProbedWriteupPlan {
+pub async fn resolve_live_writeup_plan_probed(config: &crate::config::Config) -> ProbedWriteupPlan {
     let plan = resolve_live_writeup_plan(config);
     let ready = probe_local_route(&plan).await;
     let session = match (config.get_goose_provider(), config.get_goose_model()) {
@@ -1269,7 +1265,14 @@ async fn run_call(
     match &spec.plan {
         MeetingWriteupPlan::Skip => Err("write-up skipped".to_string()),
         MeetingWriteupPlan::ViaMesh { model, .. } => {
-            run_mesh_call(model, spec.system, &spec.prompt, spec.output_cap, spec.num_ctx).await
+            run_mesh_call(
+                model,
+                spec.system,
+                &spec.prompt,
+                spec.output_cap,
+                spec.num_ctx,
+            )
+            .await
         }
         MeetingWriteupPlan::ViaSession { provider, model } => {
             let mut model_config = meeting_writeup_model_config(provider, model)?;
@@ -1311,6 +1314,7 @@ fn meeting_writeup_model_config(provider: &str, model: &str) -> Result<ModelConf
     Ok(model_config.with_max_tokens(Some(output_cap)))
 }
 
+#[cfg(test)]
 pub(crate) async fn complete_accounted_writeup(
     manager: Arc<SessionManager>,
     session: &Session,
@@ -1482,8 +1486,8 @@ where
     F: FnMut(CallSpec) -> Fut,
     Fut: Future<Output = Result<CallReply, String>>,
 {
-    let planned = provenance_for_plan(plan)
-        .ok_or_else(|| RunError::Reply("write-up skipped".to_string()))?;
+    let planned =
+        provenance_for_plan(plan).ok_or_else(|| RunError::Reply("write-up skipped".to_string()))?;
     let context_limit = context_limit_for_plan(plan);
     let attendee_count = input.attendees.len().min(MAX_WRITEUP_ATTENDEES);
     let final_reserved = reserved_output_tokens(plan, MAX_MEETING_WRITEUP_OUTPUT_TOKENS);
@@ -1592,16 +1596,14 @@ where
     let reply = call(spec).await.map_err(RunError::Call)?;
     log.note(reply.privacy);
     let raw_text = reply.text;
-    let parsed = match parse_writeup_response_dated(&raw_text, attendee_count, input.meeting_date)
-    {
+    let parsed = match parse_writeup_response_dated(&raw_text, attendee_count, input.meeting_date) {
         Some(parsed) => parsed,
         None if reply_looks_cut_off(&raw_text) => {
             return Err(RunError::Reply(REPLY_CUT_OFF_ERROR.to_string()));
         }
         None => {
             return Err(RunError::Reply(
-                "model response did not contain a valid meeting summary and todo list"
-                    .to_string(),
+                "model response did not contain a valid meeting summary and todo list".to_string(),
             ));
         }
     };
@@ -1672,11 +1674,14 @@ pub async fn run_meeting_writeup(
     session: &Session,
     expected_budget_task_id: &str,
 ) -> Result<WriteupRun, String> {
-    let local_only =
-        local_only || meeting_writeup_local_only(crate::config::Config::global());
-    run_meeting_writeup_via(plan, input, local_only, session_fallback, move |spec| async move {
-        run_call(&spec, manager, session, expected_budget_task_id).await
-    })
+    let local_only = local_only || meeting_writeup_local_only(crate::config::Config::global());
+    run_meeting_writeup_via(
+        plan,
+        input,
+        local_only,
+        session_fallback,
+        move |spec| async move { run_call(&spec, manager, session, expected_budget_task_id).await },
+    )
     .await
 }
 
@@ -2218,7 +2223,10 @@ mod tests {
         }));
         let parsed = parse_writeup_response(&text, 1).unwrap();
         let dues: Vec<Option<&str>> = parsed.todos.iter().map(|t| t.due.as_deref()).collect();
-        assert_eq!(dues, vec![Some("2026-11-20"), Some("2026-11-20"), None, None, None]);
+        assert_eq!(
+            dues,
+            vec![Some("2026-11-20"), Some("2026-11-20"), None, None, None]
+        );
         assert_eq!(parsed.people[0].follow_up.as_ref().unwrap().due, None);
     }
 
@@ -2239,10 +2247,22 @@ mod tests {
         let parsed = parse_writeup_response(&text, 1).unwrap();
         assert_eq!(parsed.summary_markdown.chars().count(), MAX_SUMMARY_CHARS);
         assert_eq!(parsed.todos[0].title.chars().count(), MAX_TODO_TITLE_CHARS);
-        assert_eq!(parsed.todos[0].context.chars().count(), MAX_TODO_CONTEXT_CHARS);
-        assert_eq!(parsed.people[0].notes_markdown.chars().count(), MAX_PERSON_NOTES_CHARS);
         assert_eq!(
-            parsed.people[0].follow_up.as_ref().unwrap().text.chars().count(),
+            parsed.todos[0].context.chars().count(),
+            MAX_TODO_CONTEXT_CHARS
+        );
+        assert_eq!(
+            parsed.people[0].notes_markdown.chars().count(),
+            MAX_PERSON_NOTES_CHARS
+        );
+        assert_eq!(
+            parsed.people[0]
+                .follow_up
+                .as_ref()
+                .unwrap()
+                .text
+                .chars()
+                .count(),
             MAX_FOLLOW_UP_CHARS
         );
     }
@@ -2281,7 +2301,9 @@ mod tests {
         let parts = split_transcript_parts(&lines, 2_000);
         assert!(parts.len() > 1);
         assert_eq!(parts.concat(), lines);
-        assert!(parts.iter().all(|p| p.chars().count() <= 2_000 && p.ends_with('\n')));
+        assert!(parts
+            .iter()
+            .all(|p| p.chars().count() <= 2_000 && p.ends_with('\n')));
 
         let one_line = "é ".repeat(5_000);
         let parts = split_transcript_parts(&one_line, 2_000);
@@ -2298,7 +2320,10 @@ mod tests {
     #[test]
     fn splitter_edge_cases() {
         assert!(split_transcript_parts("", 5_000).is_empty());
-        assert_eq!(split_transcript_parts("short", 5_000), vec!["short".to_string()]);
+        assert_eq!(
+            split_transcript_parts("short", 5_000),
+            vec!["short".to_string()]
+        );
         // A tiny budget is raised to the minimum part size instead of looping forever.
         let text = "a ".repeat(3_000);
         let parts = split_transcript_parts(&text, 1);
@@ -2363,7 +2388,10 @@ mod tests {
             WriteupLayout::Parts {
                 part_budget_chars: cjk_part,
             },
-        ) = (plan_writeup_layout(&ascii, &b), plan_writeup_layout(&cjk, &b))
+        ) = (
+            plan_writeup_layout(&ascii, &b),
+            plan_writeup_layout(&cjk, &b),
+        )
         else {
             panic!("both are long enough to need parts");
         };
@@ -2442,7 +2470,10 @@ mod tests {
             apply_local_reachability(local.clone(), false, false, None),
             MeetingWriteupPlan::Skip
         );
-        assert_eq!(apply_local_reachability(local.clone(), true, false, session()), local);
+        assert_eq!(
+            apply_local_reachability(local.clone(), true, false, session()),
+            local
+        );
         assert_eq!(
             session_fallback_plan(&local, false, session()),
             Some(MeetingWriteupPlan::ViaSession {
@@ -2478,7 +2509,10 @@ mod tests {
             let ctx = local_num_ctx(&"x".repeat(chars), "s", 8_192);
             assert!(LOCAL_NUM_CTX_STEPS.contains(&ctx), "{ctx} is not a step");
         }
-        assert_eq!(local_num_ctx(&"x".repeat(10_000_000), "s", 8_192), LOCAL_NUM_CTX_CAP);
+        assert_eq!(
+            local_num_ctx(&"x".repeat(10_000_000), "s", 8_192),
+            LOCAL_NUM_CTX_CAP
+        );
         // Speech in another language takes about a token a character.
         assert_eq!(local_num_ctx(&"日".repeat(20_000), "s", 4_096), 32_768);
     }
@@ -2497,7 +2531,12 @@ mod tests {
     #[test]
     fn output_caps_are_larger_and_the_reserve_tracks_the_route() {
         assert_eq!(MAX_MEETING_WRITEUP_OUTPUT_TOKENS, 4_096);
-        for cap in [PART_SUMMARY_OUTPUT_TOKENS, MAX_MEETING_WRITEUP_OUTPUT_TOKENS, 100, 0] {
+        for cap in [
+            PART_SUMMARY_OUTPUT_TOKENS,
+            MAX_MEETING_WRITEUP_OUTPUT_TOKENS,
+            100,
+            0,
+        ] {
             assert!(mesh_num_predict(cap) >= LOCAL_MIN_NUM_PREDICT, "cap {cap}");
         }
         assert_eq!(mesh_num_predict(MAX_MEETING_WRITEUP_OUTPUT_TOKENS), 8_192);
@@ -2508,10 +2547,22 @@ mod tests {
             model: "claude-sonnet-5".to_string(),
         };
         // The budget reserves the expected reply; the request still sends the floor.
-        assert_eq!(reserved_output_tokens(&local, MAX_MEETING_WRITEUP_OUTPUT_TOKENS), 4_096);
-        assert_eq!(reserved_output_tokens(&local, PART_SUMMARY_OUTPUT_TOKENS), 4_000);
-        assert_eq!(reserved_output_tokens(&cloud, MAX_MEETING_WRITEUP_OUTPUT_TOKENS), 4_096);
-        assert_eq!(reserved_output_tokens(&cloud, PART_SUMMARY_OUTPUT_TOKENS), 4_000);
+        assert_eq!(
+            reserved_output_tokens(&local, MAX_MEETING_WRITEUP_OUTPUT_TOKENS),
+            4_096
+        );
+        assert_eq!(
+            reserved_output_tokens(&local, PART_SUMMARY_OUTPUT_TOKENS),
+            4_000
+        );
+        assert_eq!(
+            reserved_output_tokens(&cloud, MAX_MEETING_WRITEUP_OUTPUT_TOKENS),
+            4_096
+        );
+        assert_eq!(
+            reserved_output_tokens(&cloud, PART_SUMMARY_OUTPUT_TOKENS),
+            4_000
+        );
     }
 
     #[test]
@@ -2688,15 +2739,10 @@ mod tests {
     #[tokio::test]
     async fn a_session_plan_under_local_only_makes_no_call() {
         let (call, calls) = scripted(vec![said(GOOD_REPLY, WriteupPrivacy::CloudSession)]);
-        let error = run_meeting_writeup_via(
-            &cloud_plan(),
-            &input_for("You: hi"),
-            true,
-            session(),
-            call,
-        )
-        .await
-        .unwrap_err();
+        let error =
+            run_meeting_writeup_via(&cloud_plan(), &input_for("You: hi"), true, session(), call)
+                .await
+                .unwrap_err();
         assert!(error.contains("meeting_writeup_local_only"), "{error}");
         assert!(calls.lock().unwrap().is_empty(), "no call may be made");
     }
@@ -2720,10 +2766,15 @@ mod tests {
         assert_eq!(run.provenance.privacy, WriteupPrivacy::CloudSession);
         assert_eq!(run.provenance.provider, "anthropic");
         assert_eq!(run.parsed.todos.len(), 1);
-        let seen = calls.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert!(matches!(seen[0].plan, MeetingWriteupPlan::ViaMesh { .. }));
-        assert!(matches!(seen[1].plan, MeetingWriteupPlan::ViaSession { .. }));
+        {
+            let seen = calls.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert!(matches!(seen[0].plan, MeetingWriteupPlan::ViaMesh { .. }));
+            assert!(matches!(
+                seen[1].plan,
+                MeetingWriteupPlan::ViaSession { .. }
+            ));
+        }
 
         // With local_only the same failure is final: nothing goes to the session route.
         let (call, calls) = scripted(vec![
@@ -2775,15 +2826,10 @@ mod tests {
     async fn one_invalid_todo_is_filtered_and_the_run_still_succeeds_on_the_first_route() {
         let text = r#"{"summary_markdown": "Pilot notes\n- go", "todos": [{"title": "Bad", "context": null}, {"title": "Good", "context": "q"}], "people": []}"#;
         let (call, calls) = scripted(vec![said(text, WriteupPrivacy::LocalOnly)]);
-        let run = run_meeting_writeup_via(
-            &local_plan(),
-            &input_for("You: hi"),
-            false,
-            session(),
-            call,
-        )
-        .await
-        .unwrap();
+        let run =
+            run_meeting_writeup_via(&local_plan(), &input_for("You: hi"), false, session(), call)
+                .await
+                .unwrap();
         let titles: Vec<&str> = run.parsed.todos.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["Good"]);
         assert!(matches!(run.plan, MeetingWriteupPlan::ViaMesh { .. }));
@@ -2895,15 +2941,10 @@ mod tests {
         // A one-character-per-token transcript on the local window needs more than 12 parts.
         let transcript = "日".repeat(400_000);
         let (call, calls) = responding(|_, _| said("- a point", WriteupPrivacy::LocalOnly));
-        let error = run_meeting_writeup_via(
-            &local_plan(),
-            &input_for(&transcript),
-            true,
-            None,
-            call,
-        )
-        .await
-        .unwrap_err();
+        let error =
+            run_meeting_writeup_via(&local_plan(), &input_for(&transcript), true, None, call)
+                .await
+                .unwrap_err();
         assert!(error.contains("too long for the model's window"), "{error}");
         assert!(error.contains(&MAX_WRITEUP_PARTS.to_string()), "{error}");
         assert!(calls.lock().unwrap().is_empty(), "refused before any call");

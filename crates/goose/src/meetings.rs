@@ -439,12 +439,11 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             "ALTER TABLE meetings ADD COLUMN attendees_source TEXT NOT NULL DEFAULT 'save'",
         ),
     ] {
-        let has_column: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pragma_table_info('meetings') WHERE name = ?",
-        )
-        .bind(column)
-        .fetch_one(pool)
-        .await?;
+        let has_column: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('meetings') WHERE name = ?")
+                .bind(column)
+                .fetch_one(pool)
+                .await?;
         if has_column == 0 {
             sqlx::query(ddl).execute(pool).await?;
         }
@@ -893,10 +892,7 @@ fn row_to_meeting(r: &sqlx::sqlite::SqliteRow) -> Meeting {
         version_token: version_token(&updated_at, version),
         updated_at,
         version,
-        user_notes: r
-            .try_get::<Option<String>, _>("user_notes")
-            .ok()
-            .flatten(),
+        user_notes: r.try_get::<Option<String>, _>("user_notes").ok().flatten(),
         has_transcript: r.try_get::<i64, _>("has_transcript").unwrap_or(0) != 0,
         summary_edit_count: r.try_get::<i64, _>("summary_edit_count").unwrap_or(0),
     }
@@ -1231,10 +1227,7 @@ async fn upsert_meeting_conn(
         .map(|(t, _)| t.clone())
         .or_else(|| clean(note_title).map(|t| clip_chars(&t, MAX_TITLE_CHARS)))
         .unwrap_or_else(|| "Meeting".to_string());
-    let first_source = incoming_title
-        .as_ref()
-        .map(|(_, s)| *s)
-        .unwrap_or("auto");
+    let first_source = incoming_title.as_ref().map(|(_, s)| *s).unwrap_or("auto");
     let (started_at, ended_at) = ordered_instants(
         norm_instant(meta.and_then(|m| m.started_at.as_deref())),
         norm_instant(meta.and_then(|m| m.ended_at.as_deref())),
@@ -1353,8 +1346,15 @@ pub async fn upsert_meeting_on_save_tx(
         .execute(&mut **tx)
         .await
         .map_err(|e| e.to_string())?;
-    let result =
-        upsert_meeting_conn(&mut **tx, project_id, recording_id, note_id, note_title, meta).await;
+    let result = upsert_meeting_conn(
+        &mut *tx,
+        project_id,
+        recording_id,
+        note_id,
+        note_title,
+        meta,
+    )
+    .await;
     if result.is_ok() {
         sqlx::query("RELEASE SAVEPOINT meeting_upsert")
             .execute(&mut **tx)
@@ -1546,14 +1546,11 @@ fn find_existing(
         }
     }
     let key = identity_key(prepared.new.email.as_deref(), &prepared.new.display_name);
-    existing
-        .iter()
-        .enumerate()
-        .position(|(i, e)| {
-            !claimed[i]
-                && (!prepared.require_unlinked || e.entity_uuid.is_none())
-                && identity_key(e.email.as_deref(), &e.display_name) == key
-        })
+    existing.iter().enumerate().position(|(i, e)| {
+        !claimed[i]
+            && (!prepared.require_unlinked || e.entity_uuid.is_none())
+            && identity_key(e.email.as_deref(), &e.display_name) == key
+    })
 }
 
 async fn meeting_exists(conn: &mut SqliteConnection, meeting_id: &str) -> Result<bool, String> {
@@ -1800,10 +1797,7 @@ async fn row_holding_entity(
 
 /// The owner has edited this meeting's attendees: a later save must not apply its
 /// own list over them.
-async fn mark_attendees_owner(
-    conn: &mut SqliteConnection,
-    meeting_id: &str,
-) -> Result<(), String> {
+async fn mark_attendees_owner(conn: &mut SqliteConnection, meeting_id: &str) -> Result<(), String> {
     sqlx::query("UPDATE meetings SET attendees_source = 'owner' WHERE id = ?")
         .bind(meeting_id)
         .execute(&mut *conn)
@@ -2133,7 +2127,7 @@ pub async fn get_parts_tx(
     tx: &mut Transaction<'_, Sqlite>,
     meeting_id: &str,
 ) -> Result<Option<MeetingParts>, String> {
-    get_parts_conn(&mut **tx, meeting_id).await
+    get_parts_conn(&mut *tx, meeting_id).await
 }
 
 async fn store_parts_conn(
@@ -2181,7 +2175,7 @@ pub async fn store_parts_if_absent_tx(
     user_notes: Option<&str>,
     transcript: &str,
 ) -> Result<bool, String> {
-    store_parts_conn(&mut **tx, project_id, meeting_id, user_notes, transcript).await
+    store_parts_conn(&mut *tx, project_id, meeting_id, user_notes, transcript).await
 }
 
 // ── In-transaction variants for the triage step ────────────────────────────
@@ -2194,7 +2188,7 @@ pub async fn get_meeting_tx(
     tx: &mut Transaction<'_, Sqlite>,
     id: &str,
 ) -> Result<Option<Meeting>, String> {
-    get_meeting_conn(&mut **tx, id).await
+    get_meeting_conn(&mut *tx, id).await
 }
 
 /// [`list_attendees`] inside the caller's transaction (same stable order).
@@ -2202,7 +2196,7 @@ pub async fn list_attendees_tx(
     tx: &mut Transaction<'_, Sqlite>,
     meeting_id: &str,
 ) -> Result<Vec<MeetingAttendee>, String> {
-    list_attendees_conn(&mut **tx, meeting_id).await
+    list_attendees_conn(&mut *tx, meeting_id).await
 }
 
 /// [`set_attendee_person_meeting`] inside the caller's transaction.
@@ -2261,10 +2255,7 @@ pub async fn set_summary_tx(
         .bind(model)
         .bind(meeting_id)
     };
-    let result = query
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| e.to_string())?;
+    let result = query.execute(&mut **tx).await.map_err(|e| e.to_string())?;
     if result.rows_affected() == 0 {
         return Err("Meeting not found".to_string());
     }
@@ -2299,7 +2290,6 @@ pub async fn set_owner_summary_tx(
 }
 
 // ── Reads and small writes for the routes ──────────────────────────────────
-
 
 /// The meeting of a recording id. When the meetings table has no row yet (a
 /// recording saved before meetings existed that the boot backfill has not
@@ -2390,10 +2380,7 @@ pub async fn get_tombstone(
 }
 
 /// Tombstones whose outside stores are not known to be empty, oldest first.
-pub async fn pending_tombstones(
-    pool: &Pool<Sqlite>,
-    limit: i64,
-) -> Result<Vec<Tombstone>, String> {
+pub async fn pending_tombstones(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<Tombstone>, String> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {TOMBSTONE_COLS} FROM meeting_tombstones WHERE stores_done = 0 \
          ORDER BY deleted_at ASC LIMIT ?"
@@ -2655,7 +2642,12 @@ pub async fn meeting_cards(
                 .get::<Option<String>, _>("metadata_json")
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or(serde_json::Value::Null);
-            let text = |key: &str| metadata.get(key).and_then(|v| v.as_str()).map(str::to_string);
+            let text = |key: &str| {
+                metadata
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            };
             let column_name: Option<String> = r.get("column_name");
             let binding: Option<String> = r.get("state_binding");
             let done = crate::cards::is_terminal_column(column_name.as_deref(), binding.as_deref());
@@ -2851,8 +2843,8 @@ pub async fn repoint_person(
     .await
     .map_err(|e| e.to_string())?;
     for (meeting_id, dup_id, kept_id) in pairs {
-        let dropped = get_attendee_conn(&mut **tx, &meeting_id, &dup_id).await?;
-        let kept = get_attendee_conn(&mut **tx, &meeting_id, &kept_id).await?;
+        let dropped = get_attendee_conn(&mut *tx, &meeting_id, &dup_id).await?;
+        let kept = get_attendee_conn(&mut *tx, &meeting_id, &kept_id).await?;
         let (Some(dropped), Some(kept)) = (dropped, kept) else {
             continue;
         };
@@ -2873,13 +2865,12 @@ pub async fn repoint_person(
         outcome.dropped.push(dropped);
     }
 
-    let moving: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT id, person_meeting_id FROM meeting_attendees WHERE entity_uuid = ?",
-    )
-    .bind(duplicate_uuid)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    let moving: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, person_meeting_id FROM meeting_attendees WHERE entity_uuid = ?")
+            .bind(duplicate_uuid)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
     outcome.links = moving
         .into_iter()
         .map(|(id, person_meeting_id)| AttendeeLinkMove {
@@ -3456,7 +3447,10 @@ mod tests {
         set_attendees(
             &pool,
             "rec-4",
-            &[attendee("First", None, None), attendee("Second", None, None)],
+            &[
+                attendee("First", None, None),
+                attendee("Second", None, None),
+            ],
         )
         .await
         .unwrap();
@@ -3514,7 +3508,10 @@ mod tests {
         assert!(out.orphaned_person_meeting_ids.is_empty());
         assert_eq!(out.attendees[0].id, before[0].id);
         assert_eq!(out.attendees[0].display_name, "Ada L");
-        assert_eq!(out.attendees[0].person_meeting_id.as_deref(), Some(pm.as_str()));
+        assert_eq!(
+            out.attendees[0].person_meeting_id.as_deref(),
+            Some(pm.as_str())
+        );
         assert!(out.attendees[0].confirmed);
 
         let out = set_attendees(&pool, "rec-5", &[attendee("New Guy", None, None)])
@@ -3544,7 +3541,10 @@ mod tests {
         let confirmed = change.attendee.unwrap();
         assert!(confirmed.confirmed);
         assert_eq!(confirmed.match_kind, "manual");
-        assert_eq!(confirmed.entity_uuid.as_deref(), Some(dee.entity_uuid.as_str()));
+        assert_eq!(
+            confirmed.entity_uuid.as_deref(),
+            Some(dee.entity_uuid.as_str())
+        );
         assert!(confirmed.suggested_entity_uuid.is_none());
 
         let gone = remove_attendee(&pool, "rec-6", &row.id).await.unwrap();
@@ -3566,7 +3566,10 @@ mod tests {
         save(&pool, "rec-7", Some(&meta)).await;
         let rows = list_attendees(&pool, "rec-7").await.unwrap();
         let linked = by_name(&rows, "Dana");
-        assert_eq!(linked.entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));
+        assert_eq!(
+            linked.entity_uuid.as_deref(),
+            Some(dup.entity_uuid.as_str())
+        );
         let suggested = by_name(&rows, "Dana Dup");
         assert_eq!(
             suggested.suggested_entity_uuid.as_deref(),
@@ -3583,7 +3586,10 @@ mod tests {
 
         let rows = list_attendees(&pool, "rec-7").await.unwrap();
         let linked = by_name(&rows, "Dana");
-        assert_eq!(linked.entity_uuid.as_deref(), Some(survivor.entity_uuid.as_str()));
+        assert_eq!(
+            linked.entity_uuid.as_deref(),
+            Some(survivor.entity_uuid.as_str())
+        );
         assert!(linked.confirmed);
         let suggested = by_name(&rows, "Dana Dup");
         assert_eq!(
@@ -3629,13 +3635,17 @@ mod tests {
         assert_eq!(per_person_rows, 1);
         let rows = list_attendees(&pool, "rec-8").await.unwrap();
         for row in &rows {
-            assert_eq!(row.entity_uuid.as_deref(), Some(survivor.entity_uuid.as_str()));
+            assert_eq!(
+                row.entity_uuid.as_deref(),
+                Some(survivor.entity_uuid.as_str())
+            );
             let pm = row.person_meeting_id.as_deref().unwrap();
-            let found: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM person_meetings WHERE id = ?")
-                .bind(pm)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            let found: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM person_meetings WHERE id = ?")
+                    .bind(pm)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
             assert_eq!(found, 1, "attendee points at a live per-person row");
         }
     }
@@ -3656,7 +3666,9 @@ mod tests {
         save(&pool, "rec-9", Some(&one)).await;
         save(&pool, "rec-10", Some(&two)).await;
 
-        let all = list_meetings(&pool, &MeetingFilter::default()).await.unwrap();
+        let all = list_meetings(&pool, &MeetingFilter::default())
+            .await
+            .unwrap();
         assert_eq!(all.meetings.len(), 2);
         assert!(!all.truncated);
 
@@ -3664,15 +3676,24 @@ mod tests {
             person_entity_uuid: Some(uuid.to_string()),
             ..Default::default()
         };
-        let ada_list = list_meetings(&pool, &by_person(&ada.entity_uuid)).await.unwrap();
+        let ada_list = list_meetings(&pool, &by_person(&ada.entity_uuid))
+            .await
+            .unwrap();
         assert_eq!(ada_list.meetings.len(), 1);
         assert_eq!(ada_list.meetings[0].id, "rec-9");
         assert_eq!(ada_list.meetings[0].attendee_count, 2);
         assert_eq!(ada_list.meetings[0].confirmed_attendee_count, 1);
-        let cy_list = list_meetings(&pool, &by_person(&cy.entity_uuid)).await.unwrap();
+        let cy_list = list_meetings(&pool, &by_person(&cy.entity_uuid))
+            .await
+            .unwrap();
         assert_eq!(cy_list.meetings[0].id, "rec-10");
-        let dee_list = list_meetings(&pool, &by_person(&dee.entity_uuid)).await.unwrap();
-        assert!(dee_list.meetings.is_empty(), "a name suggestion is not a link");
+        let dee_list = list_meetings(&pool, &by_person(&dee.entity_uuid))
+            .await
+            .unwrap();
+        assert!(
+            dee_list.meetings.is_empty(),
+            "a name suggestion is not a link"
+        );
 
         let page = list_meetings(
             &pool,
@@ -3722,11 +3743,16 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO meeting_tombstones (recording_id, project_id) VALUES ('old', 'p')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(get_tombstone(&pool, "old").await.is_err(), "the old shape cannot be read");
+        sqlx::query(
+            "INSERT INTO meeting_tombstones (recording_id, project_id) VALUES ('old', 'p')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            get_tombstone(&pool, "old").await.is_err(),
+            "the old shape cannot be read"
+        );
 
         apply_schema(&pool).await.unwrap();
         apply_schema(&pool).await.unwrap(); // idempotent
@@ -3750,9 +3776,16 @@ mod tests {
     async fn summary_tracks_edits_and_provenance() {
         let pool = fresh().await;
         save(&pool, "rec-11", None).await;
-        set_summary(&pool, "rec-11", "## Summary", Some("local"), Some("m1"), false)
-            .await
-            .unwrap();
+        set_summary(
+            &pool,
+            "rec-11",
+            "## Summary",
+            Some("local"),
+            Some("m1"),
+            false,
+        )
+        .await
+        .unwrap();
         let m = get_meeting(&pool, "rec-11").await.unwrap().unwrap();
         assert_eq!(m.summary_markdown.as_deref(), Some("## Summary"));
         assert!(!m.summary_edited);
@@ -3797,13 +3830,20 @@ mod tests {
         assert!(meta.sides.is_none() && meta.calendar_uid.is_none());
         let attendees = meta.attendees.unwrap();
         let names: Vec<&str> = attendees.iter().map(|a| a.display_name.as_str()).collect();
-        assert_eq!(names, vec!["Ada", "", "Bob"], "bad entries dropped, the rest kept");
+        assert_eq!(
+            names,
+            vec!["Ada", "", "Bob"],
+            "bad entries dropped, the rest kept"
+        );
         assert_eq!(attendees[0].source, "manual");
         assert!(attendees[2].entity_uuid.is_none() && !attendees[2].unlink);
 
         let meta = parse_meeting_meta(&json!({"title": "T", "attendees": {}})).unwrap();
         assert_eq!(meta.title.as_deref(), Some("T"));
-        assert!(meta.attendees.is_none(), "attendees: {{}} is dropped, not fatal");
+        assert!(
+            meta.attendees.is_none(),
+            "attendees: {{}} is dropped, not fatal"
+        );
 
         for wrong in [json!("text"), json!(5), json!([1, 2]), json!(null)] {
             assert!(parse_meeting_meta(&wrong).is_none());
@@ -3911,7 +3951,10 @@ mod tests {
         .unwrap();
         assert!(second.triage.created, "the note and triage row still saved");
         let m = get_meeting(&pool, "rec-x").await.unwrap().unwrap();
-        assert_eq!(m.project_id, PERSONAL_PROJECT_ID, "callers compare project_id");
+        assert_eq!(
+            m.project_id, PERSONAL_PROJECT_ID,
+            "callers compare project_id"
+        );
     }
 
     // ── Owner corrections survive a replayed save (R1-B3) ─────────────────
@@ -3931,7 +3974,10 @@ mod tests {
         save(&pool, "rec-r1", Some(&meta)).await;
         let rows = list_attendees(&pool, "rec-r1").await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].entity_uuid.as_deref(), Some(bea.entity_uuid.as_str()));
+        assert_eq!(
+            rows[0].entity_uuid.as_deref(),
+            Some(bea.entity_uuid.as_str())
+        );
         assert!(rows[0].confirmed);
     }
 
@@ -3985,9 +4031,13 @@ mod tests {
             .unwrap();
 
         // The owner re-sends the list without the flag: the link stays.
-        let out = set_attendees(&pool, "rec-u", &[attendee("Ada", Some("ada@example.com"), None)])
-            .await
-            .unwrap();
+        let out = set_attendees(
+            &pool,
+            "rec-u",
+            &[attendee("Ada", Some("ada@example.com"), None)],
+        )
+        .await
+        .unwrap();
         assert!(out.attendees[0].confirmed);
         assert_eq!(out.attendees[0].match_kind, "email_exact");
         assert!(out.orphaned_person_meeting_ids.is_empty());
@@ -4024,7 +4074,10 @@ mod tests {
             .await
             .unwrap();
         assert!(by_name(&out.attendees, "Ada").entity_uuid.is_none());
-        assert!(confirmed_attendees(&pool, "rec-u").await.unwrap().is_empty());
+        assert!(confirmed_attendees(&pool, "rec-u")
+            .await
+            .unwrap()
+            .is_empty());
 
         // Re-filing the meeting files nothing under that person.
         crate::meeting_triage::refresh_meeting_people(&pool, "rec-u")
@@ -4099,7 +4152,10 @@ mod tests {
         ]);
         save(&pool, "rec-i", Some(&meta)).await;
         let rows = list_attendees(&pool, "rec-i").await.unwrap();
-        let (ada_row, other) = (by_name(&rows, "Ada").clone(), by_name(&rows, "A. L.").clone());
+        let (ada_row, other) = (
+            by_name(&rows, "Ada").clone(),
+            by_name(&rows, "A. L.").clone(),
+        );
 
         let change = confirm_attendee(&pool, "rec-i", &other.id, &ada.entity_uuid)
             .await
@@ -4197,7 +4253,10 @@ mod tests {
         }
         let pat = by_name(&rows, "Pat");
         assert_eq!(pat.match_kind, "email_exact");
-        assert_eq!(pat.entity_uuid.as_deref(), Some(padded.entity_uuid.as_str()));
+        assert_eq!(
+            pat.entity_uuid.as_deref(),
+            Some(padded.entity_uuid.as_str())
+        );
 
         let target = by_name(&rows, "Acme").id.clone();
         for uuid in [&org.entity_uuid, &gone.entity_uuid] {
@@ -4231,7 +4290,10 @@ mod tests {
         assert!(rows[0].entity_uuid.is_none());
         assert!(!rows[0].confirmed, "a link to nobody is not confirmed");
         assert!(rows[0].person_meeting_id.is_none());
-        assert!(confirmed_attendees(&pool, "rec-del").await.unwrap().is_empty());
+        assert!(confirmed_attendees(&pool, "rec-del")
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     // ── Paging on (instant, id) ───────────────────────────────────────────
@@ -4277,7 +4339,9 @@ mod tests {
             .unwrap();
 
         // Derivable before the backfill, straight from the triage row.
-        let fields = note_meeting_fields(&pool, PERSONAL_PROJECT_ID).await.unwrap();
+        let fields = note_meeting_fields(&pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
         let f = &fields[&saved.note.id];
         assert_eq!(f.recording_id, "rec-b1");
         assert!(!f.summary_edited);
@@ -4334,7 +4398,14 @@ mod tests {
             person_entity_uuid: Some(survivor.entity_uuid.clone()),
             ..Default::default()
         };
-        assert_eq!(list_meetings(&pool, &by_survivor).await.unwrap().meetings.len(), 1);
+        assert_eq!(
+            list_meetings(&pool, &by_survivor)
+                .await
+                .unwrap()
+                .meetings
+                .len(),
+            1
+        );
 
         crate::people_merge::undo_merge(&pool, None, &report.merge_id)
             .await
@@ -4342,7 +4413,10 @@ mod tests {
 
         let rows = list_attendees(&pool, "rec-undo").await.unwrap();
         let linked = rows.iter().find(|a| a.id == linked_id).unwrap();
-        assert_eq!(linked.entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));
+        assert_eq!(
+            linked.entity_uuid.as_deref(),
+            Some(dup.entity_uuid.as_str())
+        );
         assert!(linked.confirmed);
         assert_eq!(linked.person_meeting_id.as_deref(), Some(pm.as_str()));
         let suggested = rows.iter().find(|a| a.id == suggested_id).unwrap();
@@ -4358,7 +4432,10 @@ mod tests {
             .is_empty());
         let confirmed = confirmed_attendees(&pool, "rec-undo").await.unwrap();
         assert_eq!(confirmed.len(), 1);
-        assert_eq!(confirmed[0].entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));
+        assert_eq!(
+            confirmed[0].entity_uuid.as_deref(),
+            Some(dup.entity_uuid.as_str())
+        );
     }
 
     #[tokio::test]
@@ -4412,13 +4489,22 @@ mod tests {
             crate::people_merge::merge_people(&pool, None, &survivor.entity_uuid, &dup.entity_uuid)
                 .await
                 .unwrap();
-        assert_eq!(report.meetings_moved, 0, "the dropped row is not counted as moved");
+        assert_eq!(
+            report.meetings_moved, 0,
+            "the dropped row is not counted as moved"
+        );
         let rows = list_attendees(&pool, "rec-both").await.unwrap();
         assert_eq!(rows.len(), 1, "one row per person per meeting");
-        assert_eq!(rows[0].entity_uuid.as_deref(), Some(survivor.entity_uuid.as_str()));
+        assert_eq!(
+            rows[0].entity_uuid.as_deref(),
+            Some(survivor.entity_uuid.as_str())
+        );
         let merged = per_person_row(&pool, &sam_pm).await;
         assert_eq!(merged.1, "sam notes");
-        assert_eq!(merged.2, "Send Dana the quote", "the follow-up was carried over");
+        assert_eq!(
+            merged.2, "Send Dana the quote",
+            "the follow-up was carried over"
+        );
 
         crate::people_merge::undo_merge(&pool, None, &report.merge_id)
             .await
@@ -4427,7 +4513,10 @@ mod tests {
         let rows = list_attendees(&pool, "rec-both").await.unwrap();
         assert_eq!(rows.len(), 2);
         let sam = rows.iter().find(|a| a.id == sam_attendee).unwrap();
-        assert_eq!(sam.entity_uuid.as_deref(), Some(survivor.entity_uuid.as_str()));
+        assert_eq!(
+            sam.entity_uuid.as_deref(),
+            Some(survivor.entity_uuid.as_str())
+        );
         assert_eq!(sam.person_meeting_id.as_deref(), Some(sam_pm.as_str()));
         let dana = rows.iter().find(|a| a.id == dana_attendee).unwrap();
         assert_eq!(dana.entity_uuid.as_deref(), Some(dup.entity_uuid.as_str()));

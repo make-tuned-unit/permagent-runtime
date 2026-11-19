@@ -72,7 +72,7 @@ pub struct PersonMeetingWithName {
     pub follow_up_done: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewMeeting {
     pub entity_uuid: String,
     pub title: String,
@@ -85,23 +85,6 @@ pub struct NewMeeting {
     pub calendar_uid: Option<String>,
     /// Write-through to Calendar.app. Imported events set this false.
     pub sync_calendar: bool,
-}
-
-impl Default for NewMeeting {
-    fn default() -> Self {
-        Self {
-            entity_uuid: String::new(),
-            title: String::new(),
-            starts_at: String::new(),
-            ends_at: None,
-            notes: String::new(),
-            project_id: None,
-            follow_up_at: None,
-            follow_up_note: None,
-            calendar_uid: None,
-            sync_calendar: false,
-        }
-    }
 }
 
 /// An event read from Calendar.app (or a test double).
@@ -730,7 +713,7 @@ pub async fn upsert_for_meeting_tx(
     tx: &mut sqlx::Transaction<'_, Sqlite>,
     new: &NewMeetingLink,
 ) -> Result<String, String> {
-    upsert_for_meeting_conn(&mut **tx, new).await
+    upsert_for_meeting_conn(&mut *tx, new).await
 }
 
 async fn upsert_for_meeting_conn(
@@ -836,10 +819,8 @@ async fn upsert_for_meeting_conn(
             let current_note: String = row.get("follow_up_note");
             let has_follow_up = current_at.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || !current_note.trim().is_empty();
-            let generated = row
-                .get::<Option<String>, _>("follow_up_source")
-                .as_deref()
-                == Some("generated");
+            let generated =
+                row.get::<Option<String>, _>("follow_up_source").as_deref() == Some("generated");
             sqlx::query(
                 "UPDATE person_meetings SET title = ?, starts_at = ?, ends_at = ?, notes = ?, \
                  project_id = ?, note_id = COALESCE(?, note_id) WHERE id = ?",
@@ -1001,10 +982,7 @@ pub async fn release_from_meeting_tx(
     let note = note.trim();
     let has_date = at.as_deref().is_some_and(|s| !s.trim().is_empty());
     let empty = note.is_empty() && !has_date;
-    let marked = row
-        .get::<Option<String>, _>("follow_up_source")
-        .as_deref()
-        == Some("generated");
+    let marked = row.get::<Option<String>, _>("follow_up_source").as_deref() == Some("generated");
     let generated =
         marked || (!note.is_empty() && generated_follow_ups.iter().any(|g| g.trim() == note));
     if !done && (empty || generated) {
@@ -1883,13 +1861,12 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].notes, "Updated notes");
         assert!(rows[0].calendar_uid.is_none());
-        let stored: (Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT meeting_id, note_id FROM person_meetings WHERE id = ?",
-        )
-        .bind(&first)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let stored: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT meeting_id, note_id FROM person_meetings WHERE id = ?")
+                .bind(&first)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(stored.0.as_deref(), Some("rec-1"));
         assert_eq!(stored.1.as_deref(), Some("note-1"));
 
@@ -1925,7 +1902,11 @@ mod tests {
         .unwrap();
         upsert_for_meeting(
             &pool,
-            &link(&person.entity_uuid, Some("2026-09-01"), Some("Generated again")),
+            &link(
+                &person.entity_uuid,
+                Some("2026-09-01"),
+                Some("Generated again"),
+            ),
         )
         .await
         .unwrap();
@@ -1957,16 +1938,21 @@ mod tests {
             .unwrap();
 
         // A regenerate corrects the generated follow-up.
-        upsert_for_meeting(&pool, &link(&uuid, Some("2026-09-01"), Some("Send the deck")))
-            .await
-            .unwrap();
+        upsert_for_meeting(
+            &pool,
+            &link(&uuid, Some("2026-09-01"), Some("Send the deck")),
+        )
+        .await
+        .unwrap();
         let row = list_for_person(&pool, &uuid).await.unwrap();
         assert_eq!(row[0].follow_up_note, "Send the deck");
         let expected = parse_rfc3339_or_date("2026-09-01").unwrap().to_rfc3339();
         assert_eq!(row[0].follow_up_at.as_deref(), Some(expected.as_str()));
 
         // ...and clears it when the new write-up has none.
-        upsert_for_meeting(&pool, &link(&uuid, None, None)).await.unwrap();
+        upsert_for_meeting(&pool, &link(&uuid, None, None))
+            .await
+            .unwrap();
         let row = list_for_person(&pool, &uuid).await.unwrap();
         assert_eq!(row[0].follow_up_note, "");
         assert!(row[0].follow_up_at.is_none());

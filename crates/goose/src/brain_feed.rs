@@ -1035,7 +1035,11 @@ mod tests {
                 started.send(()).ok();
                 release.await.ok();
                 brain
-                    .remember_with(&job.memory_key, &job.content, spectral::RememberOpts::default())
+                    .remember_with(
+                        &job.memory_key,
+                        &job.content,
+                        spectral::RememberOpts::default(),
+                    )
                     .await?;
                 Ok(())
             }

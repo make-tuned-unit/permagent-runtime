@@ -3893,7 +3893,10 @@ mod tests {
         };
         let refused = delete(with_meeting.slug.clone()).await;
         assert_eq!(refused.is_error, Some(true));
-        assert!(projects::get_project(&pool, &with_meeting.id).await.unwrap().is_some());
+        assert!(projects::get_project(&pool, &with_meeting.id)
+            .await
+            .unwrap()
+            .is_some());
         let meeting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meetings WHERE id = ?")
             .bind("rec-agent-delete")
             .fetch_one(&pool)
@@ -3903,7 +3906,10 @@ mod tests {
 
         let deleted = delete(plain.slug.clone()).await;
         assert_ne!(deleted.is_error, Some(true));
-        assert!(projects::get_project(&pool, &plain.id).await.unwrap().is_none());
+        assert!(projects::get_project(&pool, &plain.id)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[test]
