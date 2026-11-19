@@ -136,7 +136,7 @@ describe('what is a call', () => {
     const b = ev({ id: 'b', callHost: 'meet.google.com', startMs: t0 + 5 * 60_000 });
     const c = ev({ id: 'c', hasCallLink: false, callHost: null, startMs: t0 });
     expect(matchEvent([a, b, c], 'meet.google.com', t0)?.id).toBe('b');
-    expect(matchEvent([c], null, t0)?.id).toBe('c');
+    expect(matchEvent([c], null, t0)).toBeNull(); // an event with no call link is not a call's event
     expect(matchEvent([], null, t0)).toBeNull();
   });
 });
@@ -144,7 +144,7 @@ describe('what is a call', () => {
 describe('apps other than Permagent', () => {
   const app = (browser: boolean): Action => ({ type: 'apps', now: t0, apps: [{ bundleId: 'us.zoom.xos', name: 'Zoom', browser }] });
   it('a native call app is offered after 2 s, and Permagent in the background puts it in the menu bar', () => {
-    const s = run([env({ appFrontmost: false }), app(false)]);
+    const s = run([env({ appFrontmost: false, menuBarBuilt: true }), app(false)]);
     expect(decide(s, t0 + 1999).offer).toBeNull();
     const d = decide(s, t0 + 2000);
     expect(d.offer?.line1).toBe('Zoom call');
@@ -185,7 +185,7 @@ describe('which surface (design 3.1, first match wins)', () => {
     expect(pickSurface(offerOf(base), { ...ENV0, railFits: false })).toBe('rail-dot');
   });
   it('4. Permagent is not frontmost: the menu bar (rendered by another node)', () => {
-    const s = meetOn([env({ appFrontmost: false })]);
+    const s = meetOn([env({ appFrontmost: false, menuBarBuilt: true })]);
     expect(decide(s, t0 + 3000).surface).toBe('menu-bar');
   });
   it('the same offer moves with the owner; a dismiss on one surface covers all', () => {
@@ -211,7 +211,7 @@ describe('the owner says no', () => {
     expect(decide(s, t0 + 3000 + T.receiptMs).offer).toBeNull();
   });
   it('the menu bar has no note', () => {
-    let s = meetOn([env({ appFrontmost: false })]);
+    let s = meetOn([env({ appFrontmost: false, menuBarBuilt: true })]);
     s = reduce(s, { type: 'dismiss', now: t0 + 3000, offer: decide(s, t0 + 3000).offer! });
     expect(decide(s, t0 + 3001).receipt).toBeNull();
   });
@@ -388,15 +388,47 @@ describe('the binding and the end of the call (tech 2.5)', () => {
     expect(d).toMatchObject({ hint: null, endMeeting: false });
     expect(d.glyphs).toEqual({ 'browser-1': 'call' }); // no longer "notes are being taken": it is bound to nothing
   });
-  it('the countdown runs only while its line is on screen; hiding it restarts it', () => {
+  it('the line leaving the screen after the first second drops the close: it never ends the meeting unseen', () => {
     const c = t0 + 100_000;
-    let s = live([{ type: 'tabClosed', now: c, webviewId: 'browser-1' }]);
+    let s = live([gone(c, 'browser-1', 'closed'), { type: 'tabClosed', now: c, webviewId: 'browser-1' }]);
     expect(decide(s, c).hint?.seconds).toBe(8);
     s = reduce(s, env({ panelVisible: false }, c + 3000));
     expect(decide(s, c + 3000).hint).toBeNull();
-    expect(decide(s, c + 60_000).endMeeting).toBe(false); // never ended unseen
+    expect(decide(s, c + 60_000).endMeeting).toBe(false);
     s = reduce(s, env({ panelVisible: true }, c + 61_000));
-    expect(decide(s, c + 61_000).hint?.seconds).toBe(8);
+    expect(decide(s, c + 61_000).hint).toEqual({ code: 'call-over' }); // not a countdown
+    expect(decide(s, c + 120_000).endMeeting).toBe(false);
+  });
+  it('REGRESSION: a close the owner could not see (panel covered) never ends the meeting, even 30 minutes later when the dock opens', () => {
+    const c = t0 + 100_000;
+    let s = live([env({ panelVisible: false }, c - 1), gone(c, 'browser-1', 'closed'), { type: 'tabClosed', now: c, webviewId: 'browser-1' }]);
+    expect(decide(s, c + 500).hint).toBeNull();
+    s = reduce(s, { type: 'tick', now: c + T.seeMs + 10 });
+    expect(s.watch.tabClosedAt).toBeNull(); // dropped, not kept waiting
+    const later = c + 30 * 60_000;
+    s = reduce(s, env({ panelVisible: true }, later));
+    const d = decide(s, later);
+    expect(d.hint?.code).not.toBe('tab-closed');
+    expect(decide(s, later + 20_000).endMeeting).toBe(false);
+    expect(d.hint).toEqual({ code: 'call-over' });
+  });
+  it('a panel that becomes readable within the first second still gets the countdown', () => {
+    const c = t0 + 100_000;
+    let s = live([env({ panelVisible: false }, c - 1), gone(c, 'browser-1', 'closed'), { type: 'tabClosed', now: c, webviewId: 'browser-1' }]);
+    s = reduce(s, env({ panelVisible: true }, c + 600));
+    expect(decide(s, c + 600).hint?.seconds).toBe(8);
+  });
+  it('the countdown starts the moment the panel appears, not at the next tick (stored at once)', () => {
+    const c = t0 + 100_000;
+    let s = live([env({ panelVisible: false }, c - 1), gone(c, 'browser-1', 'closed'), { type: 'tabClosed', now: c, webviewId: 'browser-1' }]);
+    s = reduce(s, env({ panelVisible: true }, c + 600));
+    expect(s.watch.countdownFrom).toBe(c + 600);
+  });
+  it('never-listed calls are not bound by a hand-pressed Start', () => {
+    const s = run([meta(t0), sig(t0)], initialState({ never: [{ kind: 'host', id: 'meet.google.com', label: 'meet.google.com' }] }));
+    expect(reduce(s, { type: 'bindRecent', now: t0 + 3000 }).binding).toBeNull();
+    const a = run([{ type: 'apps', now: t0, apps: [{ bundleId: 'us.zoom.xos', name: 'Zoom', browser: false }] }], initialState({ never: [{ kind: 'app', id: 'us.zoom.xos', label: 'Zoom' }] }));
+    expect(reduce(a, { type: 'bindRecent', now: t0 + 3000 }).binding).toBeNull();
   });
   it('a tab that vanishes any other way is not a close: only the call-over line, after the grace', () => {
     const s = live([gone(t0 + 60_000, 'browser-1', 'gone')]);
@@ -439,5 +471,36 @@ describe('words and the live panel', () => {
     const s = meetOn();
     expect(nextWakeAt(s, t0)).toBe(t0 + T.qualifyMs);
     expect(nextWakeAt(initialState(), t0)).toBeNull();
+  });
+});
+
+describe('review fixes (hosts, titles, events, focus)', () => {
+  it('Teams on its new host is a known call host, by name', () => {
+    expect(classifyUrl('https://teams.cloud.microsoft/v2/')).toMatchObject({ known: true, name: 'Teams' });
+    expect(classifyUrl('https://teams.live.com/meet/1')).toMatchObject({ known: true, name: 'Teams' });
+  });
+  it('an unknown host with the microphone and a call-link event for ANOTHER host is still offered (the link host cannot be compared)', () => {
+    const s = run([env({}), meta(t0, 'browser-1', 'https://calls.acme.example/room', 'Page'), { type: 'calendar', now: t0, events: [ev({ callHost: 'zoom.us' })] }, sig(t0)]);
+    expect(decide(s, t0 + 2000).offer?.line1).toBe('Acme renewal sync');
+  });
+  it('an event without a call link never lends its title or people', () => {
+    const s = run([env({}), meta(t0), { type: 'calendar', now: t0, events: [ev({ hasCallLink: false, callHost: null })] }, sig(t0)]);
+    const o = decide(s, t0 + 2000).offer!;
+    expect(o.line1).toBe('Google Meet call');
+    expect(prefillForOffer(o).people).toEqual([]);
+  });
+  it('strips control and bidi characters from a page title', () => {
+    expect(cleanTabTitle('Stand\u202eup\u200b \u0007- Google Meet', 'meet.google.com')).toBe('Stand up');
+    expect(cleanTabTitle('\u202e\u2066', 'meet.google.com')).toBeNull();
+  });
+  it('Permagent not in front falls back to the rail until the menu bar exists, and never to an unrendered surface', () => {
+    const s = meetOn([env({ appFrontmost: false })]);
+    expect(decide(s, t0 + 3000).surface).toBe('rail-block');
+    const d = reduce(s, { type: 'dismiss', now: t0 + 3000, offer: decide(s, t0 + 3000).offer! });
+    expect(decide(d, t0 + 3001).receipt?.surface).toBe('rail-block');
+  });
+  it('a Build that is not on screen gives the rail, not the hidden browser\'s strip (REGRESSION)', () => {
+    const s = meetOn([env({ buildVisible: false })]);
+    expect(decide(s, t0 + 3000).surface).toBe('rail-block');
   });
 });

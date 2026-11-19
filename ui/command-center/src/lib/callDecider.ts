@@ -42,6 +42,8 @@ export const T = {
   tabGraceMs: 8000,
   appGraceMs: 4000,
   countdownMs: 8000,
+  /** The line must be readable within this long of the tab closing, or the close is never acted on. */
+  seeMs: 1000,
   /** Start pressed by hand binds to a call seen this recently. */
   recentMs: 6000,
   calBeforeMs: 2 * 60_000,
@@ -60,6 +62,7 @@ const HOSTS: HostRule[] = [
   { host: 'zoom.com', name: 'Zoom' },
   { host: 'teams.microsoft.com', name: 'Teams' },
   { host: 'teams.live.com', name: 'Teams' },
+  { host: 'teams.cloud.microsoft', name: 'Teams' },
   { host: 'teams.microsoft.us', suffix: true, name: 'Teams' },
   { host: 'whereby.com', suffix: true, name: 'Whereby' },
   { host: 'webex.com', suffix: true, name: 'Webex' },
@@ -108,7 +111,9 @@ const MEETING_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i;
 
 /** The tab's title without its site suffix (`Standup - Google Meet` -> `Standup`), or null when
  *  nothing meaningful is left (empty, a meeting code, or just the host). */
-export function cleanTabTitle(title: string, host: string | null): string | null {
+export function cleanTabTitle(rawTitle: string, host: string | null): string | null {
+  // A page controls its title: drop control, zero-width and bidi-override characters before it goes anywhere.
+  const title = rawTitle.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim();
   const parts = title.split(/\s+[-–—|·]\s+/).map(s => s.trim()).filter(Boolean);
   const kept = parts.filter(p => !SITE_WORDS.test(p) && !(host && hostMatches(p.toLowerCase(), host)));
   const out = kept.join(' - ').trim();
@@ -168,6 +173,10 @@ export interface Env {
   panelVisible: boolean;
   /** No meeting is recording, paused, saving or starting. */
   recorderIdle: boolean;
+  /** The Start popover is open (its Start is the one filled accent, so `Take notes` steps back). */
+  startOpen: boolean;
+  /** The menu bar surface exists. Until it does, a backgrounded Permagent shows the rail's. */
+  menuBarBuilt: boolean;
 }
 
 export interface Config { enabled: boolean; never: NeverEntry[]; offerSeen: boolean }
@@ -190,7 +199,7 @@ export interface DeciderState {
 }
 
 const WATCH0: MeetingWatch = { seen: false, lastOnMic: 0, tabClosedAt: null, countdownFrom: null, endIssued: false };
-export const ENV0: Env = { buildVisible: false, activeWebviewId: null, appFrontmost: true, railOpen: true, railFits: true, panelVisible: false, recorderIdle: true };
+export const ENV0: Env = { buildVisible: false, activeWebviewId: null, appFrontmost: true, railOpen: true, railFits: true, panelVisible: false, recorderIdle: true, startOpen: false, menuBarBuilt: false };
 
 export function initialState(config?: Partial<Config>): DeciderState {
   return {
@@ -260,7 +269,13 @@ function settle(s: DeciderState, now: number): DeciderState {
     let nw = w;
     if (on) nw = { ...nw, seen: true, lastOnMic: now };
     if (nw.tabClosedAt !== null && !nw.endIssued) {
-      if (next.env.panelVisible) { if (nw.countdownFrom === null) nw = { ...nw, countdownFrom: now }; }
+      // A close the owner could not see never ends the meeting later (design 3.6): the line must be readable within
+      // `seeMs` of the close, or the close is dropped and "the call looks over" takes its place.
+      const age = now - nw.tabClosedAt;
+      if (next.env.panelVisible) {
+        // Started within `seeMs` of the close, it runs while the line stays on screen; started later, it never starts.
+        if (nw.countdownFrom === null) nw = age <= T.seeMs ? { ...nw, countdownFrom: now } : { ...nw, tabClosedAt: null };
+      } else if (age > T.seeMs) nw = { ...nw, tabClosedAt: null, countdownFrom: null };
       else if (nw.countdownFrom !== null) nw = { ...nw, countdownFrom: null };
     }
     if (nw !== w) next = { ...next, watch: nw };
@@ -273,7 +288,10 @@ function isBound(s: DeciderState, b: Binding): boolean {
 }
 
 /** Apply one action. `now` is always the action's own time. */
-export function reduce(prev: DeciderState, a: Action): DeciderState {
+/** Apply one action, then settle (so a state the action just made due, like the countdown's start, is stored at once). */
+export function reduce(prev: DeciderState, a: Action): DeciderState { return settle(apply(prev, a), a.now); }
+
+function apply(prev: DeciderState, a: Action): DeciderState {
   let s = settle(prev, a.now);
   switch (a.type) {
     case 'tick': return s;
@@ -337,18 +355,19 @@ export function reduce(prev: DeciderState, a: Action): DeciderState {
       for (const [id, t] of Object.entries(s.tabs)) {
         if (!t.qualified || a.now - t.lastOn > T.recentMs) continue;
         const c = classifyUrl(s.tabMeta[id]?.url ?? '');
-        if (!c.known && !t.cam && !hasLinkEvent(s, a.now)) continue;
+        if (c.host && neverListed(s.config, 'host', c.host)) continue; // a call told to stay quiet is not bound either
+        if (!c.known && !t.cam && !(t.mic && hasLinkEvent(s, a.now))) continue;
         if (!best || t.lastOn > best.at) best = { b: { kind: 'tab', webviewId: id, host: c.host }, at: t.lastOn };
       }
       if (!best) for (const [id, t] of Object.entries(s.apps)) {
-        if (!t.qualified || a.now - t.lastOn > T.recentMs || (t.browser && !hasLinkEvent(s, a.now))) continue;
+        if (!t.qualified || a.now - t.lastOn > T.recentMs || neverListed(s.config, 'app', id) || (t.browser && !hasLinkEvent(s, a.now))) continue;
         if (!best || t.lastOn > best.at) best = { b: { kind: 'app', bundleId: id, name: t.name }, at: t.lastOn };
       }
-      return best ? reduce(s, { type: 'bind', now: a.now, binding: best.b }) : { ...s, binding: null, watch: WATCH0 };
+      return best ? apply(s, { type: 'bind', now: a.now, binding: best.b }) : { ...s, binding: null, watch: WATCH0 };
     }
     case 'tabClosed': {
       if (s.binding?.kind !== 'tab' || s.binding.webviewId !== a.webviewId || s.watch.tabClosedAt !== null || !s.watch.seen) return s;
-      return settle({ ...s, watch: { ...s.watch, tabClosedAt: a.now } }, a.now);
+      return { ...s, watch: { ...s.watch, tabClosedAt: a.now } };
     }
     case 'keep': return { ...s, binding: null, watch: WATCH0 };
     case 'endIssued': return { ...s, watch: { ...s.watch, endIssued: true } };
@@ -386,12 +405,14 @@ function hasLinkEvent(s: DeciderState, now: number): boolean {
   return s.events.some(e => e.hasCallLink && Math.abs(e.startMs - now) < T.matchMs && e.endMs > now);
 }
 
-/** The event this call belongs to: one with a link to the same host first, then any link, then the nearest. */
-export function matchEvent(events: CalEvent[], host: string | null, now: number): CalEvent | null {
-  const ok = events.filter(e => Math.abs(e.startMs - now) < T.matchMs && e.endMs > now
-    && !(e.callHost && host && !hostMatches(host, e.callHost) && !hostMatches(e.callHost, host)));
-  const rank = (e: CalEvent) => (e.hasCallLink && e.callHost && host && hostMatches(host, e.callHost) ? 0 : e.hasCallLink ? 1 : 2);
-  return ok.sort((a, b) => rank(a) - rank(b) || Math.abs(a.startMs - now) - Math.abs(b.startMs - now))[0] ?? null;
+/** The event this call belongs to: only an event with a call link counts (design 3.5). One whose link is to the same
+ *  host comes first, then any link, then the nearest. An event whose link is to a different host does not rename a call
+ *  on a known call host; for an unknown host (`anyHost`) the link's host cannot be compared, so it is not. */
+export function matchEvent(events: CalEvent[], host: string | null, now: number, anyHost = false): CalEvent | null {
+  const ok = events.filter(e => e.hasCallLink && Math.abs(e.startMs - now) < T.matchMs && e.endMs > now
+    && (anyHost || !(e.callHost && host && !hostMatches(host, e.callHost) && !hostMatches(e.callHost, host))));
+  const rank = (e: CalEvent) => (e.callHost && host && hostMatches(host, e.callHost) ? 0 : 1);
+  return ok.sort((x, y) => rank(x) - rank(y) || Math.abs(x.startMs - now) - Math.abs(y.startMs - now))[0] ?? null;
 }
 
 function neverListed(cfg: Config, kind: 'host' | 'app', id: string): boolean {
@@ -403,8 +424,9 @@ function tabOffer(s: DeciderState, id: string, t: Track, now: number): Offer | n
   if (!meta) return null;
   const c = classifyUrl(meta.url);
   if (!c.host || neverListed(s.config, 'host', c.host)) return null;
-  const ev = matchEvent(s.events, c.host, now);
-  const probable = t.cam || (t.mic && ev?.hasCallLink === true);
+  const ev = matchEvent(s.events, c.host, now, !c.known);
+  // Another host is a call with the camera on, or with the microphone while a call-link event is near (any host).
+  const probable = t.cam || (t.mic && hasLinkEvent(s, now));
   if (!c.known && !probable) return null; // a page that listens and is not a call: the glyph only
   const keys = [offerKeyOf('tab', id, t.session), ...(ev ? [eventKey(ev)] : [])];
   const line1 = ev ? ev.title : c.name ? `${c.name} call` : 'A call in this tab';
@@ -432,8 +454,9 @@ function appOffer(s: DeciderState, id: string, t: Track, now: number): Offer | n
 /** The surface that carries an offer (design §3.1): first match wins. */
 export function pickSurface(offer: Offer, env: Env): Surface {
   if (offer.kind === 'tab' && env.appFrontmost && env.buildVisible && env.activeWebviewId !== null && env.activeWebviewId === offer.webviewId) return 'tab-strip';
-  if (env.appFrontmost) return env.railOpen && env.railFits ? 'rail-block' : 'rail-dot';
-  return 'menu-bar';
+  // Not in front: the menu bar, once it exists; until then the rail (which is where the owner lands on return).
+  if (!env.appFrontmost && env.menuBarBuilt) return 'menu-bar';
+  return env.railOpen && env.railFits ? 'rail-block' : 'rail-dot';
 }
 
 const isDismissed = (s: DeciderState, o: Offer) => o.keys.some(k => s.dismissed.includes(k));
@@ -516,6 +539,7 @@ export function nextWakeAt(prev: DeciderState, now: number): number | null {
       const el = now - w.countdownFrom;
       at.push(el >= T.countdownMs ? now : w.countdownFrom + (Math.floor(el / 1000) + 1) * 1000);
     } else if (w.tabClosedAt === null && w.seen && !isBound(s, s.binding)) at.push(w.lastOnMic + graceOf(s.binding));
+    if (w.tabClosedAt !== null && !w.endIssued) at.push(w.tabClosedAt + T.seeMs + 1);
   }
   for (const e of s.events) {
     for (const edge of [e.startMs - T.calBeforeMs, e.startMs + T.calAfterMs, e.startMs - T.matchMs, e.startMs + T.matchMs, e.endMs]) at.push(edge);
