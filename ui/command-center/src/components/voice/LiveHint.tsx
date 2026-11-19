@@ -6,7 +6,8 @@
  */
 import { useEffect, useState } from 'react';
 import { FiAlertCircle } from 'react-icons/fi';
-import { duration, ease, font, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, space, tabularNums, textSize } from '../../styles/tokens';
+import { CALL_OVER_LINE, countdownLine } from '../../lib/callDecider';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { warningSentence } from './meetingFailureCopy';
@@ -14,11 +15,13 @@ import { warningSentence } from './meetingFailureCopy';
 export type HintCode =
   | 'no-system-audio' | 'no-mic' | 'save-failing' | 'mic-switched' | 'mic-gone' | 'gap'
   | 'far-silent' | 'near-silent' | 'other-side-lost' | 'pause-resume-failed' | 'stop-unconfirmed'
-  | 'audio-not-saved' | 'transcription-unavailable' | 'end-failed';
+  | 'audio-not-saved' | 'transcription-unavailable' | 'falling-behind' | 'end-failed'
+  // Call detection (design 4d): plain muted text, never an alert.
+  | 'tab-closed' | 'call-over';
 
 export interface LiveHintValue {
   code: HintCode;
-  /** Free text where the line carries one (the new microphone's name, or the macOS setting that needs turning on). */
+  /** Free text where the line carries one (the new microphone's name, or the macOS setting that needs turning on; for `tab-closed`, the seconds left). */
   detail?: string;
   /** The meeting is paused: nothing is being recorded, so "Your side is still being recorded" is dropped. */
   paused?: boolean;
@@ -45,7 +48,9 @@ export function hintText(h: LiveHintValue): string {
     case 'other-side-lost': return h.paused ? 'Cannot hear the other side right now.' : 'Cannot hear the other side right now. Your side is still being recorded.';
     case 'pause-resume-failed': return 'Could not pause or resume the recording. What was recorded so far and your notes are kept.';
     case 'end-failed': return 'Could not end the meeting. Try End meeting again.';
-    case 'audio-not-saved': case 'transcription-unavailable': return warningSentence(h.code, h.detail);
+    case 'tab-closed': return countdownLine(Math.max(1, Number(h.detail) || 8));
+    case 'call-over': return CALL_OVER_LINE;
+    case 'audio-not-saved': case 'transcription-unavailable': case 'falling-behind': return warningSentence(h.code, h.detail);
   }
 }
 
@@ -74,6 +79,7 @@ export function LiveHint({ hint, onOpen }: { hint: LiveHintValue | null; onOpen?
     <div role="status" style={{
       display: 'flex', alignItems: 'flex-start', gap: space.sm, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.45,
       color: colors.textMutedOnGlass, opacity: visible ? 1 : 0,
+      ...(show.code === 'tab-closed' ? tabularNums : null),
       transition: reduceMotion ? 'none' : `opacity ${duration.base}ms ${ease.out}`,
     }}>
       {alert && <FiAlertCircle aria-hidden="true" size={12} style={{ color: colors.warning, flexShrink: 0, marginTop: space.xxs }} />}
@@ -84,7 +90,7 @@ export function LiveHint({ hint, onOpen }: { hint: LiveHintValue | null; onOpen?
             {' '}
             <Button colors={colors} variant="bare" size="small" flashSuccess={false}
               onClick={() => { if (act.opens) onOpen?.(act.opens); act.onClick?.(); }}
-              style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-pad': `0 ${space.xs}px`, verticalAlign: 'baseline' } as React.CSSProperties}>
+              style={{ '--pa-btn-fg': colors.accentText, '--pa-btn-pad': '0', verticalAlign: 'baseline' } as React.CSSProperties}>
               {act.label}
             </Button>
           </>

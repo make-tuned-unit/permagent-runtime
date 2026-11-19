@@ -63,6 +63,8 @@ export interface LivePanelProps {
   onRemoveAttendee: (key: string) => void;
   /** The app being listened to instead of everything this Mac plays. */
   appName?: string | null;
+  /** The host of the tab the notes are bound to (a quiet label); null when not bound to a tab. */
+  callLabel?: string | null;
   /** Resume is withheld while the safety copy is failing or a stop is pending. */
   canResume: boolean;
   onEnd: () => unknown;
@@ -143,6 +145,9 @@ export function LivePanel(p: LivePanelProps) {
           </Button>
         )}
         <span style={{ flex: 1 }} />
+        {p.callLabel && (
+          <span data-call-label="" title={p.callLabel} style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 2 }}>{p.callLabel}</span>
+        )}
         <span style={{ ...tabularNums, fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap' }}>
           {paused || busy && p.state === 'pausing' ? (p.elapsed ? `Paused at ${p.elapsed}` : 'Paused') : p.elapsed}
         </span>
