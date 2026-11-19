@@ -23,7 +23,7 @@ vi.mock('../lib/emitActivity', () => ({ emitActivity: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen }));
 
-import { readDrafts, readLastSaved, useMeetingDictation } from './useMeetingDictation';
+import { PROBE_WAIT_MS, readDrafts, readLastSaved, useMeetingDictation } from './useMeetingDictation';
 import { resetMeetingCapabilities, resetMeetingSoundGate } from '../lib/meetingRecorder';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -666,5 +666,40 @@ describe('review fixes (C2b review, 2026-11-18)', () => {
     await run(() => b.h.resume());
     await run(() => b.h.pause());
     expect(b.h.pausedTimeKnown).toBe(true);
+  });
+});
+
+describe('review delta (C2b delta check, 2026-11-18)', () => {
+  it('a Discard after a reload deletes the audio of the meeting it found', async () => {
+    const a = await mountReady();
+    await run(() => a.h.start(PROJECT));
+    const id = meetingId();
+    seg(id, 'me', 1000, 'Before the reload.');
+    a.unmount();
+    rec.status = { state: 'recording', meetingId: id, part: 0, farSideConfirmed: false, backfill: 0, recording: true };
+    resetMeetingCapabilities();
+    const b = await mountReady();
+    expect(b.h.state).toBe('recording');
+    act(() => b.h.discard());
+    await settle();
+    const discards = invoke.mock.calls.filter(c => c[0] === 'meeting_discard');
+    expect(discards).toHaveLength(1);
+    expect((discards[0][1] as { meetingId: string }).meetingId).toBe(id);
+  });
+
+  it('a hung capability probe makes Start say Permagent is still getting ready, after about three seconds, and starts nothing', async () => {
+    invoke.mockImplementation(async (cmd: string) => { if (cmd === 'meeting_capabilities') return new Promise(() => {}); return undefined; });
+    const r = mount();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let started!: Promise<void>;
+      act(() => { started = r.h.start(PROJECT); });
+      await vi.advanceTimersByTimeAsync(PROBE_WAIT_MS - 100);
+      expect(r.h.state).toBe('idle');
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); await started; });
+      expect(r.h.state).toBe('error');
+      expect(r.h.errorCode).toBe('recorder-not-ready');
+    } finally { vi.useRealTimers(); }
+    expect(invoke.mock.calls.some(c => c[0] === 'meeting_start' || c[0] === 'start_system_audio')).toBe(false);
   });
 });

@@ -186,6 +186,10 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   /** The native recorder is in charge (levels, warnings and the other-side setting's name come from it). */
   const recorder = pipeline === 'recorder';
   const [recovering, setRecovering] = useState<string | null>(null);
+  /** Whether the card on screen is the B12 card (a recorder that stopped by itself), so a failed Write notes keeps it. */
+  const stoppedCardRef = useRef(false);
+  /** A Write notes save is out (a ref: two clicks in one frame both see the same render). */
+  const writingRef = useRef(false);
   // Whether this build carries the capture helper at all. Checked rather than
   // assumed so the other side is never offered where it cannot work.
   const [canCaptureSystem, setCanCaptureSystem] = useState(false);
@@ -492,17 +496,29 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           </PanelFrame>
         );
       }
-      const failure = startFailureCopy(errorCode, elapsedSeconds, Boolean(draftKept), recorder, formatElapsed(elapsedSeconds));
-      // B12: a recorder that stopped by itself with words kept offers to write the notes from them.
-      const writeFromKept = errorCode === 'recorder-failed' && failure.stopped && Boolean(draftKept) && Boolean(newestDraft);
+      // The B12 card stays when Write notes fails to save: it is still the card of a meeting that stopped by itself.
+      const keptCard = (errorCode === 'recorder-failed' || (stoppedCardRef.current && errorCode === 'recovered-save-failed')) && Boolean(draftKept) && Boolean(newestDraft);
+      stoppedCardRef.current = keptCard;
+      const failure = startFailureCopy(keptCard ? 'recorder-failed' : errorCode, elapsedSeconds, Boolean(draftKept), recorder, formatElapsed(elapsedSeconds));
+      const savedNotice = keptCard && errorCode === 'recovered-save-failed' ? recoveredNotice(errorCode) : null;
+      const writeFromKept = keptCard && failure.stopped;
       return (
         <PanelFrame docked={docked} label={failure.title}>
           <CouldNotStartBody
-            title={failure.title} body={failure.body} shakeKey={`failure-${failureSeq.current}`}
+            title={failure.title} body={savedNotice ? `${failure.body} ${savedNotice}` : failure.body} shakeKey={`failure-${failureSeq.current}`}
             // A meeting that stopped by itself keeps its words: Try again would discard them.
             onTryAgain={failure.stopped ? undefined : () => { void discard(); openStart(); }}
             onDismiss={discard}
-            primary={writeFromKept ? { label: 'Write notes', onClick: async () => { if (newestDraft && (await recoverDraft(newestDraft)) !== null) discard(); } } : undefined}
+            primary={writeFromKept ? { label: 'Write notes', onClick: async () => {
+              // One save at a time: a second click while it is out sends nothing (the same guard as the recovered card).
+              if (!newestDraft || recovering || writingRef.current) return;
+              writingRef.current = true;
+              setRecovering(newestDraft.startedAt);
+              const saved = await recoverDraft(newestDraft);
+              writingRef.current = false;
+              setRecovering(null);
+              if (saved !== null) discard();
+            } } : undefined}
             secondary={writeFromKept ? { label: 'Start again', onClick: () => { discard(); openStart(); } } : undefined}
           />
         </PanelFrame>
@@ -594,7 +610,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           {open && (
             <span style={{ whiteSpace: 'nowrap' }}>
               {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
-                : paused ? `Paused ${formatElapsed(elapsedSeconds)}`
+                : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
                 : state === 'finishing' ? 'Saving…' : 'Record'}
             </span>
           )}

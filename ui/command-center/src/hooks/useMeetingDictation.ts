@@ -61,7 +61,7 @@ export type MeetingFailureCode =
   | 'single-app-unavailable' | 'no-side-chosen' | 'pause-resume-failed'
   | 'piece-failed' | 'transcription-not-ready' | 'draft-unwritable' | 'save-failed' | 'previous-meeting-closing'
   | 'meeting-deleted'
-  | 'recorder-failed' | 'recorder-unsupported' | 'end-failed' | 'meeting-lost'
+  | 'recorder-failed' | 'recorder-unsupported' | 'end-failed' | 'meeting-lost' | 'recorder-not-ready'
   | 'unknown';
 
 export type MeetingDictationState =
@@ -85,6 +85,9 @@ export interface SavedNoteRef {
  *  short enough that a meeting never nears the 25 MB upload cap (at 16 kHz,
  *  45 s ≈ 1.4 MB) while allowing transcript updates during long calls. */
 export const MEETING_CHUNK_SECONDS = 45;
+
+/** How long Start waits for the recorder probe before saying Permagent is still getting ready. */
+export const PROBE_WAIT_MS = 3000;
 
 /** Marker left in the transcript where a chunk's transcription failed. */
 export const GAP_MARKER = '[… a segment could not be transcribed …]';
@@ -1404,7 +1407,20 @@ export function useMeetingDictation() {
     }
     // The native recorder owns capture when it is here; everything below is the old pipeline, untouched.
     // Which pipeline runs is decided only once the probe has settled (instant outside the desktop app).
-    await nativeReadyRef.current;
+    // The probe normally answers in milliseconds. If it has not within PROBE_WAIT_MS it is hung: do not start on the old
+    // pipeline (this build retired its far-side capture, so it would record the microphone alone without saying so).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await Promise.race([
+      nativeReadyRef.current.then(() => true),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), PROBE_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (!settled && nativeCapsRef.current === undefined) {
+      setError('Permagent is still getting ready.', 'recorder-not-ready');
+      resetMeetingFields();
+      moveTo('error');
+      return;
+    }
     // A second click that passed the guards above while this awaited must not start a second meeting.
     if (startingRef.current || stoppingRef.current || resumingRef.current || savingRef.current) return;
     if (nativeCapsRef.current?.recorder) {
@@ -2629,6 +2645,7 @@ export function useMeetingDictation() {
       ending: false, stopped: false, backfill: st.backfill ?? 0, waiters: [],
     };
     nativeRef.current = session;
+    pipelineUsedRef.current = 'native'; // a Discard after a reload deletes this meeting's audio too
     meetingIdRef.current = id;
     startedAtRef.current = new Date(d.startedAt);
     targetRef.current = { projectId: d.projectId, projectName: d.projectName };

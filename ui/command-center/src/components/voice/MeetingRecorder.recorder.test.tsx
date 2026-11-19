@@ -29,6 +29,7 @@ const { mockDictation } = vi.hoisted(() => ({
     levels: { you: [0.2, 0.6, 0.9], them: [0.1, 0.3, 0.7] } as { you: number[]; them: number[] } | undefined,
     nativeWarnings: [] as Array<{ code: string; detail?: string; since: number }>,
     nativeHeard: { you: true, them: true, since: 0 },
+    pausedTimeKnown: true, nativeStarting: false,
   },
 }));
 vi.mock('../../hooks/useMeetingDictation', async original => ({
@@ -147,6 +148,42 @@ describe('the cards on the recorder', () => {
     await act(async () => { Array.from(card.querySelectorAll('button')).find(b => b.textContent === 'Write notes')!.click(); });
     expect(recoverDraft).toHaveBeenCalledWith(draft);
     expect(mockDictation.discard).toHaveBeenCalled();
+  });
+
+  it('Write notes sends one save while it is out; if it fails the B12 card stays, with "Could not save it", never "Could not start"', async () => {
+    const draft = { projectId: 'fixture', projectName: 'Synthetic review', startedAt: '2026-11-18T10:00:00.000Z', parts: [], farParts: [], recordingId: 'm1', native: { segments: [], sources: { mic: true, system: true, app: null }, clockZero: 0 } };
+    let finish!: (v: null) => void;
+    const recoverDraft = vi.fn(() => new Promise<null>(res => { finish = res; }));
+    Object.assign(mockDictation, { state: 'error', errorCode: 'recorder-failed', elapsedSeconds: 1900, draftKept: true, recoveredDrafts: [draft], recoverDraft });
+    await render();
+    const write = () => Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Write notes')!;
+    await act(async () => { write().click(); write().click(); });
+    expect(recoverDraft).toHaveBeenCalledTimes(1);
+    // The save fails: the hook sets the recovered-save-failed code.
+    mockDictation.errorCode = 'recovered-save-failed';
+    await act(async () => { finish(null); await Promise.resolve(); });
+    await render();
+    const card = document.querySelector('[role="alert"]')!.parentElement!;
+    expect(card.textContent).toContain('Recording stopped');
+    expect(card.textContent).toContain('Everything up to 31:40 is saved.');
+    expect(card.textContent).toContain('Could not save it. Your words are still here.');
+    expect(card.textContent).not.toContain('Could not start');
+    expect(Array.from(card.querySelectorAll('button')).map(b => b.textContent)).toEqual(['Write notes', 'Start again']);
+    // And a second attempt is allowed again once the first has settled.
+    await act(async () => { await new Promise(r => setTimeout(r, 900)); }); // the button's own minimum pending phase
+    await act(async () => { write().click(); });
+    expect(recoverDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it('the sidebar row says "Paused" with no time when the pause instant is unknown', async () => {
+    Object.assign(mockDictation, { state: 'paused', pausedTimeKnown: false });
+    await render();
+    const row = document.querySelector('button[aria-label="Record meeting"]')!;
+    expect(row.textContent).toContain('Paused');
+    expect(row.textContent).not.toMatch(/Paused\s*\d/);
+    mockDictation.pausedTimeKnown = true;
+    await render();
+    expect(document.querySelector('button[aria-label="Record meeting"]')!.textContent).toMatch(/Paused\s*\d/);
   });
 
   it('with nothing kept, a stopped recorder says so plainly and offers only Dismiss', async () => {

@@ -32,6 +32,7 @@ const BODY: Partial<Record<MeetingFailureCode, string>> = {
   'other-side-refused': `Permagent cannot hear the other side. Turn on ${SYSTEM_SETTING_NAME} for Permagent in ${PATH}, then try again.`,
   'previous-meeting-closing': 'Permagent is still closing the last meeting. Try again in a moment.',
   'end-failed': 'The meeting could not be ended. Try again.',
+  'recorder-not-ready': 'Permagent is still getting ready. Try again in a moment.',
   'meeting-lost': 'The meeting could not be found after a reload. Its audio is kept on this Mac.',
   'recorder-failed': 'The recorder did not start. Quit and reopen Permagent, then try again.',
   'recorder-unsupported': 'This version of macOS cannot record the other side. Listen to your side only, or update macOS.',
@@ -75,7 +76,7 @@ export function recoveredNotice(code: MeetingFailureCode | null): string | null 
 
 /** Every sentence this module can put on screen (the banned-word test walks it). */
 export function allFailureSentences(): string[] {
-  const codes: MeetingFailureCode[] = ['recorder-failed', 'recorder-unsupported', 'end-failed', 'meeting-lost', 'mic-refused', 'no-mic', 'mic-busy', 'other-side-refused', 'other-side-failed', 'nothing-said', 'recovery-slots-full', 'recovered-save-failed', 'single-app-unavailable', 'no-side-chosen', 'pause-resume-failed', 'piece-failed', 'transcription-not-ready', 'draft-unwritable', 'save-failed', 'previous-meeting-closing', 'meeting-deleted', 'unknown'];
+  const codes: MeetingFailureCode[] = ['recorder-failed', 'recorder-unsupported', 'end-failed', 'meeting-lost', 'recorder-not-ready', 'mic-refused', 'no-mic', 'mic-busy', 'other-side-refused', 'other-side-failed', 'nothing-said', 'recovery-slots-full', 'recovered-save-failed', 'single-app-unavailable', 'no-side-chosen', 'pause-resume-failed', 'piece-failed', 'transcription-not-ready', 'draft-unwritable', 'save-failed', 'previous-meeting-closing', 'meeting-deleted', 'unknown'];
   return codes.flatMap(c => [startFailureCopy(c, 0).body, startFailureCopy(c, 30, true).title, startFailureCopy(c, 30, true).body, startFailureCopy(c, 0, false, true).body, startFailureCopy(c, 30, true, true, '0:30').body, recoveredNotice(c) ?? '']).filter(Boolean);
 }
 
