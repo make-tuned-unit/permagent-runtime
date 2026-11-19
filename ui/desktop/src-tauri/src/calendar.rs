@@ -42,6 +42,15 @@ pub struct CalendarEvent {
     pub attendees: u32,
     /// The event's URL field (a meeting link), when it has one.
     pub url: Option<String>,
+    /// Invitees other than the owner, at most `MAX_PEOPLE`, with an email when
+    /// EventKit gives one. `attendees` above stays the raw count.
+    pub people: Vec<Person>,
+    /// The first call link found in the url, location or notes (https, known
+    /// call host). The notes themselves are never returned.
+    pub call_link: Option<String>,
+    pub call_host: Option<String>,
+    /// The owner has declined this event.
+    pub declined: bool,
 }
 
 /// System Settings > Privacy & Security > Calendars. When access has been
@@ -212,12 +221,190 @@ fn day_window(days: u32) -> (i64, i64) {
     (start, end)
 }
 
+// ---------------------------------------------------------------------------
+// Call detection (node D2): people, call links, "the event happening now".
+// Contract: call_detect.rs. Pure helpers first; the EventKit reads are in `macos`.
+// ---------------------------------------------------------------------------
+
+/// At most this many invitees are returned per event.
+pub const MAX_PEOPLE: usize = 50;
+/// `calendar_now` takes an event that starts up to this long AFTER now (the
+/// quiet line appears 2 minutes before the start)...
+pub const NOW_EARLY_MS: i64 = 2 * 60 * 1000;
+/// ...or started up to this long BEFORE now (a late joiner still gets the title).
+pub const NOW_LATE_MS: i64 = 10 * 60 * 1000;
+
+/// An invitee. `email` comes from the participant's `mailto:` URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Person {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// `mailto:Ann@Example.com?subject=x` to `ann@example.com`. Anything that is
+/// not a plain single address is `None`.
+pub fn email_from_mailto(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("mailto") {
+        return None;
+    }
+    let addr = rest.split('?').next()?.trim();
+    if addr.is_empty() || addr.len() > 254 {
+        return None;
+    }
+    if addr.chars().any(|c| c.is_whitespace() || matches!(c, '%' | '<' | '>' | ',' | ';' | '"')) {
+        return None;
+    }
+    let (local, domain) = addr.split_once('@')?;
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return None;
+    }
+    Some(addr.to_ascii_lowercase())
+}
+
+/// One invitee from EventKit's name and URL. A missing name falls back to the
+/// address; neither gives `None`.
+pub fn person_from(name: Option<&str>, url: Option<&str>) -> Option<Person> {
+    let email = url.and_then(email_from_mailto);
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    match (name, email) {
+        (Some(n), email) => Some(Person { name: n.chars().take(120).collect(), email }),
+        (None, Some(e)) => Some(Person { name: e.clone(), email: Some(e) }),
+        (None, None) => None,
+    }
+}
+
+fn host_is_or_under(host: &str, base: &str) -> bool {
+    host == base || (host.len() > base.len() && host.ends_with(base) && host.as_bytes()[host.len() - base.len() - 1] == b'.')
+}
+
+/// Is this an https link to a known call host (Zoom, Meet, Teams, Webex,
+/// Whereby, Around, FaceTime, and a few more) with a real path?
+pub fn is_call_url(url: &url::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return false;
+    }
+    if url.path().len() < 2 {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let under = |b: &str| host_is_or_under(host, b);
+    host == "meet.google.com"
+        || under("zoom.us")
+        || under("zoom.com")
+        || under("zoomgov.com")
+        || host == "teams.microsoft.com"
+        || host == "teams.live.com"
+        || under("teams.microsoft.us")
+        || under("webex.com")
+        || under("whereby.com")
+        || under("around.co")
+        || host == "facetime.apple.com"
+        || host == "meet.jit.si"
+        || under("8x8.vc")
+        || under("daily.co")
+        || under("gather.town")
+        || under("riverside.fm")
+        || (host == "cal.com" && url.path().starts_with("/video/"))
+}
+
+/// The first call link in `texts` (searched in the order given, each text left
+/// to right), as `(link, host)`. Texts are the event's url, location and notes;
+/// the notes themselves never leave this function.
+pub fn extract_call_link(texts: &[Option<&str>]) -> Option<(String, String)> {
+    const SCHEME: &str = "https://";
+    for text in texts.iter().flatten() {
+        // ASCII lower-casing keeps every byte offset.
+        let lower = text.to_ascii_lowercase();
+        let mut from = 0usize;
+        while let Some(i) = lower[from..].find(SCHEME) {
+            let start = from + i;
+            let rest = &text[start..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']'))
+                .unwrap_or(rest.len());
+            let candidate = rest[..end].trim_end_matches(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+            if let Ok(parsed) = url::Url::parse(candidate) {
+                if is_call_url(&parsed) {
+                    if let Some(host) = parsed.host_str() {
+                        return Some((parsed.to_string(), host.to_string()));
+                    }
+                }
+            }
+            from = start + SCHEME.len();
+        }
+    }
+    None
+}
+
+/// The event `calendar_now` reports: starts within `[now - NOW_LATE_MS (10 min),
+/// now + NOW_EARLY_MS (2 min)]`, has not ended, is not all-day and not declined by the
+/// owner; the closest start wins, an event with a call link first on a tie.
+pub fn pick_now_event(events: &[CalendarEvent], now_ms: i64) -> Option<&CalendarEvent> {
+    events
+        .iter()
+        .filter(|e| {
+            !e.all_day
+                && !e.declined
+                && e.end_ms > now_ms
+                && e.start_ms >= now_ms - NOW_LATE_MS
+                && e.start_ms <= now_ms + NOW_EARLY_MS
+        })
+        .min_by_key(|e| ((e.start_ms - now_ms).abs(), e.call_link.is_none()))
+}
+
+/// What `calendar_now` returns (contract: `CalendarNow`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarNow {
+    pub event_id: String,
+    pub title: String,
+    pub starts_at_ms: i64,
+    pub ends_at_ms: i64,
+    pub attendees: Vec<Person>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_host: Option<String>,
+}
+
+impl From<&CalendarEvent> for CalendarNow {
+    fn from(e: &CalendarEvent) -> CalendarNow {
+        CalendarNow {
+            event_id: e.id.clone(),
+            title: e.title.clone(),
+            starts_at_ms: e.start_ms,
+            ends_at_ms: e.end_ms,
+            attendees: e.people.clone(),
+            call_link: e.call_link.clone(),
+            call_host: e.call_host.clone(),
+        }
+    }
+}
+
+/// The calendar event happening about now, for pre-filling the Start popover
+/// and for the call-detection rules. NEVER asks for calendar access: when
+/// access is not already full (not determined, denied, write-only, restricted,
+/// or any EventKit failure) the answer is `None`.
+#[tauri::command]
+pub async fn calendar_now() -> Option<CalendarNow> {
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(macos::now_event).await.ok().flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use super::CalendarEvent;
     use block2::RcBlock;
     use objc2::runtime::Bool;
-    use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStore};
+    use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStore, EKParticipantStatus};
     use objc2_foundation::{NSDate, NSError};
     use std::panic::AssertUnwindSafe;
     use std::sync::mpsc;
@@ -342,6 +529,19 @@ mod macos {
         events_between(start_secs, end_secs)
     }
 
+    /// The event happening about now (see `super::pick_now_event`). Reads only
+    /// when access is ALREADY full: this path never raises the system prompt.
+    pub fn now_event() -> Option<super::CalendarNow> {
+        if status() != EKAuthorizationStatus::FullAccess {
+            return None;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let from = (now_ms - super::NOW_LATE_MS) / 1000;
+        let to = (now_ms + super::NOW_EARLY_MS) / 1000 + 1;
+        let events = events_between(from, to).ok()?;
+        super::pick_now_event(&events, now_ms).map(super::CalendarNow::from)
+    }
+
     /// Every event overlapping `[start_secs, end_secs)`, sorted by start.
     pub fn events_between(start_secs: i64, end_secs: i64) -> Result<Vec<CalendarEvent>, String> {
         let current = status();
@@ -371,15 +571,59 @@ mod macos {
                     .eventIdentifier()
                     .map(|i| i.to_string())
                     .unwrap_or_default();
-                let attendees = event
-                    .attendees()
-                    .map(|a| a.count() as u32)
-                    .unwrap_or(0);
+                let participants = event.attendees();
+                let attendees = participants.as_ref().map(|a| a.count() as u32).unwrap_or(0);
+                let mut people: Vec<super::Person> = Vec::new();
+                let mut declined = false;
+                if let Some(list) = participants.as_ref() {
+                    for p in list.to_vec() {
+                        if p.isCurrentUser() {
+                            if p.participantStatus() == EKParticipantStatus::Declined {
+                                declined = true;
+                            }
+                            continue;
+                        }
+                        if people.len() >= super::MAX_PEOPLE {
+                            continue;
+                        }
+                        let name = p.name().map(|n| n.to_string());
+                        // `-[EKParticipant URL]` is bound as non-optional and a nil
+                        // would panic through the binding (failing the whole read,
+                        // which also feeds the Home card), so read it nil-safely.
+                        let mailto: Option<String> = {
+                            use objc2::msg_send;
+                            use objc2::runtime::AnyObject;
+                            let url_obj: *mut AnyObject = msg_send![&*p, URL];
+                            if url_obj.is_null() {
+                                None
+                            } else {
+                                let text: *mut AnyObject = msg_send![url_obj, absoluteString];
+                                if text.is_null() {
+                                    None
+                                } else {
+                                    Some((&*(text as *const objc2_foundation::NSString)).to_string())
+                                }
+                            }
+                        };
+                        if let Some(person) = super::person_from(name.as_deref(), mailto.as_deref()) {
+                            people.push(person);
+                        }
+                    }
+                }
                 let url = event
                     .URL()
                     .and_then(|u| u.absoluteString())
                     .map(|u| u.to_string())
                     .filter(|u| !u.trim().is_empty());
+                let notes = event.notes().map(|n| n.to_string());
+                let (call_link, call_host) = match super::extract_call_link(&[
+                    url.as_deref(),
+                    location.as_deref(),
+                    notes.as_deref(),
+                ]) {
+                    Some((link, host)) => (Some(link), Some(host)),
+                    None => (None, None),
+                };
                 out.push(CalendarEvent {
                     id,
                     title: event.title().to_string(),
@@ -390,6 +634,10 @@ mod macos {
                     location,
                     attendees,
                     url,
+                    people,
+                    call_link,
+                    call_host,
+                    declined,
                 });
             }
             out
@@ -431,5 +679,189 @@ mod tests {
         assert!(parse_range("2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z").is_err());
         assert!(parse_range("2026-10-01T00:00:00Z", "2027-10-01T00:00:00Z").is_err());
         assert!(parse_range("yesterday", "2026-10-01T00:00:00Z").is_err());
+    }
+}
+
+#[cfg(test)]
+mod now_tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000_000;
+    const MIN: i64 = 60_000;
+
+    fn ev(id: &str, start_min: i64, len_min: i64) -> CalendarEvent {
+        CalendarEvent {
+            id: id.to_string(),
+            title: format!("Event {id}"),
+            start_ms: NOW + start_min * MIN,
+            end_ms: NOW + (start_min + len_min) * MIN,
+            all_day: false,
+            calendar: "Work".to_string(),
+            location: None,
+            attendees: 0,
+            url: None,
+            people: Vec::new(),
+            call_link: None,
+            call_host: None,
+            declined: false,
+        }
+    }
+
+    fn link(texts: &[Option<&str>]) -> Option<String> {
+        extract_call_link(texts).map(|(l, _)| l)
+    }
+
+    #[test]
+    fn meet_zoom_teams_webex_whereby_around_facetime_links_are_found() {
+        let cases: [(&str, &str, &str); 8] = [
+            ("Dial in at https://meet.google.com/abc-defg-hij.", "https://meet.google.com/abc-defg-hij", "meet.google.com"),
+            (
+                "Join Zoom Meeting\nhttps://us02web.zoom.us/j/81234567890?pwd=AbC123\n\nMeeting ID: 812 3456 7890",
+                "https://us02web.zoom.us/j/81234567890?pwd=AbC123",
+                "us02web.zoom.us",
+            ),
+            (
+                "Join the meeting now <https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%7d>",
+                "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%7d",
+                "teams.microsoft.com",
+            ),
+            ("https://acme.webex.com/meet/jo", "https://acme.webex.com/meet/jo", "acme.webex.com"),
+            ("(https://whereby.com/acme-standup)", "https://whereby.com/acme-standup", "whereby.com"),
+            ("see https://around.co/r/standup, thanks", "https://around.co/r/standup", "around.co"),
+            ("https://facetime.apple.com/join#v=1&p=abcDEF&k=xyz", "https://facetime.apple.com/join#v=1&p=abcDEF&k=xyz", "facetime.apple.com"),
+            ("HTTPS://Zoom.US/my/standup", "https://zoom.us/my/standup", "zoom.us"),
+        ];
+        for (text, want_link, want_host) in cases {
+            let got = extract_call_link(&[Some(text)]).unwrap_or_else(|| panic!("no link in {text}"));
+            assert_eq!(got.0, want_link, "{text}");
+            assert_eq!(got.1, want_host, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_url_field_is_searched_before_location_before_notes_and_non_call_links_are_skipped() {
+        let got = link(&[
+            Some("https://calendar.google.com/event?eid=x"),
+            Some("Room 3 https://meet.google.com/aaa-bbbb-ccc"),
+            Some("https://zoom.us/j/1"),
+        ]);
+        assert_eq!(got.as_deref(), Some("https://meet.google.com/aaa-bbbb-ccc"));
+        let got = link(&[None, None, Some("agenda https://docs.google.com/x then https://zoom.us/j/99")]);
+        assert_eq!(got.as_deref(), Some("https://zoom.us/j/99"));
+        assert_eq!(link(&[None, Some(""), Some("no link here")]), None);
+    }
+
+    #[test]
+    fn look_alike_pathless_insecure_and_credentialed_links_are_refused() {
+        for bad in [
+            "https://zoom.us.evil.com/j/1",
+            "https://evilzoom.us/j/1",
+            "https://meet.google.com.evil.com/abc",
+            "https://notmeet.google.com/abc",
+            "https://zoom.us@evil.com/j/1",
+            "https://user:pw@zoom.us/j/1",
+            "https://zoom.us/",
+            "https://zoom.us",
+            "http://zoom.us/j/1",
+            "https://zoom.us:8443/j/1",
+            "https://teams.microsoft.com.evil.example/l/x",
+            "https://cal.com/someone",
+        ] {
+            assert_eq!(link(&[Some(bad)]), None, "{bad}");
+        }
+        assert!(link(&[Some("https://cal.com/video/abc123")]).is_some());
+    }
+
+    #[test]
+    fn mailto_addresses_become_lowercase_emails_and_nothing_else_does() {
+        assert_eq!(email_from_mailto("mailto:Ann@Example.com").as_deref(), Some("ann@example.com"));
+        assert_eq!(email_from_mailto("MAILTO:bo@x.org?subject=hi").as_deref(), Some("bo@x.org"));
+        for bad in ["", "mailto:", "mailto:nobody", "mailto:a@b@c", "mailto:a b@c.com", "https://x.com", "/principal/abc", "mailto:a@b.com,c@d.com"] {
+            assert_eq!(email_from_mailto(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn people_keep_name_and_email_and_fall_back_sensibly() {
+        assert_eq!(
+            person_from(Some(" Ann Lee "), Some("mailto:ann@x.com")),
+            Some(Person { name: "Ann Lee".into(), email: Some("ann@x.com".into()) })
+        );
+        assert_eq!(
+            person_from(Some("Bo"), Some("/principal/odd")),
+            Some(Person { name: "Bo".into(), email: None })
+        );
+        assert_eq!(
+            person_from(None, Some("mailto:cy@x.com")),
+            Some(Person { name: "cy@x.com".into(), email: Some("cy@x.com".into()) })
+        );
+        assert_eq!(person_from(Some("  "), None), None);
+        let json = serde_json::to_value(person_from(Some("Bo"), None).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({"name": "Bo"}));
+    }
+
+    #[test]
+    fn now_window_is_ten_minutes_back_and_two_forward() {
+        for e in [ev("a", -8, 60), ev("b", 2, 30), ev("c", 0, 30), ev("d", -10, 60)] {
+            assert!(pick_now_event(std::slice::from_ref(&e), NOW).is_some(), "{}", e.id);
+        }
+        for e in [ev("late", -11, 60), ev("early", 5, 30)] {
+            assert!(pick_now_event(std::slice::from_ref(&e), NOW).is_none(), "{}", e.id);
+        }
+        // Started in the window but already over.
+        assert!(pick_now_event(&[ev("over", -1, 0)], NOW).is_none());
+    }
+
+    #[test]
+    fn now_skips_all_day_and_declined_and_takes_the_closest_start() {
+        let mut allday = ev("allday", 0, 600);
+        allday.all_day = true;
+        let mut declined = ev("declined", 0, 30);
+        declined.declined = true;
+        let far = ev("far", -8, 30);
+        let near = ev("near", 1, 30);
+        let evs = [allday, declined, far, near];
+        assert_eq!(pick_now_event(&evs, NOW).map(|e| e.id.as_str()), Some("near"));
+        // A tie goes to the one with a call link.
+        let plain = ev("plain", 1, 30);
+        let mut linked = ev("linked", 1, 30);
+        linked.call_link = Some("https://meet.google.com/a-b-c".into());
+        assert_eq!(pick_now_event(&[plain, linked], NOW).map(|e| e.id.as_str()), Some("linked"));
+    }
+
+    #[test]
+    fn calendar_now_serialises_as_the_contract_says_and_omits_notes() {
+        let mut e = ev("e1", 1, 30);
+        e.people = vec![Person { name: "Ann".into(), email: Some("ann@x.com".into()) }];
+        e.call_link = Some("https://zoom.us/j/1".into());
+        e.call_host = Some("zoom.us".into());
+        let v = serde_json::to_value(CalendarNow::from(&e)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "eventId": "e1",
+                "title": "Event e1",
+                "startsAtMs": NOW + MIN,
+                "endsAtMs": NOW + 31 * MIN,
+                "attendees": [{"name": "Ann", "email": "ann@x.com"}],
+                "callLink": "https://zoom.us/j/1",
+                "callHost": "zoom.us"
+            })
+        );
+        let v = serde_json::to_value(CalendarNow::from(&ev("e2", 1, 30))).unwrap();
+        assert!(v.get("callLink").is_none() && v.get("callHost").is_none());
+    }
+
+    #[test]
+    fn calendar_now_never_asks_for_access() {
+        let src = include_str!("calendar.rs");
+        let body = src
+            .split(concat!("pub fn now_", "event()"))
+            .nth(1)
+            .and_then(|t| t.split("\n    }\n").next())
+            .expect("now_event body");
+        assert!(!body.contains(concat!("request_", "access")), "now_event must not prompt");
+        assert!(!body.contains(concat!("requestFull", "Access")), "now_event must not prompt");
+        assert!(body.contains("FullAccess"), "now_event must check for full access first");
     }
 }

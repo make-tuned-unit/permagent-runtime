@@ -6,6 +6,7 @@ mod accessibility;
 mod activity;
 mod browser;
 mod calendar;
+mod call_detect;
 mod chrome;
 mod daemon;
 mod files;
@@ -391,6 +392,7 @@ fn main() {
         .manage(browser::BrowserSessions::new())
         .manage(system_audio::SystemAudioState::new())
         .manage(meeting_recorder::MeetingRecorderState::new())
+        .manage(call_detect::CallDetectState::new())
         // Every app command passes ipc_origin::guard first: Tauri gives EVERY
         // webview the command bridge, including the in-app browser's remote
         // pages, and does not origin-check app commands itself.
@@ -450,6 +452,12 @@ fn main() {
             calendar::calendar_events_in_range,
             calendar::open_calendar_app,
             calendar::open_calendar_privacy_settings,
+            // Call detection (contract: call_detect.rs). Reads only; starts nothing.
+            calendar::calendar_now,
+            call_detect::call_detect_state,
+            call_detect::call_detect_decline,
+            call_detect::call_detect_never_list,
+            call_detect::call_detect_never_remove,
         ]))
         .setup(|app| {
             // `transparent: true` in the config does not survive the signed
@@ -470,6 +478,10 @@ fn main() {
             // native value is pushed to the webview instead — once on demand,
             // and on every accessibility-options change from here on.
             accessibility::watch(app.handle());
+            // In-app call signal poller (D1a): reads each browser tab's
+            // microphone/camera capture state once a second and emits
+            // `call_signal` / `call_signal_cleared`. Never starts a recording.
+            call_detect::start(app.handle().clone());
             // The main window's traffic-light position comes from
             // tauri.conf.json (the only path that works under `unstable` —
             // chrome.rs documents why). This is belt-and-braces for the case
