@@ -36,6 +36,7 @@ import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
+import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
 import { AgentsPanel } from './agents/AgentsPanel';
 import { timeAgo } from './format';
@@ -448,6 +449,7 @@ export function PreferencesPanel() {
           </Select>
         </Row>
       </Section>
+      <CallOfferSettings />
       <Section title="Your code" sub="Where you keep your repositories on this machine. Asked during setup; changeable here at any time.">
         <DevRootsSection />
       </Section>

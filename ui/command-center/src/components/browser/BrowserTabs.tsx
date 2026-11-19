@@ -1,5 +1,5 @@
 import { type CSSProperties } from 'react';
-import { FiPlus, FiX, FiGlobe, FiExternalLink } from 'react-icons/fi';
+import { FiPlus, FiX, FiGlobe, FiExternalLink, FiMic } from 'react-icons/fi';
 import { font, radius, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -7,6 +7,7 @@ import { CycleTabsButton } from '../build/CycleTabsButton';
 import { CHROME_GEOM, chromeBareVars, dangerWash } from './browserChrome';
 
 import { Tooltip } from '../common/Tooltip';
+import { glyphTooltip } from '../../lib/callDecider';
 export interface BrowserTab {
   id: string;
   label: string;
@@ -24,6 +25,8 @@ interface BrowserTabsProps {
   onNewTab: () => void;
   onCycleTab: () => void;
   onPopOut?: () => void;
+  /** Tabs using the microphone: `call` while one is, `notes` while notes are taken on it (call detection). */
+  callGlyphs?: Record<string, 'call' | 'notes'>;
 }
 
 export function BrowserTabs({
@@ -35,6 +38,7 @@ export function BrowserTabs({
   onNewTab,
   onCycleTab,
   onPopOut,
+  callGlyphs,
 }: BrowserTabsProps) {
   const { colors } = useTheme();
   /** Trailing glyphs: ink only on the shared glass plane (D2/D3). */
@@ -82,6 +86,11 @@ export function BrowserTabs({
               } as CSSProperties}
             >
               <Button size="legacy" colors={colors} variant="bare" aria-label={`Switch to tab: ${tab.label || 'New Tab'}`} onClick={() => onSelectTab(tab.id)} style={{ ...chromeBareVars(colors, { pad: "0", radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, minWidth: 0 }}>
+              {tab.webviewId && callGlyphs?.[tab.webviewId] && (
+                <span role="img" aria-label={glyphTooltip(callGlyphs[tab.webviewId])} title={glyphTooltip(callGlyphs[tab.webviewId])} data-call-glyph={callGlyphs[tab.webviewId]} className="pa-mtg-fade" style={{ display: 'inline-flex', color: isActive ? colors.cyan : colors.textMutedOnGlass }}>
+                  <FiMic size={11} aria-hidden="true" />
+                </span>
+              )}
               <FiGlobe size={11} className={tab.loading ? 'animate-spin' : ''} />
               <span className="truncate max-w-[120px]">
                 {tab.label || 'New Tab'}

@@ -20,6 +20,8 @@ import {
 } from 'react-icons/fi';
 import { BrowserTabs, type BrowserTab } from './BrowserTabs';
 import { BookmarksBar } from './BookmarksBar';
+import { BookmarksSlot } from '../voice/CallOfferSurfaces';
+import { useCallDecision, useCallOfferStore } from '../../lib/callOfferStore';
 import {
   ADDRESS_RADIUS,
   CHROME_GEOM,
@@ -255,6 +257,18 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [tabs]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
+
+  // Call detection: which tabs exist and which one is in front (the main window's Browser only; a pop-out
+  // window has no detector of its own). The tab glyph and the offer row read the one shared decision.
+  const callGlyphs = useCallDecision().glyphs;
+  useEffect(() => {
+    if (detached) return;
+    useCallOfferStore.getState().publishBrowser(
+      tabs.flatMap((t) => (t.webviewId ? [{ webviewId: t.webviewId, url: t.url, title: t.label }] : [])),
+      activeTab?.webviewId ?? null,
+    );
+  }, [tabs, activeTab?.webviewId, detached]);
+  useEffect(() => () => { if (!detached) useCallOfferStore.getState().clearBrowser(); }, [detached]);
 
   // ── The address bar mirrors the ACTIVE TAB'S URL. One source of truth ──
   //
@@ -1189,6 +1203,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     if (tab?.webviewId && apiRef.current) {
       try {
         await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId });
+        // The owner confirmed this close (not a reap, a pop-out or an OAuth tab): the one thing that may
+        // start the call-ended countdown, together with the shell's own `closed` event.
+        useCallOfferStore.getState().noteOwnerClosed(tab.webviewId);
         emitActivity(apiRef.current, 'browser_session_ended', { tab_id: tab.id });
       } catch (error) {
         console.error('[browser] close failed; tab retained for retry:', error);
@@ -1447,6 +1464,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           onNewTab={handleNewTab}
           onCycleTab={() => cycleTabs()}
           onPopOut={detached ? undefined : popOutActive}
+          callGlyphs={callGlyphs}
         />
 
         {/* URL bar */}
@@ -1606,13 +1624,15 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         </div>
 
         {/* Bookmarks + saved tab sets row (#790) — daemon-persisted state */}
-        <BookmarksBar
-          currentUrl={activeTab?.url ?? ''}
-          currentTitle={activeTab?.label ?? ''}
-          openTabs={tabs}
-          onNavigate={handleNavigate}
-          onOpenInNewTab={handleOpenUrl}
-        />
+        <BookmarksSlot>
+          <BookmarksBar
+            currentUrl={activeTab?.url ?? ''}
+            currentTitle={activeTab?.label ?? ''}
+            openTabs={tabs}
+            onNavigate={handleNavigate}
+            onOpenInNewTab={handleOpenUrl}
+          />
+        </BookmarksSlot>
       </div>
 
       {/* Content area — opaque (D1). The child webview overlays this div;

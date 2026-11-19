@@ -47,6 +47,9 @@ import { PanelFrame } from './PanelFrame';
 import { RecoveredMeetingCardBody, recoveredSummary } from './RecoveredMeetingCard';
 import { openMeeting } from './openMeeting';
 import { anchorFromRect, onNewMeeting, type NewMeetingAnchor } from '../meetings/newMeeting';
+import { meetingSoundBlocked } from '../../lib/meetingRecorder';
+import { panelVisibleFor, prefillForEvent, prefillForOffer, type StartPrefill } from '../../lib/callDecider';
+import { useCallDecision, useCallOfferStore } from '../../lib/callOfferStore';
 
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
@@ -126,10 +129,19 @@ export function summaryLeadLines(markdown: string | null | undefined, max = 2): 
 
 /** What the rail row will actually do. While a meeting is live it SURFACES the
  *  panel (a misclick must never end a live meeting). */
-export function recordButtonTooltip(state: MeetingDictationState): string {
+export function recordButtonTooltip(state: MeetingDictationState, hint?: { dot?: string | null; event?: string | null }): string {
+  if (state === 'idle' || state === 'error') {
+    if (hint?.dot) return `${hint.dot} Take notes?`;
+    if (hint?.event) return `${hint.event}. Record meeting`;
+  }
   if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') return 'Show the meeting';
   if (state === 'finishing') return 'Saving the meeting…';
   return 'Start a meeting';
+}
+
+/** "2:00 PM": the event's start in the owner's own clock. */
+export function eventTime(ms: number): string {
+  try { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch { return ''; }
 }
 
 const LIVE_STATES: MeetingDictationState[] = ['recording', 'pausing', 'paused', 'stop-unconfirmed', 'resuming'];
@@ -205,6 +217,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   stateRef.current = state;
   const closeStart = useCallback(() => {
     setStartOpen(false);
+    setPrefill(null);
     // Only when no meeting is in hand: a paused or live meeting's title and
     // people belong to IT, not to this popover session.
     if (stateRef.current === 'idle' || stateRef.current === 'error') clearMeetingFields();
@@ -213,10 +226,15 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const live = LIVE_STATES.includes(state);
   const busy = live || state === 'finishing';
   /** Open Start beside the Record row, or beside `anchor` when a caller names one. */
-  const openStart = useCallback((anchor?: NewMeetingAnchor) => {
+  // What a call offer or a calendar event put in Start (design 3.8); null for a plain Start.
+  const [prefill, setPrefill] = useState<StartPrefill | null>(null);
+  const prefillRef = useRef<StartPrefill | null>(null);
+  prefillRef.current = prefill;
+  const openStart = useCallback((anchor?: NewMeetingAnchor, withPrefill: StartPrefill | null = null) => {
     popoverAnchor.current = anchor instanceof HTMLElement ? anchor : anchor ? anchorFromRect(anchor) : recordRef.current;
-    // Beside the rail row; under any other element (the library's button).
+    // Beside the rail row; under any other element (the library's button, the offer's own button).
     setPopoverPlacement(anchor ? 'bottom-end' : 'right-end');
+    setPrefill(withPrefill);
     setStartOpen(true);
   }, []);
   // "New meeting" from the library: with no meeting in hand, open Start there;
@@ -237,6 +255,16 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     else if (state !== 'finishing') openStart();
     consumeNavigationRequest('recordOpen', recordOpenRequest);
   }, [recordOpenRequest, state, live, openStart]);
+
+  // `Take notes` on an offer (in the Browser's strip or the rail block): open Start with the call in it.
+  // Detection never starts anything; with a meeting in hand the panel is surfaced instead.
+  const callRequest = useCallOfferStore(s => s.request);
+  useEffect(() => {
+    if (!callRequest) return;
+    if (liveRef.current) useCommandCenter.getState().openChatDock();
+    else if (!finishingRef.current) openStart(callRequest.anchor ?? undefined, callRequest.prefill);
+    useCallOfferStore.getState().consumeRequest(callRequest.seq);
+  }, [callRequest, openStart]);
 
   // The native browser webview composites above ALL DOM (the corner-cede
   // trap) — without this, the popover opens BEHIND an open web call.
@@ -316,10 +344,13 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     loadProjects();
     setAutoTitle(meetingNoteTitle(new Date()));
     const stored = read(LAST_LISTEN_KEY);
-    if (stored) {
+    if (prefillRef.current?.detected) {
+      // A detected call has two sides, heard through everything this Mac plays; the owner can change it in Options.
+      setRecordMic(true); setSystemAudioApp(null); if (canCaptureSystem) setSystemAudio(true);
+    } else if (stored) {
       try { const l = JSON.parse(stored) as { mic?: boolean; system?: boolean }; if (typeof l.mic === 'boolean') setRecordMic(l.mic); if (typeof l.system === 'boolean') setSystemAudio(l.system); } catch { /* ignore */ }
     } else if (canCaptureSystem) setSystemAudio(true); // first time: both sides where this Mac can
-  }, [startOpen, loadProjects, canCaptureSystem, setRecordMic, setSystemAudio]);
+  }, [startOpen, loadProjects, canCaptureSystem, setRecordMic, setSystemAudio, setSystemAudioApp]);
 
   // Pre-fill, in order: the project open in Projects now; the last meeting's
   // project; the only project. Otherwise empty ("Choose a project").
@@ -331,6 +362,18 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     const pick = open ?? (last && projects.some(p => p.id === last) ? last : null) ?? (projects.length === 1 ? projects[0].id : null);
     if (pick) setSelectedId(pick);
   }, [startOpen, projects, selectedId]);
+
+  // The title and people from the call's calendar event, or the tab's cleaned title. Applied once per
+  // opening; closing without starting forgets them (closeStart).
+  const appliedPrefill = useRef<StartPrefill | null>(null);
+  useEffect(() => {
+    if (!startOpen || !prefill || appliedPrefill.current === prefill) return;
+    appliedPrefill.current = prefill;
+    clearMeetingFields();
+    if (prefill.title) setMeetingTitle(prefill.title);
+    for (const p of prefill.people) addAttendee({ displayName: p.displayName, email: p.email });
+  }, [startOpen, prefill, clearMeetingFields, setMeetingTitle, addAttendee]);
+  useEffect(() => { if (!startOpen) appliedPrefill.current = null; }, [startOpen]);
 
   // Dock the panel into the chat sidebar when it's open: the dock is a flex
   // SIBLING of <main>, so it sits beside the native browser webview rather than
@@ -357,14 +400,37 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   }, [chatDockOpen, showPanel]);
   const docked = dockSlot !== null;
 
+  // Tell the Decider what the recorder is doing: no offer while a meeting exists, and where the live
+  // panel can be read (a floating one sits under the in-app browser). The own-sound gate counts too.
+  const browserOnScreen = useCallOfferStore(s => s.state.env.buildVisible);
+  const meetingExists = state !== 'idle' && state !== 'error';
+  const panelOn = panelVisibleFor({ live, docked, browserOnScreen, documentVisible: typeof document === 'undefined' || document.visibilityState !== 'hidden' });
+  useEffect(() => {
+    useCallOfferStore.getState().patchEnv({ recorderIdle: !meetingExists && !meetingSoundBlocked(), panelVisible: panelOn });
+  }, [meetingExists, panelOn]);
+  // A finished or failed meeting forgets its call.
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    if (meetingExists) { wasBusy.current = true; return; }
+    if (wasBusy.current || state === 'error') { wasBusy.current = false; useCallOfferStore.getState().dispatch({ type: 'unbind' }); }
+  }, [meetingExists, state]);
+
   const canStartNow = Boolean(selectedId) && (recordMic || systemAudio) && chosenAppState === 'available' && dictationReadiness.status === 'ready';
   const handleStart = useCallback(async () => {
     const project = projects?.find(p => p.id === selectedId);
     // No side, an unavailable app or unready transcription never leaves the popover.
     if (!project || !canStartNow) return;
     write(LAST_PROJECT_KEY, project.id);
-    write(LAST_LISTEN_KEY, JSON.stringify({ mic: recordMic, system: systemAudio }));
+    // A detected call's two sides are this meeting's choice, not the owner's standing one.
+    if (!prefillRef.current?.detected) write(LAST_LISTEN_KEY, JSON.stringify({ mic: recordMic, system: systemAudio }));
+    // The meeting is bound to the call it was offered for, or to the call heard in the last 6 seconds.
+    const calls = useCallOfferStore.getState();
+    const binding = prefillRef.current?.binding ?? null;
+    calls.dispatch(binding ? { type: 'bind', binding } : { type: 'bindRecent' });
     setStartOpen(false);
+    setPrefill(null);
+    // The in-app browser covers a floating panel: a call in a tab is taken notes on in the docked panel.
+    if (binding?.kind === 'tab' || useCallOfferStore.getState().state.binding?.kind === 'tab') useCommandCenter.getState().openChatDock();
     await start({ projectId: project.id, projectName: project.name });
     // The notepad is the point of the panel — put the cursor in it.
     requestAnimationFrame(() => notepadRef.current?.focus());
@@ -378,7 +444,12 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
       return;
     }
     if (state === 'finishing') return; // saving — let it finish
-    if (startOpen) closeStart(); else openStart();
+    if (startOpen) { closeStart(); return; }
+    // The rail dot, or the calendar's line, opens Start with what it knows; a plain Record opens it empty.
+    const d = useCallOfferStore.getState().decision;
+    if (d.surface === 'rail-dot' && d.offer) openStart(undefined, prefillForOffer(d.offer));
+    else if (d.calendarLine && !d.offer) openStart(undefined, prefillForEvent(d.calendarLine.event));
+    else openStart();
   };
 
   // Both resolve to whether a note actually landed: `stop`/`retrySave` report
@@ -411,6 +482,24 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
       draftPersistenceError, systemAudioCode: live ? systemAudioErrorCode : null, errorCode: live ? errorCode : null,
     });
 
+  // Call detection's two lines (design 4d). The countdown outranks everything (it must never run
+  // unseen); "the call looks over" sits below the failing-recording lines.
+  const call = useCallDecision();
+  const keep = () => useCallOfferStore.getState().dispatch({ type: 'keep' });
+  const failing = hint && ['stop-unconfirmed', 'save-failing', 'pause-resume-failed', 'end-failed'].includes(hint.code);
+  const shownHint: LiveHintValue | null = call.hint?.code === 'tab-closed'
+    ? { code: 'tab-closed', detail: String(call.hint.seconds ?? 8), action: { label: 'Keep recording', onClick: keep } }
+    : failing ? hint : call.hint?.code === 'call-over' ? { code: 'call-over' } : hint;
+  // The countdown reached zero while its line was on screen: end the meeting as End meeting would.
+  const handleStopRef = useRef<() => Promise<boolean>>(async () => false);
+  useEffect(() => {
+    if (!call.endMeeting) return;
+    useCallOfferStore.getState().endIssued();
+    void handleStopRef.current();
+  }, [call.endMeeting]);
+  handleStopRef.current = handleStop;
+  const boundHost = useCallOfferStore(s => (s.state.binding?.kind === 'tab' ? s.state.binding.host : null));
+
   // One shake per failure: a card that merely remounts (the dock opening) stays still.
   const failureSeq = useRef(0);
   const lastWasError = useRef(false);
@@ -436,12 +525,13 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             notes={userNotes} onNotes={setUserNotes} notepadRef={notepadRef}
             sides={meetingSidesOf(activeSources) ?? 'mic'}
             youHeard={youHeard} themHeard={themHeard}
-            hint={hint}
+            hint={shownHint}
             transcript={liveTranscript}
             lines={recorder ? liveLines : undefined}
             levels={recorder && levels ? levels : undefined}
             attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
             appName={activeSources?.app?.name ?? null}
+            callLabel={boundHost}
             canResume={!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed}
             onEnd={handleStop} onPause={pause} onResume={resume} onDiscard={discard}
           />
@@ -539,7 +629,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           fill marks the row only while its Start popover is open. Mirrors
           SidebarRow; it declares NO inline transition, so it snaps with the
           rail like every other nav row. */}
-      <Tooltip content={recordButtonTooltip(state)} placement="right">
+      <Tooltip content={recordButtonTooltip(state, { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null })} placement="right">
         <Button size="legacy"
           ref={recordRef}
           colors={colors}
@@ -572,6 +662,9 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         >
           <span style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
             <FiMic size={18} />
+            {call.surface === 'rail-dot' && !recording && !paused && (
+              <span aria-hidden data-call-dot="" className="pa-mtg-fade" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
+            )}
             {(recording || paused) && (
               <span aria-hidden data-rec-dot="" style={{
                 position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
@@ -580,10 +673,18 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             )}
           </span>
           {open && (
-            <span style={{ whiteSpace: 'nowrap' }}>
-              {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
-                : paused ? `Paused ${formatElapsed(elapsedSeconds)}`
-                : state === 'finishing' ? 'Saving…' : 'Record'}
+            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', lineHeight: 1.2 }}>
+              <span style={{ whiteSpace: 'nowrap' }}>
+                {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
+                  : paused ? `Paused ${formatElapsed(elapsedSeconds)}`
+                  : state === 'finishing' ? 'Saving…' : 'Record'}
+              </span>
+              {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
+              {call.calendarLine && !recording && !paused && state !== 'finishing' && (
+                <span data-calendar-line="" className="pa-mtg-fade" style={{ fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {call.calendarLine.event.title}, {eventTime(call.calendarLine.event.startMs)}
+                </span>
+              )}
             </span>
           )}
         </Button>
@@ -603,6 +704,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         onListen={(you, them) => { setRecordMic(you); setSystemAudio(them); }}
         apps={captureApps} app={chosenApp} appProblem={appProblem} onApp={setSystemAudioApp}
         title={meetingTitle} onTitle={setMeetingTitle} autoTitle={autoTitle}
+        heading={prefill ? { title: prefill.heading, sub: prefill.sub } : null}
         attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
         onStart={handleStart}
       />

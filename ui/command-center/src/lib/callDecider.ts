@@ -225,6 +225,8 @@ export type Action =
   | { type: 'unbind'; now: number };
 
 const offerKeyOf = (kind: 'tab' | 'app', id: string, session: number) => `${kind}:${id}:${session}`;
+/** The key of one call in one tab (the shell's `sinceMs` is the session's id). */
+export const tabOfferKey = (webviewId: string, sinceMs: number): string => offerKeyOf('tab', webviewId, sinceMs);
 const eventKey = (e: CalEvent) => `event:${e.id}:${e.startMs}`;
 
 function blank(name: string, browser: boolean, letGo: number = T.letGoMs): Track {

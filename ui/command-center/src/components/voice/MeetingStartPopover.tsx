@@ -60,6 +60,8 @@ export interface MeetingStartPopoverProps {
   onAddAttendee: (a: { entityUuid?: string; displayName: string; email?: string | null }) => boolean;
   onRemoveAttendee: (key: string) => void;
   onStart: () => unknown;
+  /** From a call offer or a calendar event: the heading and the one line under it (design 3.8). */
+  heading?: { title: string; sub: string } | null;
   /** For tests and the harness. */
   initialOptionsOpen?: boolean;
 }
@@ -166,7 +168,12 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
     <Popover open={p.open} onClose={p.onClose} anchorRef={p.anchorRef} placement={p.placement ?? 'right-end'} label="New meeting" minWidth={320} panelRef={panelRef} onKeyDown={onKeyDown}>
       <MeetingMotionStyles />
       <div style={{ width: 304, boxSizing: 'border-box', padding: space.md, display: 'flex', flexDirection: 'column', gap: space.xl, fontFamily: font.body }}>
-        <div style={{ ...type.heading, color: colors.text }}>New meeting</div>
+        {p.heading ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxs, minWidth: 0 }}>
+            <div style={{ ...type.heading, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.heading.title}</div>
+            <div style={caption}>{p.heading.sub}</div>
+          </div>
+        ) : <div style={{ ...type.heading, color: colors.text }}>New meeting</div>}
         <div style={fieldLabel}>
           <span>Notes go to</span>
           {project}

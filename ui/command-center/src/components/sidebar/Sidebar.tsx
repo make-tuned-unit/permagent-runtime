@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
 import { RAIL_FILL_OVER_VIBRANCY, font, glassSeamShadow, radius, space, shell, textSize, shape, z, metrics, transition } from '../../styles/tokens';
@@ -14,6 +14,9 @@ import { toggleTray, useNotifications, useTrayOpen } from '../../lib/notificatio
 import { resolveIconPath } from '../common/icons';
 import { SidebarTooltip, useSidebarTooltip } from './SidebarTooltip';
 import { MeetingRecorder } from '../voice/MeetingRecorder';
+import { CallDetectHost } from '../voice/CallDetectHost';
+import { RAIL_BLOCK_MIN_SPACE, RailOfferBlock } from '../voice/CallOfferSurfaces';
+import { useCallOfferStore } from '../../lib/callOfferStore';
 
 /** The workspace whose layout is a single `dashboard` panel — "Home". Walks
  *  split layouts too, though Home in practice is never split. Identifying it
@@ -267,6 +270,23 @@ export function Sidebar() {
   const isSettingsOpen = activePanel === 'settings';
   const isHistoryOpen = activePanel === 'history';
   const isMeetingsOpen = activePanel === 'meetings';
+  // Call detection needs two facts about the rail: whether it is expanded, and whether the free space above Record
+  // (the flex spacer) can hold the offer's block; if not, the dot is used (design 4b).
+  const railSpacerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { useCallOfferStore.getState().patchEnv({ railOpen: open }); }, [open]);
+  useEffect(() => {
+    const el = railSpacerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const block = el.parentElement?.querySelector<HTMLElement>('[data-surface-kind="rail-block"]');
+      const free = el.clientHeight + (block ? block.offsetHeight + 8 : 0);
+      useCallOfferStore.getState().patchEnv({ railFits: free >= RAIL_BLOCK_MIN_SPACE });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // Any non-chat panel (settings, skills) is a full-screen overlay. It
   // must be dismissed when the user picks a workspace, or the overlay stays
   // stuck over the tab they just selected.
@@ -397,7 +417,7 @@ export function Sidebar() {
         );
       })}
 
-      <div style={{ flex: 1 }} />
+      <div ref={railSpacerRef} style={{ flex: 1 }} />
 
       {/* Meeting dictation (call-notes MVP 1A) — click-to-toggle Record button
           (NOT push-to-talk: PTT dies when the embedded webview holds focus).
@@ -409,6 +429,9 @@ export function Sidebar() {
           project note, and the self-knowledge descriptor never stopped telling
           Henry it existed — so for a week he pointed users at a button that
           was not there. */}
+      {/* Call detection: the offer's block grows upward out of the spacer above, and the host feeds the Decider. */}
+      <CallDetectHost />
+      <RailOfferBlock open={open} />
       <MeetingRecorder open={open} />
 
       {/* Meetings — the library of every meeting, and each meeting's page. */}
