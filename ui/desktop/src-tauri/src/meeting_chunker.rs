@@ -447,13 +447,14 @@ mod tests {
         assert_eq!(first.duration_ms(), 13_700);
         assert_eq!(first.clear_ms, 13_700);
         assert!(first.duration_ms() <= 15_000);
+        let first_end_ms = first.end_ms();
         assert!(chunker.has_open_chunk(), "the rest carries on as the next chunk");
 
         // The next chunk starts exactly at the cut, with the dip as its first frame.
         chunks.extend(run(&mut chunker, &mut ms, 50, SPEECH));
         let second = chunker.flush().expect("the open chunk");
         assert_eq!(second.offset_ms, 13_700);
-        assert_eq!(second.offset_ms, first.end_ms());
+        assert_eq!(second.offset_ms, first_end_ms);
         assert_eq!(second.duration_ms(), 6_300);
         assert_eq!(second.clear_ms, 6_200);
         assert_eq!(second.samples[0], 0.01);
