@@ -1,6 +1,7 @@
 // Mic.swift — the microphone, and the Core Audio property helpers both sources share.
 //
-// AVAudioEngine's input node with a tap, first channel only. Voice processing stays OFF:
+// AVAudioEngine's input node with a tap, first channel only, float32 end to end (no integer
+// truncation before the archive). Voice processing stays OFF (MicPolicy, checked at every start):
 // with it on, the call app sharing the microphone gets near silence for as long as we run.
 // The call coming back out of the speakers is dealt with after the fact (echo node E1).
 //
@@ -179,17 +180,89 @@ final class SourceMonitor {
 
 // MARK: the microphone
 
+/// Which input of a multi-input interface is the microphone. The archive keeps one channel:
+/// input 1, unless it is silent and input 2 is not (a USB interface with the microphone on
+/// input 2 must not archive silence). Decided from the first seconds of audio.
+struct MicChannelPicker {
+    /// Peak under this (-80 dBFS) is silence on that input.
+    static let silentPeak: Float = 1e-4
+    /// Input 1 above this (-60 dBFS) is the microphone at once; no need to wait.
+    static let loudPeak: Float = 1e-3
+    static let patienceMs: Double = 2_000
+
+    private(set) var peaks: [Float] = [0, 0]
+
+    mutating func observe(first: Float, second: Float) {
+        peaks[0] = max(peaks[0], first)
+        peaks[1] = max(peaks[1], second)
+    }
+
+    /// 0 or 1 once known; nil while it is worth waiting. `elapsedMs` is how much audio has been seen.
+    func decision(elapsedMs: Double) -> Int? {
+        if peaks[0] >= MicChannelPicker.loudPeak { return 0 }
+        guard elapsedMs >= MicChannelPicker.patienceMs else { return nil }
+        return peaks[0] < MicChannelPicker.silentPeak && peaks[1] >= MicChannelPicker.silentPeak ? 1 : 0
+    }
+}
+
+/// Holds a many-input interface's first buffers until the picker has decided, then passes them on.
+/// Interfaces with one input never wait. Used on the engine's tap thread only.
+final class MicChannelChooser {
+    typealias Delivery = (samples: [Float], rate: Double, heardMs: Double)
+    private var picker = MicChannelPicker()
+    private(set) var chosen: Int?
+    private var held: [(first: [Float], second: [Float], rate: Double, heardMs: Double)] = []
+    private var startMs: Double?
+
+    /// What to deliver now for a buffer of two inputs' samples.
+    func feed(first: [Float], second: [Float], rate: Double, heardMs: Double) -> [Delivery] {
+        if let chosen { return [(chosen == 0 ? first : second, rate, heardMs)] }
+        if startMs == nil { startMs = heardMs }
+        held.append((first, second, rate, heardMs))
+        picker.observe(first: first.reduce(0) { max($0, abs($1)) }, second: second.reduce(0) { max($0, abs($1)) })
+        let elapsed = heardMs + Double(first.count) / rate * 1000 - (startMs ?? heardMs)
+        guard let decided = picker.decision(elapsedMs: elapsed) else { return [] }
+        chosen = decided
+        Log.info("microphone: archiving input \(decided + 1) (peaks input 1 \(picker.peaks[0]), input 2 \(picker.peaks[1]))")
+        let out = held.map { Delivery(decided == 0 ? $0.first : $0.second, $0.rate, $0.heardMs) }
+        held = []
+        return out
+    }
+}
+
+/// Keeps one `MicChannelChooser` per microphone device: a reinstalled tap on the same device (a
+/// configuration change, a rebuild) keeps the decision, so the archive never switches input
+/// inside one file; a different device decides afresh.
+struct MicChannelKeeper {
+    private var key: String?
+    private var current = MicChannelChooser()
+
+    mutating func chooser(forDevice device: String) -> MicChannelChooser {
+        if key != device {
+            key = device
+            current = MicChannelChooser()
+        }
+        return current
+    }
+}
+
 enum MicBuffers {
     /// The first channel of a tap buffer as float32 (a many-channel interface's first input).
+    static func firstChannel(_ buffer: AVAudioPCMBuffer) -> [Float]? { channel(buffer, 0) }
+
+    /// One channel (0-based) of a tap buffer as float32.
     /// Read from the buffer list itself, which has one layout rule for every format: an
-    /// interleaved buffer holds all channels frame by frame, otherwise the first buffer is
-    /// the first channel.
-    static func firstChannel(_ buffer: AVAudioPCMBuffer) -> [Float]? {
+    /// interleaved buffer holds all channels frame by frame, otherwise there is one buffer
+    /// per channel.
+    static func channel(_ buffer: AVAudioPCMBuffer, _ index: Int) -> [Float]? {
         let frames = Int(buffer.frameLength)
         let format = buffer.format
-        guard frames > 0, format.channelCount > 0 else { return nil }
+        guard frames > 0, index >= 0, Int(format.channelCount) > index else { return nil }
         let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
-        guard let first = list.first, let data = first.mData else { return nil }
+        let listIndex = format.isInterleaved ? 0 : index
+        guard listIndex < list.count, let data = list[listIndex].mData else { return nil }
+        let first = list[listIndex]
+        let offset = format.isInterleaved ? index : 0
         let stride = format.isInterleaved ? Int(format.channelCount) : 1
         let available = Int(first.mDataByteSize)
         var out = [Float](repeating: 0, count: frames)
@@ -198,17 +271,17 @@ enum MicBuffers {
             guard available >= frames * stride * MemoryLayout<Float>.size else { return nil }
             let source = data.assumingMemoryBound(to: Float.self)
             for index in 0..<frames {
-                let value = source[index * stride]
+                let value = source[index * stride + offset]
                 out[index] = value.isFinite ? value : 0
             }
         case .pcmFormatInt16:
             guard available >= frames * stride * MemoryLayout<Int16>.size else { return nil }
             let source = data.assumingMemoryBound(to: Int16.self)
-            for index in 0..<frames { out[index] = Float(source[index * stride]) / 32_768 }
+            for index in 0..<frames { out[index] = Float(source[index * stride + offset]) / 32_768 }
         case .pcmFormatInt32:
             guard available >= frames * stride * MemoryLayout<Int32>.size else { return nil }
             let source = data.assumingMemoryBound(to: Int32.self)
-            for index in 0..<frames { out[index] = Float(source[index * stride]) / 2_147_483_648 }
+            for index in 0..<frames { out[index] = Float(source[index * stride + offset]) / 2_147_483_648 }
         default:
             return nil
         }
@@ -238,6 +311,8 @@ final class Mic {
     private var engine: AVAudioEngine?
     /// nil is Auto.
     private var selectedUID: String?
+    /// The input-choice decision, kept across tap reinstalls on the same device.
+    private var channelKeeper = MicChannelKeeper()
     private var started = false
     private var stopped = false
     private var failures = 0
@@ -406,6 +481,17 @@ final class Mic {
         }
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        // Voice processing must be off (AGC, echo cancellation and noise suppression would also
+        // silence the call app on this microphone). It is off by default; this reads the state
+        // and only changes it if it is not.
+        if MicPolicy.needsChange(current: input.isVoiceProcessingEnabled) {
+            do {
+                try input.setVoiceProcessingEnabled(MicPolicy.voiceProcessing)
+            } catch {
+                Log.warn("voice processing could not be turned off on the microphone: \(describe(error))")
+            }
+        }
+        Log.info("microphone voice processing: \(input.isVoiceProcessingEnabled ? "ON (unexpected)" : "off")")
         if let wanted, !point(input, at: wanted) {
             failed(detail: "device-refused")
             return
@@ -538,6 +624,9 @@ final class Mic {
         let clock = self.clock
         let monitor = self.monitor
         let deliver = self.onBuffer
+        let device = selectedUID.flatMap(HAL.inputDevice(forUID:)) ?? HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
+        let chooser = channelKeeper.chooser(forDevice: device.flatMap(HAL.uid(of:)) ?? "unknown")
+        Log.info("microphone input: \(format.channelCount) channel(s) at \(Int(format.sampleRate)) Hz")
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 10), format: nil) { buffer, when in
             let arrivalMs = clock.partMs(host: mach_absolute_time())
             let rate = buffer.format.sampleRate
@@ -549,6 +638,14 @@ final class Mic {
             let durationMs = Double(samples.count) / rate * 1000
             let heardMs = HostStamp.sanitize(stampMs: stamp, arrivalMs: arrivalMs, durationMs: durationMs)
             monitor.note(arrivalMs: arrivalMs, silent: false)
+            // an interface with several inputs: the microphone is input 1 unless that one is silent
+            // and input 2 is not (decided from the first seconds; the buffers wait until then)
+            if buffer.format.channelCount > 1, let second = MicBuffers.channel(buffer, 1) {
+                for part in chooser.feed(first: samples, second: second, rate: rate, heardMs: heardMs) {
+                    deliver(part.samples, part.rate, part.heardMs)
+                }
+                return
+            }
             deliver(samples, rate, heardMs)
         }
         return true

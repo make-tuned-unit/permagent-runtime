@@ -31,6 +31,8 @@ final class Recorder {
     private var signalSources: [DispatchSourceSignal] = []
     private var activity: NSObjectProtocol?
     private var healthTicks = 0
+    /// The disk fell under `DiskGuard.floorBytes`: the files were finished and no more are written.
+    private var diskLow = false
     private var sleepWatch = SleepWatch()
 
     init(args: Args) {
@@ -91,11 +93,11 @@ final class Recorder {
         let suffix = args.part == 0 ? "" : ".\(args.part)"
         if args.sides.hasMic {
             me = Track(name: "me", fileName: "me\(suffix).m4a", directory: directory,
-                       startOffsetMs: args.startMs, output: output)
+                       startOffsetMs: args.startMs, output: output, holdMs: MicChannelPicker.patienceMs)
         }
         if args.sides.hasSystem {
             them = Track(name: "them", fileName: "them\(suffix).m4a", directory: directory,
-                         startOffsetMs: args.startMs, output: output)
+                         startOffsetMs: args.startMs, output: output, lateChannels: 2)
         }
         var opened: [Track] = []
         for track in [me, them].compactMap({ $0 }) {
@@ -170,7 +172,7 @@ final class Recorder {
                                               excludeBundleID: args.excludeBundleID,
                                               includeBundleID: args.includeBundleID)
                 let tap = SystemTap(config: config, clock: clock,
-                                    onBuffer: { samples, rate, heardMs in them.append(samples, rate: rate, heardMs: heardMs) },
+                                    onBuffer: { channels, rate, heardMs in them.append(channels: channels, rate: rate, heardMs: heardMs) },
                                     onEvent: { [weak self] event in self?.tapEvent(event) })
                 tapBox = tap
                 tap.start()
@@ -284,6 +286,14 @@ final class Recorder {
         me?.keepUp(nowMs: nowMs)
         them?.keepUp(nowMs: nowMs)
         healthTicks += 1
+        // lossless files are large: finish them cleanly while there is still room (DiskGuard)
+        if healthTicks % DiskGuard.checkEveryTicks == 0, !diskLow,
+           DiskGuard.shouldStop(freeBytes: DiskGuard.freeBytes(at: args.outDir ?? ".")) {
+            diskLow = true
+            Log.warn("the disk is nearly full (under \(DiskGuard.floorBytes / 1_048_576) MiB free): the audio files are finished here and no more audio is kept; the transcript carries on")
+            me?.stopForDisk()
+            them?.stopForDisk()
+        }
         if healthTicks % 30 == 0 {
             me?.logCounts()
             them?.logCounts()
@@ -379,7 +389,8 @@ final class Recorder {
             }
         }
         output.send(Message.stopped(durationMs: clock.meetingMs(partMs: endMs), files: files,
-                                    capturedMe: meEnd?.captured ?? false, capturedThem: themEnd?.captured ?? false))
+                                    capturedMe: meEnd?.captured ?? false, capturedThem: themEnd?.captured ?? false,
+                                    overRange: (me: me?.overRangeCount() ?? 0, them: them?.overRangeCount() ?? 0)))
         output.close(timeout: 3)
         if let fatal { die(fatal.kind, fatal.message, code) }
         if !complete {

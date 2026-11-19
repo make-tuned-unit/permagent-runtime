@@ -3,8 +3,9 @@
 // Exercises the pure logic in Core.swift, plus the two buffer readers (TapBuffers.mono,
 // MicBuffers.firstChannel) on buffers built in memory, and exits 0 (all passed) or 1 (each
 // failing check is named on stdout). It opens no audio device, creates no tap and asks for
-// no permission; the only thing it touches outside memory is a temporary folder for the
-// symlink-escape check. A failing check is collected, never trapped on, so the exit code
+// no permission; the only thing it touches outside memory is a temporary folder (the
+// symlink-escape check, and the lossless archive checks in SelfTestArchive.swift, which
+// write real Apple Lossless files there and remove them). A failing check is collected, never trapped on, so the exit code
 // is always 0 or 1. The build script runs it before the helper is staged.
 
 import AVFoundation
@@ -12,7 +13,7 @@ import CoreAudio
 import Foundation
 
 enum SelfTest {
-    private final class Checker {
+    final class Checker {
         var count = 0
         var failures: [String] = []
 
@@ -48,8 +49,9 @@ enum SelfTest {
         checkMicBuffers(c)
         checkDiagnostics(c)
         checkScope(c)
+        checkArchive(c)
         if c.failures.isEmpty {
-            print("PASS \(c.count) checks: arguments, commands, level mapping and hold, frame slicing, meeting clock, sleep watch, run and gap decisions, retry ladders, rate estimator, silence watch, stdout backlog, protocol lines, tap layout, downmix, buffer readers, diagnostics queue, part lock rules, file-exists errors, tap scope")
+            print("PASS \(c.count) checks: arguments, commands, level mapping and hold, frame slicing, meeting clock, sleep watch, run and gap decisions, retry ladders, rate estimator, silence watch, stdout backlog, protocol lines, tap layout, downmix, buffer readers, diagnostics queue, part lock rules, file-exists errors, tap scope, lossless archive (Apple Lossless round trip, crash tolerance, converter quality, voice processing off, disk guard)")
             return 0
         }
         for name in c.failures { print("FAIL \(name)") }

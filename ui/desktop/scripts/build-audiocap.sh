@@ -30,7 +30,8 @@
 # purpose, say so: AUDIOCAP_ARCHS="arm64" (or "x86_64").
 #
 # SELF-TEST. The slice this machine can run is run with --self-test before the
-# helper is staged (pure logic only: no audio device, no permission). A failing
+# helper is staged (the logic, plus real Apple Lossless files
+# written and read back in a temporary folder: no audio device, no permission, no network). A failing
 # check fails the build.
 set -euo pipefail
 
