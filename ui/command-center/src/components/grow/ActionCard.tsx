@@ -50,6 +50,9 @@ export interface SentGoal {
   landedCommit?: string | null;
   /** False when an earlier Send had already created this goal. */
   created: boolean;
+  /** 1 for the action's own goal, 2 for the change that follows a
+   *  tracking-first goal. */
+  step?: number;
 }
 
 const GOAL_STATE_LABEL: Record<string, string> = {
@@ -62,13 +65,17 @@ const GOAL_STATE_LABEL: Record<string, string> = {
 };
 
 /** What the card says once an action has a goal. */
-export function sentGoalLine(goal: SentGoal): string {
+export function sentGoalLine(goal: SentGoal, twoStep = false): string {
   if (goal.landedCommit) {
     return `Landed as ${goal.landedCommit.slice(0, 12)} after an independent review. Use Verify to start measuring it.`;
   }
   const state = goal.goalState ? (GOAL_STATE_LABEL[goal.goalState] ?? goal.goalState) : 'created';
   const lead = goal.created ? 'Goal created' : 'This action already has a goal';
-  return `${lead} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
+  const what = goal.step === 2 ? ' for the change' : twoStep ? ' for the tracking' : '';
+  const base = `${lead}${what} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
+  return twoStep && goal.step !== 2
+    ? `${base} The change is offered once the tracking events have arrived.`
+    : base;
 }
 
 /** The agent last chosen for this project, or the first agent when none is stored. */
@@ -319,12 +326,12 @@ export function ActionCard({
     setSending(true);
     setMoveError(null);
     try {
-      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null }>(
+      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null; step?: number }>(
         `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
-        + `${encodeURIComponent(actionId)}/send`,
+        + `${encodeURIComponent(actionId)}/send${stage === 'ready' ? '?step=2' : ''}`,
         { method: 'POST' },
       );
-      setSentGoal(sent.goal);
+      setSentGoal({ ...sent.goal, step: sent.step ?? sent.goal.step });
       setSendWarning(typeof sent.warning === 'string' && sent.warning.trim() ? sent.warning : null);
       onChanged();
     } catch (e) {
@@ -332,7 +339,7 @@ export function ActionCard({
     } finally {
       setSending(false);
     }
-  }, [actionId, project.id, onChanged]);
+  }, [actionId, project.id, onChanged, stage]);
 
   const sendToAgent = useCallback(async () => {
     const agent = codingAgentById(agentId);
@@ -406,7 +413,16 @@ export function ActionCard({
   const canDismiss = lane === 'actions' && !!actionId;
   /** Only an admitted, source-bound change can become a goal: it is the one
    *  kind the server can verify against the repository before creating work. */
-  const canSendAsGoal = action.artifactKind === 'source_text_change' && !!actionId;
+  const canSendAsGoal = !!actionId && (
+    action.artifactKind === 'source_text_change'
+    || (action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && flow !== 'ended')
+  );
+  const sendLabel = stage === 'ready' ? 'Send the change' : flow === 'step1' ? 'Send tracking first' : 'Send';
+  const sendTip = flow === 'step1'
+    ? 'Create a goal that adds only the new tracking. The change follows once the new events have arrived. It lands only after you approve it in the Inbox and an independent review passes.'
+    : stage === 'ready'
+      ? 'The tracking has arrived. Create a goal for the change itself. It lands only after you approve it in the Inbox and an independent review passes.'
+      : 'Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.';
   const canStart = lane === 'actions' && isSuggestion && !!actionId;
   /** A two-step action whose before-reading is frozen: its change may start. */
   const canStartStepTwo = lane === 'actions' && stage === 'ready' && !!actionId;
@@ -676,15 +692,15 @@ export function ActionCard({
               ))}
             </Select>
             {canSendAsGoal && (
-              <Tooltip content="Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.">
+              <Tooltip content={flow === 'waiting' ? 'The change waits until the new tracking has built a before-reading.' : sendTip}>
                 <Button
                   colors={colors}
                   onClick={() => void sendAsGoal()}
-                  disabled={sending || !!sentGoal}
+                  disabled={sending || !!sentGoal || flow === 'waiting'}
                   size="regular"
                   style={smallBtn}
                   data-testid="action-send-goal"
-                >{sending ? 'Sending…' : sentGoal ? 'Sent' : 'Send'}</Button>
+                >{sending ? 'Sending…' : sentGoal ? 'Sent' : sendLabel}</Button>
               </Tooltip>
             )}
             <Tooltip content={!project.rootPath
@@ -706,7 +722,7 @@ export function ActionCard({
               data-testid="action-sent-goal"
               style={{ marginBottom: space.sm, fontSize: textSize.micro, color: colors.textMuted }}
             >
-              {sentGoalLine(sentGoal)}
+              {sentGoalLine(sentGoal, flow === 'step1' || (sentGoal.step === 1 && !!twoStep))}
             </div>
           )}
           {sentGoal && sendWarning && (

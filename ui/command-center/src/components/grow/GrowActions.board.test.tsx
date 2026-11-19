@@ -1153,7 +1153,7 @@ describe('a reassessment with fresh data', () => {
     await act(async () => { button('Copy').click(); });
     expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/status'))).toBe(false);
 
-    await act(async () => { button('Send').click(); });
+    await act(async () => { button('Open in terminal instead').click(); });
     const post = apiFetch.mock.calls.find(([u]: [string]) => u.includes('/status'));
     expect(post, 'Send is the owner starting the action').toBeTruthy();
     expect(JSON.parse(post[1].body)).toEqual({ status: 'in_progress' });
@@ -1170,7 +1170,7 @@ describe('a reassessment with fresh data', () => {
       .toBe('From data Oct 10 – Nov 9 · Started Nov 10');
     expect(maybeButton('Start')).toBeUndefined();
     // Re-sending work already in progress does not move it anywhere.
-    await act(async () => { button('Send').click(); });
+    await act(async () => { button('Open in terminal instead').click(); });
     expect(apiFetch.mock.calls.some(([u]: [string]) => u.includes('/status'))).toBe(false);
   });
 });
@@ -1303,7 +1303,7 @@ describe('the coding-agent prompt', () => {
     }));
     await render(<GrowActions project={cursorProject} colors={colors} />);
     await act(async () => { button('SEO (1)').click(); });
-    await act(async () => { button('Send').click(); });
+    await act(async () => { button('Open in terminal instead').click(); });
 
     const launch = useCommandCenter.getState().pendingTerminalLaunch;
     expect(launch?.command).toContain("cursor-agent -- '");
