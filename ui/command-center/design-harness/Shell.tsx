@@ -16,14 +16,14 @@ import { useTheme } from '../src/styles/useTheme';
 const query = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
 export const FRAME = { width: Number(query.get('w')) || 1280, height: Number(query.get('h')) || 800 } as const;
 
-function RailRow({ icon, label, active, live, trailing }: {
-  icon: ReactNode; label: string; active?: boolean; live?: boolean; trailing?: ReactNode;
+function RailRow({ icon, label, active, live, trailing, collapsed }: {
+  icon: ReactNode; label: string; active?: boolean; live?: boolean; trailing?: ReactNode; collapsed?: boolean;
 }) {
   const { colors } = useTheme();
   return (
     <div style={{
       display: 'flex', alignItems: 'center', gap: space.xl,
-      height: metrics.row.sidebarLarge, margin: `0 ${space.md}px`, padding: `0 ${space.xl}px`,
+      height: metrics.row.sidebarLarge, margin: `0 ${space.md}px`, padding: collapsed ? 0 : `0 ${space.xl}px`, justifyContent: collapsed ? 'center' : undefined,
       borderRadius: shape.selection, position: 'relative',
       background: active ? colors.cyanSoft : 'transparent',
       border: `1px solid ${active ? colors.borderHi : 'transparent'}`,
@@ -35,15 +35,19 @@ function RailRow({ icon, label, active, live, trailing }: {
         {icon}
         {live && <span aria-hidden style={{ position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: radius.pill, background: colors.dangerStrong }} />}
       </span>
-      <span style={{ whiteSpace: 'nowrap', flex: 1 }}>{label}</span>
-      {trailing}
+      {!collapsed && <span style={{ whiteSpace: 'nowrap', flex: 1 }}>{label}</span>}
+      {!collapsed && trailing}
     </div>
   );
 }
 
-export type RailSpot = 'home' | 'projects' | 'meetings' | 'record';
+export type RailSpot = 'home' | 'projects' | 'build' | 'meetings' | 'record';
 
-export function Shell({ at, recording, children, overlay, recordSlot }: {
+export function Shell({ at, recording, children, overlay, recordSlot, aboveRecord, collapsed }: {
+  /** What the rail shows right above Record (the call offer's block). */
+  aboveRecord?: ReactNode;
+  /** The collapsed rail: icons only. */
+  collapsed?: boolean;
   /** The REAL Record row (MeetingRecorder), in place of the stand-in row. */
   recordSlot?: ReactNode;
   /** Which rail row is current. `record` marks the Record row as the popover's anchor. */
@@ -63,7 +67,7 @@ export function Shell({ at, recording, children, overlay, recordSlot }: {
   return (
     <div style={frame} data-frame>
       <div style={{
-        width: shell.rail.open, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: space.xs,
+        width: collapsed ? shell.rail.collapsed : shell.rail.open, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: space.xs,
         padding: '0 0 14px', background: gradient.sidebar,
         boxShadow: glassSeamShadow(theme, 'glassHi', 'right'), position: 'relative', zIndex: 2,
       }}>
@@ -72,15 +76,18 @@ export function Shell({ at, recording, children, overlay, recordSlot }: {
             <span key={c} aria-hidden style={{ width: shell.trafficLights.buttonSize, height: shell.trafficLights.buttonSize, borderRadius: radius.pill, background: c }} />
           ))}
         </div>
-        <div style={{ padding: '0 14px 14px', ...type.headline, color: colors.text }}>Permagent</div>
-        <RailRow icon={<FiHome size={g} />} label="Home" active={at === 'home'} />
-        <RailRow icon={<FiFolder size={g} />} label="Projects" active={at === 'projects'} />
-        <RailRow icon={<FiCode size={g} />} label="Build" />
-        <RailRow icon={<FiZap size={g} />} label="Automate" />
-        <RailRow icon={<FiShare2 size={g} />} label="Brain" />
+        {!collapsed && <div style={{ padding: '0 14px 14px', ...type.headline, color: colors.text }}>Permagent</div>}
+        {collapsed && <div style={{ height: 14 + 20 }} />}
+        <RailRow collapsed={collapsed} icon={<FiHome size={g} />} label="Home" active={at === 'home'} />
+        <RailRow collapsed={collapsed} icon={<FiFolder size={g} />} label="Projects" active={at === 'projects'} />
+        <RailRow collapsed={collapsed} icon={<FiCode size={g} />} label="Build" active={at === 'build'} />
+        <RailRow collapsed={collapsed} icon={<FiZap size={g} />} label="Automate" />
+        <RailRow collapsed={collapsed} icon={<FiShare2 size={g} />} label="Brain" />
         <div style={{ flex: 1 }} />
+        {aboveRecord}
         {recordSlot ?? (
           <RailRow
+            collapsed={collapsed}
             icon={<FiMic size={g} />}
             label={recording ? 'Recording' : 'Record'}
             active={at === 'record'}
@@ -88,10 +95,10 @@ export function Shell({ at, recording, children, overlay, recordSlot }: {
             trailing={recording ? <span style={{ ...tabularNums, fontSize: textSize.micro, color: colors.textMuted }}>{recording}</span> : undefined}
           />
         )}
-        <RailRow icon={<FiList size={g} />} label="Meetings" active={at === 'meetings'} />
-        <RailRow icon={<FiClock size={g} />} label="History" />
-        <RailRow icon={<FiBell size={g} />} label="Notifications" />
-        <RailRow icon={<FiSettings size={g} />} label="Settings" />
+        <RailRow collapsed={collapsed} icon={<FiList size={g} />} label="Meetings" active={at === 'meetings'} />
+        <RailRow collapsed={collapsed} icon={<FiClock size={g} />} label="History" />
+        <RailRow collapsed={collapsed} icon={<FiBell size={g} />} label="Notifications" />
+        <RailRow collapsed={collapsed} icon={<FiSettings size={g} />} label="Settings" />
       </div>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {children}

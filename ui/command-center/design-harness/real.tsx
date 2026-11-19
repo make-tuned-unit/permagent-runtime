@@ -34,7 +34,7 @@ const READINESS = { status: 'ready', message: '', retry: noop };
 const ATTENDEES = [{ entityUuid: 'ent-dana', displayName: 'Dana Whitfield', source: 'manual' }];
 const SOURCES = { mic: true, system: true, app: null };
 
-function base(over: Over): Record<string, unknown> {
+export function base(over: Over): Record<string, unknown> {
   return {
     state: 'idle', error: null, errorCode: null, systemAudioErrorCode: null, elapsedSeconds: 0, failedChunks: 0,
     target: TARGET, hasUnsavedTranscript: false, stopRequested: false, unsavedRecovery: null,
@@ -62,7 +62,7 @@ const LINES = [
   { who: 'Them', text: 'Seat usage is down about a fifth since the summer.', at: '11:52' },
   { who: 'You', text: 'That is what the reporting add-on is for.', at: '11:58' },
 ];
-const REC: Over = {
+export const REC: Over = {
   pipeline: 'recorder', state: 'recording', elapsedSeconds: 724, levels: { you: YOU, them: THEM }, liveLines: LINES,
   nativeWarnings: [], nativeHeard: { you: true, them: true, since: 0 },
 };
@@ -123,7 +123,7 @@ function ResumedSilent() {
   return <MeetingRecorder open dictation={dictation} />;
 }
 
-function Dock({ children }: { children: React.ReactNode }) {
+export function Dock({ children }: { children: React.ReactNode }) {
   const { colors } = useTheme();
   const bubble = (mine: boolean, text: string) => (
     <div style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '86%', padding: `${space.md}px ${space.xl}px`, borderRadius: shape.card, background: mine ? colors.userBubble : colors.surface, color: mine ? colors.userBubbleText : colors.text, fontSize: textSize.body, lineHeight: readingLeading }}>{text}</div>

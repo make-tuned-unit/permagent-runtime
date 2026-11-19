@@ -62,7 +62,26 @@ const C2B = [
   ['real-rec-no-system-audio', 'no-system-audio'], ['real-rec-paused', 'paused'], ['real-rec-stopped-by-itself', 'stopped-by-itself'],
   ['real-rec-after-backfill', 'after-writing-backfill'], ['c2b-after-ready-backfill', 'after-ready-backfill'],
 ];
-const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' || process.env.SET === 'd1' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+// Call detection (node D1c): [state id, file name, selector of the surface under review (default: the first surface)].
+const D1 = [
+  ['d1-tab-offer', 'tab-offer-first', '[data-surface-kind="tab-strip"]'],
+  ['d1-tab-offer-calendar', 'tab-offer-calendar', '[data-surface-kind="tab-strip"]'],
+  ['d1-tab-declined', 'tab-declined-note', '[data-surface-kind="tab-strip"]'],
+  ['d1-tab-never', 'tab-never-confirmed', '[data-surface-kind="tab-strip"]'],
+  ['d1-tab-idle', 'tab-idle-bookmarks-back', '[data-bookmarks-slot]'],
+  ['d1-rail-block', 'rail-block-other-tab', '[data-surface-kind="rail-block"]'],
+  ['d1-rail-block-app', 'rail-block-zoom', '[data-surface-kind="rail-block"]'],
+  ['d1-rail-block-declined', 'rail-block-declined-note', '[data-surface-kind="rail-block"]'],
+  ['d1-rail-dot', 'rail-dot-collapsed', 'button[aria-label="Record meeting"]'],
+  ['d1-calendar-line', 'calendar-line', '[data-calendar-line]'],
+  ['d1-call-over', 'call-over-hint', '[role="group"][aria-label="Meeting in progress"]'],
+  ['d1-countdown', 'tab-closed-countdown', '[role="group"][aria-label="Meeting in progress"]'],
+  ['d1-bound-label', 'bound-tab-label', '[role="group"][aria-label="Meeting in progress"]'],
+  ['d1-start-rail', 'start-prefilled-rail', '[data-popover="popover"]'],
+  ['d1-start-tab', 'start-prefilled-tab', '[data-popover="popover"]'],
+  ['d1-settings', 'settings-meetings', '[data-surface="settings"]'],
+];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
 const BANNED = /\b(queued|regenerate|far side|microphone track|triage|provenance|receipt|orchestrator|chunk|daemon|sovereign|segment|capture[ds]?|pipeline|payload|entity|system audio(?! recording))\b/i;
@@ -81,6 +100,8 @@ try {
     for (const x of FIX) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps, settings: x.settings, putStatus: x.putStatus });
   } else if (process.env.SET === 'c2b') {
     for (const [state, file] of C2B) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false });
+  } else if (process.env.SET === 'd1') {
+    for (const [state, file, sel] of D1) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel });
   } else if (process.env.SET === 'real') {
     for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
     for (const x of REAL_EXTRA) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
@@ -107,6 +128,8 @@ try {
         if (route.request().method() === 'PUT') return route.fulfill({ status: shot.putStatus ?? 200, contentType: 'application/json', body: JSON.stringify({ ...shot.settings, localOnly: true }) });
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ overriddenByEnv: false, ...shot.settings }) });
       }
+      if (url.startsWith(origin + '/api/browser/bookmarks')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ bookmarks: [{ url: 'https://docs.example.com/quote', title: 'Renewal quote', createdAt: '2026-11-01T00:00:00Z' }, { url: 'https://example.com/seats', title: 'Seat usage', createdAt: '2026-11-02T00:00:00Z' }] }) });
+      if (url.startsWith(origin + '/api/browser/tab-sets')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tabSets: [] }) });
       if (url.startsWith(origin + '/api/projects')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PROJECTS) });
       if (url.startsWith(origin + '/api/people')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PEOPLE) });
       if (url.startsWith(origin) || url.startsWith('data:')) return route.continue();
@@ -114,7 +137,7 @@ try {
       return route.abort();
     });
     await page.goto(`${origin}/design-harness/index.html?state=${shot.state}&theme=${shot.theme}${shot.rt ? '&rt=1' : ''}${shot.w ? `&w=${shot.w}&h=${shot.h}` : ''}`);
-    const SURFACE = '[data-surface], [data-popover="popover"]';
+    const SURFACE = shot.sel ?? '[data-surface], [data-popover="popover"]';
     if (shot.steps) {
       await page.locator('[data-frame]').waitFor({ state: 'visible', timeout: 20000 });
       await page.waitForTimeout(400);
@@ -126,7 +149,7 @@ try {
       }
     }
     await page.locator(SURFACE).first().waitFor({ state: 'visible', timeout: 20000 });
-    await page.waitForTimeout(shot.state.startsWith('u3-') ? 1500 : 400);
+    await page.waitForTimeout(shot.state.startsWith('u3-') ? 1500 : shot.state.startsWith('d1-') ? 900 : 400);
     const surface = page.locator(SURFACE).first();
     const controls = await surface.locator(CONTROLS).count();
     const menuItems = await page.locator('[role="menuitem"]').count();

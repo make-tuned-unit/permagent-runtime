@@ -16,8 +16,9 @@ import { BUILT } from './built';
 import { REAL } from './real';
 import { BUILT_U3 } from './built-u3';
 import { BUILT_C2B } from './built-c2b';
+import { BUILT_D1 } from './built-d1';
 
-const SCREENS = { ...STATIC, ...BUILT, ...REAL, ...BUILT_U3, ...BUILT_C2B };
+const SCREENS = { ...STATIC, ...BUILT, ...REAL, ...BUILT_U3, ...BUILT_C2B, ...BUILT_D1 };
 
 function Index() {
   const { colors } = useTheme();

@@ -681,8 +681,10 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
               </span>
               {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
               {call.calendarLine && !recording && !paused && state !== 'finishing' && (
-                <span data-calendar-line="" className="pa-mtg-fade" style={{ fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {call.calendarLine.event.title}, {eventTime(call.calendarLine.event.startMs)}
+                <span data-calendar-line="" className="pa-mtg-fade" style={{ display: 'flex', minWidth: 0, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
+                  {/* The time is the part that matters: the title gives way first. */}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{call.calendarLine.event.title}</span>
+                  <span style={{ flexShrink: 0 }}>, {eventTime(call.calendarLine.event.startMs)}</span>
                 </span>
               )}
             </span>
