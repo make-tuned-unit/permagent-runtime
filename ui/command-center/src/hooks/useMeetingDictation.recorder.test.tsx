@@ -615,6 +615,12 @@ describe('review fixes (C2b review, 2026-11-18)', () => {
     expect(invoke.mock.calls.some(c => c[0] === 'start_system_audio')).toBe(false);
   });
 
+  it('a double Start (two clicks inside the probe wait) starts one meeting', async () => {
+    const r = await mountReady();
+    await act(async () => { await Promise.all([r.h.start(PROJECT), r.h.start(PROJECT)]); });
+    expect(invoke.mock.calls.filter(c => c[0] === 'meeting_start')).toHaveLength(1);
+  });
+
   it('"starting" is true while the recorder starts, then false', async () => {
     const r = await mountReady();
     let open!: () => void;

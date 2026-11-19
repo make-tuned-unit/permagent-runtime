@@ -1405,6 +1405,8 @@ export function useMeetingDictation() {
     // The native recorder owns capture when it is here; everything below is the old pipeline, untouched.
     // Which pipeline runs is decided only once the probe has settled (instant outside the desktop app).
     await nativeReadyRef.current;
+    // A second click that passed the guards above while this awaited must not start a second meeting.
+    if (startingRef.current || stoppingRef.current || resumingRef.current || savingRef.current) return;
     if (nativeCapsRef.current?.recorder) {
       pipelineUsedRef.current = 'native';
       await nativeApiRef.current?.start(nextTarget, { mic: micWanted, system: systemAudio, app });
