@@ -171,6 +171,7 @@ describe('All meetings never leaves Meetings', () => {
 
 describe('accessible names', () => {
   it('idle: says what pressing does; expanded it leads with the visible word', async () => {
+    useCommandCenter.setState({ activePanel: 'chat' } as never);
     await render(false);
     expect(record().getAttribute('aria-label')).toBe('Start a meeting');
     await render(true);
@@ -208,9 +209,26 @@ describe('the selected fill', () => {
     useCommandCenter.setState({ activePanel: 'meetings' } as never);
     await render(false);
     expect(record().style.getPropertyValue('--pa-btn-bg')).not.toBe('transparent');
+    expect(record().getAttribute('aria-expanded')).toBe('false');
+    expect(record().getAttribute('aria-current')).toBe('page');
+    expect(record().getAttribute('aria-label')).toBe('Meetings. Start a meeting');
     useCommandCenter.setState({ activePanel: 'chat' } as never);
     await render(false);
     expect(record().style.getPropertyValue('--pa-btn-bg')).toBe('transparent');
+  });
+  it('collapsed: the All meetings link closes Start and opens the library', async () => {
+    useCommandCenter.setState({ activePanel: 'chat' } as never);
+    await render(false);
+    act(() => record().click()); await settle();
+    expect(record().getAttribute('aria-expanded')).toBe('true');
+    expect(record().getAttribute('aria-current')).toBeNull();
+    act(() => startLink()!.click()); await settle();
+    adv(600); await settle();
+    expect(popover()).toBeNull();
+    expect(useCommandCenter.getState().activePanel).toBe('meetings');
+    expect(record().getAttribute('aria-expanded')).toBe('false');
+    expect(record().getAttribute('aria-current')).toBe('page');
+    useCommandCenter.setState({ activePanel: 'chat' } as never);
   });
   it('Start open fills the mic row in both rails', async () => {
     for (const open of [true, false]) {

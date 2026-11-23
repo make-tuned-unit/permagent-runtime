@@ -688,6 +688,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   // or an item in the live panel's menu. Expanded, the visible list button is beside the row.
   const startFromCollapsedRail = !open && popoverPlacement === 'right-end';
   // The mic cell wears the selected fill for Start, and for the library when the rail has no list button.
+  // Collapsed, the mic cell stands in for the library, so it is the current page while the library is open and Start is not.
+  const libraryIsPage = !open && meetingsOpen && !startOpen;
   const micSelected = startOpen || (meetingsOpen && !open);
   return (
     <>
@@ -731,9 +733,10 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             data-testid="meetings-rail-button"
             onClick={onButton}
             onContextMenu={e => { e.preventDefault(); openLibrary(); }}
-            aria-label={recordRailLabel(state, railText, railHint)}
+            aria-label={recordRailLabel(state, railText ?? (libraryIsPage ? 'Meetings' : null), railHint)}
             aria-haspopup="dialog"
-            aria-expanded={micSelected}
+            aria-expanded={startOpen}
+            aria-current={libraryIsPage ? 'page' : undefined}
             style={{
               '--pa-btn-bg': micSelected ? colors.cyanSoft : 'transparent',
               '--pa-btn-fg': micSelected ? colors.accentText : colors.textMuted,
