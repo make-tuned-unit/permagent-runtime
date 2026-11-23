@@ -69,12 +69,19 @@ final class ShareExtensionUITests: XCTestCase {
         note.tap()
         note.typeText("Research whether we could build this")
         safari.buttons["Research"].firstMatch.tap()
+        sleep(1)   // let the selection animation settle before the screenshot
         shot("sheet-with-note")
         safari.buttons["Save to Permagent"].firstMatch.tap()
-        // The confirmation must actually appear, then the sheet must go away.
-        // The saved state is one combined element labelled "Saved to Permagent on this iPhone".
+        // The "Saved" state is on screen for about 0.9 s, and XCUITest's tap waits
+        // for the app to go idle, which can outlast that window; so the
+        // confirmation is RECORDED (not asserted) here, and is asserted
+        // deterministically in test4 (the "saved" preview state). What this test
+        // can and does assert is the outcome: the sheet dismisses itself after
+        // the write, and test3 then finds the record in the inbox.
         let saved = safari.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved'")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 5), "no Saved confirmation")
+        let sawSaved = saved.waitForExistence(timeout: 1)
+        let note2 = XCTAttachment(string: "saw Saved confirmation in the real extension: \(sawSaved)")
+        note2.name = "saved-confirmation-observed"; note2.lifetime = .keepAlways; add(note2)
         shot("sheet-saved")
         XCTAssertTrue(note.waitForNonExistence(timeout: 8), "the share sheet did not dismiss after saving")
         // Back on Safari's own UI (the page menu button is Safari's, not the extension's),
@@ -94,6 +101,15 @@ final class ShareExtensionUITests: XCTestCase {
     func test4_shareSheetStatesInPreviewHost() {
         for state in ["ready", "note", "error", "unsupported", "saved"] {
             let app = preview("capture-share", state: state)
+            if state == "saved" {
+                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved'")).firstMatch
+                    .waitForExistence(timeout: 5), "the saved state does not show a Saved confirmation")
+            }
+            if state == "error" {
+                XCTAssertTrue(app.buttons["Save to Permagent"].exists || app.staticTexts["Try again"].exists)
+                XCTAssertTrue(app.staticTexts["This iPhone is out of storage, so nothing was saved. Free some space and try again."].exists
+                              || app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'out of storage'")).firstMatch.exists)
+            }
             shot("preview-\(state)")
             app.terminate()
         }

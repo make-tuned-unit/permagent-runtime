@@ -188,13 +188,15 @@ struct CaptureShareView: View {
                     Button { model.intent = intent } label: {
                         // Selection is not colour alone: a filled accent chip
                         // with a checkmark; unselected chips stay quiet.
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             if selected {
-                                Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
+                                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
                                     .accessibilityHidden(true)
                             }
-                            Text(intent.label).font(.inter(14, weight: .semibold))
+                            Text(intent.label).font(.inter(13, weight: .semibold))
+                                .lineLimit(1).minimumScaleFactor(0.85)
                         }
+                        .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity, minHeight: DesignPolicy.controlSize)
                         .foregroundStyle(selected ? ChatSurface.onSpark : ChatSurface.text)
                         .background(selected ? AnyShapeStyle(ChatSurface.spark) : AnyShapeStyle(ChatSurface.control),
@@ -205,7 +207,9 @@ struct CaptureShareView: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .animation(CaptureMotion.resolved(CaptureMotion.press, reduceMotion: reduceMotion), value: model.intent)
+            // No layout animation on selection: the chip's content changes
+            // width when the checkmark appears, so it switches at once and the
+            // press feedback carries the motion.
         }
     }
 
