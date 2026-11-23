@@ -12,6 +12,7 @@
 import { useCallback, useState } from 'react';
 import { space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
+import { Toggle } from '../common/Toggle';
 import { apiFetch } from '../../lib/api';
 import { SUMMARY_CLASS, growLabel } from './growChrome';
 import type { FirstPartySetup, SnippetOptionsView } from './growTypes';
@@ -83,13 +84,11 @@ export function SnippetSettings({
             key={o.key}
             style={{ display: 'flex', gap: space.sm, alignItems: 'flex-start', fontSize: textSize.micro, color: colors.text }}
           >
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={o.label}
-              checked={!!setup[o.key]}
+            <Toggle
+              on={!!setup[o.key]}
+              label={o.label}
               disabled={saving !== null}
-              onChange={(e) => toggle(o.key, e.target.checked)}
+              onChange={(next) => { toggle(o.key, next); }}
             />
             <span>
               <span style={{ fontWeight: 600 }}>{o.label}</span>

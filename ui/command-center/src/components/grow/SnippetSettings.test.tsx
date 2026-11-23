@@ -75,10 +75,10 @@ describe('SnippetSettings', () => {
       root.render(<SnippetSettings colors={colors} projectId="p1" setup={setup()} onChanged={() => {}} />);
     });
     expect(container.textContent).toContain('Snippet v3');
-    const rage = container.querySelector<HTMLInputElement>('input[aria-label="Rage and dead clicks"]')!;
-    const identify = container.querySelector<HTMLInputElement>('input[aria-label="identify()"]')!;
-    expect(rage.checked).toBe(false);
-    expect(identify.checked).toBe(false);
+    const rage = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Rage and dead clicks"]')!;
+    const identify = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="identify()"]')!;
+    expect(rage.getAttribute('aria-checked')).toBe('false');
+    expect(identify.getAttribute('aria-checked')).toBe('false');
     expect(container.querySelector('[data-testid="snippet-settings-redeploy"]')).toBeNull();
   });
 
@@ -88,7 +88,7 @@ describe('SnippetSettings', () => {
     act(() => {
       root.render(<SnippetSettings colors={colors} projectId="p 1" setup={setup()} onChanged={onChanged} />);
     });
-    const rage = container.querySelector<HTMLInputElement>('input[aria-label="Rage and dead clicks"]')!;
+    const rage = container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Rage and dead clicks"]')!;
     act(() => rage.click());
     await flush();
     expect(apiFetch).toHaveBeenCalledWith(
@@ -105,7 +105,7 @@ describe('SnippetSettings', () => {
     act(() => {
       root.render(<SnippetSettings colors={colors} projectId="p1" setup={setup()} onChanged={() => {}} />);
     });
-    act(() => container.querySelector<HTMLInputElement>('input[aria-label="identify()"]')!.click());
+    act(() => container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="identify()"]')!.click());
     await flush();
     expect(container.textContent).toContain('404 Not Found');
     expect(container.querySelector('[data-testid="snippet-settings-redeploy"]')).toBeNull();
@@ -120,6 +120,6 @@ describe('SnippetSettings', () => {
     });
     await flush();
     expect(container.querySelector('[data-testid="snippet-settings"]')).not.toBeNull();
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="identify()"]')!.checked).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="identify()"]')!.getAttribute('aria-checked')).toBe('true');
   });
 });

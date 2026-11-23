@@ -7,6 +7,7 @@
  * a list that reorders on every review.
  */
 
+import { Toggle } from '../common/Toggle';
 import { useCallback, useState, useId } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -728,10 +729,10 @@ export function ActionCard({
               data-testid="ship-together"
               style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
             >
-              <input
-                type="checkbox"
-                checked={shipTogether}
-                onChange={(e) => setShipTogether(e.target.checked)}
+              <Toggle
+                on={shipTogether}
+                onChange={(next) => { setShipTogether(next); }}
+                label="Ship together instead (one step)"
               />
               <span>Ship together instead (one step). {SHIP_TOGETHER_LABEL}</span>
             </label>
