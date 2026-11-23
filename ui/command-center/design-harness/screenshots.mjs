@@ -84,17 +84,18 @@ const D1 = [
 ];
 // The rail's one Meetings control (2026-11-23): [state id, file name, steps].
 const RAIL_SEL = '[data-testid="meetings-rail"]';
+const MIC = '[data-testid="meetings-rail-button"]';
 const RAIL = [
   ['rail-collapsed-idle', 'rail-collapsed-idle', []],
-  ['rail-collapsed-idle', 'rail-collapsed-idle-hover', [['hover', RAIL_SEL]]],
-  ['rail-collapsed-idle', 'rail-collapsed-idle-keyboard-focus', [['focus', '[data-testid="meetings-library-rail"]']]],
   ['rail-collapsed-live', 'rail-collapsed-live', []],
-  ['rail-collapsed-live', 'rail-collapsed-live-hover', [['hover', RAIL_SEL]]],
   ['rail-collapsed-paused', 'rail-collapsed-paused', []],
   ['rail-expanded-idle', 'rail-expanded-idle', []],
   ['rail-expanded-live', 'rail-expanded-live', []],
   ['rail-library-open', 'rail-library-open', []],
   ['rail-library-open-collapsed', 'rail-library-open-collapsed', []],
+  ['rail-collapsed-idle', 'rail-start-from-collapsed', [['click', MIC], ['wait', 600]]],
+  ['rail-expanded-idle', 'rail-start-from-expanded', [['click', MIC], ['wait', 600]]],
+  ['rail-collapsed-live', 'rail-live-menu-open', [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 500]]],
 ];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
@@ -117,7 +118,7 @@ try {
   } else if (process.env.SET === 'd1') {
     for (const [state, file, sel] of D1) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel });
   } else if (process.env.SET === 'rail') {
-    for (const [state, file, steps] of RAIL) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel: RAIL_SEL, w: 760, h: 560, steps });
+    for (const [state, file, steps] of RAIL) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel: RAIL_SEL, w: 1000, h: 700, steps });
   } else if (process.env.SET === 'real') {
     for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
     for (const x of REAL_EXTRA) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
