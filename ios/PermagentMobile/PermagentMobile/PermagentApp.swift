@@ -194,6 +194,7 @@ final class HubSession: ObservableObject {
             await AgentIdentity.shared.refresh()
         }
         isPaired = paired
+        await Self.publishCaptureBinding()
         if paired {
             HubWatchRelay.shared.pushStatus()
             await listen()
@@ -244,9 +245,20 @@ final class HubSession: ObservableObject {
         await APIClient.shared.pair(HubConfig(baseURL: base, token: token))
         await AgentIdentity.shared.refresh()
         isPaired = true
+        await Self.publishCaptureBinding()
         HubWatchRelay.shared.pushStatus()
         await listen()
         return .success(())
+    }
+
+    /// Tell the Share Extension which Mac this phone is paired to (a non-secret
+    /// `host[:port]`, never the token) so it can stamp new captures; nil when
+    /// unpaired. Runs off the main actor: it is a small file write.
+    static func publishCaptureBinding() async {
+        let base = await APIClient.shared.currentConfig()?.baseURL
+        await Task.detached(priority: .utility) {
+            try? CaptureStore.appGroup()?.setCurrentHubBinding(base.flatMap(CaptureHub.binding(for:)))
+        }.value
     }
 
     /// Turn a URLSession failure into a short, specific phrase. The URLError

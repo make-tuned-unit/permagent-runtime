@@ -86,6 +86,14 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
     /// Lifecycle as the EXTENSION knows it. Always `saved` here; enrichment and
     /// agent state are app-owned and do not live in this file.
     var captureStatus: String = "saved"
+    /// Which Mac this capture was saved under: a NON-SECRET identifier of the
+    /// hub the app was paired to when the owner tapped Save (never the token).
+    /// Nil when the phone was unpaired. The extension reads it from a pairing
+    /// marker the app keeps in the App Group (`CaptureStore.currentHubBinding`)
+    /// and stamps it; nothing in Gate 1 acts on it, but the Gate 2 drain must
+    /// never send a capture to a Mac other than the one it is bound to without
+    /// asking (see the audit, "Re-pair prompt and drain rule").
+    var hubBinding: String?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -100,11 +108,35 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
         case userNote = "user_note"
         case intent
         case captureStatus = "capture_status"
+        case hubBinding = "hub_binding"
     }
 
     /// Host for display, `www.` dropped. Display only: never used to decide anything.
     var sourceHost: String? {
         guard let originalURL else { return nil }
         return CaptureURL.displayHost(originalURL)
+    }
+}
+
+extension CaptureRecord {
+    /// Tolerant decoding. Required fields must be present; everything additive
+    /// (`hub_binding` today) decodes to nil when missing, null, or of a type this
+    /// build does not understand, so a record from a newer or odd writer is
+    /// shown rather than quarantined.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = (try? c.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? CaptureRecord.currentSchema
+        id = try c.decode(UUID.self, forKey: .id)
+        idempotencyKey = try c.decode(UUID.self, forKey: .idempotencyKey)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        contentKind = (try? c.decode(CaptureContentKind.self, forKey: .contentKind)) ?? .unknown
+        originalURL = try c.decodeIfPresent(String.self, forKey: .originalURL)
+        canonicalURL = try c.decodeIfPresent(String.self, forKey: .canonicalURL)
+        sharedText = try c.decodeIfPresent(String.self, forKey: .sharedText)
+        sharedTextTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .sharedTextTruncated)) ?? false
+        userNote = try c.decodeIfPresent(String.self, forKey: .userNote)
+        intent = (try? c.decode(CaptureIntent.self, forKey: .intent)) ?? .save
+        captureStatus = (try? c.decodeIfPresent(String.self, forKey: .captureStatus)) ?? "saved"
+        hubBinding = (try? c.decodeIfPresent(String.self, forKey: .hubBinding)) ?? nil
     }
 }

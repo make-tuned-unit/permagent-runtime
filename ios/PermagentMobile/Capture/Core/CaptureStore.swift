@@ -60,6 +60,24 @@ enum CaptureStoreError: Error, Equatable {
     }
 }
 
+/// The non-secret pairing marker in the App Group. Holds a hub identifier and a
+/// timestamp only.
+struct CapturePairingMarker: Codable, Equatable {
+    var hubBinding: String
+    var pairedAt: Date
+    enum CodingKeys: String, CodingKey { case hubBinding = "hub_binding", pairedAt = "paired_at" }
+}
+
+enum CaptureHub {
+    /// Stable-enough, non-secret identity for a hub: lowercased `host[:port]` of
+    /// its pairing URL. The hub issues no id of its own yet (audit, Gate 2), and
+    /// an address change makes the app ASK again, which is the safe direction.
+    static func binding(for baseURL: URL) -> String? {
+        guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return nil }
+        return baseURL.port.map { "\(host):\($0)" } ?? host
+    }
+}
+
 enum CaptureSaveOutcome: Equatable {
     case created
     /// A record with this idempotency key already exists; nothing was written.
@@ -177,6 +195,34 @@ final class CaptureStore: @unchecked Sendable {
             }
         }
     }
+
+    // ── Hub binding (non-secret) ─────────────────────────────────────────────
+
+    /// The identifier of the Mac the app is paired to right now, or nil when
+    /// unpaired / never paired. Read by the EXTENSION at save time. It is the
+    /// hub's normalised address (`host[:port]`), not a token and not anything
+    /// that authenticates; the app writes it, the extension only reads it.
+    func currentHubBinding() -> String? {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent(Self.pairingFileName)),
+              let marker = try? Self.decoder.decode(CapturePairingMarker.self, from: data),
+              !marker.hubBinding.isEmpty else { return nil }
+        return marker.hubBinding
+    }
+
+    /// App only: record the hub the phone is now paired to, or `nil` to record
+    /// that it is not paired. Atomic replace; a reader sees the old or new file.
+    func setCurrentHubBinding(_ binding: String?, now: Date = Date()) throws {
+        let url = root.appendingPathComponent(Self.pairingFileName)
+        guard let binding, !binding.isEmpty else {
+            try? fm.removeItem(at: url)
+            return
+        }
+        try Self.makeDirectory(root)
+        let data = try Self.encoder.encode(CapturePairingMarker(hubBinding: binding, pairedAt: now))
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static let pairingFileName = "pairing.json"
 
     // ── Read (the app) ───────────────────────────────────────────────────────
 

@@ -276,6 +276,72 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: b, encoding: .utf8), "b", "target untouched")
     }
 
+    // ── Hub binding (non-secret) ─────────────────────────────────────────────
+
+    func testNoPairingMarkerMeansNoBinding() {
+        XCTAssertNil(CaptureStore(root: root).currentHubBinding())
+    }
+
+    func testBindingRoundTripsAndUnpairingClearsIt() throws {
+        let store = CaptureStore(root: root)
+        try store.setCurrentHubBinding("mac.tail1234.ts.net:3001")
+        XCTAssertEqual(CaptureStore(root: root).currentHubBinding(), "mac.tail1234.ts.net:3001", "a second instance (the extension) sees it")
+        try store.setCurrentHubBinding("other-mac.local")
+        XCTAssertEqual(store.currentHubBinding(), "other-mac.local")
+        try store.setCurrentHubBinding(nil)
+        XCTAssertNil(store.currentHubBinding())
+    }
+
+    func testTheMarkerHoldsOnlyAHubIdentifierAndATimestamp() throws {
+        let store = CaptureStore(root: root)
+        try store.setCurrentHubBinding("mac.local")
+        let raw = try String(contentsOf: root.appendingPathComponent("pairing.json"), encoding: .utf8)
+        XCTAssertTrue(raw.contains("hub_binding"))
+        XCTAssertFalse(raw.lowercased().contains("token"))
+        let keys = Set((try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]).keys)
+        XCTAssertEqual(keys, ["hub_binding", "paired_at"])
+    }
+
+    func testAGarbledMarkerReadsAsUnpairedNotAsACrash() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("{ nonsense".utf8).write(to: root.appendingPathComponent("pairing.json"))
+        XCTAssertNil(CaptureStore(root: root).currentHubBinding())
+    }
+
+    func testHubBindingIsTheNormalisedAddressNeverTheScheme() {
+        XCTAssertEqual(CaptureHub.binding(for: URL(string: "http://Mac.Tail1234.ts.net")!), "mac.tail1234.ts.net")
+        XCTAssertEqual(CaptureHub.binding(for: URL(string: "https://mac.local:3001/ui/")!), "mac.local:3001")
+        XCTAssertNil(CaptureHub.binding(for: URL(string: "file:///x")!))
+    }
+
+    func testBindingFieldDecodesSafelyWhenMissingNullOrOfTheWrongType() throws {
+        let store = CaptureStore(root: root)
+        for (label, mutate) in [("missing", { (o: inout [String: Any]) in o.removeValue(forKey: "hub_binding") }),
+                                ("null", { (o: inout [String: Any]) in o["hub_binding"] = NSNull() }),
+                                ("number", { (o: inout [String: Any]) in o["hub_binding"] = 42 }),
+                                ("object", { (o: inout [String: Any]) in o["hub_binding"] = ["a": 1] })] {
+            let key = UUID()
+            var r = makeRecord(key: key); r.hubBinding = "mac.local"
+            try store.save(r)
+            let file = root.appendingPathComponent("captures/\(key.uuidString).json")
+            var obj = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+            mutate(&obj)
+            try JSONSerialization.data(withJSONObject: obj).write(to: file)
+            let got = try XCTUnwrap(store.record(idempotencyKey: key), label)
+            XCTAssertNil(got.hubBinding, label)
+        }
+        XCTAssertEqual(store.list().quarantined, 0)
+    }
+
+    func testBindingIsWrittenAsHubBindingInTheRecordJSON() throws {
+        let store = CaptureStore(root: root)
+        var r = makeRecord(); r.hubBinding = "mac.local:3001"
+        try store.save(r)
+        let file = root.appendingPathComponent("captures/\(r.idempotencyKey.uuidString).json")
+        let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        XCTAssertEqual(obj["hub_binding"] as? String, "mac.local:3001")
+    }
+
     // ── Read errors versus decode errors ─────────────────────────────────────
 
     func testAnUnreadableFileIsLeftInPlaceAndCountedNotQuarantined() throws {
@@ -608,6 +674,42 @@ final class CaptureShareModelTests: XCTestCase {
         await m.save()
         XCTAssertEqual(m.phase, .saved)
         XCTAssertEqual(store.list().records.count, 1)
+    }
+
+    func testSaveStampsTheHubTheAppIsPairedTo() async throws {
+        let store = CaptureStore(root: root)
+        try store.setCurrentHubBinding("mac.tail1234.ts.net:3001")
+        let m = model(store: store)
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        await m.save()
+        XCTAssertEqual(store.list().records.first?.hubBinding, "mac.tail1234.ts.net:3001")
+    }
+
+    func testSaveWhileUnpairedStampsNull() async throws {
+        let store = CaptureStore(root: root)
+        let m = model(store: store)
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        await m.save()
+        let r = try XCTUnwrap(store.list().records.first)
+        XCTAssertNil(r.hubBinding)
+        let file = root.appendingPathComponent("captures/\(r.idempotencyKey.uuidString).json")
+        let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        XCTAssertTrue(obj["hub_binding"] == nil || obj["hub_binding"] is NSNull, "unpaired writes no binding")
+    }
+
+    func testRePairingChangesOnlyNewCapturesNotEarlierOnes() async throws {
+        let store = CaptureStore(root: root)
+        try store.setCurrentHubBinding("mac-a.local")
+        let first = model(store: store)
+        first.begin(items: [.url("https://example.com/a")], contextText: nil)
+        await first.save()
+        try store.setCurrentHubBinding("mac-b.local")   // owner re-pairs to another Mac
+        let second = model(store: store)
+        second.begin(items: [.url("https://example.com/b")], contextText: nil)
+        await second.save()
+        let byURL = Dictionary(uniqueKeysWithValues: store.list().records.map { ($0.originalURL!, $0.hubBinding) })
+        XCTAssertEqual(byURL["https://example.com/a"], "mac-a.local", "an earlier capture keeps the Mac it was saved under")
+        XCTAssertEqual(byURL["https://example.com/b"], "mac-b.local")
     }
 
     func testMissingAppGroupContainerIsAnExplicitError() async {

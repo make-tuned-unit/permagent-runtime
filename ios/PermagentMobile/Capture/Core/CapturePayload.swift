@@ -154,13 +154,14 @@ enum CapturePayloadParser {
     }
 
     static func record(from draft: CaptureDraft, note: String, intent: CaptureIntent,
-                       key: UUID, now: Date) -> CaptureRecord {
+                       key: UUID, now: Date, hubBinding: String? = nil) -> CaptureRecord {
         CaptureRecord(
             id: key, idempotencyKey: key, createdAt: now,
             contentKind: draft.contentKind,
             originalURL: draft.originalURL, canonicalURL: draft.canonicalURL,
             sharedText: draft.sharedText, sharedTextTruncated: draft.sharedTextTruncated,
-            userNote: cleanNote(note), intent: intent
+            userNote: cleanNote(note), intent: intent,
+            hubBinding: hubBinding
         )
     }
 }

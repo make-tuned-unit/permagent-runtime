@@ -69,11 +69,14 @@ final class CaptureShareModel: ObservableObject {
     func save() async {
         guard canSave, let draft else { return }
         phase = .saving
-        let record = CapturePayloadParser.record(from: draft, note: note, intent: intent,
-                                                 key: idempotencyKey, now: now())
         let store = self.store
+        let (note, intent, key, at) = (self.note, self.intent, self.idempotencyKey, now())
         let result: Result<CaptureSaveOutcome, CaptureStoreError> = await Task.detached(priority: .userInitiated) {
             guard let store = store() else { return .failure(.containerUnavailable) }
+            // Stamped here, in the extension, from the app's non-secret marker:
+            // nil when the phone is not paired. Never a token.
+            let record = CapturePayloadParser.record(from: draft, note: note, intent: intent, key: key, now: at,
+                                                     hubBinding: store.currentHubBinding())
             do { return .success(try store.save(record)) }
             catch { return .failure(CaptureStore.map(error)) }
         }.value
