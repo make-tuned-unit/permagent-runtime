@@ -98,10 +98,10 @@ struct ChatHistorySheet: View {
             Group {
                 if let error {
                     ScrollView { HubErrorCard(text: error) { await load() }.padding() }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 } else if !loaded {
                     ProgressView().tint(ChatSurface.spark).frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 } else if sessions.isEmpty {
                     emptyState("No conversations yet.",
                                "Threads you start will be listed here for you to return to.")
@@ -130,7 +130,7 @@ struct ChatHistorySheet: View {
                     .listStyle(.insetGrouped)
                     .scrollContentBackground(.hidden)
                     .refreshable { await load() }
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
             }
             .motion(Motion.enter, value: error)
@@ -155,7 +155,7 @@ struct ChatHistorySheet: View {
         SparkEmptyState(line: title, caption: body)
             .padding(32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .transition(.enterFromTrigger)
+            .transition(.enterScaleFade)
     }
 
     private func row(_ s: SessionSummary) -> some View {

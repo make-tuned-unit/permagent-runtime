@@ -29,7 +29,7 @@ struct AgentsView: View {
             VStack(spacing: 14) {
                 if let errorText {
                     HubErrorCard(text: errorText) { await load() }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 RaisedCard {
@@ -51,12 +51,12 @@ struct AgentsView: View {
                                  : "Checking…")
                                 .font(.brandCaption)
                                 .foregroundStyle(ChatSurface.muted)
-                                .transition(.enterFromTrigger)
+                                .transition(.enterScaleFade)
                         } else {
                             ForEach(running) { job in
                                 runningRow(job)
                                     .shake(trigger: shakes[job.id] ?? 0)
-                                    .transition(.enterFromTrigger)
+                                    .transition(.enterScaleFade)
                             }
                         }
                     }
@@ -74,12 +74,12 @@ struct AgentsView: View {
                                  : "Loading…")
                                 .font(.brandCaption)
                                 .foregroundStyle(ChatSurface.muted)
-                                .transition(.enterFromTrigger)
+                                .transition(.enterScaleFade)
                         } else {
                             ForEach(workers) { worker in
                                 workerRow(worker)
                                     .shake(trigger: shakes[worker.gate?.config_key ?? ""] ?? 0)
-                                    .transition(.enterFromTrigger)
+                                    .transition(.enterScaleFade)
                             }
                         }
                     }
@@ -95,12 +95,12 @@ struct AgentsView: View {
                             ForEach(dispatch) { persona in
                                 dispatchRow(persona)
                                     .shake(trigger: shakes[persona.gate?.config_key ?? ""] ?? 0)
-                                    .transition(.enterFromTrigger)
+                                    .transition(.enterScaleFade)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
 
                 RaisedCard {

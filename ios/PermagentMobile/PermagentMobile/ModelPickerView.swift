@@ -104,26 +104,26 @@ struct ModelPickerView: View {
                         Text("via \(currentProvider)")
                             .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                     }
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
 
                 if let errorText {
                     Text(errorText)
                         .font(.brandCaption).foregroundStyle(Brand.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 if loading {
                     ProgressView().tint(ChatSurface.spark).padding(.top, 30)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 } else if providers.isEmpty {
                     SparkEmptyState(
                         line: "No providers ready",
                         caption: "Save an API key in the desktop app (Settings → API keys) and it appears here."
                     )
                     .padding(.top, 30)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 } else {
                     ForEach(providers) { provider in
                         RaisedCard {

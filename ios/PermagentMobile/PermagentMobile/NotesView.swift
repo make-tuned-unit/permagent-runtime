@@ -54,7 +54,7 @@ struct NotesView: View {
 
                 if let errorText {
                     HubErrorCard(text: errorText) { await loadProjects() }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 notesSection
@@ -132,24 +132,24 @@ struct NotesView: View {
                 caption: "Create one on the desktop (or ask \(identity.name)), then jot or dictate notes to it from here."
             )
             .padding(.top, 60)
-            .transition(.enterFromTrigger)
+            .transition(.enterScaleFade)
         } else if !notesLoaded && selected != nil {
             ProgressView()
                 .tint(ChatSurface.spark)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 30)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
         } else if notesLoaded && notes.isEmpty {
             SparkEmptyState(
                 line: "No notes yet.",
                 caption: "Tap the compose button to write — or dictate — your first note for this project."
             )
             .padding(.top, 60)
-            .transition(.enterFromTrigger)
+            .transition(.enterScaleFade)
         } else {
             ForEach(notes) { note in
                 noteCard(note)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
         }
     }
@@ -279,7 +279,7 @@ struct NoteComposer: View {
                         Text(errorText)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.danger)
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                     }
                 }
                 .padding()
@@ -347,7 +347,7 @@ struct NoteComposer: View {
                 Text("Microphone access is off — enable it in Settings › Permagent to dictate.")
                     .font(.caption2)
                     .foregroundStyle(Brand.warning)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
         }
     }

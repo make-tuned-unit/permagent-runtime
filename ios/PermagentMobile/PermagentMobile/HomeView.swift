@@ -78,7 +78,7 @@ struct HomeView: View {
                                             .monospacedDigit()
                                             .foregroundStyle(ChatSurface.spark)
                                             .contentTransition(.numericText())
-                                            .transition(.enterFromTrigger)
+                                            .transition(.enterScaleFade)
                                     }
                                     Image(systemName: "chevron.right")
                                         .font(.caption2)
@@ -88,7 +88,7 @@ struct HomeView: View {
                                     Text("Nothing due. Dated cards from any project land here.")
                                         .font(.brandCaption)
                                         .foregroundStyle(ChatSurface.muted)
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                 } else {
                                     ForEach(snap.todos.prefix(3)) { todo in
                                         HStack(spacing: 8) {
@@ -104,7 +104,7 @@ struct HomeView: View {
                                                 .font(.inter(11, weight: .semibold))
                                                 .foregroundStyle(dueBucket(todo.dueDate).accent)
                                         }
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                     }
                                 }
                             }
@@ -124,11 +124,11 @@ struct HomeView: View {
                                 Text("All quiet. \(identity.nameCapitalized) will note goal moves, decisions, and Librarian passes here.")
                                     .font(.brandCaption)
                                     .foregroundStyle(ChatSurface.muted)
-                                    .transition(.enterFromTrigger)
+                                    .transition(.enterScaleFade)
                             } else {
                                 ForEach(snap.activity.prefix(8)) { row in
                                     activityRow(row)
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                         }

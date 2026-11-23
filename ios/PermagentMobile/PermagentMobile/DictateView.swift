@@ -266,7 +266,7 @@ struct DictateView: View {
                         .font(.brandCaption).foregroundStyle(ChatSurface.dim)
                         .multilineTextAlignment(.center).padding(.horizontal, 36)
                 }
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             case .transcribing:
                 VStack(spacing: 14) {
                     ThinkingDots()
@@ -277,13 +277,13 @@ struct DictateView: View {
                         .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                         .multilineTextAlignment(.center).padding(.horizontal, 40)
                 }
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             default:
                 SparkEmptyState(
                     line: "Something on your mind?",
                     caption: "Speak it; it lands as a note on a project you choose. Say \u{201C}I need to\u{2026}\u{201D} and \(identity.name) proposes it as a to-do."
                 )
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             }
 
             ZStack {
@@ -332,7 +332,7 @@ struct DictateView: View {
                         .strokeBorder(ChatSurface.border, lineWidth: 1)
                 )
                 .padding(.horizontal, 24)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             }
 
             Spacer()
@@ -352,7 +352,7 @@ struct DictateView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 6)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             }
 
             Spacer()
@@ -492,7 +492,7 @@ struct DictateView: View {
                             .buttonStyle(.pressable)
                         }
                     }
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
 
                 // Confirm-first: the note is written nowhere until a project is
@@ -523,7 +523,7 @@ struct DictateView: View {
                 if let errorText {
                     Text(errorText).font(.brandCaption).foregroundStyle(Brand.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 SparkCTA(

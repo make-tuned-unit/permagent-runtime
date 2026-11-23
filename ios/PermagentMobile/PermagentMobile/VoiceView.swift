@@ -2322,7 +2322,7 @@ struct VoiceView: View {
                 VoiceReplyTranscriptView(text: engine.reply, highlight: engine.replyHighlight?.range)
                     .frame(height: VoiceConversationLayout.assistantChatHeight)
                     .accessibilityLabel("Agent reply")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
         }
         .frame(maxWidth: .infinity)
@@ -2343,7 +2343,7 @@ struct VoiceView: View {
                     .font(.brandCaption.weight(.semibold))
                     .foregroundStyle(Brand.cyanInk)
                     .accessibilityLabel("Say \(word)")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             if let prompt = engine.enrollPrompt, !prompt.isEmpty {
                 Text(prompt)
@@ -2351,7 +2351,7 @@ struct VoiceView: View {
                     .foregroundStyle(Brand.text)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("Enrollment prompt")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             if let notice = engine.notice, !notice.isEmpty {
                 Text(notice)
@@ -2359,7 +2359,7 @@ struct VoiceView: View {
                     .foregroundStyle(Brand.warning)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("Voice status")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             if case .failed(let why) = engine.state {
                 Text(why)
@@ -2367,7 +2367,7 @@ struct VoiceView: View {
                     .foregroundStyle(Brand.danger)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("Voice unavailable")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             if engine.lastClipboard != nil {
                 Button("Copy again") {
@@ -2376,7 +2376,7 @@ struct VoiceView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Brand.cyanInk)
                 .buttonStyle(.pressable)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             }
         }
         .frame(maxWidth: .infinity)
@@ -2414,7 +2414,7 @@ struct VoiceView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("What you said")
                 .accessibilityValue(engine.transcript.isEmpty ? engine.transcriptPartial : engine.transcript)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             }
         }
         .frame(maxWidth: .infinity)
@@ -2428,7 +2428,7 @@ struct VoiceView: View {
         VStack(spacing: 18) {
             if !engine.handsFree {
                 pushToTalkButton
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             Button {
                 engine.handsFree.toggle()

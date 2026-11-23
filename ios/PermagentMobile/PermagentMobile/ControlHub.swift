@@ -219,7 +219,7 @@ struct VoiceIdentityView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             } else if let preparationError {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Voice identity isn't ready")
@@ -232,7 +232,7 @@ struct VoiceIdentityView: View {
                         .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             } else if engine.enrolling, let prompt = engine.enrollPrompt {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Sentence \(min(engine.enrollHave + 1, engine.enrollNeed)) of \(engine.enrollNeed)")
@@ -270,7 +270,7 @@ struct VoiceIdentityView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     Label("Only answer your voice", systemImage: "waveform.badge.person.crop")
@@ -284,7 +284,7 @@ struct VoiceIdentityView: View {
                         .disabled(!engine.identityModelAvailable)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
             }
         }
 
@@ -293,14 +293,14 @@ struct VoiceIdentityView: View {
                 .font(.brandCaption)
                 .foregroundStyle(Brand.warning)
                 .padding(.top, 8)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
         }
         if case .failed(let reason) = engine.state {
             Text(reason)
                 .font(.brandCaption)
                 .foregroundStyle(Brand.danger)
                 .padding(.top, 8)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
         }
     }
 

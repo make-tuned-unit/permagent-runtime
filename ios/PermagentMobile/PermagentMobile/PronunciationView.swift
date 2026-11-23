@@ -28,7 +28,7 @@ struct PronunciationView: View {
 
                 if let errorText {
                     HubErrorCard(text: errorText) { await reload() }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 RaisedCard {
@@ -65,10 +65,10 @@ struct PronunciationView: View {
                             UnresolvedTeachRow(item: item, busy: busy) { like in
                                 await teach(item.word, like)
                             }
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                         }
                     }
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
 
                 if !savedWords.isEmpty {
@@ -92,17 +92,17 @@ struct PronunciationView: View {
                                 .foregroundStyle(Brand.danger)
                                 .buttonStyle(.pressable)
                             }
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                         }
                     }
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 } else if loaded && unresolved.isEmpty {
                     SparkEmptyState(
                         line: "No words taught yet",
                         caption: "When synthesis has to spell a name out, it lands in the review queue above."
                     )
                     .padding(.top, 20)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
             }
             .padding()

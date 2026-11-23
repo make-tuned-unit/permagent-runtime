@@ -45,18 +45,18 @@ private struct RootView: View {
                 DesignPreviewRoot(screen: preview)
             } else if session.isPaired {
                 MainTabs().environmentObject(session)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             } else {
                 PairingView().environmentObject(session)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             #else
             if session.isPaired {
                 MainTabs().environmentObject(session)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             } else {
                 PairingView().environmentObject(session)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
             #endif
             // Splash sits OVER the real UI rather than gating it, so

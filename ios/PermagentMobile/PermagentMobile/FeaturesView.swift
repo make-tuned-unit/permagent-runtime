@@ -86,7 +86,7 @@ struct FeaturesView: View {
                                     Text(err)
                                         .font(.caption2)
                                         .foregroundStyle(Brand.danger)
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                             Spacer(minLength: 8)

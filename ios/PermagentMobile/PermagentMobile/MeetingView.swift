@@ -51,19 +51,19 @@ struct MeetingView: View {
             VStack(spacing: 16) {
                 if capture.isRecording {
                     liveCard
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 } else {
                     armCard
                         .shake(trigger: shakeCount)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
                 if let errorText {
                     errorCard(errorText)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
                 if !store.unfinished.isEmpty {
                     queueSection
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
                 truthCard
             }
@@ -157,7 +157,7 @@ struct MeetingView: View {
             if chosenProject == nil {
                 Text("Pick a project first — that is where the notes and follow-ups go.")
                     .font(.caption2).foregroundStyle(ChatSurface.dim)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
         }
     }
@@ -198,7 +198,7 @@ struct MeetingView: View {
 
             if let problem = capture.lastProblem {
                 Text(problem).font(.brandCaption).foregroundStyle(Brand.warning)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
 
             SparkCTA(title: "Stop and write it up", systemImage: "stop.fill") {
@@ -244,12 +244,12 @@ struct MeetingView: View {
             if let error = uploader.lastError {
                 Text(error).font(.brandCaption).foregroundStyle(Brand.warning)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
 
             ForEach(store.unfinished) { recording in
                 queueRow(recording)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
             }
         }
     }

@@ -69,7 +69,7 @@ struct PairingView: View {
                         .foregroundStyle(Brand.danger)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
                 SparkCTA(
                     title: isPairing ? "Connecting…" : "Connect with pasted link",
@@ -98,7 +98,7 @@ struct PairingView: View {
                 .foregroundStyle(ChatSurface.muted)
                 .tint(ChatSurface.spark)
                 .frame(height: 210)
-                .transition(.enterFromTrigger)
+                .transition(.enterScaleFade)
         case .ready:
             Group {
             ZStack(alignment: .bottom) {
@@ -135,7 +135,7 @@ struct PairingView: View {
                 .foregroundStyle(ChatSurface.spark)
             }
             }
-            .transition(.enterFromTrigger)
+            .transition(.enterScaleFade)
         case .denied:
             cameraNotice(
                 icon: "camera.fill",
@@ -162,7 +162,7 @@ struct PairingView: View {
             .padding(.vertical, 8)
         }
         .padding(.horizontal, 24)
-        .transition(.enterFromTrigger)
+        .transition(.enterScaleFade)
     }
 
     private func prepareCamera() async {
@@ -327,7 +327,7 @@ struct InboxView: View {
                     if let errorText {
                         Text(errorText).font(.brandCaption).foregroundStyle(Brand.danger)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                     }
                     if items.isEmpty {
                         SparkEmptyState(
@@ -335,7 +335,7 @@ struct InboxView: View {
                             caption: "\(identity.nameCapitalized) surfaces risk gates, reviews, and unblock requests here — approve or send back with a tap."
                         )
                         .padding(.top, 110)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                     }
                     ForEach(items) { d in
                         RaisedCard {
@@ -358,7 +358,7 @@ struct InboxView: View {
                             }
                         }
                         .shake(trigger: shakes[d.id] ?? 0)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                     }
                 }
                 .padding()
@@ -496,7 +496,7 @@ struct ChatDecisionStrip: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(ChatSurface.border, lineWidth: 1)
                     )
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -556,7 +556,7 @@ struct GoalsView: View {
                             caption: "Dispatched goals appear here the moment they start running on the hub."
                         )
                         .padding(.top, 110)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                     }
                     ForEach(goals) { g in
                         RaisedCard {
@@ -571,7 +571,7 @@ struct GoalsView: View {
                                     .foregroundStyle(ChatSurface.dim)
                             }
                         }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                     }
                 }
                 .padding()
@@ -820,12 +820,12 @@ struct ChatView: View {
                             VStack(alignment: .leading, spacing: 18) {
                                 if messages.isEmpty {
                                     emptyState
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                 }
                                 ForEach(messages) { row($0) }
                                 if hubTurnLive {
                                     catchingUpRow
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                             .padding(.horizontal, 18)
@@ -1106,7 +1106,7 @@ struct ChatView: View {
                     .buttonStyle(.pressable)
                     .disabled(!canSend)
                     .accessibilityLabel("Send")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 } else {
                     dictateButton
                     Button { AppRoute.shared.talk() } label: {
@@ -1119,7 +1119,7 @@ struct ChatView: View {
                     .buttonStyle(.pressable)
                     .disabled(dictation.isRecording)
                     .accessibilityLabel("Talk with \(identity.name)")
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
             }
         }

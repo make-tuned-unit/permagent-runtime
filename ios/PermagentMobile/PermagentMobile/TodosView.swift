@@ -82,14 +82,14 @@ struct TodosView: View {
             VStack(spacing: 14) {
                 if let error {
                     HubErrorCard(text: error) { await load() }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 } else if loaded && items.isEmpty {
                     SparkEmptyState(
                         line: "Nothing due.",
                         caption: "Clear runway. Dated cards from any project board land here the moment they exist."
                     )
                     .padding(.top, 60)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 } else {
                     ForEach(grouped, id: \.0) { bucket, rows in
                         RaisedCard {
@@ -105,12 +105,12 @@ struct TodosView: View {
                                 }
                                 ForEach(rows) { row in
                                     todoRow(row, accent: bucket.accent)
-                                        .transition(.enterFromTrigger)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                             .clipped()
                         }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                     }
                 }
             }

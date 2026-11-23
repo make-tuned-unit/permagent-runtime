@@ -58,14 +58,14 @@ struct SchedulesView: View {
             VStack(spacing: 14) {
                 if let errorText {
                     HubErrorCard(text: errorText) { await load() }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 if !loaded && jobs.isEmpty && errorText == nil {
                     ProgressView()
                         .tint(ChatSurface.spark)
                         .padding(.top, 40)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
 
                 if loaded && jobs.isEmpty && errorText == nil {
@@ -74,13 +74,13 @@ struct SchedulesView: View {
                         caption: "Ask \(identity.name) to create one, or add it from the desktop — it'll show here with run and pause controls."
                     )
                     .padding(.top, 60)
-                    .transition(.enterFromTrigger)
+                    .transition(.enterScaleFade)
                 }
 
                 ForEach(jobs) { job in
                     jobCard(job)
                         .shake(trigger: failedCommands[job.id] ?? 0)
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                 }
             }
             .padding()

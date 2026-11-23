@@ -292,7 +292,7 @@ extension AnyTransition {
 
     /// `enterFrom(.center)` for things with no single trigger (a banner, a card).
     @MainActor
-    static var enterFromTrigger: AnyTransition { enterFrom(.center) }
+    static var enterScaleFade: AnyTransition { enterFrom(.center) }
 
     /// Forward comes in from the trailing side and the old view leaves to the
     /// leading side; back is the mirror. Store `forward` in state and set it

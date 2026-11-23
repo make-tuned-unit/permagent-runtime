@@ -50,7 +50,7 @@ struct WatchVoiceView: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(4)
                             .accessibilityIdentifier("watchVoiceTranscript")
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                     }
                     if !client.reply.isEmpty {
                         Text(client.reply)
@@ -58,7 +58,7 @@ struct WatchVoiceView: View {
                             .foregroundStyle(ChatSurface.text)
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("watchVoiceReply")
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                     }
                     if let toast = client.toast {
                         Text(toast)
@@ -66,7 +66,7 @@ struct WatchVoiceView: View {
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("watchVoiceToast")
-                            .transition(.enterFromTrigger)
+                            .transition(.enterScaleFade)
                     }
                     if client.directUnavailable {
                         Group {
@@ -82,7 +82,7 @@ struct WatchVoiceView: View {
                             .tint(ChatSurface.ember)
                         }
                         }
-                        .transition(.enterFromTrigger)
+                        .transition(.enterScaleFade)
                     }
 
                     Button {
