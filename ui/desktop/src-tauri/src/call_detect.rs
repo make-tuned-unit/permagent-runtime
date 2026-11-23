@@ -1294,13 +1294,19 @@ mod tests {
                 let (tracker, log) = (tracker.clone(), log.clone());
                 std::thread::spawn(move || {
                     let reads = vec![(tab, Some((A, O)))];
-                    tick_locked(&tracker, 2000, &reads, &[tab], |ts| log.lock().unwrap().extend_from_slice(ts));
+                    tick_locked(&tracker, 2000, &reads, &[tab], |ts| {
+                        assert!(tracker.try_lock().is_err(), "tick emitted without holding the lock");
+                        log.lock().unwrap().extend_from_slice(ts)
+                    });
                 })
             };
             let t2 = {
                 let (tracker, log) = (tracker.clone(), log.clone());
                 std::thread::spawn(move || {
-                    close_locked(&tracker, tab, Reason::Closed, |ts| log.lock().unwrap().extend_from_slice(ts));
+                    close_locked(&tracker, tab, Reason::Closed, |ts| {
+                        assert!(tracker.try_lock().is_err(), "close emitted without holding the lock");
+                        log.lock().unwrap().extend_from_slice(ts)
+                    });
                 })
             };
             t1.join().unwrap();
@@ -1324,9 +1330,18 @@ mod tests {
         // Tick first: the signal is emitted, then the close clears it.
         let tracker = Mutex::new(Tracker::new());
         let log = RefCell::new(Vec::new());
-        tick_locked(&tracker, 1000, &[(1, Some((A, O)))], &[1], |ts| log.borrow_mut().extend_from_slice(ts));
-        tick_locked(&tracker, 2000, &[(1, Some((A, O)))], &[1], |ts| log.borrow_mut().extend_from_slice(ts));
-        close_locked(&tracker, 1, Reason::Closed, |ts| log.borrow_mut().extend_from_slice(ts));
+        tick_locked(&tracker, 1000, &[(1, Some((A, O)))], &[1], |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
+        tick_locked(&tracker, 2000, &[(1, Some((A, O)))], &[1], |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
+        close_locked(&tracker, 1, Reason::Closed, |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
         assert_eq!(
             *log.borrow(),
             vec![signal(1, A, O, 1000), Transition::Cleared { tab: 1, reason: Reason::Closed }]
@@ -1334,10 +1349,22 @@ mod tests {
         // Close first: a stale read applied afterwards emits nothing.
         let tracker = Mutex::new(Tracker::new());
         let log = RefCell::new(Vec::new());
-        tick_locked(&tracker, 1000, &[(2, Some((A, O)))], &[2], |ts| log.borrow_mut().extend_from_slice(ts));
-        close_locked(&tracker, 2, Reason::Closed, |ts| log.borrow_mut().extend_from_slice(ts));
-        tick_locked(&tracker, 2000, &[(2, Some((A, O)))], &[2], |ts| log.borrow_mut().extend_from_slice(ts));
-        tick_locked(&tracker, 3000, &[(2, Some((A, O)))], &[2], |ts| log.borrow_mut().extend_from_slice(ts));
+        tick_locked(&tracker, 1000, &[(2, Some((A, O)))], &[2], |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
+        close_locked(&tracker, 2, Reason::Closed, |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
+        tick_locked(&tracker, 2000, &[(2, Some((A, O)))], &[2], |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
+        tick_locked(&tracker, 3000, &[(2, Some((A, O)))], &[2], |ts| {
+            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            log.borrow_mut().extend_from_slice(ts)
+        });
         assert!(log.borrow().is_empty());
     }
 
@@ -1465,5 +1492,18 @@ mod tests {
                 assert!(!code.contains(banned), "{} uses {banned}", path.display());
             }
         }
+    }
+
+    #[test]
+    fn the_poller_and_the_close_hook_go_through_the_locked_helpers_and_nothing_emits_outside_them() {
+        let code = code_only();
+        let run = code.split("fn run(app: AppHandle)").nth(1).and_then(|t| t.split("\n}\n").next()).expect("run body");
+        assert!(run.contains("tick_locked("), "the poller must emit through tick_locked");
+        assert!(!run.contains("emit_transitions(&app, &transitions)") && !run.contains(".apply("), "no apply/emit outside the lock");
+        let hook = code.split("pub fn tab_closed(").nth(1).and_then(|t| t.split("\n}\n").next()).expect("tab_closed body");
+        assert!(hook.contains("close_locked("), "tab_closed must emit through close_locked");
+        assert!(!hook.contains(".tab_removed("), "tab_closed must not touch the tracker directly");
+        // emit_transitions is called only from those two closures.
+        assert_eq!(code.matches("emit_transitions(").count(), 3, "definition plus the two locked callers");
     }
 }
