@@ -30,8 +30,8 @@
 //! Emitted once per session, only for a tab that had emitted `call_signal`.
 //!
 //! - `ended`: the tab is alive and both `mic` and `camera` have been `off` for the 8 s grace (a hard reload of the call page is covered by it). The grace has already elapsed: the UI may show `call-over` at once.
-//! - `closed`: the OWNER closed the tab (the `close_browser` command). Emitted immediately, no grace. This is the only reason that may start the 8 s end countdown ("The call tab was closed...").
-//! - `gone`: the tab vanished any other way (`reap_orphan_browsers` after a shell reload, a pane window teardown, or the poller finding the webview missing). Emitted immediately. It must NEVER start the countdown. Treat it as "off the microphone since the event", and show `call-over` after the UI's own 8 s grace.
+//! - `closed`: the OWNER closed the tab (the `close_browser` command with `owner: true`). Emitted immediately, no grace. This is the only reason that may start the 8 s end countdown ("The call tab was closed...").
+//! - `gone`: the tab vanished any other way: a programmatic `close_browser` (`owner` omitted or false: OAuth completion, a dead download tab, an expired navigation), `reap_orphan_browsers` after a shell reload, a pane window teardown, or the poller finding the webview missing on two consecutive polls. Emitted immediately (the poller's only after the second missed poll). It must NEVER start the countdown. Treat it as "off the microphone since the event", and show `call-over` after the UI's own 8 s grace.
 //!
 //! After `call_signal_cleared` a later capture in the same tab begins a new session with a new `sinceMs`.
 //!
@@ -152,9 +152,11 @@ const IDLE: Pair = (Capture::Off, Capture::Off);
 pub enum Reason {
     /// Off the microphone and camera for the grace, tab still alive.
     Ended,
-    /// The owner closed the tab (`close_browser`).
+    /// The owner closed the tab: `close_browser` with `owner: true`. A programmatic
+    /// `close_browser` (no `owner`) is `Gone`.
     Closed,
-    /// The tab vanished any other way (reap, pane teardown, poller saw it missing).
+    /// The tab vanished any other way (programmatic close, reap, pane teardown, the
+    /// poller saw it missing on two consecutive polls).
     Gone,
 }
 
@@ -665,8 +667,9 @@ fn emit_transitions(app: &AppHandle, transitions: &[Transition]) {
     }
 }
 
-/// Hook for browser.rs: a tab was closed. `Reason::Closed` from the owner's
-/// `close_browser`; `Reason::Gone` from reaps and pane teardown. A no-op for
+/// Hook for browser.rs: a tab was closed. `Reason::Closed` only from the owner's
+/// `close_browser(owner: true)`; `Reason::Gone` from programmatic closes, reaps and
+/// pane teardown. A no-op for
 /// anything that is not a `browser-<n>` tab or had no open session.
 pub fn tab_closed(app: &AppHandle, webview_id: &str, reason: Reason) {
     let Some(tab) = tab_id_from_label(webview_id) else { return };
