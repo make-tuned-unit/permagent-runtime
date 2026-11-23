@@ -15,6 +15,7 @@ struct CaptureInboxView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var listing = CaptureListing(records: [], quarantined: 0)
+    @State private var setAside = 0
     @State private var storeUnavailable = false
     @State private var loaded = false
 
@@ -32,15 +33,16 @@ struct CaptureInboxView: View {
                         caption: "In Safari, Instagram or any app, tap Share and choose Permagent. It lands here."
                     ).padding(.top, 110)
                 }
-                if listing.quarantined > 0 {
-                    Text("\(listing.quarantined) saved item\(listing.quarantined == 1 ? "" : "s") couldn't be read and \(listing.quarantined == 1 ? "was" : "were") set aside, not deleted.")
-                        .font(.brandCaption).foregroundStyle(Brand.warning)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                if listing.unreadable > 0 {
+                    notice("\(listing.unreadable) saved item\(listing.unreadable == 1 ? "" : "s") can't be read right now, possibly because the phone was only just unlocked. Pull down to try again.")
+                }
+                if setAside > 0 {
+                    notice("\(setAside) saved item\(setAside == 1 ? "" : "s") couldn't be understood and \(setAside == 1 ? "was" : "were") set aside, not deleted.")
                 }
                 ForEach(listing.records) { record in
                     NavigationLink { CaptureDetailView(record: record) } label: { CaptureRow(record: record) }
-                        .buttonStyle(PressableCard())
-                        .transition(.scale(scale: 0.97).combined(with: .opacity))
+                        .buttonStyle(CapturePressStyle())
+                        .transition(CaptureMotion.enterTransition(reduceMotion: reduceMotion))
                 }
             }
             .padding()
@@ -48,18 +50,31 @@ struct CaptureInboxView: View {
         .background(ChatSurface.bg.ignoresSafeArea())
         .navigationTitle("Captures")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { reload() }
-        .task { reload() }
+        .refreshable { await reload() }
+        .task { await reload() }
         // The extension may have saved while the app was in the background.
-        .onChange(of: scenePhase) { _, phase in if phase == .active { reload() } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy, value: listing.records.map(\.id))
     }
 
-    private func reload() {
-        guard let store = CaptureStore.appGroup() else { storeUnavailable = true; loaded = true; return }
+    private func notice(_ text: String) -> some View {
+        Text(text).font(.brandCaption).foregroundStyle(Brand.warning)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+
+    /// Reading and decoding happen off the main actor; only the result is published here.
+    private func reload() async {
+        let result: (CaptureListing, Int)? = await Task.detached(priority: .userInitiated) {
+            guard let store = CaptureStore.appGroup() else { return nil }
+            store.recoverTemporaryFiles()
+            let listing = store.list()
+            return (listing, store.quarantinedCount)
+        }.value
+        guard let (listing, aside) = result else { storeUnavailable = true; loaded = true; return }
         storeUnavailable = false
-        store.recoverTemporaryFiles()
-        listing = store.list()
+        self.listing = listing
+        setAside = aside
         loaded = true
     }
 }
@@ -163,10 +178,14 @@ struct CaptureDetailView: View {
 }
 
 /// Home's door into the inbox: a card with the count and the newest source.
-/// Self-loading, so Home needs one line to host it.
+/// Self-loading and strictly read-only (it never quarantines or recovers
+/// anything), so Home needs one line to host it. It does not read every
+/// capture: a count of files and one decode.
 struct CapturesCard: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var records: [CaptureRecord] = []
+    @State private var count = 0
+    @State private var newestHost: String?
+    @State private var setAside = 0
 
     var body: some View {
         NavigationLink { CaptureInboxView() } label: {
@@ -174,24 +193,36 @@ struct CapturesCard: View {
                 HStack {
                     Text("CAPTURES").font(.brandLabel).tracking(0.88).foregroundStyle(ChatSurface.dim)
                     Spacer()
-                    if !records.isEmpty {
-                        Text("\(records.count)").font(.manrope(12)).monospacedDigit().foregroundStyle(ChatSurface.spark)
+                    if count > 0 {
+                        Text("\(count)").font(.manrope(12)).monospacedDigit().foregroundStyle(ChatSurface.spark)
                     }
                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(ChatSurface.dim)
                 }
-                if let newest = records.first {
-                    Text("Latest: \(newest.sourceHost ?? "text")")
+                if count > 0 {
+                    Text("Latest: \(newestHost ?? "text")")
                         .font(.brandCaption).foregroundStyle(ChatSurface.text).lineLimit(1)
                 } else {
                     Text("Share a link or text from any app to Permagent and it lands here.")
                         .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                 }
+                if setAside > 0 {
+                    Text("\(setAside) set aside, open to review")
+                        .font(.brandCaption).foregroundStyle(Brand.warning)
+                }
             }
         }
-        .buttonStyle(PressableCard())
-        .task { reload() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { reload() } }
+        .buttonStyle(CapturePressStyle())
+        .task { await reload() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
     }
 
-    private func reload() { records = CaptureStore.appGroup()?.list().records ?? [] }
+    private func reload() async {
+        let result = await Task.detached(priority: .utility) { () -> (Int, String?, Int)? in
+            guard let store = CaptureStore.appGroup() else { return nil }
+            let s = store.summary()
+            return (s.count, s.newest?.sourceHost, store.quarantinedCount)
+        }.value
+        guard let (c, host, aside) = result else { return }
+        count = c; newestHost = host; setAside = aside
+    }
 }
