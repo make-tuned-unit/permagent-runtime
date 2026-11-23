@@ -199,6 +199,10 @@ pub struct Tracker {
     /// Tabs closed by a command. Tab ids never repeat (browser.rs
     /// `WEBVIEW_COUNTER`), so a late read of a closed tab is ignored for good.
     removed: BTreeSet<u32>,
+    /// Tracked tabs that were missing from the live list on the previous poll.
+    /// A tab is `gone` only on its second consecutive miss, so an owner close
+    /// (`tab_closed(Closed)`) that lands between the two always wins.
+    missing: BTreeSet<u32>,
 }
 
 impl Tracker {
@@ -266,13 +270,19 @@ impl Tracker {
         out
     }
 
-    /// Tabs the tracker knows that are no longer live.
+    /// Tabs the tracker knows that are no longer live. A tab must be missing on
+    /// two consecutive polls before it is `gone`: the first miss only marks it.
     fn reconcile(&mut self, live: &[u32]) -> Vec<Transition> {
-        let gone: Vec<u32> = self.tabs.keys().copied().filter(|t| !live.contains(t)).collect();
+        self.missing.retain(|t| !live.contains(t) && self.tabs.contains_key(t));
+        let absent: Vec<u32> = self.tabs.keys().copied().filter(|t| !live.contains(t)).collect();
         let mut out = Vec::new();
-        for tab in gone {
-            if let Some(t) = self.tab_removed(tab, Reason::Gone, false) {
-                out.push(t);
+        for tab in absent {
+            if self.missing.contains(&tab) {
+                if let Some(t) = self.tab_removed(tab, Reason::Gone, false) {
+                    out.push(t);
+                }
+            } else {
+                self.missing.insert(tab);
             }
         }
         out
@@ -285,6 +295,7 @@ impl Tracker {
         if tombstone {
             self.removed.insert(tab);
         }
+        self.missing.remove(&tab);
         let state = self.tabs.remove(&tab)?;
         state.session_since.map(|_| Transition::Cleared { tab, reason })
     }
@@ -660,9 +671,32 @@ fn emit_transitions(app: &AppHandle, transitions: &[Transition]) {
 pub fn tab_closed(app: &AppHandle, webview_id: &str, reason: Reason) {
     let Some(tab) = tab_id_from_label(webview_id) else { return };
     let Some(state) = app.try_state::<CallDetectState>() else { return };
-    let transition = lock(&state.tracker).tab_removed(tab, reason, true);
-    if let Some(t) = transition {
-        emit_transitions(app, &[t]);
+    close_locked(&state.tracker, tab, reason, |ts| emit_transitions(app, ts));
+}
+
+/// Remove a tab and emit the clearing transition WHILE HOLDING the tracker
+/// lock. The poller emits under the same lock (`tick_locked`), so a
+/// `call_signal` for a tab can never reach the UI after that tab's
+/// `call_signal_cleared`: whichever side takes the lock first emits first.
+fn close_locked(tracker: &Mutex<Tracker>, tab: u32, reason: Reason, mut emit: impl FnMut(&[Transition])) {
+    let mut tr = lock(tracker);
+    if let Some(t) = tr.tab_removed(tab, reason, true) {
+        emit(&[t]);
+    }
+}
+
+/// One poll: apply the reads and emit, all under the tracker lock (see `close_locked`).
+fn tick_locked(
+    tracker: &Mutex<Tracker>,
+    now_ms: i64,
+    reads: &[(u32, Option<Pair>)],
+    live: &[u32],
+    mut emit: impl FnMut(&[Transition]),
+) {
+    let mut tr = lock(tracker);
+    let transitions = tr.apply(now_ms, reads, live);
+    if !transitions.is_empty() {
+        emit(&transitions);
     }
 }
 
@@ -694,8 +728,7 @@ fn run(app: AppHandle) {
         }
         let started = Instant::now();
         let reads = read_all(&reader, &live, || started.elapsed() > TICK_READ_BUDGET);
-        let transitions = lock(&state.tracker).apply(now_ms(), &reads, &live);
-        emit_transitions(&app, &transitions);
+        tick_locked(&state.tracker, now_ms(), &reads, &live, |ts| emit_transitions(&app, ts));
     }
 }
 
@@ -1024,14 +1057,16 @@ mod tests {
         fake.set(1, Some((A, O)));
         step(&mut tr, &fake, 1000, &[1]);
         step(&mut tr, &fake, 2000, &[1]);
+        // The first miss only marks the tab; the second consecutive miss clears it.
+        assert!(step(&mut tr, &fake, 3000, &[]).is_empty());
         assert_eq!(
-            step(&mut tr, &fake, 3000, &[]),
+            step(&mut tr, &fake, 4000, &[]),
             vec![Transition::Cleared { tab: 1, reason: Reason::Gone }]
         );
         assert!(tr.is_empty());
         // Not tombstoned: the id reappearing starts a fresh session.
-        step(&mut tr, &fake, 4000, &[1]);
-        assert_eq!(step(&mut tr, &fake, 5000, &[1]), vec![signal(1, A, O, 4000)]);
+        step(&mut tr, &fake, 5000, &[1]);
+        assert_eq!(step(&mut tr, &fake, 6000, &[1]), vec![signal(1, A, O, 5000)]);
     }
 
     #[test]
@@ -1042,6 +1077,7 @@ mod tests {
             assert!(step(&mut tr, &fake, t * 1000, &[1]).is_empty());
         }
         assert!(step(&mut tr, &fake, 21000, &[]).is_empty());
+        assert!(step(&mut tr, &fake, 22000, &[]).is_empty());
         assert!(tr.is_empty());
     }
 
@@ -1187,6 +1223,119 @@ mod tests {
         assert_eq!(list.len(), 2);
         // Once leaves the list alone and reports it.
         assert_eq!(decline(&state, Scope::Once, Some(5), None, None, 3).unwrap().len(), 2);
+    }
+
+    fn open_session(tr: &mut Tracker, fake: &Fake, tab: u32) {
+        fake.set(tab, Some((A, O)));
+        step(tr, fake, 1000, &[tab]);
+        assert_eq!(step(tr, fake, 2000, &[tab]), vec![signal(tab, A, O, 1000)]);
+    }
+
+    #[test]
+    fn an_owner_close_between_two_polls_surfaces_as_closed_never_gone() {
+        // Poller tick sees the webview missing (live computed after close()), then the hook runs.
+        let (mut tr, fake) = (Tracker::new(), Fake::new());
+        open_session(&mut tr, &fake, 1);
+        assert!(step(&mut tr, &fake, 3000, &[]).is_empty(), "one miss is not gone");
+        assert_eq!(
+            tr.tab_removed(1, Reason::Closed, true),
+            Some(Transition::Cleared { tab: 1, reason: Reason::Closed })
+        );
+        // The next tick has nothing left to report.
+        assert!(step(&mut tr, &fake, 4000, &[]).is_empty());
+        assert!(step(&mut tr, &fake, 5000, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_close_hook_then_a_poller_tick_emits_closed_once() {
+        let (mut tr, fake) = (Tracker::new(), Fake::new());
+        open_session(&mut tr, &fake, 1);
+        assert_eq!(
+            tr.tab_removed(1, Reason::Closed, true),
+            Some(Transition::Cleared { tab: 1, reason: Reason::Closed })
+        );
+        for t in [3000, 4000, 5000] {
+            assert!(step(&mut tr, &fake, t, &[]).is_empty());
+            assert!(step(&mut tr, &fake, t + 500, &[1]).is_empty(), "a tombstoned tab cannot return");
+        }
+    }
+
+    #[test]
+    fn a_missing_tab_that_comes_back_is_not_gone() {
+        let (mut tr, fake) = (Tracker::new(), Fake::new());
+        open_session(&mut tr, &fake, 1);
+        assert!(step(&mut tr, &fake, 3000, &[]).is_empty());
+        assert!(step(&mut tr, &fake, 4000, &[1]).is_empty());
+        // The miss counter restarted: one more miss is again only a mark.
+        assert!(step(&mut tr, &fake, 5000, &[]).is_empty());
+        assert_eq!(tr.snapshot().len(), 1);
+        assert_eq!(
+            step(&mut tr, &fake, 6000, &[]),
+            vec![Transition::Cleared { tab: 1, reason: Reason::Gone }]
+        );
+    }
+
+    #[test]
+    fn hooks_and_ticks_emit_under_the_lock_so_signal_never_follows_cleared() {
+        use std::sync::Arc;
+        // The tick that starts the session and the close race on many tabs; the
+        // emit log is appended inside the lock, so its order is the delivery order.
+        for round in 0..200u32 {
+            let tracker = Arc::new(Mutex::new(Tracker::new()));
+            let log: Arc<Mutex<Vec<Transition>>> = Arc::new(Mutex::new(Vec::new()));
+            let tab = round + 1;
+            // First poll of the session happens before the race.
+            let reads = vec![(tab, Some((A, O)))];
+            tick_locked(&tracker, 1000, &reads, &[tab], |_| {});
+            let t1 = {
+                let (tracker, log) = (tracker.clone(), log.clone());
+                std::thread::spawn(move || {
+                    let reads = vec![(tab, Some((A, O)))];
+                    tick_locked(&tracker, 2000, &reads, &[tab], |ts| log.lock().unwrap().extend_from_slice(ts));
+                })
+            };
+            let t2 = {
+                let (tracker, log) = (tracker.clone(), log.clone());
+                std::thread::spawn(move || {
+                    close_locked(&tracker, tab, Reason::Closed, |ts| log.lock().unwrap().extend_from_slice(ts));
+                })
+            };
+            t1.join().unwrap();
+            t2.join().unwrap();
+            let log = log.lock().unwrap();
+            let cleared_at = log.iter().position(|t| matches!(t, Transition::Cleared { .. }));
+            if let Some(c) = cleared_at {
+                assert!(
+                    !log[c..].iter().any(|t| matches!(t, Transition::Signal { .. })),
+                    "signal after cleared: {log:?}"
+                );
+                assert_eq!(log[c], Transition::Cleared { tab, reason: Reason::Closed });
+            }
+            // Either way the tab is gone from the tracker.
+            assert!(tracker.lock().unwrap().snapshot().is_empty());
+        }
+    }
+
+    #[test]
+    fn tick_then_close_and_close_then_tick_orders_are_pinned() {
+        // Tick first: the signal is emitted, then the close clears it.
+        let tracker = Mutex::new(Tracker::new());
+        let log = RefCell::new(Vec::new());
+        tick_locked(&tracker, 1000, &[(1, Some((A, O)))], &[1], |ts| log.borrow_mut().extend_from_slice(ts));
+        tick_locked(&tracker, 2000, &[(1, Some((A, O)))], &[1], |ts| log.borrow_mut().extend_from_slice(ts));
+        close_locked(&tracker, 1, Reason::Closed, |ts| log.borrow_mut().extend_from_slice(ts));
+        assert_eq!(
+            *log.borrow(),
+            vec![signal(1, A, O, 1000), Transition::Cleared { tab: 1, reason: Reason::Closed }]
+        );
+        // Close first: a stale read applied afterwards emits nothing.
+        let tracker = Mutex::new(Tracker::new());
+        let log = RefCell::new(Vec::new());
+        tick_locked(&tracker, 1000, &[(2, Some((A, O)))], &[2], |ts| log.borrow_mut().extend_from_slice(ts));
+        close_locked(&tracker, 2, Reason::Closed, |ts| log.borrow_mut().extend_from_slice(ts));
+        tick_locked(&tracker, 2000, &[(2, Some((A, O)))], &[2], |ts| log.borrow_mut().extend_from_slice(ts));
+        tick_locked(&tracker, 3000, &[(2, Some((A, O)))], &[2], |ts| log.borrow_mut().extend_from_slice(ts));
+        assert!(log.borrow().is_empty());
     }
 
     #[test]
