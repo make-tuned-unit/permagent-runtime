@@ -340,7 +340,7 @@ struct PrimaryCTA: View {
         }
         // The press itself answers (rule 2): the style tracks the real touch,
         // so a drag-off cancels it, unlike the zero-distance drag it replaces.
-        .buttonStyle(.pressable)
+        .buttonStyle(.pressableUndimmed)
         .disabled(!enabled)
         .motion(Motion.enter, value: enabled)
         .accessibilityAddTraits(.isButton)
@@ -480,7 +480,7 @@ struct SparkCTA: View {
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
         }
-        .buttonStyle(.pressable)
+        .buttonStyle(.pressableUndimmed)
         .disabled(!enabled)
         .motion(Motion.enter, value: enabled)
     }

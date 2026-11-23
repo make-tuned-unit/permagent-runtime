@@ -299,7 +299,6 @@ struct DictateView: View {
                 }
                 .buttonStyle(.pressable)
                 .disabled(phase == .transcribing)
-                .opacity(phase == .transcribing ? 0.35 : 1)
                 .accessibilityLabel(phase == .recording ? "Stop recording" : "Start recording")
             }
             .frame(height: 140)

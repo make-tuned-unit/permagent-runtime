@@ -108,7 +108,7 @@ struct WatchHomeView: View {
         }
         .buttonStyle(WatchActionButtonStyle())
         .disabled(!usable)
-        .opacity(usable ? 1 : 0.45)
+        .opacity(usable ? 1 : Motion.disabledOpacity)
     }
 }
 
@@ -429,7 +429,7 @@ private struct WatchOrbButton: View {
             VoiceOrbView(level: level, speaking: speaking, thinking: thinking, listening: listening)
                 .frame(width: size, height: size)
         }
-        .buttonStyle(.pressable)
+        .buttonStyle(.pressableUndimmed)
         .disabled(!enabled)
         .accessibilityLabel(enabled ? "Stop listening" : "Orb")
     }

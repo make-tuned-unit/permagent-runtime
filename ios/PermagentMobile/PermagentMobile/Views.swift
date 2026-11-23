@@ -1105,7 +1105,6 @@ struct ChatView: View {
                     }
                     .buttonStyle(.pressable)
                     .disabled(!canSend)
-                    .opacity(canSend ? 1 : 0.5)
                     .accessibilityLabel("Send")
                     .transition(.enterFromTrigger)
                 } else {
