@@ -18,6 +18,8 @@ enum CapturePayloadLimits {
     static let maxSharedTextLength = 20_000
     /// The owner's note.
     static let maxNoteLength = 2_000
+    /// A pasted comment (third party). Input is capped, never silently cut on save.
+    static let maxQuotedTextLength = 5_000
 }
 
 /// One representation of one attachment, after loading. Failure to load is a
@@ -153,13 +155,20 @@ enum CapturePayloadParser {
         return t.isEmpty ? nil : String(t.prefix(CapturePayloadLimits.maxNoteLength))
     }
 
+    /// A pasted comment: trimmed, empty becomes nil, capped. Third party.
+    static func cleanQuoted(_ raw: String) -> String? {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : String(t.prefix(CapturePayloadLimits.maxQuotedTextLength))
+    }
+
     static func record(from draft: CaptureDraft, note: String, intent: CaptureIntent,
-                       key: UUID, now: Date, hubBinding: String? = nil) -> CaptureRecord {
+                       key: UUID, now: Date, hubBinding: String? = nil, quotedText: String = "") -> CaptureRecord {
         CaptureRecord(
             id: key, idempotencyKey: key, createdAt: now,
             contentKind: draft.contentKind,
             originalURL: draft.originalURL, canonicalURL: draft.canonicalURL,
             sharedText: draft.sharedText, sharedTextTruncated: draft.sharedTextTruncated,
+            quotedText: cleanQuoted(quotedText),
             userNote: cleanNote(note), intent: intent,
             hubBinding: hubBinding
         )

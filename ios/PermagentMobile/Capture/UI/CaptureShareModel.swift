@@ -26,6 +26,9 @@ final class CaptureShareModel: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var draft: CaptureDraft?
     @Published var note = ""
+    /// Third-party text the owner pasted ("a comment you saw"). Separate from
+    /// `note` end to end.
+    @Published var quotedText = ""
     @Published var intent: CaptureIntent = .save
     /// Incremented on each failed save; drives the one-shot shake.
     @Published private(set) var failureCount = 0
@@ -70,13 +73,13 @@ final class CaptureShareModel: ObservableObject {
         guard canSave, let draft else { return }
         phase = .saving
         let store = self.store
-        let (note, intent, key, at) = (self.note, self.intent, self.idempotencyKey, now())
+        let (note, intent, key, at, quoted) = (self.note, self.intent, self.idempotencyKey, now(), self.quotedText)
         let result: Result<CaptureSaveOutcome, CaptureStoreError> = await Task.detached(priority: .userInitiated) {
             guard let store = store() else { return .failure(.containerUnavailable) }
             // Stamped here, in the extension, from the app's non-secret marker:
             // nil when the phone is not paired. Never a token.
             let record = CapturePayloadParser.record(from: draft, note: note, intent: intent, key: key, now: at,
-                                                     hubBinding: store.currentHubBinding())
+                                                     hubBinding: store.currentHubBinding(), quotedText: quoted)
             do { return .success(try store.save(record)) }
             catch { return .failure(CaptureStore.map(error)) }
         }.value
@@ -95,12 +98,13 @@ final class CaptureShareModel: ObservableObject {
 
     #if DEBUG
     /// Design-preview only: a model frozen in a given state.
-    static func preview(_ phase: Phase, draft: CaptureDraft?, note: String = "", intent: CaptureIntent = .save) -> CaptureShareModel {
+    static func preview(_ phase: Phase, draft: CaptureDraft?, note: String = "", intent: CaptureIntent = .save, quotedText: String = "") -> CaptureShareModel {
         let m = CaptureShareModel()
         m.phase = phase
         m.draft = draft
         m.note = note
         m.intent = intent
+        m.quotedText = quotedText
         if case .failed = phase { m.failureCount = 1 }
         return m
     }

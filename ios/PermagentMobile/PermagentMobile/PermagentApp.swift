@@ -125,6 +125,8 @@ private struct CaptureShareDesignPreview: View {
             canonicalURL: "https://www.instagram.com/p/C8xAmPlE1d/", sharedText: nil, sharedTextTruncated: false)
         let model: CaptureShareModel = switch state {
         case "note": .preview(.ready, draft: draft, note: "Research whether we could build this for the Capture project.", intent: .research)
+        case "comment": .preview(.ready, draft: draft, note: "Is this worth trying?", intent: .research,
+                                 quotedText: "This only works if you set the timer to 40 minutes first.")
         case "error": .preview(.failed(CaptureStoreError.storageFull.message), draft: draft)
         case "unsupported": .preview(.unsupported(CaptureParseFailure.unsupportedLink(scheme: "file").message), draft: nil)
         case "saved": .preview(.saved, draft: draft)

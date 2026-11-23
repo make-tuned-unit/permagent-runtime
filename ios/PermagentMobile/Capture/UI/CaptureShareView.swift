@@ -52,6 +52,10 @@ struct CaptureShareView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var noteFocused: Bool
+    @FocusState private var quotedFocused: Bool
+    /// Collapsed by default: the default sheet stays as simple as it was. A
+    /// preview model that already carries a comment starts open.
+    @State private var quotedOpen = false
 
     var body: some View {
         ZStack {
@@ -84,6 +88,7 @@ struct CaptureShareView: View {
                         if let draft = model.draft {
                             sourceCard(draft)
                             noteField
+                            quotedDisclosure
                             intentPicker
                             Text("Saves to this iPhone. Nothing runs automatically.")
                                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
@@ -173,6 +178,42 @@ struct CaptureShareView: View {
                     }
                 }
         }
+    }
+
+    /// "Add a comment you saw": one optional field, closed by default. Permagent
+    /// cannot read comments in other apps, so this never claims to have found
+    /// one; it is only what the owner pastes, kept as third-party text.
+    private var quotedDisclosure: some View {
+        DisclosureGroup(isExpanded: $quotedOpen) {
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Paste a comment from the post", text: $model.quotedText, axis: .vertical)
+                    .font(.brandBody)
+                    .lineLimit(2...6)
+                    .focused($quotedFocused)
+                    .padding(14)
+                    .background(ChatSurface.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(quotedFocused ? Brand.borderHi : ChatSurface.border, lineWidth: quotedFocused ? 1 : 0.5))
+                    .accessibilityLabel("Comment you saw")
+                    .accessibilityHint("Optional. Paste text from the post or a comment. It is saved as something you copied, not as your instruction.")
+                    .onChange(of: model.quotedText) { _, new in
+                        if new.count > CapturePayloadLimits.maxQuotedTextLength {
+                            model.quotedText = String(new.prefix(CapturePayloadLimits.maxQuotedTextLength))
+                        }
+                    }
+                Text("Permagent can't read comments in other apps. Whatever you paste is saved as text you copied, separate from your note.")
+                    .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 8)
+        } label: {
+            Text("Add a comment you saw").font(.brandBody).foregroundStyle(ChatSurface.text)
+                .frame(minHeight: DesignPolicy.controlSize, alignment: .leading)
+        }
+        .tint(ChatSurface.muted)
+        .animation(CaptureMotion.resolved(CaptureMotion.enter, reduceMotion: reduceMotion), value: quotedOpen)
+        .onAppear { if !model.quotedText.isEmpty { quotedOpen = true } }
+        .accessibilityHint("Shows a field to paste a comment")
     }
 
     private var intentPicker: some View {

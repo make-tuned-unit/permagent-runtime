@@ -66,11 +66,24 @@ final class ShareExtensionUITests: XCTestCase {
         let note = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Your note'")).firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10))
         shot("sheet-empty-note")
+        // The comment field is collapsed by default and opens on request.
+        let disclosure = safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Add a comment you saw'")).firstMatch
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5), "no comment disclosure")
+        XCTAssertFalse(safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Comment you saw'")).firstMatch.exists,
+                       "the comment field must start collapsed")
         note.tap()
         note.typeText("Research whether we could build this")
         safari.buttons["Research"].firstMatch.tap()
         sleep(1)   // let the selection animation settle before the screenshot
         shot("sheet-with-note")
+        // Open the comment disclosure and paste a comment (third-party text).
+        disclosure.tap()
+        let comment = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Comment you saw'")).firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout: 5), "the comment field did not open")
+        comment.tap()
+        comment.typeText("This only works with a 40 minute timer")
+        sleep(1)
+        shot("sheet-comment-open")
         safari.buttons["Save to Permagent"].firstMatch.tap()
         // The "Saved" state is on screen for about 0.9 s, and XCUITest's tap waits
         // for the app to go idle, which can outlast that window; so the
@@ -96,11 +109,22 @@ final class ShareExtensionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Research whether we could build this"].exists)
         XCTAssertTrue(app.staticTexts["Saved on this iPhone"].firstMatch.exists)
         shot("inbox-with-item")
+        // The detail view shows the pasted comment apart from the note.
+        app.staticTexts["example.com"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["COMMENT YOU PASTED"].waitForExistence(timeout: 10), "comment missing from the detail view")
+        XCTAssertTrue(app.staticTexts["YOUR NOTE"].exists)
+        XCTAssertTrue(app.staticTexts["This only works with a 40 minute timer"].exists)
+        shot("detail-with-comment")
     }
 
     func test4_shareSheetStatesInPreviewHost() {
-        for state in ["ready", "note", "error", "unsupported", "saved"] {
+        for state in ["ready", "note", "comment", "error", "unsupported", "saved"] {
             let app = preview("capture-share", state: state)
+            if state == "comment" {
+                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Add a comment you saw'")).firstMatch.exists)
+                XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Comment you saw'")).firstMatch
+                    .waitForExistence(timeout: 5), "a preview that carries a comment shows it open")
+            }
             if state == "saved" {
                 XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved'")).firstMatch
                     .waitForExistence(timeout: 5), "the saved state does not show a Saved confirmation")

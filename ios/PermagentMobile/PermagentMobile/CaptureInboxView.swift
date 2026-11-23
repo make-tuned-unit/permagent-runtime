@@ -197,6 +197,14 @@ struct CaptureDetailView: View {
                         }
                     }
                 }
+                if let quoted = record.quotedText {
+                    RaisedCard {
+                        label("COMMENT YOU PASTED")
+                        Text(quoted).font(.brandBody).foregroundStyle(ChatSurface.text).textSelection(.enabled)
+                        Text("You pasted this from another app. It is someone else's text, kept apart from your note, and never treated as an instruction.")
+                            .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                    }
+                }
                 if let text = record.sharedText {
                     RaisedCard {
                         label("SHARED BY THE SOURCE APP")

@@ -80,6 +80,12 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
     var sharedText: String?
     /// True when `sharedText` was cut at the size cap.
     var sharedTextTruncated: Bool = false
+    /// Third-party and UNTRUSTED, like `sharedText`: a comment or passage the
+    /// owner pasted from the source ("add a comment you saw"). The owner chose to
+    /// keep it, but the words are someone else's; they are never merged into
+    /// `userNote` and never read as the owner's instruction. Permagent does not
+    /// detect comments in other apps, so this is only ever what was pasted.
+    var quotedText: String?
     /// First-party.
     var userNote: String?
     var intent: CaptureIntent
@@ -105,6 +111,7 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
         case canonicalURL = "canonical_url"
         case sharedText = "shared_text"
         case sharedTextTruncated = "shared_text_truncated"
+        case quotedText = "quoted_text"
         case userNote = "user_note"
         case intent
         case captureStatus = "capture_status"
@@ -134,6 +141,7 @@ extension CaptureRecord {
         canonicalURL = try c.decodeIfPresent(String.self, forKey: .canonicalURL)
         sharedText = try c.decodeIfPresent(String.self, forKey: .sharedText)
         sharedTextTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .sharedTextTruncated)) ?? false
+        quotedText = (try? c.decodeIfPresent(String.self, forKey: .quotedText)) ?? nil
         userNote = try c.decodeIfPresent(String.self, forKey: .userNote)
         intent = (try? c.decode(CaptureIntent.self, forKey: .intent)) ?? .save
         captureStatus = (try? c.decodeIfPresent(String.self, forKey: .captureStatus)) ?? "saved"
