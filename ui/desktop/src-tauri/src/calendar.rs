@@ -319,6 +319,11 @@ pub const MAX_CANDIDATE_BYTES: usize = 2048;
 /// Most `https://` candidates examined per text.
 pub const MAX_CANDIDATES: usize = 32;
 
+/// Characters that end a link candidate.
+fn is_delimiter(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']')
+}
+
 /// Largest index `<= max` that is a char boundary of `s`.
 fn floor_boundary(s: &str, max: usize) -> usize {
     let mut i = max.min(s.len());
@@ -338,7 +343,10 @@ fn floor_boundary(s: &str, max: usize) -> usize {
 pub fn extract_call_link(texts: &[Option<&str>]) -> Option<(String, String)> {
     const SCHEME: &str = "https://";
     for text in texts.iter().flatten() {
-        let text = &text[..floor_boundary(text, MAX_SCAN_BYTES)];
+        let cut = floor_boundary(text, MAX_SCAN_BYTES);
+        // What follows the cut in the full text (None when nothing was cut off).
+        let after_cut = text[cut..].chars().next();
+        let text = &text[..cut];
         // ASCII lower-casing keeps every byte offset.
         let lower = text.to_ascii_lowercase();
         let mut from = 0usize;
@@ -352,10 +360,16 @@ pub fn extract_call_link(texts: &[Option<&str>]) -> Option<(String, String)> {
             let rest = &text[start..];
             let window = &rest[..floor_boundary(rest, MAX_CANDIDATE_BYTES + 1)];
             let end = window
-                .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']'))
+                .find(is_delimiter)
                 // No delimiter: the text ends inside the window (the candidate
                 // runs to the end), or the candidate is too long and is skipped.
-                .or(if rest.len() <= MAX_CANDIDATE_BYTES { Some(rest.len()) } else { None });
+                // A candidate that runs into the 64 KB cut is kept only when the
+                // full text ends it right there; otherwise it is truncated and dropped.
+                .or(if rest.len() <= MAX_CANDIDATE_BYTES && after_cut.is_none_or(is_delimiter) {
+                    Some(rest.len())
+                } else {
+                    None
+                });
             if let Some(end) = end {
                 let candidate = window[..end.min(window.len())].trim_end_matches(['.', ',', ';', ':', '!', '?']);
                 if let Ok(parsed) = url::Url::parse(candidate) {
@@ -1064,6 +1078,26 @@ mod now_tests {
         assert_eq!(extract_call_link(&[Some(&multibyte)]), None);
         let tail = format!("{}https://zoom.us/j/1", "日".repeat(MAX_CANDIDATE_BYTES));
         let _ = extract_call_link(&[Some(&tail)]);
+    }
+
+    #[test]
+    fn a_link_straddling_the_scan_cut_is_dropped_not_returned_truncated() {
+        let full = "https://zoom.us/j/1234567890";
+        // The cut falls in the middle of the link: "https://zoom.us/j/12" would be wrong.
+        let pad = "a ".repeat((MAX_SCAN_BYTES - 20) / 2);
+        let pad_len = pad.len();
+        assert!(pad_len + 20 < MAX_SCAN_BYTES + full.len());
+        let text = format!("{pad}{}{}", " ".repeat(MAX_SCAN_BYTES - 20 - pad_len), full);
+        assert_eq!(text.len(), MAX_SCAN_BYTES - 20 + full.len());
+        assert_eq!(extract_call_link(&[Some(&text)]), None, "truncated link must not be returned");
+        // The same link ending exactly at the cut with whitespace after it is complete.
+        let exact = format!("{}{} tail", " ".repeat(MAX_SCAN_BYTES - full.len()), full);
+        assert_eq!(extract_call_link(&[Some(&exact)]).map(|l| l.0), Some("https://zoom.us/j/1234567890".to_string()));
+        // A link wholly before the cut still comes back whole.
+        let early = format!("{full} {}", "a ".repeat(MAX_SCAN_BYTES));
+        assert_eq!(extract_call_link(&[Some(&early)]).map(|l| l.0), Some(full.to_string()));
+        // A text that is shorter than the cut and ends with the link is fine.
+        assert!(extract_call_link(&[Some(full)]).is_some());
     }
 
     #[test]
