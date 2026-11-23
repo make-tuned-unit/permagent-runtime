@@ -2,8 +2,9 @@
 //
 // Owner rules, 2026-11-18 (docs/design/MOTION_RULES_2026-11-18.md): ten motion
 // principles, one shared token set. No screen invents a duration or a curve;
-// it names a token here. Every helper honours Reduce Motion: movement becomes a
-// 150 ms opacity fade, the shake is dropped, state changes still land at once.
+// it names a token here. Every helper honours Reduce Motion: movement is REMOVED
+// (layout reflow, scaling, sliding, the shake), state changes still land at
+// once, and views that enter or leave keep only their own 150 ms opacity fade.
 //
 // This file is compiled into the iPhone app, the Watch app AND the logic-test
 // bundle (project.yml), so it imports only SwiftUI (+ WatchKit for the one
@@ -24,8 +25,10 @@ enum Motion {
     static let expand = Animation.snappy
     /// Moving between ordered views (rule 4).
     static let slide = Animation.smooth
-    /// Something leaves (rule 1): 140 ms ease-in, quicker than the way in.
-    static let exit = Animation.easeIn(duration: 0.14)
+    /// Something leaves (rule 1): 150 ms ease-in, quicker than the way in. The
+    /// rules doc names the desktop `exit` token as the value, and that is 150 ms
+    /// (`ui/command-center/src/styles/tokens.ts`); iOS used 0.14 s before.
+    static let exit = Animation.easeIn(duration: 0.15)
     /// The Reduce Motion replacement for every movement: a short opacity fade.
     static let reducedFade = Animation.easeOut(duration: 0.15)
     /// The failed-submit shake (rule 3): 350 ms linear, so the sine reads evenly.
@@ -46,6 +49,9 @@ enum Motion {
     static let pressScale: CGFloat = 0.97
     /// A pressed control's opacity nudge.
     static let pressOpacity: Double = 0.92
+    /// A control that is disabled (busy, or an empty field) is drawn at this
+    /// opacity, so it no longer looks tappable.
+    static let disabledOpacity: Double = 0.45
 
     // ── Shake (rule 3) ───────────────────────────────────────────────────────
     static let shakeTravel: CGFloat = 6
@@ -90,14 +96,56 @@ enum Motion {
     }
 
     // ── Reduce Motion ────────────────────────────────────────────────────────
-    /// The animation to actually use: the 150 ms fade when Reduce Motion is on.
-    static func resolved(_ animation: Animation, reduceMotion: Bool) -> Animation {
+    /// The animation a container or `withAnimation` should use. Under Reduce
+    /// Motion it is `nil`: layout reflow, expansion and scrolling land at once.
+    /// (A view that enters or leaves still fades, because its transition
+    /// carries its own animation; see `carried`.)
+    static func resolved(_ animation: Animation, reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : animation
+    }
+
+    /// The animation a TRANSITION carries. It wins over the transaction's, so a
+    /// view that enters or leaves under Reduce Motion fades in 150 ms instead of
+    /// being cut, while its slide or scale is dropped by the transition itself.
+    static func carried(_ animation: Animation, reduceMotion: Bool) -> Animation {
         reduceMotion ? reducedFade : animation
     }
 
+    /// Press feedback values, pure so they are tested. A disabled control keeps
+    /// its disabled look and does not scale; a pressed one nudges its opacity.
+    static func pressValues(isPressed: Bool, isEnabled: Bool, reduceMotion: Bool,
+                            dimsWhenDisabled: Bool = true) -> (scale: CGFloat, opacity: Double) {
+        let scale: CGFloat = (isPressed && isEnabled && !reduceMotion) ? pressScale : 1
+        var opacity: Double = (isPressed && isEnabled) ? pressOpacity : 1
+        if !isEnabled && dimsWhenDisabled { opacity = disabledOpacity }
+        return (scale, opacity)
+    }
+
+    /// Scale and opacity of a scale-fade transition at one end. Reduce Motion
+    /// keeps the fade and drops the scale.
+    static func scaleFadeValues(scale: CGFloat, isActive: Bool, reduceMotion: Bool) -> (scale: CGFloat, opacity: Double) {
+        (isActive && !reduceMotion ? scale : 1, isActive ? 0 : 1)
+    }
+
+    /// Horizontal travel (in widths of the view) and opacity of a slide at one
+    /// end. `side` is -1 for the leading edge, +1 for the trailing one. Reduce
+    /// Motion swaps the slide for a fade.
+    static func slideValues(side: CGFloat, isActive: Bool, reduceMotion: Bool) -> (travel: CGFloat, opacity: Double) {
+        ((isActive && !reduceMotion) ? side : 0, (isActive && reduceMotion) ? 0 : 1)
+    }
+
+    /// Direction of a move between ordered stages (rule 4). A move to a later
+    /// stage slides forward, to an earlier one back. `startsNewRun` marks a
+    /// restart after the flow finished ("Dictate another"): it begins something
+    /// new, so it slides forward rather than reading as an undo.
+    static func slidesForward(from: Int, to: Int, startsNewRun: Bool = false) -> Bool {
+        startsNewRun || to >= from
+    }
+
     /// The system setting, for code that has no `@Environment` (view methods
-    /// that run `withAnimation` from async work). Views that can read the
-    /// environment should prefer `.motion(_:value:)`.
+    /// that run `withAnimation` from async work, and the default of the
+    /// transitions' `reduceMotion:` parameter). Views that can read the
+    /// environment prefer `.motion(_:value:)`.
     @MainActor static var reduceMotionEnabled: Bool {
         #if os(watchOS)
         WKAccessibilityIsReduceMotionEnabled()
@@ -106,10 +154,12 @@ enum Motion {
         #endif
     }
 
-    /// `withAnimation` that honours Reduce Motion in one line.
+    /// `withAnimation` that honours Reduce Motion in one line: no animation at
+    /// all when it is on.
     @MainActor
-    static func animate<R>(_ animation: Animation = Motion.expand, _ body: () throws -> R) rethrows -> R {
-        try withAnimation(resolved(animation, reduceMotion: reduceMotionEnabled), body)
+    static func animate<R>(_ animation: Animation = Motion.expand, reduceMotion: Bool = Motion.reduceMotionEnabled,
+                           _ body: () throws -> R) rethrows -> R {
+        try withAnimation(resolved(animation, reduceMotion: reduceMotion), body)
     }
 }
 
@@ -139,13 +189,14 @@ private struct ShakeModifier: ViewModifier {
     let trigger: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// The same modifier in both cases, so toggling Reduce Motion never changes
+    /// the identity of the shaken subtree (and so keeps its focus and state).
+    /// Under Reduce Motion the travel is 0 and nothing animates. The animation
+    /// is scoped to the shake itself, so it never leaks onto the subtree.
     func body(content: Content) -> some View {
-        if reduceMotion {
-            content
-        } else {
-            content
-                .modifier(ShakeEffect(animatableData: CGFloat(trigger)))
-                .animation(Motion.shake, value: trigger)
+        content.animation(reduceMotion ? nil : Motion.shake) {
+            $0.modifier(ShakeEffect(travel: reduceMotion ? 0 : Motion.shakeTravel,
+                                    animatableData: CGFloat(trigger)))
         }
     }
 }
@@ -153,14 +204,20 @@ private struct ShakeModifier: ViewModifier {
 // ── Press feedback (rule 2) ──────────────────────────────────────────────────
 
 /// Answers the PRESS itself (scale 0.97, 150 ms snappy), not the release.
-/// Reduce Motion: opacity only.
+/// Reduce Motion: opacity only, and it lands at once. A disabled control is
+/// drawn at `Motion.disabledOpacity`; a style that already draws its own
+/// disabled look passes `dimsWhenDisabled: false`.
 struct PressableButtonStyle: ButtonStyle {
+    var dimsWhenDisabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? Motion.pressScale : 1)
-            .opacity(configuration.isPressed ? Motion.pressOpacity : 1)
+        let values = Motion.pressValues(isPressed: configuration.isPressed, isEnabled: isEnabled,
+                                        reduceMotion: reduceMotion, dimsWhenDisabled: dimsWhenDisabled)
+        return configuration.label
+            .scaleEffect(values.scale)
+            .opacity(values.opacity)
             .animation(Motion.resolved(Motion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }
@@ -168,31 +225,11 @@ struct PressableButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == PressableButtonStyle {
     /// `.buttonStyle(.pressable)`
     static var pressable: PressableButtonStyle { PressableButtonStyle() }
-}
-
-/// Visual-only press feedback for a view whose tap is handled elsewhere.
-/// A zero-distance drag, so the PRESS animates. Do not put it on rows inside a
-/// ScrollView (the drag competes with scrolling): wrap those in a Button and
-/// use `.buttonStyle(.pressable)` or `.pressable(action:)` instead.
-private struct PressFeedbackModifier: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var pressed = false
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(pressed && !reduceMotion ? Motion.pressScale : 1)
-            .opacity(pressed ? Motion.pressOpacity : 1)
-            .animation(Motion.resolved(Motion.press, reduceMotion: reduceMotion), value: pressed)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 0).updating($pressed) { _, state, _ in state = true }
-            )
-    }
+    /// For a button whose label already draws its own disabled look.
+    static var pressableUndimmed: PressableButtonStyle { PressableButtonStyle(dimsWhenDisabled: false) }
 }
 
 extension View {
-    /// Press feedback for a non-Button tap target whose action lives elsewhere.
-    func pressable() -> some View { modifier(PressFeedbackModifier()) }
-
     /// Makes any view a tappable with press feedback (a Button underneath, so
     /// the press is tracked and accessibility gets the button trait).
     func pressable(action: @escaping () -> Void) -> some View {
@@ -208,12 +245,13 @@ private struct ScaleFadeModifier: ViewModifier {
     let scale: CGFloat
     let anchor: UnitPoint
     let isActive: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let reduceMotion: Bool
 
     func body(content: Content) -> some View {
+        let values = Motion.scaleFadeValues(scale: scale, isActive: isActive, reduceMotion: reduceMotion)
         content
-            .scaleEffect(isActive && !reduceMotion ? scale : 1, anchor: anchor)
-            .opacity(isActive ? 0 : 1)
+            .scaleEffect(values.scale, anchor: anchor)
+            .opacity(values.opacity)
     }
 }
 
@@ -223,40 +261,32 @@ private struct SlideModifier: ViewModifier {
     /// -1 = from / to the leading side, +1 = trailing.
     let side: CGFloat
     let isActive: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let reduceMotion: Bool
 
     func body(content: Content) -> some View {
-        let travel: CGFloat = (isActive && !reduceMotion) ? side : 0
+        let values = Motion.slideValues(side: side, isActive: isActive, reduceMotion: reduceMotion)
         content
-            .visualEffect { view, proxy in view.offset(x: travel * proxy.size.width) }
-            .opacity(isActive && reduceMotion ? 0 : 1)
+            .visualEffect { view, proxy in view.offset(x: values.travel * proxy.size.width) }
+            .opacity(values.opacity)
     }
 }
 
 extension AnyTransition {
-    /// The animation a transition carries. A transition's own animation wins
-    /// over the transaction's, so Reduce Motion has to be resolved here, when
-    /// the transition is built (inside a view body): the quick opacity fade
-    /// instead of a spring.
-    @MainActor
-    private static func carried(_ animation: Animation) -> Animation {
-        Motion.resolved(animation, reduceMotion: Motion.reduceMotionEnabled)
-    }
-
     /// Grows from the trigger (`anchor`) at 0.97, fades in; leaves at 0.98.
     /// Never scales from 0. Insertion animates with `Motion.enter`, removal with
     /// the quicker `Motion.exit`; Reduce Motion keeps only a 150 ms fade.
+    /// `reduceMotion` defaults to the system setting; tests and previews pass it.
     @MainActor
-    static func enterFrom(_ anchor: UnitPoint) -> AnyTransition {
+    static func enterFrom(_ anchor: UnitPoint, reduceMotion: Bool = Motion.reduceMotionEnabled) -> AnyTransition {
         .asymmetric(
             insertion: .modifier(
-                active: ScaleFadeModifier(scale: Motion.enterScale, anchor: anchor, isActive: true),
-                identity: ScaleFadeModifier(scale: Motion.enterScale, anchor: anchor, isActive: false)
-            ).animation(carried(Motion.enter)),
+                active: ScaleFadeModifier(scale: Motion.enterScale, anchor: anchor, isActive: true, reduceMotion: reduceMotion),
+                identity: ScaleFadeModifier(scale: Motion.enterScale, anchor: anchor, isActive: false, reduceMotion: reduceMotion)
+            ).animation(Motion.carried(Motion.enter, reduceMotion: reduceMotion)),
             removal: .modifier(
-                active: ScaleFadeModifier(scale: Motion.exitScale, anchor: anchor, isActive: true),
-                identity: ScaleFadeModifier(scale: Motion.exitScale, anchor: anchor, isActive: false)
-            ).animation(carried(Motion.exit))
+                active: ScaleFadeModifier(scale: Motion.exitScale, anchor: anchor, isActive: true, reduceMotion: reduceMotion),
+                identity: ScaleFadeModifier(scale: Motion.exitScale, anchor: anchor, isActive: false, reduceMotion: reduceMotion)
+            ).animation(Motion.carried(Motion.exit, reduceMotion: reduceMotion))
         )
     }
 
@@ -266,19 +296,20 @@ extension AnyTransition {
 
     /// Forward comes in from the trailing side and the old view leaves to the
     /// leading side; back is the mirror. Store `forward` in state and set it
-    /// BEFORE the change that swaps the views.
+    /// BEFORE the change that swaps the views. Put the stages in a ZStack so
+    /// the leaving and entering view share one frame.
     @MainActor
-    static func directional(forward: Bool) -> AnyTransition {
+    static func directional(forward: Bool, reduceMotion: Bool = Motion.reduceMotionEnabled) -> AnyTransition {
         let incoming: CGFloat = forward ? 1 : -1
         return .asymmetric(
             insertion: .modifier(
-                active: SlideModifier(side: incoming, isActive: true),
-                identity: SlideModifier(side: incoming, isActive: false)
-            ).animation(carried(Motion.slide)),
+                active: SlideModifier(side: incoming, isActive: true, reduceMotion: reduceMotion),
+                identity: SlideModifier(side: incoming, isActive: false, reduceMotion: reduceMotion)
+            ).animation(Motion.carried(Motion.slide, reduceMotion: reduceMotion)),
             removal: .modifier(
-                active: SlideModifier(side: -incoming, isActive: true),
-                identity: SlideModifier(side: -incoming, isActive: false)
-            ).animation(carried(Motion.slide))
+                active: SlideModifier(side: -incoming, isActive: true, reduceMotion: reduceMotion),
+                identity: SlideModifier(side: -incoming, isActive: false, reduceMotion: reduceMotion)
+            ).animation(Motion.carried(Motion.slide, reduceMotion: reduceMotion))
         )
     }
 }
