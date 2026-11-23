@@ -16,6 +16,7 @@ import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import { IconButton } from '../common/IconButton';
 import { TextArea, TextField } from '../common/Field';
+import { Tooltip } from '../common/Tooltip';
 import { Menu, MenuItem, MenuSeparator } from '../common/Popover';
 import { LiveHint, type LiveHintValue } from './LiveHint';
 import { MeetingAttendeesField } from './MeetingAttendeesField';
@@ -148,7 +149,9 @@ export function LivePanel(p: LivePanelProps) {
         )}
         <span style={{ flex: 1 }} />
         {p.callLabel && (
-          <span data-call-label="" title={p.callLabel} style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 2 }}>{p.callLabel}</span>
+          <Tooltip content={p.callLabel} placement="bottom">
+            <span data-call-label="" style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 2 }}>{p.callLabel}</span>
+          </Tooltip>
         )}
         <span style={{ ...tabularNums, fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap' }}>
           {paused || busy && p.state === 'pausing' ? (p.elapsed ? `Paused at ${p.elapsed}` : 'Paused') : p.elapsed}
@@ -277,11 +280,11 @@ function TranscriptPeek({ lines }: { lines: TranscriptLine[] }) {
 const shaken = new Set<string>();
 
 /** "Starting…": the panel while the recorder starts (up to 5 s), so it is never blank. Props only. */
-export function StartingBody({ title }: { title: string }) {
+export function StartingBody({ meetingTitle }: { meetingTitle: string }) {
   const { colors } = useTheme();
   return (
     <>
-      <div style={{ ...type.headline, color: colors.text }}>{title}</div>
+      <div style={{ ...type.headline, color: colors.text }}>{meetingTitle}</div>
       <div role="status" style={{ fontSize: textSize.body, color: colors.text }}>Starting…</div>
     </>
   );

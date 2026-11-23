@@ -574,7 +574,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     if (starting) {
       return (
         <PanelFrame docked={docked} label="Starting the meeting">
-          <StartingBody title={meetingTitle || autoTitle} />
+          <StartingBody meetingTitle={meetingTitle || autoTitle} />
         </PanelFrame>
       );
     }
