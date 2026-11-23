@@ -121,6 +121,9 @@ struct HomeView: View {
                     }
                     .buttonStyle(PressableCard())
 
+                    // Captures — what was shared to Permagent from other apps.
+                    CapturesCard()
+
                     // Recent activity (the hub's durable journal). Rows land
                     // where the event lives.
                     RaisedCard {

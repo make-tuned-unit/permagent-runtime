@@ -94,6 +94,8 @@ private struct DesignPreviewRoot: View {
             case "voice": VoiceView()
             case "models": NavigationStack { ModelPickerView() }
             case "control": ControlHubView()
+            case "captures": NavigationStack { CaptureInboxView() }
+            case "capture-share": CaptureShareDesignPreview(state: DesignPreview.captureState)
             default: ChatView()
             }
         }
@@ -106,6 +108,26 @@ private struct DesignPreviewRoot: View {
                 .background(Brand.deepVoid)
                 .accessibilityLabel("Design preview, sample data, controls disabled")
         }
+    }
+}
+
+/// The share sheet's SwiftUI view hosted inside the app with fixed state, for
+/// screenshots of states that are hard to reach on demand (error, unsupported).
+/// This is NOT the extension; it is the same view over a frozen model.
+private struct CaptureShareDesignPreview: View {
+    let state: String
+    var body: some View {
+        let draft = CaptureDraft(
+            contentKind: .url, originalURL: "https://www.instagram.com/p/C8xAmPlE1d/?igsh=MWx4",
+            canonicalURL: "https://www.instagram.com/p/C8xAmPlE1d/", sharedText: nil, sharedTextTruncated: false)
+        let model: CaptureShareModel = switch state {
+        case "note": .preview(.ready, draft: draft, note: "Research whether we could build this for the Capture project.", intent: .research)
+        case "error": .preview(.failed(CaptureStoreError.storageFull.message), draft: draft)
+        case "unsupported": .preview(.unsupported(CaptureParseFailure.unsupportedLink(scheme: "file").message), draft: nil)
+        case "saved": .preview(.saved, draft: draft)
+        default: .preview(.ready, draft: draft)
+        }
+        CaptureShareView(model: model)
     }
 }
 #endif
