@@ -82,10 +82,9 @@ export function allFailureSentences(): string[] {
 
 /** The one sentence for a recorder warning during the call (hint code, spec §4b). One sentence each, in the
  *  spec's vocabulary. The setting's literal name appears only where the owner has to find it. */
-export function warningSentence(code: 'audio-not-saved' | 'transcription-unavailable' | 'falling-behind', detail?: string): string {
+export function warningSentence(code: 'audio-not-saved' | 'transcription-unavailable', detail?: string): string {
   switch (code) {
     case 'audio-not-saved': return 'Permagent can no longer keep the sound of this meeting. The words are still being written.';
-    case 'falling-behind': return 'Words are arriving late, and the oldest were skipped. The meeting is still being recorded.';
     case 'transcription-unavailable':
       return detail === 'not-set-up'
         ? 'Transcription is not set up yet, so no words are being written. The meeting is still being recorded.'
@@ -102,7 +101,7 @@ export function backfillNotice(count: number | undefined): string | null {
 /** Every warning sentence the hint can show (the banned-word test walks it). */
 export function allWarningSentences(): string[] {
   return [
-    warningSentence('audio-not-saved'), warningSentence('falling-behind'),
+    warningSentence('audio-not-saved'),
     warningSentence('transcription-unavailable', 'not-set-up'), warningSentence('transcription-unavailable', 'unreachable'),
     backfillNotice(1) ?? '', backfillNotice(3) ?? '',
   ];
