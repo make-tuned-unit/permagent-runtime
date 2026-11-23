@@ -205,7 +205,9 @@ struct DictateView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            // One shared frame for the leaving and the entering stage: in a
+            // ZStack they overlap on purpose and never stack or jump in height.
+            ZStack {
                 switch phase {
                 case .idle, .recording, .transcribing:
                     captureStage.transition(.directional(forward: stageForward))
