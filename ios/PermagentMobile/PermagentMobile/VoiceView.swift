@@ -2159,6 +2159,7 @@ private struct BlobOrb: View {
 
 struct VoiceView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// An already-resolved hub session, when the caller has one. `nil` means
     /// "resolve it yourself" — see `VoiceEngine.start(sessionId:)`.
     var sessionId: String? = nil
@@ -2462,7 +2463,7 @@ struct VoiceView: View {
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(pressing ? Brand.onAccent : Brand.cyan)
         }
-        .scaleEffect(pressing ? 1.08 : 1)
+        .scaleEffect(pressing && !reduceMotion ? 1.08 : 1)
         .motion(Motion.expand, value: pressing)
         .gesture(
             DragGesture(minimumDistance: 0)

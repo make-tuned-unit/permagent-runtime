@@ -69,6 +69,7 @@ struct WatchVoiceView: View {
                             .transition(.enterFromTrigger)
                     }
                     if client.directUnavailable {
+                        Group {
                         Button("Retry") { client.retry() }
                             .font(.brandCaption)
                             .tint(ChatSurface.spark)
@@ -80,6 +81,8 @@ struct WatchVoiceView: View {
                             .font(.brandCaption)
                             .tint(ChatSurface.ember)
                         }
+                        }
+                        .transition(.enterFromTrigger)
                     }
 
                     Button {

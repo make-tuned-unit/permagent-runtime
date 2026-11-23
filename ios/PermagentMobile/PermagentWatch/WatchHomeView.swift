@@ -19,6 +19,7 @@ struct WatchHomeView: View {
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 8)
+                            .transition(.enterFromTrigger)
                     }
 
                     watchButton(
@@ -155,27 +156,32 @@ struct WatchChatView: View {
                             .font(.brandCaption)
                             .foregroundStyle(ChatSurface.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .transition(.enterFromTrigger)
                     }
                     if !relay.chatText.isEmpty {
                         Text(markdownAttributed(relay.chatText))
                             .font(.brandCaption)
                             .foregroundStyle(ChatSurface.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .transition(.enterFromTrigger)
                     } else if denied {
                         Text("Microphone access is off in Settings.")
                             .font(.brandCaption)
                             .foregroundStyle(Brand.danger)
                             .multilineTextAlignment(.center)
+                            .transition(.enterFromTrigger)
                     } else if let listenError {
                         Text(listenError)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
+                            .transition(.enterFromTrigger)
                     } else if let notice = relay.notice {
                         Text(notice)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
+                            .transition(.enterFromTrigger)
                     }
                 }
                 .padding(.horizontal, 6)
@@ -255,6 +261,7 @@ struct WatchNoteView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     if recorder.isRecording {
+                        Group {
                         DictationWaveform(level: Double(recorder.level))
                             .frame(height: 46)
 
@@ -274,18 +281,25 @@ struct WatchNoteView: View {
                         }
                         .buttonStyle(WatchActionButtonStyle())
                         .accessibilityLabel("Finish dictating")
+                        }
+                        .transition(.enterFromTrigger)
                     } else if relay.noteBusy {
+                        Group {
                         ProgressView()
                             .tint(ChatSurface.spark)
                         Text(relay.noteTranscript.isEmpty ? "Transcribing…" : "Saving…")
                             .font(.brandCaption)
                             .foregroundStyle(ChatSurface.muted)
+                        }
+                        .transition(.enterFromTrigger)
                     } else if let saved = relay.noteSaved {
                         Text(saved)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.success)
                             .multilineTextAlignment(.center)
+                            .transition(.enterFromTrigger)
                     } else if !relay.noteTranscript.isEmpty {
+                        Group {
                         Text(relay.noteTranscript)
                             .font(.brandCaption)
                             .foregroundStyle(ChatSurface.text)
@@ -309,19 +323,24 @@ struct WatchNoteView: View {
                                     .foregroundStyle(Brand.warning)
                             }
                         }
+                        }
+                        .transition(.enterFromTrigger)
                     } else if denied {
                         Text("Microphone access is off in Settings.")
                             .font(.brandCaption)
                             .foregroundStyle(Brand.danger)
+                            .transition(.enterFromTrigger)
                     } else if let listenError {
                         Text(listenError)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.warning)
+                            .transition(.enterFromTrigger)
                     } else if let notice = relay.notice {
                         Text(notice)
                             .font(.brandCaption)
                             .foregroundStyle(Brand.warning)
                             .multilineTextAlignment(.center)
+                            .transition(.enterFromTrigger)
                     }
                 }
                 .padding(.horizontal, 4)
