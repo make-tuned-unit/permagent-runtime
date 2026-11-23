@@ -87,6 +87,7 @@
 		5DACE5C30A67AB589D464C2F /* mobius_25.webp in Resources */ = {isa = PBXBuildFile; fileRef = E4595A217F1BC6673A61434F /* mobius_25.webp */; };
 		5F2DAB5D6FE78F46B8ECF68D /* VoiceIdle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F5167580C5CEA1594823BA /* VoiceIdle.swift */; };
 		5FFC587EE2879794404CD491 /* JetBrainsMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D0BB820907A45AEF52B8EF66 /* JetBrainsMono-Medium.ttf */; };
+		61054DFBA37EE2CC56568D7A /* VoiceProtocolTypesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 089616B5ED20840F37FA5B61 /* VoiceProtocolTypesTests.swift */; };
 		63D52A107191E394A678E0E9 /* mobius_33.webp in Resources */ = {isa = PBXBuildFile; fileRef = A344629E2ADF70E9DAC9675C /* mobius_33.webp */; };
 		64C3A4C5C1BCD9D5690F823C /* mobius_46.webp in Resources */ = {isa = PBXBuildFile; fileRef = 8371B38D78B810EDE35E0120 /* mobius_46.webp */; };
 		65C7C52359EEE94471B77FCC /* mobius_13.webp in Resources */ = {isa = PBXBuildFile; fileRef = 3D71A28310BFC06A57F5C545 /* mobius_13.webp */; };
@@ -100,6 +101,7 @@
 		6A3BB4A07F35C86B6D1A61EE /* VoiceAudioRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE48F560CD9EF78FE2426709 /* VoiceAudioRoute.swift */; };
 		6A99352AA4544CCCE87F62AC /* mobius_30.webp in Resources */ = {isa = PBXBuildFile; fileRef = F69A3E36CE477B9F8F117D5E /* mobius_30.webp */; };
 		6B8EEC13095E9F2F6C02965A /* mobius_62.webp in Resources */ = {isa = PBXBuildFile; fileRef = D5FC5C685CBD279DABF0DF1D /* mobius_62.webp */; };
+		6F9203BCCBC79F1CD42D1AD1 /* VoiceProtocolFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC44F766E5CBA983AACD092 /* VoiceProtocolFixtureTests.swift */; };
 		7219EB8F6F16327D314F360A /* ModelSwitchFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E7272C87F066B416D0CC2AF /* ModelSwitchFeedback.swift */; };
 		7252CEB45C5C6557601BB12A /* mobius_31.webp in Resources */ = {isa = PBXBuildFile; fileRef = A50E726E7A7F3E738039E437 /* mobius_31.webp */; };
 		732F9F141F2D1B7D4BC709A2 /* WatchVoiceClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 753FF82B44698099DE0CACA9 /* WatchVoiceClient.swift */; };
@@ -302,6 +304,7 @@
 		06F195489181E31E2D30538D /* VoiceOrbDriveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOrbDriveTests.swift; sourceTree = "<group>"; };
 		0789D585C4E32C8367B4D9DF /* mobius_56.webp */ = {isa = PBXFileReference; path = mobius_56.webp; sourceTree = "<group>"; };
 		0884AF18F290B54074BF357F /* mobius_08.webp */ = {isa = PBXFileReference; path = mobius_08.webp; sourceTree = "<group>"; };
+		089616B5ED20840F37FA5B61 /* VoiceProtocolTypesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceProtocolTypesTests.swift; sourceTree = "<group>"; };
 		0C853FA9D10A529C2BEA5227 /* mobius_02.webp */ = {isa = PBXFileReference; path = mobius_02.webp; sourceTree = "<group>"; };
 		0DD0AD8534C3A6D7F82199B9 /* mobius_50.webp */ = {isa = PBXFileReference; path = mobius_50.webp; sourceTree = "<group>"; };
 		0DEC784721DA7508FFE6FC29 /* PermagentTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PermagentTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -443,6 +446,7 @@
 		F83E5EC31CC02070F9A63CAC /* mobius_72.webp */ = {isa = PBXFileReference; path = mobius_72.webp; sourceTree = "<group>"; };
 		F887F06D6DA8665F0CAE25AE /* mobius_16.webp */ = {isa = PBXFileReference; path = mobius_16.webp; sourceTree = "<group>"; };
 		F8C47FA510F5D3DD93D73CC3 /* mobius_49.webp */ = {isa = PBXFileReference; path = mobius_49.webp; sourceTree = "<group>"; };
+		FAC44F766E5CBA983AACD092 /* VoiceProtocolFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceProtocolFixtureTests.swift; sourceTree = "<group>"; };
 		FBB0FEA26280A6E401A0396B /* mobius_06.webp */ = {isa = PBXFileReference; path = mobius_06.webp; sourceTree = "<group>"; };
 		FC49B12939BF081C69BFE0E1 /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views.swift; sourceTree = "<group>"; };
 		FCB035E6A98D76903318959E /* WatchBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBridge.swift; sourceTree = "<group>"; };
@@ -555,6 +559,8 @@
 				AD512F7F85B836E356B1401F /* VoiceEnrollTests.swift */,
 				3912E993F9E11DE9579D5DA2 /* VoiceIdleTests.swift */,
 				06F195489181E31E2D30538D /* VoiceOrbDriveTests.swift */,
+				FAC44F766E5CBA983AACD092 /* VoiceProtocolFixtureTests.swift */,
+				089616B5ED20840F37FA5B61 /* VoiceProtocolTypesTests.swift */,
 				03ECD1FBD23E34DDAA6C60F4 /* VoiceVADTests.swift */,
 				D46B905B07E656000B2C7C2D /* WatchBridgeTests.swift */,
 			);
@@ -694,6 +700,7 @@
 				934A0CB58E80CFA6653579A0 /* Sources */,
 				4410EA84985E92E247B5AE3E /* Resources */,
 				C9DF2F821E2F46E9888A1C06 /* Embed Watch Content */,
+				0EF934386A2A43030B4842F6 /* Embed Git Revision Metadata */,
 			);
 			buildRules = (
 			);
@@ -963,6 +970,27 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		0EF934386A2A43030B4842F6 /* Embed Git Revision Metadata */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed Git Revision Metadata";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nREPO_ROOT=\"${SRCROOT}/..\"\nAPP_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nGIT_BIN=\"$(xcrun --find git || true)\"\nSHA=\"${PERMAGENT_GIT_SHA:-}\"\nDIRTY=\"${PERMAGENT_GIT_DIRTY:-}\"\nif [[ -n \"${GIT_BIN}\" ]] && \"${GIT_BIN}\" -C \"${REPO_ROOT}\" rev-parse --is-inside-work-tree >/dev/null 2>&1; then\n  if [[ -z \"${SHA}\" ]]; then\n    SHA=\"$(\"${GIT_BIN}\" -C \"${REPO_ROOT}\" rev-parse HEAD 2>/dev/null || true)\"\n  fi\n  if [[ -z \"${DIRTY}\" ]]; then\n    if [[ -n \"$(\"${GIT_BIN}\" -C \"${REPO_ROOT}\" status --porcelain --untracked-files=normal 2>/dev/null)\" ]]; then\n      DIRTY=\"true\"\n    else\n      DIRTY=\"false\"\n    fi\n  fi\nfi\nif [[ -z \"${DIRTY}\" ]]; then\n  DIRTY=\"unknown\"\nfi\nif [[ -z \"${SHA}\" ]]; then\n  if [[ \"${CONFIGURATION}\" == \"Release\" ]]; then\n    echo \"error: unable to determine git sha for release build; set PERMAGENT_GIT_SHA\"\n    exit 1\n  fi\n  SHA=\"unknown\"\nfi\n/usr/libexec/PlistBuddy -c \"Set :PermagentGitSHA ${SHA}\" \"${APP_PLIST}\" || \\\n  /usr/libexec/PlistBuddy -c \"Add :PermagentGitSHA string ${SHA}\" \"${APP_PLIST}\"\n/usr/libexec/PlistBuddy -c \"Delete :PermagentGitDirty\" \"${APP_PLIST}\" || true\n/usr/libexec/PlistBuddy -c \"Add :PermagentGitDirty string ${DIRTY}\" \"${APP_PLIST}\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		57579A1BACF2E1879406BE80 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -1056,7 +1084,9 @@
 				47E629C4A7618203D07E41BB /* VoiceIdleTests.swift in Sources */,
 				838BFE5C475130AF1DC78876 /* VoiceOrbDrive.swift in Sources */,
 				791E1E2AB1B5FBA04B9907AB /* VoiceOrbDriveTests.swift in Sources */,
+				6F9203BCCBC79F1CD42D1AD1 /* VoiceProtocolFixtureTests.swift in Sources */,
 				2539767C166A0376DB11C539 /* VoiceProtocolTypes.swift in Sources */,
+				61054DFBA37EE2CC56568D7A /* VoiceProtocolTypesTests.swift in Sources */,
 				C338F7F7A94CC26220AFFC51 /* VoiceVAD.swift in Sources */,
 				B83B0931CB251E62924D6795 /* VoiceVADTests.swift in Sources */,
 				7B0242C0AD14EC68FFF3F517 /* WatchBridge.swift in Sources */,
