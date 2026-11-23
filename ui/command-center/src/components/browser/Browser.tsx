@@ -1220,7 +1220,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     const tab = tabsRef.current.find((candidate) => candidate.id === tabId);
     if (tab?.webviewId && apiRef.current) {
       try {
-        await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId });
+        await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId, owner: true });
         // The owner confirmed this close (not a reap, a pop-out or an OAuth tab): the one thing that may
         // start the call-ended countdown, together with the shell's own `closed` event.
         useCallOfferStore.getState().noteOwnerClosed(tab.webviewId);
