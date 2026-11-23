@@ -876,7 +876,11 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
     assert_eq!(card["evidenceRefs"][0]["key"], "D-TREND-sessions");
     assert_eq!(card["measurementPlan"]["metric"], "sessions");
     assert_eq!(card["council"]["status"], "not_debated");
-    assert!(card["impactDetail"]["score"].is_number(), "{card}");
+    // An analyst card has no admission receipt, so the board renders it as
+    // unverified and withholds the impact (a53fa9eac fail-closed evidence;
+    // 74dd7d084 left the analyst-action gate to follow).
+    assert_eq!(card["evidenceStatus"], "unverified", "{card}");
+    assert!(card["impactDetail"].is_null(), "{card}");
     let replaced = growth_store::get(&pool, &reviewed.id, &stale.id)
         .await
         .unwrap()

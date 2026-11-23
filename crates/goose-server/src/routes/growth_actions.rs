@@ -7458,8 +7458,15 @@ mod tests {
             assert_eq!(Some(&window.start), last.window_start.as_ref());
             assert_eq!(window.data_through, last.data_through);
             assert!(!identity.created_at.is_empty());
-            // The fresh evidence travels with it.
-            assert_eq!(fresh.evidence, "1200 pageviews");
+            // The fresh evidence travels with it, labelled as unverified: an
+            // analyst card has no admission receipt (a53fa9eac, fail closed on
+            // unsupported evidence claims), so the board shows it with the
+            // prefix until the analyst-action evidence gate lands.
+            assert_eq!(fresh.evidence_status, "unverified");
+            assert_eq!(
+                fresh.evidence,
+                "Unverified legacy evidence; review the cited source before acting. 1200 pageviews"
+            );
         }
 
         /// The defect behind "the actions seem stale": the open board was fed
@@ -7820,7 +7827,22 @@ mod tests {
                 .instrumentation
                 .iter()
                 .any(|i| i.event == "pricing_view" && !i.collected));
-            let prompt = card.artifact.as_deref().unwrap();
+            // An analyst card carries no admission receipt, so the board renders
+            // it as unverified and withholds the hand-off prompt and the impact
+            // (a53fa9eac fail-closed evidence; the merge 74dd7d084 left the gate
+            // for analyst actions to follow). What the analyst wrote is still
+            // kept on the row, which is what that later gate will release.
+            assert_eq!(card.evidence_status, "unverified");
+            assert!(card.artifact.is_none() && card.impact_detail.is_none());
+            let row = growth_store::get(
+                &pool,
+                &project.id,
+                &card.identity.as_ref().expect("identity").id,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let prompt = row.artifact.as_deref().unwrap();
             assert!(prompt.contains("`pricing_view`"), "{prompt}");
             let verdict = card.council.as_ref().expect("a council verdict");
             assert_eq!(verdict.status, "not_debated");
@@ -7829,7 +7851,7 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .starts_with("Not debated by the Council"));
-            assert!(card.impact_detail.as_ref().unwrap().score.is_some());
+            assert!(row.impact_json.is_some(), "the scored impact is kept on the row");
         }
 
         /// Never start a call that could cross the cap: when even the
