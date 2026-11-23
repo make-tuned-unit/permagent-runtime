@@ -198,7 +198,7 @@ describe('Sound, discard wording, hearing after Resume, the rail row', () => {
     expect(panel().textContent).toContain('Hearing both sides');
   });
 
-  const rail = () => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!;
+  const rail = () => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!;
   const railVar = (name: string) => rail().style.getPropertyValue(name);
 
   it('the rail row is neutral while recording: no red text, fill or border; only an 8px dot on the icon', async () => {
@@ -300,7 +300,7 @@ describe('the rail row', () => {
   it.each(['paused', 'pausing', 'resuming', 'stop-unconfirmed'])('in "%s" shows the meeting, never Start, and leaves the meeting\'s fields alone', async state => {
     mockDictation.state = state;
     await render();
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!.click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     expect(mockDictation.clearMeetingFields).not.toHaveBeenCalled();
@@ -309,7 +309,7 @@ describe('the rail row', () => {
   it.each(['idle', 'error'])('closing Start while "%s" clears what was chosen in it', async state => {
     mockDictation.state = state;
     await render();
-    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!.click());
     await flush();
     expect(document.querySelector('[role="dialog"][aria-label="New meeting"]')).not.toBeNull();
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
@@ -400,7 +400,7 @@ describe('Start follows its anchor', () => {
   it('opens beside the rail row from Record, and under the library\'s button from the event', async () => {
     mockDictation.state = 'idle';
     await render();
-    const record = host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!;
+    const record = host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!;
     record.getBoundingClientRect = () => ({ top: 570, bottom: 610, left: 12, right: 200, width: 188, height: 40, x: 12, y: 570, toJSON() {} }) as DOMRect;
     act(() => record.click());
     await flush();

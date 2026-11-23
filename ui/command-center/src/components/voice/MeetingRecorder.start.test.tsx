@@ -51,7 +51,7 @@ const mount = async () => {
   await act(async () => { root = createRoot(host); root.render(<MeetingRecorder open />); });
   await act(async () => { await Promise.resolve(); });
 };
-const recordButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!;
+const recordButton = () => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!;
 const popover = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New meeting"]');
 const start = () => popover()!.querySelector<HTMLButtonElement>('[data-testid="meeting-start"]')!;
 const btn = (text: string) => Array.from(popover()!.querySelectorAll('button')).find(b => b.textContent?.trim() === text)!;
@@ -78,12 +78,11 @@ describe('Start popover', () => {
     expect(document.activeElement).toBe(start());
   });
 
-  it('resting shows four controls: project, Start, Options, All meetings', async () => {
+  it('resting shows three controls: project, Start, Options (the library lives on the rail control)', async () => {
     await mount(); await open();
     const controls = popover()!.querySelectorAll('button, input, select, textarea');
-    expect(controls).toHaveLength(4);
-    expect(Array.from(controls).map(c => c.tagName)).toEqual(['SELECT', 'BUTTON', 'BUTTON', 'BUTTON']);
-    expect(popover()!.querySelector('[data-testid="meeting-open-library"]')!.textContent).toBe('All meetings');
+    expect(controls).toHaveLength(3);
+    expect(Array.from(controls).map(c => c.tagName)).toEqual(['SELECT', 'BUTTON', 'BUTTON']);
   });
 
   it('pre-fills the project open in Projects; with two projects and no hint Start waits for a choice', async () => {
@@ -216,8 +215,8 @@ describe('Write notes on this Mac only (the last row of Options)', () => {
     expect(popover()!.textContent).toContain('Write notes on this Mac only');
     expect(popover()!.textContent).toContain('To keep the text here too, turn on Write notes on this Mac only in Options.');
     expect(popover()!.textContent).not.toContain('choose a model on this Mac in Settings');
-    // Options stay inside the budget: select, Start, Options, All meetings, title, search, You, switch (no other side here).
-    expect(popover()!.querySelectorAll('button, input, select, textarea')).toHaveLength(8);
+    // Options stay inside the budget: select, Start, Options, title, search, You, switch (no other side here).
+    expect(popover()!.querySelectorAll('button, input, select, textarea')).toHaveLength(7);
   });
 
   it('turning it on writes it, and the caption becomes one sentence that nothing leaves this device', async () => {

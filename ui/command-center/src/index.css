@@ -850,6 +850,14 @@ a[href]:active,
 }
 :root[data-reduce-motion='true'] .pa-rail-row:hover .pa-rail-glyph,
 :root[data-reduce-motion='true'] .pa-rail-row:focus-visible .pa-rail-glyph { transform: none; }
+/* Meetings rail (one control): in the collapsed rail the library chip fades in
+   on hover or keyboard focus. It stays in the tab order; opacity only (rule 6),
+   and none under Reduce Motion. */
+.pa-meetings-rail[data-collapsed='true'] .pa-meetings-rail__list { opacity: 0; pointer-events: none; transition: opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)); }
+.pa-meetings-rail[data-collapsed='true']:hover .pa-meetings-rail__list,
+.pa-meetings-rail[data-collapsed='true']:focus-within .pa-meetings-rail__list { opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) { .pa-meetings-rail[data-collapsed='true'] .pa-meetings-rail__list { transition: none; } }
+:root[data-reduce-motion='true'] .pa-meetings-rail[data-collapsed='true'] .pa-meetings-rail__list { transition: none; }
 /* A label that appears with its container (the rail opening): opacity only. */
 @keyframes pa-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .pa-fade-in { animation: pa-fade-in var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }

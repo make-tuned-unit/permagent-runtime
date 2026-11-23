@@ -66,7 +66,7 @@ const adv = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const settle = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); adv(60); };
 const popover = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New meeting"]');
 const startBtn = () => popover()!.querySelector<HTMLButtonElement>('[data-testid="meeting-start"]')!;
-const record = () => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!;
+const record = () => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!;
 const panel = () => document.querySelector<HTMLElement>('[role="group"][aria-label="Meeting in progress"]');
 function call(active: string | null = 'browser-2') {
   act(() => {
@@ -166,9 +166,11 @@ describe('the rail: dot and the calendar\'s line', () => {
     expect(popover()!.textContent).toContain('Google Meet call');
     expect(m.setMeetingTitle).toHaveBeenCalledWith('Standup');
   });
-  it('the dot is the one control: Record itself', async () => {
+  it('the dot is on one control, the mic row; the library chip sits quietly beside it', async () => {
     await render(false); call('browser-2'); act(() => st().patchEnv({ railOpen: false }));
-    expect(host.querySelectorAll('button')).toHaveLength(1);
+    expect(host.querySelectorAll('[data-call-dot]')).toHaveLength(1);
+    expect(record().querySelector('[data-call-dot]')).not.toBeNull();
+    expect(host.querySelectorAll('button')).toHaveLength(2);
   });
   it('no dot while the block is showing, and none when nothing is offered', async () => {
     await render(true); call('browser-2');
@@ -181,7 +183,7 @@ describe('the rail: dot and the calendar\'s line', () => {
     adv(10_000);
     const line = host.querySelector('[data-calendar-line]')!;
     expect(line.textContent).toMatch(/^Acme renewal sync, /);
-    // Expanded: Meetings (mic) + All meetings (list). Collapsed stays one control.
+    // Meetings (mic) + All meetings (list), in both rails.
     expect(host.querySelectorAll('button')).toHaveLength(2);
     expect(host.querySelector('[data-testid="meetings-library-rail"]')).not.toBeNull();
     act(() => record().click());

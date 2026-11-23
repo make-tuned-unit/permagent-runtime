@@ -3,8 +3,7 @@
  * Meetings row. Not a modal: no scrim, the page stays visible, a click anywhere
  * else closes it. Resting it holds the project (pre-filled), one primary Start
  * and an Options disclosure; the privacy caption sits under Start every time.
- * Options holds title, people, which sides, and the app to listen to. "All
- * meetings" opens the library (the second Meetings rail row is gone). Nothing
+ * Options holds title, people, which sides, and the app to listen to. Nothing
  * in Options blocks Start. Props only; MeetingRecorder owns the hook.
  */
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
@@ -63,8 +62,6 @@ export interface MeetingStartPopoverProps {
   onStart: () => unknown;
   /** From a call offer or a calendar event: the heading and the one line under it (design 3.8). */
   heading?: { title: string; sub: string } | null;
-  /** Opens the Meetings library (the rail no longer has a second Meetings row). */
-  onOpenLibrary?: () => void;
   /** For tests and the harness. */
   initialOptionsOpen?: boolean;
 }
@@ -204,19 +201,12 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
             .map((t, i) => <div key={i} style={caption}>{t}</div>)}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center' }}>
           <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => setOptions(o => !o)}
             aria-expanded={options} aria-controls={optionsId}
             style={{ '--pa-btn-fg': colors.textMutedOnGlass, gap: space.xs, marginLeft: -space.sm } as CSSProperties}>
             {options ? <FiChevronDown size={13} /> : <FiChevronRight size={13} />} Options
           </Button>
-          {p.onOpenLibrary && (
-            <Button colors={colors} variant="bare" size="regular" flashSuccess={false} data-testid="meeting-open-library"
-              onClick={p.onOpenLibrary}
-              style={{ '--pa-btn-fg': colors.accentText, marginLeft: 'auto', marginRight: -space.sm } as CSSProperties}>
-              All meetings
-            </Button>
-          )}
         </div>
 
         <Expand open={options}>

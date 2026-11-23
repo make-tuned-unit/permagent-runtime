@@ -185,7 +185,7 @@ const BUDGET = {
     'components/terminal': 7,
     'components/tool-results': 1,
     'components/version': 1,
-    'components/voice': 4,
+    'components/voice': 3,
     'components/wizard': 2,
     'components/workspaces': 2,
     'components/world': 99,
