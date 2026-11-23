@@ -13,6 +13,11 @@ struct PermagentApp: App {
 
     init() {
         #if DEBUG
+        // UI-test hook: start from an empty Capture store (the App Group
+        // container can outlive an uninstall on the simulator).
+        if ProcessInfo.processInfo.arguments.contains("--capture-reset-store") {
+            if let store = CaptureStore.appGroup() { _ = store.deleteAll(); try? store.setCurrentHubBinding(nil) }
+        }
         if DesignPreview.enabled { return }
         #endif
         // WatchConnectivity may launch the phone app in the background while

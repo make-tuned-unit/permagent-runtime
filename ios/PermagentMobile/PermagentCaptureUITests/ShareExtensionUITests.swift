@@ -28,16 +28,17 @@ final class ShareExtensionUITests: XCTestCase {
         add(a)
     }
 
-    private func preview(_ screen: String, state: String? = nil) -> XCUIApplication {
+    private func preview(_ screen: String, state: String? = nil, reset: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--design-preview=\(screen)"] + (state.map { ["--capture-state=\($0)"] } ?? [])
+            + (reset ? ["--capture-reset-store"] : [])
         app.launch()
         sleep(2)
         return app
     }
 
     func test1_inboxStartsEmpty() {
-        let app = preview("captures")
+        let app = preview("captures", reset: true)   // start clean even if an earlier run left captures
         XCTAssertTrue(app.staticTexts["Nothing captured yet."].waitForExistence(timeout: 10))
         shot("inbox-empty")
     }
@@ -64,7 +65,9 @@ final class ShareExtensionUITests: XCTestCase {
         permagent.tap()
 
         let note = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Your note'")).firstMatch
-        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        let appeared = note.waitForExistence(timeout: 30)
+        if !appeared { shot("extension-did-not-appear") }
+        XCTAssertTrue(appeared, "the Permagent share sheet did not appear")
         shot("sheet-empty-note")
         // The comment field is collapsed by default and opens on request.
         let disclosure = safari.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Add a comment you saw'")).firstMatch
@@ -109,12 +112,6 @@ final class ShareExtensionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Research whether we could build this"].exists)
         XCTAssertTrue(app.staticTexts["Saved on this iPhone"].firstMatch.exists)
         shot("inbox-with-item")
-        // The detail view shows the pasted comment apart from the note.
-        app.staticTexts["example.com"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["COMMENT YOU PASTED"].waitForExistence(timeout: 10), "comment missing from the detail view")
-        XCTAssertTrue(app.staticTexts["YOUR NOTE"].exists)
-        XCTAssertTrue(app.staticTexts["This only works with a 40 minute timer"].exists)
-        shot("detail-with-comment")
     }
 
     func test4_shareSheetStatesInPreviewHost() {
@@ -140,35 +137,68 @@ final class ShareExtensionUITests: XCTestCase {
     }
 
     // ── Unpaired phone ───────────────────────────────────────────────────────
-    // A fresh install is unpaired, so a plain launch shows the pairing screen.
+    // A fresh install is unpaired, so a plain launch shows the REAL pairing screen
+    // and real, tappable inbox (the DEBUG preview host disables taps).
 
-    func test5_unpairedPhoneReachesItsCapturesFromThePairingScreen() {
+    private func anyLabel(_ app: XCUIApplication, _ predicate: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: predicate)).firstMatch
+    }
+
+    /// Taps the pairing screen's Captures entry and waits for the banner.
+    private func openEntry(_ app: XCUIApplication, screenshot: String? = nil) {
+        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS 'on this iPhone'")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 25), "no Captures entry on the pairing screen")
+        sleep(3)   // the 2.5 s splash covers the pairing screen at launch
+        if let screenshot { shot(screenshot) }
+        entry.tap()
+        let banner = anyLabel(app, "label == 'On this iPhone, not yet on your Mac'")
+        if !banner.waitForExistence(timeout: 15) { shot("unpaired-inbox-did-not-open") }
+        XCTAssertTrue(banner.exists, "the unpaired inbox does not say the captures are only on this iPhone")
+    }
+
+    private func openUnpairedInbox() -> XCUIApplication {
         let app = XCUIApplication()
         app.launch()
-        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS 'on this iPhone'")).firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 20), "no Captures entry on the pairing screen")
-        shot("unpaired-pairing-screen")
-        entry.tap()
-        XCTAssertTrue(app.staticTexts["On this iPhone, not yet on your Mac"].waitForExistence(timeout: 10))
+        openEntry(app)
+        return app
+    }
+
+    func test5_unpairedPhoneReachesItsCapturesAndTheirDetail() {
+        let app = XCUIApplication()
+        app.launch()
+        openEntry(app, screenshot: "unpaired-pairing-screen")
         XCTAssertTrue(app.staticTexts["example.com"].firstMatch.waitForExistence(timeout: 10),
                       "the capture saved from Safari is not listed while unpaired")
         shot("unpaired-inbox")
+        // Detail: the pasted comment sits in its own card, apart from the note.
+        app.staticTexts["example.com"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["COMMENT YOU PASTED"].waitForExistence(timeout: 10), "comment missing from the detail view")
+        XCTAssertTrue(app.staticTexts["YOUR NOTE"].exists)
+        XCTAssertTrue(app.staticTexts["This only works with a 40 minute timer"].exists)
+        XCTAssertTrue(app.staticTexts["Research whether we could build this"].exists)
+        shot("detail-with-comment")
     }
 
     // Last on purpose: it deletes what the earlier tests saved.
     func test6_deleteAllAsksFirstThenEmptiesTheInbox() {
-        let app = preview("captures")
+        let app = openUnpairedInbox()
         XCTAssertTrue(app.staticTexts["example.com"].firstMatch.waitForExistence(timeout: 10))
+        let deleteItem = anyLabel(app, "label BEGINSWITH 'Delete all captures'")
         app.buttons["More"].firstMatch.tap()
-        app.buttons["Delete all captures…"].firstMatch.tap()
+        XCTAssertTrue(deleteItem.waitForExistence(timeout: 5), "no Delete all item in the menu")
+        deleteItem.tap()
         XCTAssertTrue(app.staticTexts["Delete all captures?"].waitForExistence(timeout: 5))
         shot("delete-all-confirm")
-        app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["example.com"].firstMatch.exists, "Cancel must not delete anything")
+        // Anchored to the toolbar menu the dialog is a popover on iPhone with no
+        // Cancel button; tapping outside it is the cancel gesture.
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap() }
+        XCTAssertTrue(app.staticTexts["example.com"].firstMatch.waitForExistence(timeout: 5), "Cancel must not delete anything")
         app.buttons["More"].firstMatch.tap()
-        app.buttons["Delete all captures…"].firstMatch.tap()
+        XCTAssertTrue(deleteItem.waitForExistence(timeout: 5))
+        deleteItem.tap()
         app.buttons["Delete all"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Nothing captured yet."].waitForExistence(timeout: 10))
-        shot("inbox-after-delete-all")
+        shot("unpaired-inbox-after-delete-all")
     }
 }
