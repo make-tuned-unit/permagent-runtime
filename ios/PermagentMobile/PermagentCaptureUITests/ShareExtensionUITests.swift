@@ -114,4 +114,37 @@ final class ShareExtensionUITests: XCTestCase {
             app.terminate()
         }
     }
+
+    // ── Unpaired phone ───────────────────────────────────────────────────────
+    // A fresh install is unpaired, so a plain launch shows the pairing screen.
+
+    func test5_unpairedPhoneReachesItsCapturesFromThePairingScreen() {
+        let app = XCUIApplication()
+        app.launch()
+        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS 'on this iPhone'")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 20), "no Captures entry on the pairing screen")
+        shot("unpaired-pairing-screen")
+        entry.tap()
+        XCTAssertTrue(app.staticTexts["On this iPhone, not yet on your Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["example.com"].firstMatch.waitForExistence(timeout: 10),
+                      "the capture saved from Safari is not listed while unpaired")
+        shot("unpaired-inbox")
+    }
+
+    // Last on purpose: it deletes what the earlier tests saved.
+    func test6_deleteAllAsksFirstThenEmptiesTheInbox() {
+        let app = preview("captures")
+        XCTAssertTrue(app.staticTexts["example.com"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["Delete all captures…"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Delete all captures?"].waitForExistence(timeout: 5))
+        shot("delete-all-confirm")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["example.com"].firstMatch.exists, "Cancel must not delete anything")
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["Delete all captures…"].firstMatch.tap()
+        app.buttons["Delete all"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Nothing captured yet."].waitForExistence(timeout: 10))
+        shot("inbox-after-delete-all")
+    }
 }

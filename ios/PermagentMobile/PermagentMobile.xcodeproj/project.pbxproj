@@ -21,6 +21,7 @@
 		0CD59DA1B934C4B413721DE0 /* WatchHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 204239DAF319855936001BD3 /* WatchHomeView.swift */; };
 		0D26764FC37DAB074436E259 /* mobius_40.webp in Resources */ = {isa = PBXBuildFile; fileRef = 97D9644DF105F1726FC52DEA /* mobius_40.webp */; };
 		0D8A364D8FC9A0D197FD6F88 /* VoiceOrbView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FEED3E5A9B281991FABC481 /* VoiceOrbView.swift */; };
+		0DB92D593180049151C1A0AF /* CaptureInboxContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EDD57880479092847A9028E /* CaptureInboxContext.swift */; };
 		0DC331DC4C098CF8959D7545 /* JetBrainsMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D10A4D843A64C8C92883D729 /* JetBrainsMono-Regular.ttf */; };
 		0F77D5464AEDEBB583942494 /* JetBrainsMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D10A4D843A64C8C92883D729 /* JetBrainsMono-Regular.ttf */; };
 		1046B4756C693166C5DAC9A9 /* VoiceEnrollTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD512F7F85B836E356B1401F /* VoiceEnrollTests.swift */; };
@@ -151,6 +152,7 @@
 		7FC83DD563DEBE91355B839C /* mobius_39.webp in Resources */ = {isa = PBXBuildFile; fileRef = D438F8D1C32B74538EF4F0AF /* mobius_39.webp */; };
 		801487591ADCB3D63F3864A1 /* mobius_35.webp in Resources */ = {isa = PBXBuildFile; fileRef = 952108923C1510E5569EDF9A /* mobius_35.webp */; };
 		80B15C16D322544301287066 /* MobiusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42505E2B61F537431E47F2D /* MobiusView.swift */; };
+		81AB469427FB932DE034ECF3 /* CaptureInboxContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EDD57880479092847A9028E /* CaptureInboxContext.swift */; };
 		831E82FFAA0BC3E001164146 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8694CAB5B48EE233EE1B6617 /* APIClient.swift */; };
 		838BFE5C475130AF1DC78876 /* VoiceOrbDrive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1155CC652ABB7AE0FF3AE807 /* VoiceOrbDrive.swift */; };
 		84D0B916B79467B77415AE31 /* mobius_10.webp in Resources */ = {isa = PBXBuildFile; fileRef = F82C05C7BEEFCC8963722708 /* mobius_10.webp */; };
@@ -206,6 +208,7 @@
 		A9AA44DD7E6A07B6BE6EC50D /* mobius_37.webp in Resources */ = {isa = PBXBuildFile; fileRef = 9194A1942B76D48DFDDC4F52 /* mobius_37.webp */; };
 		AA74D8115CC0B7AC6A2161FC /* mobius_51.webp in Resources */ = {isa = PBXBuildFile; fileRef = D020F778D098308E570DE67A /* mobius_51.webp */; };
 		AAE14420E62950A2C5DA0C78 /* mobius_07.webp in Resources */ = {isa = PBXBuildFile; fileRef = B727F49FD18B9C50E728D994 /* mobius_07.webp */; };
+		AC50FE674F45D6D0788A58EB /* CaptureInboxContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EDD57880479092847A9028E /* CaptureInboxContext.swift */; };
 		AD0D1BD9FFDF4F8B0BFD7E31 /* mobius_60.webp in Resources */ = {isa = PBXBuildFile; fileRef = F78457E597795833604DE024 /* mobius_60.webp */; };
 		AD10DFA447495D0D69978D8F /* mobius_28.webp in Resources */ = {isa = PBXBuildFile; fileRef = F2E74815A78063D762CFA02A /* mobius_28.webp */; };
 		AE072646C3ED56E1F1974A1E /* mobius_40.webp in Resources */ = {isa = PBXBuildFile; fileRef = 97D9644DF105F1726FC52DEA /* mobius_40.webp */; };
@@ -408,6 +411,7 @@
 		5A4C5B0C5522D3A318BD30E3 /* mobius_18.webp */ = {isa = PBXFileReference; path = mobius_18.webp; sourceTree = "<group>"; };
 		5B6B8D36D573BDC32A82690D /* ChatStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStream.swift; sourceTree = "<group>"; };
 		5C5D3CA6758746FEBE0E7816 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5EDD57880479092847A9028E /* CaptureInboxContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureInboxContext.swift; sourceTree = "<group>"; };
 		5F08F07F303B94889E794863 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		62C3A4C5A4A0A00406133931 /* MeetingCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingCapture.swift; sourceTree = "<group>"; };
 		66F5167580C5CEA1594823BA /* VoiceIdle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceIdle.swift; sourceTree = "<group>"; };
@@ -550,6 +554,7 @@
 		3A48CF2E44FA988948DCBBEA /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				5EDD57880479092847A9028E /* CaptureInboxContext.swift */,
 				569D769CD3AD0C04E4831C88 /* CapturePayload.swift */,
 				4B2EC1E6F61B20A811926783 /* CaptureRecord.swift */,
 				21562F60203798AFEA7547D1 /* CaptureStore.swift */,
@@ -1221,6 +1226,7 @@
 				11FCF69481F74733BC03E04D /* AgentIdentity.swift in Sources */,
 				5B30E073BB2ECAB6E33164B1 /* AgentsView.swift in Sources */,
 				741BE5AD00A14F1204CF1E7E /* AppRoute.swift in Sources */,
+				81AB469427FB932DE034ECF3 /* CaptureInboxContext.swift in Sources */,
 				67A998B83C307286F702C169 /* CaptureInboxView.swift in Sources */,
 				DD585DEC1D32C54F17568AA9 /* CapturePayload.swift in Sources */,
 				3D85B0C3C31BAAB8FD4A51D5 /* CaptureRecord.swift in Sources */,
@@ -1271,6 +1277,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0DB92D593180049151C1A0AF /* CaptureInboxContext.swift in Sources */,
 				68C4C0D55506190C2C470B08 /* CapturePayload.swift in Sources */,
 				9091021726B7629C8E56A59A /* CaptureRecord.swift in Sources */,
 				9032B86A86BFA83988560DF8 /* CaptureShareModel.swift in Sources */,
@@ -1309,6 +1316,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AC50FE674F45D6D0788A58EB /* CaptureInboxContext.swift in Sources */,
 				372F70B8B06D82E9F1A229F1 /* CapturePayload.swift in Sources */,
 				703A9DF5D62BFB742145D442 /* CaptureRecord.swift in Sources */,
 				5F6E928D653E2896D53924BD /* CaptureShareModel.swift in Sources */,

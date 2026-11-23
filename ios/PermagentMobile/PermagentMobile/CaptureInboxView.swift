@@ -12,6 +12,9 @@
 import SwiftUI
 
 struct CaptureInboxView: View {
+    /// True when opened from the pairing screen: the phone has no Mac yet, and
+    /// the list says so.
+    var localOnly = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var listing = CaptureListing(records: [], quarantined: 0)
@@ -24,6 +27,15 @@ struct CaptureInboxView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
+                if localOnly {
+                    HStack(spacing: 8) {
+                        Image(systemName: "iphone").foregroundStyle(Brand.cyanInk).accessibilityHidden(true)
+                        Text(CaptureInboxContext.unpairedBanner)
+                            .font(.brandCaption).foregroundStyle(ChatSurface.muted)
+                        Spacer(minLength: 0)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
                 if storeUnavailable {
                     SparkEmptyState(
                         line: "Capture isn't ready.",
@@ -259,5 +271,43 @@ struct CapturesCard: View {
         }.value
         guard let (c, host, aside) = result else { return }
         count = c; newestHost = host; setAside = aside
+    }
+}
+
+/// The way into the Capture inbox before the phone is paired. It sits at the
+/// bottom edge of the pairing screen (`RootView` adds it with
+/// `safeAreaInset`); the pairing flow itself is untouched.
+struct UnpairedCapturesEntry: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var count = 0
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "tray.and.arrow.down").accessibilityHidden(true)
+                Text(CaptureInboxContext.unpairedEntryTitle(count: count)).font(.brandBody)
+                Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
+            }
+            .foregroundStyle(ChatSurface.muted)
+            .frame(maxWidth: .infinity, minHeight: DesignPolicy.controlSize)
+        }
+        .buttonStyle(CapturePressStyle())
+        .accessibilityHint("Opens what you saved from other apps. It is on this iPhone only.")
+        .padding(.bottom, 4)
+        .sheet(isPresented: $open) {
+            NavigationStack {
+                CaptureInboxView(localOnly: true)
+                    .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Done") { open = false } } }
+            }
+            .tint(ChatSurface.spark)
+        }
+        .task { await reload() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
+        .onChange(of: open) { _, isOpen in if !isOpen { Task { await reload() } } }
+    }
+
+    private func reload() async {
+        count = await Task.detached(priority: .utility) { CaptureStore.appGroup()?.summary().count ?? 0 }.value
     }
 }

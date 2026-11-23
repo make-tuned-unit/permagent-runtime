@@ -47,12 +47,14 @@ private struct RootView: View {
                 MainTabs().environmentObject(session)
             } else {
                 PairingView().environmentObject(session)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { UnpairedCapturesEntry() }
             }
             #else
             if session.isPaired {
                 MainTabs().environmentObject(session)
             } else {
                 PairingView().environmentObject(session)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { UnpairedCapturesEntry() }
             }
             #endif
             // Splash sits OVER the real UI rather than gating it, so
@@ -95,6 +97,7 @@ private struct DesignPreviewRoot: View {
             case "models": NavigationStack { ModelPickerView() }
             case "control": ControlHubView()
             case "captures": NavigationStack { CaptureInboxView() }
+            case "captures-unpaired": NavigationStack { CaptureInboxView(localOnly: true) }
             case "capture-share": CaptureShareDesignPreview(state: DesignPreview.captureState)
             default: ChatView()
             }

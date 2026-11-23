@@ -775,3 +775,27 @@ final class CaptureShareModelTests: XCTestCase {
         XCTAssertEqual(store.list().records.count, 0)
     }
 }
+
+// ── Unpaired inbox wording ───────────────────────────────────────────────────
+
+final class CaptureInboxContextTests: XCTestCase {
+    func testUnpairedBannerSaysWhereTheCapturesAre() {
+        XCTAssertEqual(CaptureInboxContext.unpairedBanner, "On this iPhone, not yet on your Mac")
+    }
+
+    func testUnpairedEntryIsAlwaysPresentWithAnHonestCount() {
+        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 0), "Captures on this iPhone")
+        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 1), "1 capture on this iPhone")
+        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 7), "7 captures on this iPhone")
+    }
+
+    func testAnUnpairedStoreStillListsLocalCaptures() throws {
+        // No pairing marker at all (never paired): saving and listing both work.
+        let root = tempRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = CaptureStore(root: root)
+        XCTAssertNil(store.currentHubBinding())
+        try store.save(makeRecord(note: "saved while unpaired"))
+        XCTAssertEqual(store.list().records.map(\.userNote), ["saved while unpaired"])
+        XCTAssertNil(store.list().records.first?.hubBinding)
+    }
+}

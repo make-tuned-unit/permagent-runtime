@@ -35,7 +35,7 @@ enum DesignPreview {
     static func screen(arguments: [String]) -> String? {
         guard let value = arguments.first(where: { $0.hasPrefix("--design-preview=") })?
             .split(separator: "=", maxSplits: 1).last.map(String.init),
-              ["chat", "voice", "models", "control", "captures", "capture-share"].contains(value) else { return nil }
+              ["chat", "voice", "models", "control", "captures", "captures-unpaired", "capture-share"].contains(value) else { return nil }
         return value
     }
     static var screen: String? { screen(arguments: ProcessInfo.processInfo.arguments) }
