@@ -727,7 +727,7 @@ export function ActionCard({
           {hint && (
             <label
               data-testid="ship-together"
-              style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
+              style={{ display: 'flex', alignItems: 'flex-start', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
             >
               <Toggle
                 on={shipTogether}
