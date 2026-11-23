@@ -62,6 +62,8 @@ export interface MeetingStartPopoverProps {
   onStart: () => unknown;
   /** From a call offer or a calendar event: the heading and the one line under it (design 3.8). */
   heading?: { title: string; sub: string } | null;
+  /** Only when Start is opened from the COLLAPSED rail, which has no list button: a quiet link on the title row. */
+  onOpenLibrary?: () => void;
   /** For tests and the harness. */
   initialOptionsOpen?: boolean;
 }
@@ -168,12 +170,20 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
     <Popover open={p.open} onClose={p.onClose} anchorRef={p.anchorRef} placement={p.placement ?? 'right-end'} label="New meeting" minWidth={320} panelRef={panelRef} onKeyDown={onKeyDown}>
       <MeetingMotionStyles />
       <div style={{ width: 304, boxSizing: 'border-box', padding: space.md, display: 'flex', flexDirection: 'column', gap: space.xl, fontFamily: font.body }}>
-        {p.heading ? (
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md, minWidth: 0 }}>
+          {p.heading ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxs, minWidth: 0 }}>
             <div style={{ ...type.heading, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.heading.title}</div>
             <div style={caption}>{p.heading.sub}</div>
           </div>
         ) : <div style={{ ...type.heading, color: colors.text }}>New meeting</div>}
+          {p.onOpenLibrary && (
+            <Button colors={colors} variant="bare" size="small" flashSuccess={false} data-testid="meeting-open-library" onClick={p.onOpenLibrary}
+              style={{ '--pa-btn-fg': colors.textMutedOnGlass, '--pa-btn-fg-hover': colors.accentText, flexShrink: 0, marginRight: -space.sm } as CSSProperties}>
+              All meetings
+            </Button>
+          )}
+        </div>
         <div style={fieldLabel}>
           <span>Notes go to</span>
           {project}

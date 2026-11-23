@@ -64,39 +64,108 @@ const popover = () => document.querySelector<HTMLElement>('[role="dialog"][aria-
 const record = () => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!;
 
 
-const lib = () => host.querySelector<HTMLButtonElement>('[data-testid="meetings-library-rail"]')!;
-const STATES: Array<[string, boolean]> = [['idle', false], ['recording', true], ['paused', true], ['finishing', false]];
+const lib = () => host.querySelector<HTMLButtonElement>('[data-testid="meetings-library-rail"]');
+const startLink = () => popover()?.querySelector<HTMLButtonElement>('[data-testid="meeting-open-library"]') ?? null;
+const panelEl = () => document.querySelector<HTMLElement>('[role="group"][aria-label="Meeting in progress"]');
+const moreBtn = () => panelEl()!.querySelector<HTMLButtonElement>('button[aria-label^="More"]')!;
+const menuItem = (name: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(e => e.textContent?.trim() === name);
+const STATES = ['idle', 'recording', 'paused', 'finishing'] as const;
+const setLive = (state: string) => { m.state = state; m.elapsedSeconds = 724; };
 
-describe('the library from the rail control', () => {
-  for (const open of [true, false]) {
-    for (const [state] of STATES) {
-      it(`${open ? 'expanded' : 'collapsed'} rail, ${state}: a real, focusable All meetings button that opens the list`, async () => {
-        m.state = state; m.elapsedSeconds = 724;
-        useCommandCenter.setState({ activePanel: 'chat' } as never);
-        await render(open);
-        expect(lib().tagName).toBe('BUTTON');
-        expect(lib().disabled).toBe(false);
-        expect(lib().tabIndex).not.toBe(-1);
-        expect(lib().getAttribute('aria-label')).toBe('All meetings');
-        act(() => lib().click());
+describe('no chip; the collapsed rail is only the mic cell', () => {
+  it('collapsed renders no library control and no hidden reveal', async () => {
+    await render(false);
+    expect(host.querySelector('[data-testid="meetings-library-rail"]')).toBeNull();
+    expect(host.querySelectorAll('button')).toHaveLength(1);
+    expect(host.querySelector('.pa-meetings-rail__list')).toBeNull();
+    expect(host.querySelector('[data-testid="meetings-rail"]')!.hasAttribute('data-collapsed')).toBe(false);
+  });
+  it('expanded keeps the visible list button beside the row', async () => {
+    await render(true);
+    expect(host.querySelectorAll('button')).toHaveLength(2);
+    expect(lib()!.getAttribute('aria-label')).toBe('All meetings');
+  });
+});
+
+describe('the library is reachable by keyboard: 4 states x 2 rails', () => {
+  for (const state of STATES) {
+    it(`expanded rail, ${state}: the list button is a real, enabled, tabbable button that opens the list`, async () => {
+      setLive(state); useCommandCenter.setState({ activePanel: 'chat' } as never);
+      await render(true);
+      expect(lib()!.tagName).toBe('BUTTON');
+      expect(lib()!.disabled).toBe(false);
+      expect(lib()!.tabIndex).not.toBe(-1);
+      act(() => lib()!.click());
+      expect(useCommandCenter.getState().activePanel).toBe('meetings');
+    });
+    it(`collapsed rail, ${state}: ${state === 'idle' ? 'Start has an All meetings link' : state === 'finishing' ? 'right-click opens the list (saving lasts seconds)' : 'the panel menu has All meetings'}`, async () => {
+      setLive(state); useCommandCenter.setState({ activePanel: 'chat' } as never);
+      await render(false);
+      expect(record().disabled).toBe(false);
+      expect(record().tabIndex).not.toBe(-1);
+      if (state === 'idle') {
+        act(() => record().click()); await settle();
+        expect(startLink()!.textContent).toBe('All meetings');
+        expect(startLink()!.tabIndex).not.toBe(-1);
+        act(() => startLink()!.click());
         expect(useCommandCenter.getState().activePanel).toBe('meetings');
-      });
-    }
+      } else if (state === 'finishing') {
+        act(() => { record().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+        expect(useCommandCenter.getState().activePanel).toBe('meetings');
+      } else {
+        await settle();
+        act(() => moreBtn().click()); await settle();
+        const item = menuItem('All meetings');
+        expect(item).toBeTruthy();
+        act(() => item!.click());
+        expect(useCommandCenter.getState().activePanel).toBe('meetings');
+      }
+    });
   }
-  it('All meetings from the library or a meeting page stays on the list, never chat', async () => {
+  it('right-click on the mic cell stays a shortcut in both rails', async () => {
+    for (const open of [true, false]) {
+      useCommandCenter.setState({ activePanel: 'chat' } as never);
+      await render(open);
+      act(() => { record().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+      expect(useCommandCenter.getState().activePanel).toBe('meetings');
+    }
+  });
+});
+
+describe('Start from each rail', () => {
+  it('expanded rail: Start rests at exactly three controls and has no library link', async () => {
+    await render(true);
+    act(() => record().click()); await settle();
+    expect(popover()!.querySelectorAll('button, input, select, textarea')).toHaveLength(3);
+    expect(startLink()).toBeNull();
+  });
+  it('collapsed rail: four controls, the fourth a quiet text link on the title row', async () => {
+    await render(false);
+    act(() => record().click()); await settle();
+    expect(popover()!.querySelectorAll('button, input, select, textarea')).toHaveLength(4);
+    expect(startLink()).not.toBeNull();
+  });
+  it('Start opened from elsewhere (the library\'s New meeting) has no link', async () => {
+    await render(false);
+    const anchor = document.createElement('button'); document.body.append(anchor);
+    const { requestNewMeeting } = await import('../meetings/newMeeting');
+    act(() => requestNewMeeting(anchor)); await settle();
+    expect(popover()).not.toBeNull();
+    expect(startLink()).toBeNull();
+    anchor.remove();
+  });
+});
+
+describe('All meetings never leaves Meetings', () => {
+  it('from the library or a meeting page it stays on the list, never chat', async () => {
     const closeMeeting = vi.fn();
     useCommandCenter.setState({ activePanel: 'meetings', closeMeeting } as never);
     await render(true);
-    act(() => lib().click());
+    act(() => lib()!.click());
     expect(useCommandCenter.getState().activePanel).toBe('meetings');
     expect(closeMeeting).toHaveBeenCalled();
     act(() => { record().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
     expect(useCommandCenter.getState().activePanel).toBe('meetings');
-  });
-  it('the collapsed chip is marked for the stylesheet to fade in on hover and focus', async () => {
-    await render(false);
-    expect(host.querySelector('[data-testid="meetings-rail"]')!.getAttribute('data-collapsed')).toBe('true');
-    expect(lib().className).toContain('pa-meetings-rail__list');
   });
 });
 
@@ -106,19 +175,17 @@ describe('accessible names', () => {
     expect(record().getAttribute('aria-label')).toBe('Start a meeting');
     await render(true);
     expect(record().getAttribute('aria-label')).toBe('Meetings. Start a meeting');
-    expect(record().textContent).toContain('Meetings');
   });
-  it('live: includes the visible state text (Recording 12:04) and the action', async () => {
-    m.state = 'recording'; m.elapsedSeconds = 724;
+  it('live: includes the visible state text and the action', async () => {
+    setLive('recording');
     await render(true);
     expect(record().textContent).toContain('Recording 12:04');
     expect(record().getAttribute('aria-label')).toBe('Recording 12:04. Show the meeting');
   });
-  it('paused: includes Paused and the time', async () => {
+  it('paused: exact', async () => {
     m.state = 'paused'; m.elapsedSeconds = 65;
     await render(true);
-    expect(record().getAttribute('aria-label')).toContain(record().textContent!.replace(/\s+/g, ' ').trim().split(' ').slice(0, 2).join(' '));
-    expect(record().getAttribute('aria-label')).toMatch(/^Paused/);
+    expect(record().getAttribute('aria-label')).toBe('Paused 1:05. Show the meeting');
   });
   it('saving: names the state', async () => {
     m.state = 'finishing';
@@ -127,26 +194,32 @@ describe('accessible names', () => {
   });
 });
 
-describe('the current page and the fill', () => {
-  it('library open: only the list control is aria-current, and the mic row is not filled', async () => {
-    m.state = 'recording'; m.elapsedSeconds = 10;
+describe('the selected fill', () => {
+  it('expanded, library open: only the list control is current and the mic row is not filled', async () => {
+    setLive('recording');
     useCommandCenter.setState({ activePanel: 'meetings' } as never);
     await render(true);
-    expect(lib().getAttribute('aria-current')).toBe('page');
+    expect(lib()!.getAttribute('aria-current')).toBe('page');
     expect(record().getAttribute('aria-current')).toBeNull();
     expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
     expect(record().style.getPropertyValue('--pa-btn-bg')).toBe('transparent');
   });
-  it('Start open fills the mic row, and the library is not current', async () => {
-    useCommandCenter.setState({ activePanel: 'chat' } as never);
-    await render(true);
-    act(() => record().click()); await settle();
+  it('collapsed, library open: the mic cell wears the selected fill', async () => {
+    useCommandCenter.setState({ activePanel: 'meetings' } as never);
+    await render(false);
     expect(record().style.getPropertyValue('--pa-btn-bg')).not.toBe('transparent');
-    expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    useCommandCenter.setState({ activePanel: 'chat' } as never);
+    await render(false);
+    expect(record().style.getPropertyValue('--pa-btn-bg')).toBe('transparent');
   });
-  it('Start rests at three controls: the library is not repeated inside it', async () => {
-    await render(true);
-    act(() => record().click()); await settle();
-    expect(popover()!.querySelectorAll('button, input, select, textarea')).toHaveLength(3);
+  it('Start open fills the mic row in both rails', async () => {
+    for (const open of [true, false]) {
+      useCommandCenter.setState({ activePanel: 'chat' } as never);
+      await render(open);
+      act(() => record().click()); await settle();
+      expect(record().style.getPropertyValue('--pa-btn-bg')).not.toBe('transparent');
+      expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+      act(() => record().click()); await settle();
+    }
   });
 });

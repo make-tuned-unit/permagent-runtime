@@ -29,7 +29,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CS
 import { createPortal } from 'react-dom';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { api, apiFetch, apiFetchOptional, type MeetingTriageReceipt } from '../../lib/api';
-import { duration, font, radius, shape, space, textSize, transition } from '../../styles/tokens';
+import { duration, font, metrics, radius, shape, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, appAvailability, meetingNoteTitle, meetingSidesOf,
@@ -137,7 +137,7 @@ export function summaryLeadLines(markdown: string | null | undefined, max = 2): 
 export function recordButtonTooltip(state: MeetingDictationState, hint?: { dot?: string | null; event?: string | null }): string {
   if (state === 'idle' || state === 'error') {
     if (hint?.dot) return `${hint.dot} Take notes?`;
-    if (hint?.event) return `${hint.event}. Record meeting`;
+    if (hint?.event) return `${hint.event}. Start a meeting`;
   }
   if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') return 'Show the meeting';
   if (state === 'finishing') return 'Saving the meeting…';
@@ -566,7 +566,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             appName={activeSources?.app?.name ?? null}
             callLabel={boundHost}
             canResume={!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed}
-            onEnd={handleStop} onPause={pause} onResume={resume} onDiscard={discard}
+            onEnd={handleStop} onOpenLibrary={openLibrary} onPause={pause} onResume={resume} onDiscard={discard}
           />
         </PanelFrame>
       );
@@ -684,25 +684,23 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     : state === 'finishing' ? 'Saving…' : open ? 'Meetings' : null;
   const railHint = { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null };
   const frame = useExitFrame(panel);
-  // Expanded: a 32x40 control beside the row. Collapsed: a 16px chip in the mic
-  // row's lower-right corner; the stylesheet fades it in on hover and focus-within.
-  const listBox: CSSProperties = open
-    ? { width: 32, height: 40, flexShrink: 0 }
-    : { position: 'absolute', right: space.xxs, bottom: space.xxs, width: 16, height: 16 };
+  // Collapsed, the rail shows only the mic cell; the library is a link inside Start (idle)
+  // or an item in the live panel's menu. Expanded, the visible list button is beside the row.
+  const startFromCollapsedRail = !open && popoverPlacement === 'right-end';
+  // The mic cell wears the selected fill for Start, and for the library when the rail has no list button.
+  const micSelected = startOpen || (meetingsOpen && !open);
   return (
     <>
-      {/* One Meetings control: the mic row starts, shows or surfaces the meeting;
-          the list control beside it is the library, in every state and in both
-          rails. Expanded it is always visible; collapsed it fades in on hover or
-          keyboard focus (it is always in the tab order). The mic row is neutral
+      {/* One Meetings control: the mic row starts, shows or surfaces the meeting.
+          Expanded, a list control beside it is the library (the only aria-current).
+          Collapsed there is only the mic cell: the library is a link in Start, an
+          item in the live panel's menu, or a right-click. The mic row is neutral
           (the only red is the 8px dot on the mic while a meeting runs) and wears
-          the accent fill only while its Start popover is open; the library's
-          current page is the list control's alone (aria-current), and in the
-          collapsed rail it is marked by the edge mark. */}
+          the accent fill while Start is open, or the library is open in the
+          collapsed rail. */}
       <div
         data-testid="meetings-rail"
         className="pa-meetings-rail"
-        data-collapsed={open ? undefined : 'true'}
         style={{
           display: 'flex', alignItems: 'center', gap: open ? space.xs : 0,
           width: open ? `calc(100% - ${space.xxl}px)` : 40,
@@ -728,29 +726,29 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             ref={recordRef}
             colors={colors}
             variant="bare"
-            size="large"
+            size="regular"
             className="pa-rail-row"
             data-testid="meetings-rail-button"
             onClick={onButton}
             onContextMenu={e => { e.preventDefault(); openLibrary(); }}
             aria-label={recordRailLabel(state, railText, railHint)}
             aria-haspopup="dialog"
-            aria-expanded={startOpen}
+            aria-expanded={micSelected}
             style={{
-              '--pa-btn-bg': startOpen ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': startOpen ? colors.accentText : colors.textMuted,
-              '--pa-btn-border': startOpen ? colors.borderHi : 'transparent',
-              '--pa-btn-bg-hover': startOpen ? colors.cyanSoft : colors.fillHover,
-              '--pa-btn-border-hover': startOpen ? colors.borderHi : 'transparent',
+              '--pa-btn-bg': micSelected ? colors.cyanSoft : 'transparent',
+              '--pa-btn-fg': micSelected ? colors.accentText : colors.textMuted,
+              '--pa-btn-border': micSelected ? colors.borderHi : 'transparent',
+              '--pa-btn-bg-hover': micSelected ? colors.cyanSoft : colors.fillHover,
+              '--pa-btn-border-hover': micSelected ? colors.borderHi : 'transparent',
               '--pa-btn-fg-hover': colors.accentText,
-              '--pa-btn-bg-active': startOpen ? colors.cyanSoft : colors.fillActive,
+              '--pa-btn-bg-active': micSelected ? colors.cyanSoft : colors.fillActive,
               '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
               '--pa-btn-radius': `${shape.selection}px`,
-              '--pa-btn-weight': busy || startOpen ? 600 : 500,
+              '--pa-btn-weight': busy || micSelected ? 600 : 500,
               flex: open ? 1 : undefined,
               minWidth: 0,
               width: open ? undefined : 40,
-              height: 40,
+              height: metrics.row.sidebarLarge,
               gap: space.xl,
               justifyContent: open ? 'flex-start' : 'center',
               cursor: state === 'finishing' ? 'default' : 'pointer',
@@ -785,32 +783,33 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             )}
           </Button>
         </Tooltip>
-        <Tooltip content="All meetings" placement="right">
-          <Button
-            colors={colors}
-            variant="bare"
-            size={open ? 'large' : 'mini'}
-            className="pa-meetings-rail__list"
-            data-testid="meetings-library-rail"
-            aria-label="All meetings"
-            aria-current={meetingsOpen ? 'page' : undefined}
-            onClick={openLibrary}
-            style={{
-              '--pa-btn-bg': meetingsOpen && open ? colors.cyanSoft : open ? 'transparent' : colors.fillHover,
-              '--pa-btn-fg': meetingsOpen && open ? colors.accentText : colors.textMuted,
-              '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': meetingsOpen && open ? colors.cyanSoft : colors.fillHover,
-              '--pa-btn-fg-hover': colors.accentText,
-              '--pa-btn-bg-active': meetingsOpen && open ? colors.cyanSoft : colors.fillActive,
-              '--pa-btn-pad': '0',
-              '--pa-btn-radius': `${shape.selection}px`,
-              ...listBox,
-              justifyContent: 'center',
-            } as CSSProperties}
-          >
-            <FiList size={open ? 16 : 11} />
-          </Button>
-        </Tooltip>
+        {open && (
+          <Tooltip content="All meetings" placement="right">
+            <Button
+              colors={colors}
+              variant="bare"
+              size="regular"
+              data-testid="meetings-library-rail"
+              aria-label="All meetings"
+              aria-current={meetingsOpen ? 'page' : undefined}
+              onClick={openLibrary}
+              style={{
+                '--pa-btn-bg': meetingsOpen ? colors.cyanSoft : 'transparent',
+                '--pa-btn-fg': meetingsOpen ? colors.accentText : colors.textMuted,
+                '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': meetingsOpen ? colors.cyanSoft : colors.fillHover,
+                '--pa-btn-fg-hover': colors.accentText,
+                '--pa-btn-bg-active': meetingsOpen ? colors.cyanSoft : colors.fillActive,
+                '--pa-btn-pad': '0',
+                '--pa-btn-radius': `${shape.selection}px`,
+                width: 32, height: metrics.row.sidebarLarge, flexShrink: 0,
+                justifyContent: 'center',
+              } as CSSProperties}
+            >
+              <FiList size={16} />
+            </Button>
+          </Tooltip>
+        )}
       </div>
 
       <MeetingStartPopover
@@ -830,6 +829,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         heading={prefill ? { title: prefill.heading, sub: prefill.sub } : null}
         attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
         onStart={handleStart}
+        onOpenLibrary={startFromCollapsedRail ? openLibrary : undefined}
       />
 
       {frame && createPortal(frame, dockSlot ?? document.body)}

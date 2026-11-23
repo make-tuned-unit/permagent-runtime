@@ -71,6 +71,8 @@ export interface LivePanelProps {
   onPause: () => unknown;
   onResume: () => unknown;
   onDiscard: () => unknown;
+  /** Opens the meetings library (an item in More). */
+  onOpenLibrary?: () => void;
   /** For tests and the harness: start with something open. */
   initial?: { menuOpen?: boolean; section?: LiveSection | null; discardConfirm?: boolean; largerNotepad?: boolean };
 }
@@ -231,6 +233,7 @@ export function LivePanel(p: LivePanelProps) {
         <MenuItem onSelect={() => toggle('transcript')}>{section === 'transcript' ? 'Hide transcript' : 'Show transcript'}</MenuItem>
         <MenuItem onSelect={() => toggle('sound')}>Sound…</MenuItem>
         <MenuItem onSelect={() => setLarge(v => !v)}>{large ? 'Smaller notepad' : 'Larger notepad'}</MenuItem>
+        {p.onOpenLibrary && <MenuItem onSelect={() => p.onOpenLibrary?.()}>All meetings</MenuItem>}
         <MenuSeparator />
         <MenuItem destructive onSelect={() => setConfirming(true)}>Discard meeting…</MenuItem>
       </Menu>

@@ -166,11 +166,11 @@ describe('the rail: dot and the calendar\'s line', () => {
     expect(popover()!.textContent).toContain('Google Meet call');
     expect(m.setMeetingTitle).toHaveBeenCalledWith('Standup');
   });
-  it('the dot is on one control, the mic row; the library chip sits quietly beside it', async () => {
+  it('the dot is on the mic row, which is the only control in the collapsed rail', async () => {
     await render(false); call('browser-2'); act(() => st().patchEnv({ railOpen: false }));
     expect(host.querySelectorAll('[data-call-dot]')).toHaveLength(1);
     expect(record().querySelector('[data-call-dot]')).not.toBeNull();
-    expect(host.querySelectorAll('button')).toHaveLength(2);
+    expect(host.querySelectorAll('button')).toHaveLength(1);
   });
   it('no dot while the block is showing, and none when nothing is offered', async () => {
     await render(true); call('browser-2');
