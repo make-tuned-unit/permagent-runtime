@@ -364,14 +364,14 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertNil(store.currentHubBinding())
     }
 
-    func testTheMarkerHoldsOnlyAHubIdentifierAndATimestamp() throws {
+    func testTheMarkerHoldsOnlyAnIdentifierALabelAndATimestamp() throws {
         let store = CaptureStore(root: root)
-        try store.setCurrentHubBinding("mac.local")
+        try store.setCurrentHubBinding("5d7f7c0e-1c1d-4a52-9f2b-0f6b8d9a1e11", label: "mac.local:3001")
         let raw = try String(contentsOf: root.appendingPathComponent("pairing.json"), encoding: .utf8)
         XCTAssertTrue(raw.contains("hub_binding"))
         XCTAssertFalse(raw.lowercased().contains("token"))
         let keys = Set((try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String: Any]).keys)
-        XCTAssertEqual(keys, ["hub_binding", "paired_at"])
+        XCTAssertEqual(keys, ["hub_binding", "hub_label", "paired_at"])
     }
 
     func testAGarbledMarkerReadsAsUnpairedNotAsACrash() throws {
@@ -380,10 +380,43 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertNil(CaptureStore(root: root).currentHubBinding())
     }
 
-    func testHubBindingIsTheNormalisedAddressNeverTheScheme() {
-        XCTAssertEqual(CaptureHub.binding(for: URL(string: "http://Mac.Tail1234.ts.net")!), "mac.tail1234.ts.net")
-        XCTAssertEqual(CaptureHub.binding(for: URL(string: "https://mac.local:3001/ui/")!), "mac.local:3001")
-        XCTAssertNil(CaptureHub.binding(for: URL(string: "file:///x")!))
+    func testTheHubLabelIsADisplayAddressNeverTheIdentity() {
+        XCTAssertEqual(CaptureHub.label(for: URL(string: "http://Mac.Tail1234.ts.net")!), "mac.tail1234.ts.net")
+        XCTAssertEqual(CaptureHub.label(for: URL(string: "https://mac.local:3001/ui/")!), "mac.local:3001")
+        XCTAssertNil(CaptureHub.label(for: URL(string: "file:///x")!))
+    }
+
+    func testRewritingTheSameBindingKeepsPairedAtSoItMeansWhenThePairingBegan() throws {
+        let store = CaptureStore(root: root)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        try store.setCurrentHubBinding("dev-1", label: "mac.local", now: t0)
+        try store.setCurrentHubBinding("dev-1", label: "mac.local", now: t0.addingTimeInterval(86_400))   // a later launch
+        XCTAssertEqual(store.currentPairing()?.pairedAt.timeIntervalSince1970 ?? 0, t0.timeIntervalSince1970, accuracy: 0.01)
+        try store.setCurrentHubBinding("dev-2", label: "mac.local", now: t0.addingTimeInterval(172_800))  // a new pairing
+        XCTAssertEqual(store.currentPairing()?.pairedAt.timeIntervalSince1970 ?? 0, t0.addingTimeInterval(172_800).timeIntervalSince1970, accuracy: 0.01)
+    }
+
+    func testALegacyTokenPairingClearsTheBindingSoCapturesAreStampedNull() throws {
+        let store = CaptureStore(root: root)
+        try store.setCurrentHubBinding("dev-1", label: "mac.local")        // earlier claim pairing
+        try store.setCurrentHubBinding(nil)                                // legacy #token= pairing: no hub-issued id
+        XCTAssertNil(store.currentHubBinding())
+        let draft = CaptureDraft(contentKind: .url, originalURL: "https://example.com/a")
+        let r = CapturePayloadParser.record(from: draft, note: "", intent: .save, key: UUID(), now: Date(),
+                                            hubBinding: store.currentHubBinding())
+        XCTAssertNil(r.hubBinding)
+    }
+
+    func testRecordsStampedWithALegacyHostPortBindingStillDecode() throws {
+        let store = CaptureStore(root: root)
+        var r = makeRecord(); r.hubBinding = "mac.tail1234.ts.net:3001"   // what the first build stamped
+        try store.save(r)
+        XCTAssertEqual(store.list().records.first?.hubBinding, "mac.tail1234.ts.net:3001")
+        var r2 = makeRecord(); r2.hubBinding = "5d7f7c0e-1c1d-4a52-9f2b-0f6b8d9a1e11"
+        try store.save(r2)
+        XCTAssertEqual(Set(store.list().records.compactMap(\.hubBinding)),
+                       ["mac.tail1234.ts.net:3001", "5d7f7c0e-1c1d-4a52-9f2b-0f6b8d9a1e11"])
+        XCTAssertEqual(store.list().quarantined, 0)
     }
 
     func testBindingFieldDecodesSafelyWhenMissingNullOrOfTheWrongType() throws {

@@ -204,7 +204,9 @@ final class HubSession: ObservableObject {
             await AgentIdentity.shared.refresh()
         }
         isPaired = paired
-        await Self.publishCaptureBinding()
+        // The Capture pairing marker is written when the pairing CHANGES (see
+        // `pair(from:)`), never here: a failed Keychain read at launch must not
+        // clear it, and `paired_at` must not move on every launch.
         if paired {
             HubWatchRelay.shared.pushStatus()
             await listen()
@@ -242,9 +244,11 @@ final class HubSession: ObservableObject {
         }
 
         let token: String
+        /// The hub-minted per-pairing device id; nil for a legacy `#token=` pairing.
+        var pairingDeviceId: String?
         if let code = fragmentValue("claim"), !code.isEmpty {
             switch await Self.exchangeClaim(code: code, base: base) {
-            case .success(let minted): token = minted
+            case .success(let claim): token = claim.token; pairingDeviceId = claim.deviceId
             case .failure(let error): return .failure(error)
             }
         } else if let legacy = fragmentValue("token"), !legacy.isEmpty {
@@ -255,19 +259,21 @@ final class HubSession: ObservableObject {
         await APIClient.shared.pair(HubConfig(baseURL: base, token: token))
         await AgentIdentity.shared.refresh()
         isPaired = true
-        await Self.publishCaptureBinding()
+        await Self.publishCaptureBinding(deviceId: pairingDeviceId, baseURL: base)
         HubWatchRelay.shared.pushStatus()
         await listen()
         return .success(())
     }
 
-    /// Tell the Share Extension which Mac this phone is paired to (a non-secret
-    /// `host[:port]`, never the token) so it can stamp new captures; nil when
-    /// unpaired. Runs off the main actor: it is a small file write.
-    static func publishCaptureBinding() async {
-        let base = await APIClient.shared.currentConfig()?.baseURL
+    /// Tell the Share Extension which pairing this phone is on, so it can stamp
+    /// new captures: the hub-minted per-pairing device id (non-secret; NEVER the
+    /// token) plus the hub's host as a display label. A legacy `#token=` pairing
+    /// has no such id, so the marker is cleared and captures are stamped null
+    /// until the owner pairs with a claim link. Called only when the pairing
+    /// changes. Runs off the main actor: it is a small file write.
+    static func publishCaptureBinding(deviceId: String?, baseURL: URL) async {
         await Task.detached(priority: .utility) {
-            try? CaptureStore.appGroup()?.setCurrentHubBinding(base.flatMap(CaptureHub.binding(for:)))
+            try? CaptureStore.appGroup()?.setCurrentHubBinding(deviceId, label: CaptureHub.label(for: baseURL))
         }.value
     }
 
@@ -298,9 +304,15 @@ final class HubSession: ObservableObject {
     /// The code is 128-bit random, single-use, 10-min lived; unknown/expired
     /// codes answer 404. Only `token` is needed here — the device name was
     /// fixed when the hub minted the code.
-    private static func exchangeClaim(code: String, base: URL) async -> Result<String, PairingError> {
+    private struct ClaimResult { let token: String; let deviceId: String? }
+
+    private static func exchangeClaim(code: String, base: URL) async -> Result<ClaimResult, PairingError> {
         struct Req: Encodable { let code: String }
-        struct Resp: Decodable { let token: String }
+        struct Resp: Decodable {
+            struct Device: Decodable { let id: String }
+            let token: String
+            let device: Device?
+        }
         var req = URLRequest(url: base.appendingPathComponent("/pair/claim"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -328,7 +340,7 @@ final class HubSession: ObservableObject {
             return .failure(.unexpectedResponse(statusCode: http.statusCode))
         }
         WatchVoiceProvisioner.rememberPairedDevice(claimResponse: data)
-        return .success(decoded.token)
+        return .success(ClaimResult(token: decoded.token, deviceId: decoded.device?.id))
     }
 
     private func listen() async {

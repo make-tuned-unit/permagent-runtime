@@ -60,19 +60,28 @@ enum CaptureStoreError: Error, Equatable {
     }
 }
 
-/// The non-secret pairing marker in the App Group. Holds a hub identifier and a
-/// timestamp only.
+/// The non-secret pairing marker in the App Group. Holds an identifier of the
+/// current pairing, a display label and a timestamp only; never the token.
 struct CapturePairingMarker: Codable, Equatable {
+    /// Opaque id of the pairing the app holds now. Stop-gap: the per-pairing
+    /// `device.id` the hub minted at claim time (non-secret, never equal for
+    /// two Macs). Gate 2 replaces it with the hub's persisted install id
+    /// (audit, "Gate 2: required first step"). Records stamped earlier with a
+    /// legacy `host[:port]` value are just other opaque strings.
     var hubBinding: String
+    /// Human-readable `host[:port]` of the hub, for display only; never compared.
+    var hubLabel: String?
+    /// When THIS binding was first written (not "last launch").
     var pairedAt: Date
-    enum CodingKeys: String, CodingKey { case hubBinding = "hub_binding", pairedAt = "paired_at" }
+    enum CodingKeys: String, CodingKey {
+        case hubBinding = "hub_binding", hubLabel = "hub_label", pairedAt = "paired_at"
+    }
 }
 
 enum CaptureHub {
-    /// Stable-enough, non-secret identity for a hub: lowercased `host[:port]` of
-    /// its pairing URL. The hub issues no id of its own yet (audit, Gate 2), and
-    /// an address change makes the app ASK again, which is the safe direction.
-    static func binding(for baseURL: URL) -> String? {
+    /// Display label for a hub: lowercased `host[:port]` of its pairing URL.
+    /// NOT an identity: two Macs can share an address.
+    static func label(for baseURL: URL) -> String? {
         guard let host = baseURL.host?.lowercased(), !host.isEmpty else { return nil }
         return baseURL.port.map { "\(host):\($0)" } ?? host
     }
@@ -198,27 +207,35 @@ final class CaptureStore: @unchecked Sendable {
 
     // ── Hub binding (non-secret) ─────────────────────────────────────────────
 
-    /// The identifier of the Mac the app is paired to right now, or nil when
-    /// unpaired / never paired. Read by the EXTENSION at save time. It is the
-    /// hub's normalised address (`host[:port]`), not a token and not anything
-    /// that authenticates; the app writes it, the extension only reads it.
+    /// The identifier of the pairing the app holds right now, or nil when
+    /// unpaired / legacy-paired / never paired. Read by the EXTENSION at save
+    /// time. It is not a token and authenticates nothing; the app writes it, the
+    /// extension only reads it.
     func currentHubBinding() -> String? {
+        currentPairing()?.hubBinding
+    }
+
+    func currentPairing() -> CapturePairingMarker? {
         guard let data = try? Data(contentsOf: root.appendingPathComponent(Self.pairingFileName)),
               let marker = try? Self.decoder.decode(CapturePairingMarker.self, from: data),
               !marker.hubBinding.isEmpty else { return nil }
-        return marker.hubBinding
+        return marker
     }
 
-    /// App only: record the hub the phone is now paired to, or `nil` to record
-    /// that it is not paired. Atomic replace; a reader sees the old or new file.
-    func setCurrentHubBinding(_ binding: String?, now: Date = Date()) throws {
+    /// App only, and only when the PAIRING CHANGES (a claim or a legacy token
+    /// pairing), never at launch: record the pairing the phone is now on, or
+    /// `nil` to record "no capture-bindable pairing" (a legacy `#token=` pairing
+    /// has no hub-issued id). Rewriting the same binding is a no-op, so
+    /// `paired_at` keeps meaning "when this pairing began". Atomic replace.
+    func setCurrentHubBinding(_ binding: String?, label: String? = nil, now: Date = Date()) throws {
         let url = root.appendingPathComponent(Self.pairingFileName)
         guard let binding, !binding.isEmpty else {
             try? fm.removeItem(at: url)
             return
         }
+        if let existing = currentPairing(), existing.hubBinding == binding, existing.hubLabel == label { return }
         try Self.makeDirectory(root)
-        let data = try Self.encoder.encode(CapturePairingMarker(hubBinding: binding, pairedAt: now))
+        let data = try Self.encoder.encode(CapturePairingMarker(hubBinding: binding, hubLabel: label, pairedAt: now))
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
@@ -329,7 +346,7 @@ final class CaptureStore: @unchecked Sendable {
     /// confirms; the extension may still save new captures afterwards.
     func deleteAll() -> DeleteReport {
         var report = DeleteReport()
-        for (dir, countsAsCapture) in [(capturesDir, true), (quarantineDir, false), (tmpDir, false)] {
+        for (dir, kind) in [(capturesDir, 0), (quarantineDir, 1), (tmpDir, 2)] {
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             for name in names {
                 do {
@@ -337,6 +354,8 @@ final class CaptureStore: @unchecked Sendable {
                     if countsAsCapture && name.hasSuffix(".json") { report.deleted += 1 }
                 } catch { report.failed += 1 }
             }
+            // Commit the removals, so a crash right after cannot bring them back.
+            try? syncDirectory(dir)
         }
         return report
     }

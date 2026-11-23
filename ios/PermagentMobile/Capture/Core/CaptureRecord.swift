@@ -92,13 +92,14 @@ struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {
     /// Lifecycle as the EXTENSION knows it. Always `saved` here; enrichment and
     /// agent state are app-owned and do not live in this file.
     var captureStatus: String = "saved"
-    /// Which Mac this capture was saved under: a NON-SECRET identifier of the
-    /// hub the app was paired to when the owner tapped Save (never the token).
-    /// Nil when the phone was unpaired. The extension reads it from a pairing
-    /// marker the app keeps in the App Group (`CaptureStore.currentHubBinding`)
-    /// and stamps it; nothing in Gate 1 acts on it, but the Gate 2 drain must
-    /// never send a capture to a Mac other than the one it is bound to without
-    /// asking (see the audit, "Re-pair prompt and drain rule").
+    /// Which pairing (Mac) this capture was saved under: an opaque, NON-SECRET
+    /// identifier the app keeps in the App Group (never the token). Today it is
+    /// the per-pairing device id the hub minted at claim time; older records
+    /// may hold a legacy `host[:port]` string. Both are just opaque values that
+    /// must match exactly. Nil when unpaired or legacy-paired. The extension
+    /// stamps it; nothing in Gate 1 acts on it. The Gate 2 drain must never send
+    /// a capture to a Mac whose hub install id does not match without asking
+    /// (see the audit, "Gate 2: required first step" and the re-pair rules).
     var hubBinding: String?
 
     enum CodingKeys: String, CodingKey {
