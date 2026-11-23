@@ -74,7 +74,23 @@ open PermagentMobile.xcodeproj
 Item 2 is the only way to learn what Instagram really hands over; the result
 belongs in `docs/orchestrator/CAPTURE_REPO_AUDIT.md` section 9.
 
-## 5. Decisions only you can make
+## 5. Re-running the simulator UI tests (developers)
+
+Debug builds are unsigned (`CODE_SIGNING_ALLOWED=NO`), so they carry no App Group
+entitlement and the extension cannot write. The Capture UI tests therefore need an
+ad-hoc signing override on the command line (nothing in the project changes):
+
+```
+cd ios/PermagentMobile && xcodegen generate
+xcrun simctl uninstall <udid> ai.permagent.ios      # fresh store
+xcodebuild -project PermagentMobile.xcodeproj -scheme PermagentCaptureUITests \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
+```
+
+The unit-test scheme (`PermagentTests`) needs no override.
+
+## 6. Decisions only you can make
 
 See "Open questions for the owner" in `docs/orchestrator/CAPTURE_REPO_AUDIT.md`
 (hub storage shape for Gate 2, unpaired visibility, integrating with the

@@ -10,6 +10,15 @@ import XCTest
 ///
 /// Methods are numbered because they share one install (one App Group store).
 /// Run on a fresh install: `xcrun simctl uninstall <udid> ai.permagent.ios`.
+///
+/// REQUIRES AD-HOC SIGNING. Debug builds are `CODE_SIGNING_ALLOWED=NO` (CI
+/// convention), which carries no entitlements and therefore no App Group, so
+/// the extension could not write and tests 2 and 3 would fail. Run with the
+/// command-line override (project settings are untouched):
+///
+///   xcodebuild -project PermagentMobile.xcodeproj -scheme PermagentCaptureUITests \
+///     -destination 'platform=iOS Simulator,name=iPhone 17' \
+///     CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test
 final class ShareExtensionUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -62,12 +71,16 @@ final class ShareExtensionUITests: XCTestCase {
         safari.buttons["Research"].firstMatch.tap()
         shot("sheet-with-note")
         safari.buttons["Save to Permagent"].firstMatch.tap()
-        _ = safari.staticTexts["Saved"].waitForExistence(timeout: 3)
+        // The confirmation must actually appear, then the sheet must go away.
+        // The saved state is one combined element labelled "Saved to Permagent on this iPhone".
+        let saved = safari.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Saved'")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5), "no Saved confirmation")
         shot("sheet-saved")
-        // Dismissed back to the source app, not into Permagent.
-        sleep(3)
-        XCTAssertEqual(safari.state, .runningForeground)
-        XCTAssertFalse(XCUIApplication(bundleIdentifier: "ai.permagent.ios").state == .runningForeground)
+        XCTAssertTrue(note.waitForNonExistence(timeout: 8), "the share sheet did not dismiss after saving")
+        // Back on Safari's own UI (the page menu button is Safari's, not the extension's),
+        // and Permagent was never brought to the foreground.
+        XCTAssertTrue(safari.buttons["MoreMenuButton"].waitForExistence(timeout: 5))
+        XCTAssertNotEqual(XCUIApplication(bundleIdentifier: "ai.permagent.ios").state, .runningForeground)
     }
 
     func test3_savedItemAppearsInTheInbox() {
@@ -79,7 +92,7 @@ final class ShareExtensionUITests: XCTestCase {
     }
 
     func test4_shareSheetStatesInPreviewHost() {
-        for state in ["ready", "note", "error", "unsupported"] {
+        for state in ["ready", "note", "error", "unsupported", "saved"] {
             let app = preview("capture-share", state: state)
             shot("preview-\(state)")
             app.terminate()
