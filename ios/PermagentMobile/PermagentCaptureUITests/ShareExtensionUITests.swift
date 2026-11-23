@@ -75,6 +75,8 @@ final class ShareExtensionUITests: XCTestCase {
         XCTAssertFalse(safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Comment you saw'")).firstMatch.exists,
                        "the comment field must start collapsed")
         note.tap()
+        sleep(1)
+        shot("sheet-note-focused")
         note.typeText("Research whether we could build this")
         safari.buttons["Research"].firstMatch.tap()
         sleep(1)   // let the selection animation settle before the screenshot
@@ -86,6 +88,13 @@ final class ShareExtensionUITests: XCTestCase {
         comment.tap()
         comment.typeText("This only works with a 40 minute timer")
         sleep(1)
+        // The focused comment and its helper line must be fully in view above the
+        // pinned Save bar (not clipped by it).
+        let helper = safari.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Permagent can'")).firstMatch
+        let saveBar = safari.buttons["Save to Permagent"].firstMatch
+        XCTAssertTrue(helper.waitForExistence(timeout: 5), "helper line missing")
+        XCTAssertLessThanOrEqual(comment.frame.maxY, saveBar.frame.minY, "the comment field is clipped by the Save bar")
+        XCTAssertLessThanOrEqual(helper.frame.maxY, saveBar.frame.minY, "the helper line is hidden behind the Save bar")
         shot("sheet-comment-open")
         safari.buttons["Save to Permagent"].firstMatch.tap()
         // The "Saved" state is on screen for about 0.9 s, and XCUITest's tap waits

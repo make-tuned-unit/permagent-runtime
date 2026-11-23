@@ -76,6 +76,7 @@ struct CaptureShareView: View {
     private var form: some View {
         VStack(spacing: 0) {
             header
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     switch model.phase {
@@ -87,7 +88,7 @@ struct CaptureShareView: View {
                     default:
                         if let draft = model.draft {
                             sourceCard(draft)
-                            noteField
+                            noteField.id(ScrollTarget.note)
                             intentPicker
                             // Below the intent picker: intent is the more important
                             // control, and it must stay in view when the comment
@@ -98,10 +99,45 @@ struct CaptureShareView: View {
                         }
                     }
                 }
+                // The Save bar is pinned BELOW this scroll view, so the content
+                // never slides under it; this bottom inset is the breathing room
+                // between a field that is scrolled into view and that bar.
                 .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
+            // When a text field takes focus the keyboard shrinks this area.
+            // Scroll the field (the comment together with its helper line) fully
+            // into view above the Save bar once the keyboard has settled. No
+            // animation under Reduce Motion.
+            .onChange(of: quotedFocused) { _, focused in
+                if focused { scheduleScroll(proxy, to: .quoted, anchor: .bottom) }
+            }
+            .onChange(of: noteFocused) { _, focused in
+                if focused { scheduleScroll(proxy, to: .note, anchor: .center) }
+            }
+            .onChange(of: model.quotedText) { _, _ in
+                // A growing comment keeps its bottom edge in view as it wraps.
+                if quotedFocused { jump(proxy, to: .quoted, anchor: .bottom, animated: false) }
+            }
+            }
             if case .unsupported = model.phase {} else if model.phase != .loading { footer }
+        }
+    }
+
+    private enum ScrollTarget: Hashable { case note, quoted }
+
+    private func scheduleScroll(_ proxy: ScrollViewProxy, to target: ScrollTarget, anchor: UnitPoint) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))   // let the keyboard finish resizing the sheet
+            jump(proxy, to: target, anchor: anchor, animated: true)
+        }
+    }
+
+    private func jump(_ proxy: ScrollViewProxy, to target: ScrollTarget, anchor: UnitPoint, animated: Bool) {
+        if animated && !reduceMotion {
+            withAnimation(CaptureMotion.enter) { proxy.scrollTo(target, anchor: anchor) }
+        } else {
+            proxy.scrollTo(target, anchor: anchor)
         }
     }
 
@@ -209,6 +245,7 @@ struct CaptureShareView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 8)
+            .id(ScrollTarget.quoted)
         } label: {
             Text("Add a comment you saw").font(.brandBody).foregroundStyle(ChatSurface.text)
                 .frame(minHeight: DesignPolicy.controlSize, alignment: .leading)
