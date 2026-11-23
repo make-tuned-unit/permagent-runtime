@@ -1416,4 +1416,51 @@ mod tests {
         }
         assert!(seen >= 1);
     }
+
+    #[test]
+    fn no_inline_or_runtime_capability_grants_the_remote_origin_anything() {
+        // Inline capabilities in any tauri*.conf.json: only string references to files are allowed.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut confs = 0;
+        for entry in std::fs::read_dir(root).expect("src-tauri dir") {
+            let path = entry.unwrap().path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            if !(name.starts_with("tauri") && name.ends_with(".conf.json")) {
+                continue;
+            }
+            confs += 1;
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if let Some(caps) = v.pointer("/app/security/capabilities").and_then(|c| c.as_array()) {
+                for c in caps {
+                    assert!(c.is_string(), "{name} declares an inline capability: {c}");
+                }
+            }
+            assert!(v.pointer("/app/security/capabilities").is_none_or(|c| c.is_array()), "{name}");
+        }
+        assert!(confs >= 1);
+        // Every file in capabilities/ (any extension) has no remote block.
+        for entry in std::fs::read_dir(root.join("capabilities")).expect("capabilities dir") {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("\"remote\""), "{} mentions a remote block", path.display());
+            assert!(!text.contains("\nremote"), "{} mentions a remote block", path.display());
+        }
+        // Nothing in the Rust sources adds a capability at runtime.
+        for entry in std::fs::read_dir(root.join("src")).expect("src dir") {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code: String = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .filter(|l| !l.contains("concat!("))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for banned in [concat!("add_", "capability"), concat!("Capability", "Builder"), concat!("Capability", "::new")] {
+                assert!(!code.contains(banned), "{} uses {banned}", path.display());
+            }
+        }
+    }
 }
