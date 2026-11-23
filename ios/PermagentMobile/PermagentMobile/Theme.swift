@@ -557,7 +557,9 @@ struct ThinkingDots: View {
     }
 
     private var thinkingLabel: String {
-        #if os(iOS)
+        // The Share Extension compiles this file without AgentIdentity (which
+        // would drag in APIClient and the hub token); it never shows this view.
+        #if os(iOS) && !CAPTURE_EXTENSION
         "\(AgentIdentity.shared.nameCapitalized) is thinking"
         #else
         "Thinking"
