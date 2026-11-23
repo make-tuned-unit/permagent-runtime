@@ -70,7 +70,21 @@ async fn bridge_post(
     client: &reqwest::Client,
     path: &str,
 ) -> Result<reqwest::RequestBuilder, String> {
-    with_bridge_token(client.post(control_plane_url(path)), bridge_token().await)
+    // F1: also present the per-start bridge credential when this process can
+    // find one (the daemon holds it in memory; a CLI session reads it from
+    // secrets/bridge_token). The daemon accepts either it or the master token,
+    // so a readable credential is enough even if the token file is not.
+    let builder = client.post(control_plane_url(path));
+    match crate::security::bridge_credential::for_client() {
+        Some(credential) if !credential.is_empty() => {
+            let builder = builder.header(crate::security::bridge_credential::HEADER, credential);
+            Ok(match bridge_token().await {
+                Some(token) => builder.bearer_auth(token),
+                None => builder,
+            })
+        }
+        _ => with_bridge_token(builder, bridge_token().await),
+    }
 }
 const READ_BYTE_CAP: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;

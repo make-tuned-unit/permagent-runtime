@@ -43,6 +43,12 @@
 //!   `--use-keyring` when provider secrets live only in the OS keychain (e.g. the
 //!   signed bundled CLI reading macOS Keychain service `permagent`/account
 //!   `secrets`) and are not present as environment variables.
+//! - `PERMAGENT_KEYRING_SERVICE=permagent` — only with `--use-keyring`. Since
+//!   2026-11-06 (QA P0 #3) a non-default `PERMAGENT_PATH_ROOT` gets its own,
+//!   initially empty Keychain service, so the fresh per-run root above would
+//!   otherwise see no provider keys at all. This explicit opt-in points the run
+//!   back at the live blob, and the child treats a borrowed blob as READ-ONLY
+//!   (it can spend the keys, never rewrite them).
 //! - the tier's `PERMAGENT_PACK_*` pins (when pinning packs).
 //!
 //! Provider API keys are intentionally NOT set here — they flow through from the
@@ -88,6 +94,11 @@ pub const SCRUBBED_ENV_PREFIXES: [&str; 4] = [
     "PERMAGENT_BUDGET_",
     "PERMAGENT_ROLE_WORKER_ESCALATION_",
 ];
+
+/// `permagent::config::KEYRING_SERVICE_ENV` and the live service name. Mirrored
+/// here because `permagent` already depends on this crate (see Cargo.toml).
+pub const LIVE_KEYRING_SERVICE_ENV: &str = "PERMAGENT_KEYRING_SERVICE";
+pub const LIVE_KEYRING_SERVICE: &str = "permagent";
 
 /// True when `name` is a router-family variable that must not leak from the
 /// operator's environment into a child run (see [`SCRUBBED_ENV_PREFIXES`]).
@@ -204,6 +215,12 @@ pub fn build_invocation(
     let mut unset_envs: Vec<String> = Vec::new();
     if use_keyring {
         unset_envs.push("PERMAGENT_DISABLE_KEYRING".to_string());
+        // 2026-11-06 (QA P0 #3): the fresh `data_root` has its own empty
+        // Keychain service; opt in explicitly (read-only) to the live one.
+        envs.push((
+            LIVE_KEYRING_SERVICE_ENV.to_string(),
+            LIVE_KEYRING_SERVICE.to_string(),
+        ));
     } else {
         envs.push(("PERMAGENT_DISABLE_KEYRING".to_string(), "1".to_string()));
     }
@@ -400,6 +417,8 @@ mod tests {
         assert_eq!(inv.env("GOOSE_MODE"), Some("auto"));
         assert_eq!(inv.env("PERMAGENT_DISABLE_KEYRING"), Some("1"));
         assert!(inv.unset_envs.is_empty());
+        // Env-keyed runs never borrow the live Keychain blob.
+        assert_eq!(inv.env("PERMAGENT_KEYRING_SERVICE"), None);
     }
 
     #[test]
@@ -419,6 +438,9 @@ mod tests {
             inv.unset_envs,
             vec!["PERMAGENT_DISABLE_KEYRING".to_string()]
         );
+        // The isolated root would otherwise resolve its own empty Keychain
+        // service (QA 2026-11-06 P0 #3): opt in to the live one explicitly.
+        assert_eq!(inv.env("PERMAGENT_KEYRING_SERVICE"), Some("permagent"));
         // Everything else about the invocation is unaffected.
         assert_eq!(inv.env("PERMAGENT_PATH_ROOT"), Some("/d"));
         assert_eq!(inv.env("GOOSE_MODE"), Some("auto"));

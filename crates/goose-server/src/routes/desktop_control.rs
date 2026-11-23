@@ -119,10 +119,11 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/desktop/status", get(desktop_status))
         .route("/api/desktop/launch", post(desktop_launch))
         .layer(axum::middleware::from_fn_with_state(
-            state,
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_bridge_credential,
         ))
-        .layer(axum::middleware::from_fn(
+        .layer(axum::middleware::from_fn_with_state(
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_loopback,
         ))
 }

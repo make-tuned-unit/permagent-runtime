@@ -1,29 +1,40 @@
-//! Loopback-only guard for routes that must never be reachable off-box (#630).
+//! Loopback-only guard for routes that must never be reachable off-box (#630),
+//! plus a local bridge credential (2026-11-06).
 //!
-//! The browser bridge (`/api/browser/navigate` + `/api/browser/content/*`) is
-//! unauthenticated by design: it's driven by the in-process MCP tool, which has
-//! no daemon token. That is safe while the daemon binds `127.0.0.1` — every peer
-//! is loopback. But the multi-device / tailnet story binds a *routable* address,
-//! and at that point an unauthenticated `navigate` lets a remote peer drive the
-//! user's browser, and `content/read` lets it exfiltrate the current tab. This
-//! guard closes that surface without token plumbing: it rejects any request
-//! whose peer is not a loopback address, so the bridge stays strictly local
-//! regardless of bind host.
+//! The browser bridge (`/api/browser/navigate` + `/api/browser/content/*` +
+//! `/api/browser/{snapshot,act}/*`) and `/api/desktop/*` are not on the bearer
+//! rail: they're driven by the in-process agent tools, which hold no daemon
+//! token, and fulfilled by the desktop webview. An unauthenticated `navigate`
+//! lets a remote peer drive the user's browser, and `content/read` lets it
+//! exfiltrate the current tab, so these routes reject any non-loopback peer.
 //!
-//! In-process and same-box webview callers (`127.0.0.1` / `::1`) pass; network
-//! peers get `403`. It reads the peer via `ConnectInfo<SocketAddr>`, so the
-//! server MUST be served with `into_make_service_with_connect_info::<SocketAddr>()`
-//! — if the peer address is absent the extractor rejects and the guard fails
-//! closed (denies), which is the safe default for a security control.
+//! 2026-11-06 (QA flow-tests, Area 6 S1 / SUMMARY P0 #1): loopback alone is
+//! NOT enough. Remote access is `tailscale serve`, a local reverse proxy, so
+//! every tailnet request arrives from 127.0.0.1. Forwarding headers
+//! (`X-Forwarded-For`, `Tailscale-User-Login`, …) are not trusted either way —
+//! they are caller-controlled and their absence proves nothing. Instead a
+//! loopback request must ALSO present one of:
+//! - the local bridge credential in `x-permagent-bridge-token`
+//!   (`permagent::security::bridge_credential`, minted per daemon start), sent
+//!   by the agent tools; or
+//! - the MASTER daemon token as `Authorization: Bearer`, sent by the hub's own
+//!   desktop app when it fulfils a pending bridge request. Per-device (phone)
+//!   tokens are deliberately not accepted: a paired device reaches these
+//!   effects through the authenticated agent, not directly.
 //!
-//! A loopback peer is not enough on its own, though. Remote access runs
-//! `tailscale serve`, and a started tunnel forwards too: both connect to the
-//! daemon FROM localhost, so a tailnet peer or a tunnel client arrives as
-//! `127.0.0.1`. [`require_bridge_credential`] therefore also refuses anything
-//! carrying proxy headers or a non-loopback `Host`, and requires the master
-//! daemon token, which both legitimate callers hold: the in-process agent
-//! tools (they read it from `secrets/daemon_token.json`) and the desktop
-//! webview (it gets it over IPC and sends it on every request).
+//! It reads the peer via `ConnectInfo<SocketAddr>`, so the server MUST be served
+//! with `into_make_service_with_connect_info::<SocketAddr>()` — if the peer
+//! address is absent the extractor rejects and the guard fails closed (denies),
+//! which is the safe default for a security control. A daemon that never
+//! installed a bridge credential likewise refuses bridge-token callers.
+//!
+//! The app line added a second, independent layer on top:
+//! [`require_bridge_credential`] also refuses anything carrying proxy headers
+//! (`X-Forwarded-For`, `Tailscale-*`, `X-Secret-Key`, ...) or a non-loopback
+//! `Host`, so a tailnet peer or tunnel client is refused even if it somehow
+//! held a credential. The routes stack both: loopback peer + credential, then
+//! no proxy headers + loopback Host + credential. The credential is the bridge
+//! token OR the master daemon token, never a device token.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -35,23 +46,60 @@ use axum::{
     response::Response,
 };
 
-use crate::state::AppState;
+use permagent::security::bridge_credential;
 
-pub async fn require_loopback(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    if peer.ip().is_loopback() {
-        Ok(next.run(request).await)
+/// What a bridge request is checked against. Snapshotted when the routes are
+/// built (the daemon installs the bridge credential before that).
+#[derive(Clone, Default)]
+pub struct BridgeAuth {
+    bridge_token: Option<Arc<str>>,
+    master_token: Option<Arc<str>>,
+}
+
+impl BridgeAuth {
+    pub fn new(bridge_token: Option<&str>, master_token: Option<&str>) -> Self {
+        Self {
+            bridge_token: bridge_token.map(Arc::from),
+            master_token: master_token.map(Arc::from),
+        }
+    }
+
+    pub fn from_app(state: &crate::state::AppState) -> Self {
+        Self::new(bridge_credential::expected(), state.daemon_token.as_deref())
+    }
+}
+
+fn ct_matches(expected: Option<&str>, provided: Option<&str>) -> bool {
+    match (expected, provided) {
+        (Some(e), Some(p)) if !e.is_empty() => {
+            bool::from(subtle::ConstantTimeEq::ct_eq(p.as_bytes(), e.as_bytes()))
+        }
+        _ => false,
+    }
+}
+
+/// Pure decision: loopback peer AND (bridge credential OR master token).
+/// Both compares always run, so timing does not reveal which one matched.
+pub fn authorize(
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    auth: &BridgeAuth,
+) -> Result<(), StatusCode> {
+    if !peer.ip().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let bridge = headers
+        .get(bridge_credential::HEADER)
+        .and_then(|v| v.to_str().ok());
+    let bridge_ok = ct_matches(auth.bridge_token.as_deref(), bridge);
+    let master_ok = ct_matches(
+        auth.master_token.as_deref(),
+        crate::middleware::auth::bearer_token(headers),
+    );
+    if bridge_ok | master_ok {
+        Ok(())
     } else {
-        tracing::warn!(
-            target: "permagentd::browser",
-            %peer,
-            path = %request.uri().path(),
-            "rejected non-loopback request to the loopback-only browser bridge"
-        );
-        Err(StatusCode::FORBIDDEN)
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 
@@ -89,16 +137,41 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The same-box bridge decision, pure so it is testable without an
-/// `AppState`. `authority` is the URI authority, used only when there is no
-/// `Host` header. Fails closed: no `Host` at all is refused, and no daemon
-/// token on this install is a 503 (see `auth::validate_token_value`). Only the
-/// master token is accepted: a paired device reaches these features through
-/// the agent, never by driving the desktop's browser or launching apps itself.
+/// Bridge or master credential, without the peer check. Pure, so it is
+/// testable without an `AppState`. Both compares always run. When this install
+/// has neither credential at all the answer is a 503 (a broken install refuses
+/// and names the problem) rather than a 401.
+fn check_credential(headers: &HeaderMap, auth: &BridgeAuth) -> Result<(), StatusCode> {
+    let none_installed = auth.bridge_token.as_deref().is_none_or(str::is_empty)
+        && auth.master_token.as_deref().is_none_or(str::is_empty);
+    if none_installed {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let bridge = headers
+        .get(bridge_credential::HEADER)
+        .and_then(|v| v.to_str().ok());
+    let bridge_ok = ct_matches(auth.bridge_token.as_deref(), bridge);
+    let master_ok = ct_matches(
+        auth.master_token.as_deref(),
+        crate::middleware::auth::bearer_token(headers),
+    );
+    if bridge_ok | master_ok {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+/// The same-box bridge decision. `authority` is the URI authority, used only
+/// when there is no `Host` header. Fails closed: proxied requests and a
+/// missing or non-loopback `Host` are refused before the credential is looked
+/// at. Only the bridge token or the master token is accepted: a paired device
+/// reaches these features through the agent, never by driving the desktop's
+/// browser or launching apps itself.
 pub fn check_bridge_request(
     headers: &HeaderMap,
     authority: Option<&str>,
-    expected_token: Option<&str>,
+    auth: &BridgeAuth,
 ) -> Result<(), (StatusCode, &'static str)> {
     if headers.keys().any(|name| {
         let name = name.as_str();
@@ -119,21 +192,18 @@ pub fn check_bridge_request(
             "the Host is not a loopback address",
         ));
     }
-    crate::middleware::auth::validate_token_value(
-        expected_token,
-        crate::middleware::auth::bearer_token(headers),
-    )
-    .map_err(|status| (status, "the daemon token is missing or wrong"))
+    check_credential(headers, auth)
+        .map_err(|status| (status, "the bridge or daemon token is missing or wrong"))
 }
 
 async fn guard_bridge(
-    expected_token: Option<&str>,
+    auth: &BridgeAuth,
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let authority = request.uri().authority().map(|a| a.as_str().to_owned());
     if let Err((status, reason)) =
-        check_bridge_request(request.headers(), authority.as_deref(), expected_token)
+        check_bridge_request(request.headers(), authority.as_deref(), auth)
     {
         tracing::warn!(
             target: "permagentd::browser",
@@ -146,15 +216,36 @@ async fn guard_bridge(
     Ok(next.run(request).await)
 }
 
-/// Second guard on the browser and desktop bridges, inside
-/// [`require_loopback`]: refuses proxied requests and requires the master
-/// daemon token (see the module docs for why a loopback peer is not enough).
+/// Second guard on the browser and desktop bridges, alongside
+/// [`require_loopback`]: refuses proxied requests and a non-loopback `Host`,
+/// and requires the bridge or master credential.
 pub async fn require_bridge_credential(
-    State(state): State<Arc<AppState>>,
+    State(auth): State<BridgeAuth>,
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    guard_bridge(state.daemon_token.as_deref(), request, next).await
+    guard_bridge(&auth, request, next).await
+}
+
+pub async fn require_loopback(
+    State(auth): State<BridgeAuth>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    match authorize(peer, request.headers(), &auth) {
+        Ok(()) => Ok(next.run(request).await),
+        Err(status) => {
+            tracing::warn!(
+                target: "permagentd::browser",
+                %peer,
+                path = %request.uri().path(),
+                status = status.as_u16(),
+                "rejected request to the loopback-only bridge (off-box peer or missing bridge credential)"
+            );
+            Err(status)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -164,43 +255,121 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use tower::ServiceExt;
 
+    const BRIDGE: &str = "bridge-secret";
+    const MASTER: &str = "master-secret";
+
     fn app() -> Router {
-        Router::new()
-            .route("/x", get(|| async { "ok" }))
-            .layer(axum::middleware::from_fn(require_loopback))
+        Router::new().route("/x", get(|| async { "ok" })).layer(
+            axum::middleware::from_fn_with_state(
+                BridgeAuth::new(Some(BRIDGE), Some(MASTER)),
+                require_loopback,
+            ),
+        )
     }
 
-    async fn status_for(ip: IpAddr) -> StatusCode {
+    async fn status_with(ip: IpAddr, headers: &[(&str, &str)]) -> StatusCode {
         // Mirror how axum's ConnectInfo make-service supplies the peer: the
         // extractor reads `ConnectInfo<SocketAddr>` from request extensions.
-        let request = HttpRequest::builder()
+        let mut b = HttpRequest::builder()
             .uri("/x")
-            .extension(ConnectInfo(SocketAddr::new(ip, 40000)))
-            .body(Body::empty())
-            .unwrap();
-        app().oneshot(request).await.unwrap().status()
+            .extension(ConnectInfo(SocketAddr::new(ip, 40000)));
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        app()
+            .oneshot(b.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    const LO4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    #[tokio::test]
+    async fn loopback_with_bridge_credential_passes() {
+        let h = [(bridge_credential::HEADER, BRIDGE)];
+        assert_eq!(status_with(LO4, &h).await, StatusCode::OK);
+        assert_eq!(
+            status_with(IpAddr::V6(Ipv6Addr::LOCALHOST), &h).await,
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]
-    async fn loopback_peers_pass() {
+    async fn loopback_with_master_bearer_passes() {
+        let bearer = format!("Bearer {MASTER}");
         assert_eq!(
-            status_for(IpAddr::V4(Ipv4Addr::LOCALHOST)).await,
-            StatusCode::OK
-        );
-        assert_eq!(
-            status_for(IpAddr::V6(Ipv6Addr::LOCALHOST)).await,
+            status_with(LO4, &[("authorization", bearer.as_str())]).await,
             StatusCode::OK
         );
     }
 
+    /// The QA S1 case: `tailscale serve` delivers tailnet requests from
+    /// 127.0.0.1 with no credential. Loopback alone must no longer pass.
     #[tokio::test]
-    async fn off_box_peers_are_forbidden() {
+    async fn loopback_without_credential_is_refused() {
+        assert_eq!(status_with(LO4, &[]).await, StatusCode::UNAUTHORIZED);
+        // Forwarding / tailscale identity headers neither admit nor matter.
         assert_eq!(
-            status_for(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))).await,
+            status_with(
+                LO4,
+                &[
+                    ("x-forwarded-for", "127.0.0.1"),
+                    ("tailscale-user-login", "me@example.com"),
+                ]
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_credentials_are_refused() {
+        assert_eq!(
+            status_with(LO4, &[(bridge_credential::HEADER, "nope")]).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // The bridge token is not a bearer token, and vice versa.
+        let bearer = format!("Bearer {BRIDGE}");
+        assert_eq!(
+            status_with(LO4, &[("authorization", bearer.as_str())]).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status_with(LO4, &[(bridge_credential::HEADER, MASTER)]).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status_with(LO4, &[(bridge_credential::HEADER, "")]).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn uninstalled_credentials_fail_closed() {
+        let peer = SocketAddr::new(LO4, 1);
+        let mut h = HeaderMap::new();
+        h.insert(bridge_credential::HEADER, "".parse().unwrap());
+        h.insert("authorization", "Bearer ".parse().unwrap());
+        assert_eq!(
+            authorize(peer, &h, &BridgeAuth::default()),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            authorize(peer, &h, &BridgeAuth::new(Some(""), Some(""))),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+    }
+
+    #[tokio::test]
+    async fn off_box_peers_are_forbidden_even_with_credential() {
+        let h = [(bridge_credential::HEADER, BRIDGE)];
+        assert_eq!(
+            status_with(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), &h).await,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            status_for(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 4))).await,
+            status_with(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 4)), &h).await,
             StatusCode::FORBIDDEN
         );
     }
@@ -211,81 +380,89 @@ mod tests {
         // denies rather than serving the bridge unguarded.
         let request = HttpRequest::builder()
             .uri("/x")
+            .header(bridge_credential::HEADER, BRIDGE)
             .body(Body::empty())
             .unwrap();
         let status = app().oneshot(request).await.unwrap().status();
         assert_ne!(status, StatusCode::OK);
     }
 
-    const TOKEN: &str = "daemon-token-for-tests";
+    // ---- second layer: proxy headers, Host, credential (app line) ----
 
-    async fn test_bridge_guard(
-        State(token): State<Option<String>>,
-        request: Request,
-        next: Next,
-    ) -> Result<Response, StatusCode> {
-        guard_bridge(token.as_deref(), request, next).await
-    }
-
-    /// The bridges' real stack: the credential guard inside the loopback guard.
-    fn bridge_app(daemon_token: Option<&str>) -> Router {
+    fn bridge_layer_app() -> Router {
+        let auth = BridgeAuth::new(Some(BRIDGE), Some(MASTER));
         Router::new()
             .route("/api/browser/act", get(|| async { "acted" }))
             .layer(axum::middleware::from_fn_with_state(
-                daemon_token.map(str::to_string),
-                test_bridge_guard,
+                auth.clone(),
+                require_bridge_credential,
             ))
-            .layer(axum::middleware::from_fn(require_loopback))
+            .layer(axum::middleware::from_fn_with_state(auth, require_loopback))
     }
 
-    async fn bridge_status(daemon_token: Option<&str>, headers: &[(&str, &str)]) -> StatusCode {
-        let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
-        let mut builder = HttpRequest::builder()
-            .uri("/api/browser/act")
-            .extension(ConnectInfo(peer));
+    async fn bridge_status(auth_installed: bool, headers: &[(&str, &str)]) -> StatusCode {
+        let auth = if auth_installed {
+            BridgeAuth::new(Some(BRIDGE), Some(MASTER))
+        } else {
+            BridgeAuth::default()
+        };
+        let app = Router::new()
+            .route("/api/browser/act", get(|| async { "acted" }))
+            .layer(axum::middleware::from_fn_with_state(
+                auth,
+                require_bridge_credential,
+            ));
+        let mut builder = HttpRequest::builder().uri("/api/browser/act");
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
-        let request = builder.body(Body::empty()).unwrap();
-        bridge_app(daemon_token)
-            .oneshot(request)
+        app.oneshot(builder.body(Body::empty()).unwrap())
             .await
             .unwrap()
             .status()
     }
 
     #[tokio::test]
-    async fn a_direct_loopback_call_with_the_daemon_token_passes() {
-        let bearer = format!("Bearer {TOKEN}");
+    async fn stacked_guards_pass_direct_loopback_with_either_credential() {
+        let bearer = format!("Bearer {MASTER}");
         for host in ["127.0.0.1:3001", "localhost:3001", "[::1]:3001"] {
-            let auth = ("authorization", bearer.as_str());
-            let status = bridge_status(Some(TOKEN), &[("host", host), auth]).await;
-            assert_eq!(status, StatusCode::OK, "{host}");
+            for cred in [
+                ("authorization", bearer.as_str()),
+                (bridge_credential::HEADER, BRIDGE),
+            ] {
+                let peer = SocketAddr::new(LO4, 40000);
+                let req = HttpRequest::builder()
+                    .uri("/api/browser/act")
+                    .extension(ConnectInfo(peer))
+                    .header("host", host)
+                    .header(cred.0, cred.1)
+                    .body(Body::empty())
+                    .unwrap();
+                let status = bridge_layer_app().oneshot(req).await.unwrap().status();
+                assert_eq!(status, StatusCode::OK, "{host} {cred:?}");
+            }
         }
     }
 
     #[tokio::test]
-    async fn a_missing_or_wrong_credential_is_refused() {
+    async fn a_missing_or_wrong_credential_is_refused_by_the_second_layer() {
         let host = ("host", "127.0.0.1:3001");
+        assert_eq!(bridge_status(true, &[host]).await, StatusCode::UNAUTHORIZED);
         assert_eq!(
-            bridge_status(Some(TOKEN), &[host]).await,
+            bridge_status(true, &[host, ("authorization", "Bearer device-token")]).await,
             StatusCode::UNAUTHORIZED
         );
+        // An install with no credential at all refuses rather than opening up.
+        let bearer = format!("Bearer {MASTER}");
         assert_eq!(
-            bridge_status(Some(TOKEN), &[host, ("authorization", "Bearer device-token")]).await,
-            StatusCode::UNAUTHORIZED
-        );
-        // An install with no daemon token refuses rather than opening up.
-        let bearer = format!("Bearer {TOKEN}");
-        assert_eq!(
-            bridge_status(None, &[host, ("authorization", bearer.as_str())]).await,
+            bridge_status(false, &[host, ("authorization", bearer.as_str())]).await,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
 
     #[tokio::test]
-    async fn a_proxied_request_is_refused_even_with_the_daemon_token() {
-        let bearer = format!("Bearer {TOKEN}");
+    async fn a_proxied_request_is_refused_even_with_a_credential() {
+        let bearer = format!("Bearer {MASTER}");
         let auth = ("authorization", bearer.as_str());
         let host = ("host", "127.0.0.1:3001");
         for proxy_header in [
@@ -296,18 +473,24 @@ mod tests {
             ("x-secret-key", "tunnel-secret"),
         ] {
             assert_eq!(
-                bridge_status(Some(TOKEN), &[host, auth, proxy_header]).await,
+                bridge_status(true, &[host, auth, proxy_header]).await,
                 StatusCode::FORBIDDEN,
                 "{proxy_header:?}"
+            );
+            let bridge = (bridge_credential::HEADER, BRIDGE);
+            assert_eq!(
+                bridge_status(true, &[host, bridge, proxy_header]).await,
+                StatusCode::FORBIDDEN,
+                "{proxy_header:?} with bridge token"
             );
         }
         // `tailscale serve` keeps the tailnet name as the Host.
         assert_eq!(
-            bridge_status(Some(TOKEN), &[("host", "mac.tail1234.ts.net"), auth]).await,
+            bridge_status(true, &[("host", "mac.tail1234.ts.net"), auth]).await,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            bridge_status(Some(TOKEN), &[auth]).await,
+            bridge_status(true, &[auth]).await,
             StatusCode::FORBIDDEN,
             "no Host at all fails closed"
         );

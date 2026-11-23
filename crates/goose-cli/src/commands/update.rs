@@ -196,12 +196,32 @@ async fn verify_provenance(archive_data: &[u8], tag: &str) -> Result<bool> {
     ))
 }
 
-/// Update the goose binary to the latest release.
+/// `permagent update`: refused.
+///
+/// 2026-11-06 flow stress test (Area 1): the inherited implementation below
+/// downloads UPSTREAM goose releases (`aaif-goose/goose`) and replaces the
+/// running binary in place — run from Permagent it would overwrite the
+/// Permagent CLI with goose. Permagent has no CLI release channel yet; the
+/// desktop app ships the CLI and updates it. Until a Permagent channel with
+/// its own provenance check exists, the command says so and changes nothing.
+pub async fn update(canary: bool, reconfigure: bool) -> Result<()> {
+    let _ = (canary, reconfigure);
+    bail!(
+        "`permagent update` is not available yet: the Permagent CLI is installed and updated by \
+         the Permagent desktop app. (This command used to download upstream goose releases, \
+         which would have replaced Permagent with goose, so it now does nothing.)"
+    )
+}
+
+/// The inherited upstream-goose updater, kept for reference until Permagent
+/// has its own release channel. Never call it: it installs goose, not
+/// Permagent.
 ///
 /// Downloads the platform-appropriate archive from GitHub releases, verifies
 /// its SLSA provenance via Sigstore, extracts it with path-traversal
 /// hardening, and replaces the current binary in-place.
-pub async fn update(canary: bool, reconfigure: bool) -> Result<()> {
+#[allow(dead_code)]
+async fn update_from_upstream_goose(canary: bool, reconfigure: bool) -> Result<()> {
     #[cfg(feature = "disable-update")]
     {
         bail!("Update is disabled in this build.");
@@ -562,6 +582,19 @@ mod tests {
         assert_eq!(name, "goose.exe");
         #[cfg(not(target_os = "windows"))]
         assert_eq!(name, "goose");
+    }
+
+    /// The command must never fetch or install upstream goose.
+    #[tokio::test]
+    async fn update_refuses_and_points_to_the_desktop_app() {
+        for (canary, reconfigure) in [(false, false), (true, true)] {
+            let err = update(canary, reconfigure)
+                .await
+                .expect_err("update must refuse");
+            let msg = err.to_string();
+            assert!(msg.contains("not available"), "{msg}");
+            assert!(msg.contains("desktop app"), "{msg}");
+        }
     }
 
     #[test]
