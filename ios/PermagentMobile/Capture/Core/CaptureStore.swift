@@ -11,11 +11,19 @@
 //   <root>/quarantine/                       files that would not decode
 //
 // Write protocol (what makes a "Saved" acknowledgement honest):
-//   1. encode, 2. write to tmp/ with file protection, 3. fsync,
+//   1. encode, 2. write to tmp/ with file protection, 3. F_FULLFSYNC the file,
 //   4. rename into captures/ with RENAME_EXCL - atomic, and it REFUSES to
-//   overwrite, which is the idempotency check. A reader therefore sees either
-//   no file or a complete one, and a duplicate key is detected by the
-//   filesystem rather than by a check-then-write race.
+//   overwrite, which is the idempotency check, 5. F_FULLFSYNC the captures/
+//   DIRECTORY, because a rename is metadata that lives in the filesystem's
+//   in-memory transaction until something commits it; only after that does
+//   save() return and the sheet say "Saved".
+//   A reader therefore sees either no file or a complete one, and a duplicate
+//   key is detected by the filesystem rather than by a check-then-write race.
+//
+//   Crash recovery: if the phone dies between 4 and 5 the rename can roll
+//   back, leaving a COMPLETE record in tmp/. `recoverTemporaryFiles` moves
+//   such a record into captures/ (same RENAME_EXCL rule); it deletes only
+//   zero-length files, and quarantines anything it cannot decode.
 //
 // Nothing is ever deleted because it looked wrong: an undecodable file is
 // MOVED to quarantine/ and counted, the way the recording queue refuses to
@@ -61,13 +69,28 @@ enum CaptureSaveOutcome: Equatable {
 struct CaptureListing: Equatable {
     /// Newest first.
     var records: [CaptureRecord]
-    /// Files moved to quarantine on this listing.
+    /// Files moved to quarantine on this listing (DECODE failures only).
     var quarantined: Int
+    /// Files that could not be READ right now (phone still locked, transient
+    /// I/O error). Left exactly where they are; a later listing retries.
+    var unreadable: Int = 0
+}
+
+/// What `recoverTemporaryFiles` did.
+struct CaptureRecoveryReport: Equatable {
+    var recovered = 0
+    var alreadyFinalised = 0
+    var quarantined = 0
+    var removedEmpty = 0
 }
 
 final class CaptureStore: @unchecked Sendable {
     /// The App Group shared by the app and the Share Extension.
     static let appGroupIdentifier = "group.ai.permagent.ios"
+    /// The protection class of every directory this store creates (the repo's
+    /// convention for data written while the phone may be locked). Files are
+    /// written with the matching `completeFileProtectionUntilFirstUserAuthentication`.
+    static let directoryProtection = FileProtectionType.completeUntilFirstUserAuthentication
     static let maxRecords = 2_000
     static let maxRecordBytes = 256 * 1_024
 
@@ -78,11 +101,16 @@ final class CaptureStore: @unchecked Sendable {
     private let fm = FileManager.default
     /// Test seam: how bytes get onto disk. Default is a real, protected write.
     private let writeData: (Data, URL) throws -> Void
+    /// Test seam: how the captures/ directory is committed after a rename.
+    private let syncDirectory: (URL) throws -> Void
     private let maxRecords: Int
 
-    init(root: URL, maxRecords: Int = CaptureStore.maxRecords, writeData: ((Data, URL) throws -> Void)? = nil) {
+    init(root: URL, maxRecords: Int = CaptureStore.maxRecords,
+         writeData: ((Data, URL) throws -> Void)? = nil,
+         syncDirectory: ((URL) throws -> Void)? = nil) {
         self.root = root
         self.maxRecords = maxRecords
+        self.syncDirectory = syncDirectory ?? CaptureStore.fullSyncDirectory
         self.capturesDir = root.appendingPathComponent("captures", isDirectory: true)
         self.tmpDir = root.appendingPathComponent("tmp", isDirectory: true)
         self.quarantineDir = root.appendingPathComponent("quarantine", isDirectory: true)
@@ -108,9 +136,8 @@ final class CaptureStore: @unchecked Sendable {
 
         let name = record.idempotencyKey.uuidString + ".json"
         let finalURL = capturesDir.appendingPathComponent(name)
-        // Cheap early exit; the rename below is the real check.
-        if fm.fileExists(atPath: finalURL.path) { return .duplicate }
-        if (try? fm.contentsOfDirectory(atPath: capturesDir.path).count) ?? 0 >= maxRecords {
+        if (try? fm.contentsOfDirectory(atPath: capturesDir.path).count) ?? 0 >= maxRecords,
+           !fm.fileExists(atPath: finalURL.path) {
             throw CaptureStoreError.queueFull
         }
 
@@ -123,32 +150,78 @@ final class CaptureStore: @unchecked Sendable {
         }
         defer { try? fm.removeItem(at: tmpURL) }   // no-op after a successful rename
 
-        let rc = tmpURL.path.withCString { from in
-            finalURL.path.withCString { to in renamex_np(from, to, UInt32(RENAME_EXCL)) }
+        // No check-then-write: the exclusive rename IS the idempotency check.
+        let rename = Self.renameExclusive(from: tmpURL, to: finalURL)
+        let outcome: CaptureSaveOutcome
+        switch rename {
+        case .success: outcome = .created
+        case .exists: outcome = .duplicate
+        case .failure(let code): throw Self.map(POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO))
         }
-        if rc == 0 { return .created }
-        if errno == EEXIST { return .duplicate }
-        throw Self.map(POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+        // Commit the rename before anyone is told "saved". A duplicate is
+        // synced too: the first writer may have died before its own sync.
+        do { try syncDirectory(capturesDir) } catch { throw Self.map(error) }
+        return outcome
+    }
+
+    enum RenameResult: Equatable { case success, exists, failure(Int32) }
+
+    /// `renamex_np(RENAME_EXCL)`; errno is read inside the closure, before any
+    /// other call can overwrite it.
+    static func renameExclusive(from: URL, to: URL) -> RenameResult {
+        from.path.withCString { f in
+            to.path.withCString { t in
+                if renamex_np(f, t, UInt32(RENAME_EXCL)) == 0 { return .success }
+                let code = errno
+                return code == EEXIST ? .exists : .failure(code)
+            }
+        }
     }
 
     // ── Read (the app) ───────────────────────────────────────────────────────
 
-    func list() -> CaptureListing {
+    /// `quarantining: false` makes the call strictly read-only (the Home card).
+    /// A file is quarantined ONLY when it was read and would not decode. A file
+    /// that cannot be read (EPERM before first unlock, transient I/O) is left in
+    /// place and counted as `unreadable`, so a listing made while the phone is
+    /// locked can never move a good capture out of the inbox.
+    func list(quarantining: Bool = true) -> CaptureListing {
         guard let names = try? fm.contentsOfDirectory(atPath: capturesDir.path) else {
             return CaptureListing(records: [], quarantined: 0)
         }
         var records: [CaptureRecord] = []
-        var quarantined = 0
+        var quarantined = 0, unreadable = 0
         for name in names where name.hasSuffix(".json") {
             let url = capturesDir.appendingPathComponent(name)
-            if let data = try? Data(contentsOf: url), let record = try? Self.decoder.decode(CaptureRecord.self, from: data) {
+            let data: Data
+            do { data = try Data(contentsOf: url) } catch {
+                if !fm.fileExists(atPath: url.path) { continue }   // removed under us
+                unreadable += 1
+                continue
+            }
+            if let record = try? Self.decoder.decode(CaptureRecord.self, from: data) {
                 records.append(record)
-            } else if quarantine(url) {
+            } else if quarantining, quarantine(url) {
                 quarantined += 1
             }
         }
         records.sort { ($0.createdAt, $0.id.uuidString) > ($1.createdAt, $1.id.uuidString) }
-        return CaptureListing(records: records, quarantined: quarantined)
+        return CaptureListing(records: records, quarantined: quarantined, unreadable: unreadable)
+    }
+
+    /// Cheap summary for Home: how many captures, and the newest one. Counts
+    /// directory entries and decodes a single file, so cost does not grow with
+    /// the number or size of captures. Read-only.
+    func summary() -> (count: Int, newest: CaptureRecord?) {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let urls = try? fm.contentsOfDirectory(at: capturesDir, includingPropertiesForKeys: keys) else { return (0, nil) }
+        let files = urls.filter { $0.pathExtension == "json" }
+        let newestURL = files.max {
+            ((try? $0.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast)
+                < ((try? $1.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast)
+        }
+        let newest = newestURL.flatMap { try? Data(contentsOf: $0) }.flatMap { try? Self.decoder.decode(CaptureRecord.self, from: $0) }
+        return (files.count, newest)
     }
 
     func record(idempotencyKey: UUID) -> CaptureRecord? {
@@ -161,15 +234,38 @@ final class CaptureStore: @unchecked Sendable {
         (try? fm.contentsOfDirectory(atPath: quarantineDir.path).count) ?? 0
     }
 
-    /// Remove leftovers of writes that died before the rename. Only files older
-    /// than `age`, so an in-flight write in the other process is never touched.
-    func sweepStaleTemporaryFiles(olderThan age: TimeInterval = 3_600, now: Date = Date()) {
-        guard let names = try? fm.contentsOfDirectory(atPath: tmpDir.path) else { return }
+    /// Recover what a crash left in tmp/. Only files older than `age`, so an
+    /// in-flight write in the other process is never touched.
+    ///   - decodes            -> renamed into captures/<key>.json (RENAME_EXCL);
+    ///                           if that key already exists the temp copy is a
+    ///                           leftover and is removed
+    ///   - zero length        -> removed (nothing was ever written)
+    ///   - anything else      -> moved to quarantine/, never deleted
+    @discardableResult
+    func recoverTemporaryFiles(olderThan age: TimeInterval = 3_600, now: Date = Date()) -> CaptureRecoveryReport {
+        var report = CaptureRecoveryReport()
+        try? prepareDirectories()   // captures/ may not exist yet if nothing was ever finalised
+        guard let names = try? fm.contentsOfDirectory(atPath: tmpDir.path) else { return report }
+        var moved = false
         for name in names {
             let url = tmpDir.appendingPathComponent(name)
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let modified, now.timeIntervalSince(modified) > age { try? fm.removeItem(at: url) }
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            guard let modified = values?.contentModificationDate, now.timeIntervalSince(modified) > age else { continue }
+            if values?.fileSize == 0 { try? fm.removeItem(at: url); report.removedEmpty += 1; continue }
+            guard let data = try? Data(contentsOf: url) else { continue }   // unreadable now: retry later
+            if let record = try? Self.decoder.decode(CaptureRecord.self, from: data) {
+                let finalURL = capturesDir.appendingPathComponent(record.idempotencyKey.uuidString + ".json")
+                switch Self.renameExclusive(from: url, to: finalURL) {
+                case .success: report.recovered += 1; moved = true
+                case .exists: try? fm.removeItem(at: url); report.alreadyFinalised += 1
+                case .failure: continue
+                }
+            } else if quarantine(url) {
+                report.quarantined += 1
+            }
         }
+        if moved { try? syncDirectory(capturesDir) }
+        return report
     }
 
     // ── Internals ────────────────────────────────────────────────────────────
@@ -193,17 +289,34 @@ final class CaptureStore: @unchecked Sendable {
     private static func makeDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(
             at: url, withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+            attributes: [.protectionKey: CaptureStore.directoryProtection]
         )
     }
 
-    /// Write, protect, and fsync, so the bytes are on disk before the rename
-    /// makes them visible.
+    /// Write, protect, and F_FULLFSYNC, so the bytes are on the drive (not just
+    /// in its cache) before the rename makes them visible.
     static func protectedWrite(_ data: Data, to url: URL) throws {
         try data.write(to: url, options: [.completeFileProtectionUntilFirstUserAuthentication])
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-        try handle.synchronize()
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        try fullSync(fd)
+    }
+
+    /// Commit a directory's entries (a rename) to stable storage.
+    static func fullSyncDirectory(_ url: URL) throws {
+        let fd = open(url.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        try fullSync(fd)
+    }
+
+    /// `F_FULLFSYNC` where the filesystem supports it, plain `fsync` otherwise
+    /// (Darwin's fsync alone does not flush the drive cache).
+    private static func fullSync(_ fd: Int32) throws {
+        if fcntl(fd, F_FULLFSYNC) == 0 { return }
+        if fsync(fd) == 0 { return }
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
     static func map(_ error: Error) -> CaptureStoreError {

@@ -58,7 +58,7 @@ struct CaptureInboxView: View {
     private func reload() {
         guard let store = CaptureStore.appGroup() else { storeUnavailable = true; loaded = true; return }
         storeUnavailable = false
-        store.sweepStaleTemporaryFiles()
+        store.recoverTemporaryFiles()
         listing = store.list()
         loaded = true
     }

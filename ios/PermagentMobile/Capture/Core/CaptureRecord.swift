@@ -45,6 +45,13 @@ enum CaptureIntent: String, Codable, CaseIterable, Sendable {
 
 enum CaptureContentKind: String, Codable, Sendable {
     case url, text
+    /// A kind written by a newer build (an image, say). Shown, never dropped.
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = CaptureContentKind(rawValue: raw) ?? .unknown
+    }
 }
 
 struct CaptureRecord: Codable, Identifiable, Equatable, Sendable {

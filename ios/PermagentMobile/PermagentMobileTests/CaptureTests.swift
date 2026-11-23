@@ -169,15 +169,168 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertThrowsError(try CaptureStore(root: tempRoot()).save(huge)) { XCTAssertEqual($0 as? CaptureStoreError, .recordTooLarge) }
     }
 
-    func testStaleTemporaryFilesAreSweptButFreshOnesAreNot() throws {
+    // ── Durability ───────────────────────────────────────────────────────────
+
+    private func writeTemp(_ name: String, _ data: Data, age: TimeInterval) throws -> URL {
+        let dir = root.appendingPathComponent("tmp")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(name)
+        try data.write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: url.path)
+        return url
+    }
+
+    func testDirectoryIsSyncedAfterTheRenameAndBeforeSaveReturns() throws {
+        nonisolated(unsafe) var events: [String] = []
+        nonisolated(unsafe) var visibleAtSync = false
+        let r = makeRecord()
+        let final = root.appendingPathComponent("captures/\(r.idempotencyKey.uuidString).json")
+        let store = CaptureStore(root: root, syncDirectory: { dir in
+            events.append("sync:" + dir.lastPathComponent)
+            visibleAtSync = FileManager.default.fileExists(atPath: final.path)
+        })
+        XCTAssertEqual(try store.save(r), .created)
+        events.append("returned")
+        XCTAssertEqual(events, ["sync:captures", "returned"])
+        XCTAssertTrue(visibleAtSync, "the rename must already have happened when the directory is committed")
+    }
+
+    func testFailureToCommitTheDirectoryIsNotAnAcknowledgementAndRetryIsAcknowledged() throws {
+        nonisolated(unsafe) var failing = true
+        let store = CaptureStore(root: root, syncDirectory: { _ in
+            if failing { throw POSIXError(.EIO) }
+        })
+        let r = makeRecord()
+        XCTAssertThrowsError(try store.save(r), "must not report saved when the rename could not be committed")
+        failing = false
+        // The same key again finds the file (duplicate) and now commits it.
+        XCTAssertEqual(try store.save(r), .duplicate)
+        XCTAssertEqual(store.list().records.count, 1)
+    }
+
+    func testCompleteRecordLeftInTmpIsRecoveredNotDeleted() throws {
+        // A crash after the rename but before the directory sync can roll the
+        // rename back, leaving a complete record in tmp/.
+        let store = CaptureStore(root: root)
+        let r = makeRecord(note: "must survive")
+        let data = try CaptureStore.encoder.encode(r)
+        let tmp = try writeTemp("\(r.idempotencyKey.uuidString).\(UUID().uuidString).tmp", data, age: 7_200)
+        XCTAssertEqual(store.list().records.count, 0, "not visible while stranded")
+        let report = store.recoverTemporaryFiles()
+        XCTAssertEqual(report.recovered, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.path))
+        XCTAssertEqual(store.list().records.map(\.userNote), ["must survive"])
+    }
+
+    func testRecoveryRespectsIdempotencyAndNeverOverwrites() throws {
+        let store = CaptureStore(root: root)
+        let key = UUID()
+        try store.save(makeRecord(key: key, note: "finalised"))
+        let stale = makeRecord(key: key, note: "stale copy")
+        let tmp = try writeTemp("\(key.uuidString).x.tmp", try CaptureStore.encoder.encode(stale), age: 7_200)
+        let report = store.recoverTemporaryFiles()
+        XCTAssertEqual(report.alreadyFinalised, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.path))
+        XCTAssertEqual(store.list().records.map(\.userNote), ["finalised"])
+    }
+
+    func testRecoveryQuarantinesPartialFilesRemovesEmptyOnesAndSkipsFreshOnes() throws {
+        let store = CaptureStore(root: root)
+        let partial = try writeTemp("p.tmp", Data("{\"id\":".utf8), age: 7_200)
+        let empty = try writeTemp("e.tmp", Data(), age: 7_200)
+        let fresh = try writeTemp("f.tmp", try CaptureStore.encoder.encode(makeRecord()), age: 5)
+        let report = store.recoverTemporaryFiles()
+        XCTAssertEqual(report.quarantined, 1)
+        XCTAssertEqual(report.removedEmpty, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+        XCTAssertEqual(store.quarantinedCount, 1, "partial data is kept for inspection, not deleted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: empty.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path), "an in-flight write is never touched")
+        XCTAssertEqual(store.list().records.count, 0)
+    }
+
+    func testSameKeyRacedFromManyThreadsCreatesExactlyOneRecord() throws {
+        // No early existence check exists any more, so every loser goes through
+        // the RENAME_EXCL / EEXIST branch.
+        let store = CaptureStore(root: root)
+        let key = UUID()
+        let lock = NSLock()
+        nonisolated(unsafe) var created = 0, duplicate = 0
+        DispatchQueue.concurrentPerform(iterations: 40) { i in
+            switch try? store.save(makeRecord(key: key, note: "t\(i)")) {
+            case .created: lock.lock(); created += 1; lock.unlock()
+            case .duplicate: lock.lock(); duplicate += 1; lock.unlock()
+            case nil: XCTFail("save threw")
+            }
+        }
+        XCTAssertEqual(created, 1)
+        XCTAssertEqual(duplicate, 39)
+        XCTAssertEqual(store.list().records.count, 1)
+    }
+
+    func testRenameExclusiveReportsExistsForAnExistingTarget() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
+        try Data("a".utf8).write(to: a); try Data("b".utf8).write(to: b)
+        XCTAssertEqual(CaptureStore.renameExclusive(from: a, to: b), .exists)
+        XCTAssertEqual(try String(contentsOf: b, encoding: .utf8), "b", "target untouched")
+    }
+
+    // ── Read errors versus decode errors ─────────────────────────────────────
+
+    func testAnUnreadableFileIsLeftInPlaceAndCountedNotQuarantined() throws {
+        let store = CaptureStore(root: root)
+        let r = makeRecord(note: "locked")
+        try store.save(r)
+        let file = root.appendingPathComponent("captures/\(r.idempotencyKey.uuidString).json")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        let listing = store.list()
+        XCTAssertEqual(listing.records.count, 0)
+        XCTAssertEqual(listing.unreadable, 1)
+        XCTAssertEqual(listing.quarantined, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "a read error must never move a good capture")
+        XCTAssertEqual(store.quarantinedCount, 0)
+        // Retryable: once readable it simply appears.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        XCTAssertEqual(store.list().records.map(\.userNote), ["locked"])
+    }
+
+    func testAReadOnlyListingNeverMovesAnything() throws {
         let store = CaptureStore(root: root)
         try store.save(makeRecord())
-        let stale = root.appendingPathComponent("tmp/old.tmp"), fresh = root.appendingPathComponent("tmp/new.tmp")
-        try Data("x".utf8).write(to: stale); try Data("x".utf8).write(to: fresh)
-        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-7_200)], ofItemAtPath: stale.path)
-        store.sweepStaleTemporaryFiles()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+        let bad = root.appendingPathComponent("captures/\(UUID().uuidString).json")
+        try Data("nope".utf8).write(to: bad)
+        let listing = store.list(quarantining: false)
+        XCTAssertEqual(listing.records.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bad.path))
+        XCTAssertEqual(store.quarantinedCount, 0)
+    }
+
+    func testAContentKindFromANewerBuildIsShownNotQuarantined() throws {
+        let store = CaptureStore(root: root)
+        let key = UUID()
+        try store.save(makeRecord(key: key))
+        let file = root.appendingPathComponent("captures/\(key.uuidString).json")
+        var obj = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        obj["content_kind"] = "image"
+        try JSONSerialization.data(withJSONObject: obj).write(to: file)
+        let listing = store.list()
+        XCTAssertEqual(listing.records.first?.contentKind, .unknown)
+        XCTAssertEqual(listing.quarantined, 0)
+    }
+
+    func testSummaryCountsAndFindsTheNewestWithoutQuarantining() throws {
+        let store = CaptureStore(root: root)
+        XCTAssertEqual(store.summary().count, 0)
+        let old = makeRecord(note: "old"), new = makeRecord(note: "new")
+        try store.save(old)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-100)],
+                                              ofItemAtPath: root.appendingPathComponent("captures/\(old.idempotencyKey.uuidString).json").path)
+        try store.save(new)
+        let s = store.summary()
+        XCTAssertEqual(s.count, 2)
+        XCTAssertEqual(s.newest?.userNote, "new")
     }
 
     func testRecordsWrittenByANewerBuildStillDecode() throws {
@@ -192,13 +345,24 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertEqual(got.intent, .save, "an unknown intent must fall back to the one that does nothing")
     }
 
-    func testDirectoriesCarryFileProtectionAndFilesAreWrittenProtected() throws {
+    func testProtectionClassIsUntilFirstUserAuthentication() {
+        // `.complete` would block the Gate 2 drain while the phone is locked.
+        XCTAssertEqual(CaptureStore.directoryProtection, .completeUntilFirstUserAuthentication)
+    }
+
+    func testDirectoriesAndFilesCarryTheFileProtectionClassWhereTheVolumeReportsIt() throws {
         let store = CaptureStore(root: root)
-        try store.save(makeRecord())
-        let attrs = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("captures").path)
-        // The simulator does not enforce protection classes but records them.
-        if let p = attrs[.protectionKey] as? FileProtectionType {
-            XCTAssertEqual(p, .completeUntilFirstUserAuthentication)
+        let r = makeRecord()
+        try store.save(r)
+        let dir = root.appendingPathComponent("captures")
+        let probe = try FileManager.default.attributesOfItem(atPath: dir.path)[.protectionKey] as? FileProtectionType
+        // The iOS Simulator's host volume does not report protection classes at
+        // all; skip LOUDLY there instead of passing without checking. A device
+        // run is part of the owner's matrix (CAPTURE_OWNER_STEPS.md).
+        try XCTSkipIf(probe == nil, "this volume does not report file protection (simulator)")
+        for url in [dir, dir.appendingPathComponent("\(r.idempotencyKey.uuidString).json")] {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            XCTAssertEqual(attrs[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication, url.lastPathComponent)
         }
     }
 }
@@ -383,14 +547,20 @@ final class CaptureShareModelTests: XCTestCase {
         XCTAssertEqual(r.idempotencyKey, m.idempotencyKey)
     }
 
-    func testPressingSaveTwiceStillYieldsOneRecord() async throws {
-        let store = CaptureStore(root: root)
+    func testPressingSaveTwiceWritesOnce() async throws {
+        nonisolated(unsafe) var writes = 0
+        let store = CaptureStore(root: root, writeData: { d, u in
+            writes += 1
+            try CaptureStore.protectedWrite(d, to: u)
+        })
         let m = model(store: store)
         m.begin(items: [.text("hello")], contextText: nil)
-        await m.save()
-        // A second tap after a fault would call save again with the same key.
-        _ = try store.save(CapturePayloadParser.record(from: m.draft!, note: "", intent: .save, key: m.idempotencyKey, now: Date()))
+        async let first: Void = m.save()
+        async let second: Void = m.save()   // the second tap lands while the first is saving
+        _ = await (first, second)
+        XCTAssertEqual(writes, 1, "the second press must be ignored, not become a second write")
         XCTAssertEqual(store.list().records.count, 1)
+        XCTAssertEqual(m.phase, .saved)
     }
 
     func testFailureShowsTheMessageAllowsRetryAndNeverClaimsSaved() async throws {
