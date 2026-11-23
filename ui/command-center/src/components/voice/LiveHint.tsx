@@ -15,7 +15,7 @@ import { warningSentence } from './meetingFailureCopy';
 export type HintCode =
   | 'no-system-audio' | 'no-mic' | 'save-failing' | 'mic-switched' | 'mic-gone' | 'gap'
   | 'far-silent' | 'near-silent' | 'other-side-lost' | 'pause-resume-failed' | 'stop-unconfirmed'
-  | 'audio-not-saved' | 'transcription-unavailable' | 'falling-behind' | 'end-failed'
+  | 'audio-not-saved' | 'transcription-unavailable' | 'end-failed'
   // Call detection (design 4d): plain muted text, never an alert.
   | 'tab-closed' | 'call-over';
 
@@ -50,7 +50,7 @@ export function hintText(h: LiveHintValue): string {
     case 'end-failed': return 'Could not end the meeting. Try End meeting again.';
     case 'tab-closed': return countdownLine(Math.max(1, Number(h.detail) || 8));
     case 'call-over': return CALL_OVER_LINE;
-    case 'audio-not-saved': case 'transcription-unavailable': case 'falling-behind': return warningSentence(h.code, h.detail);
+    case 'audio-not-saved': case 'transcription-unavailable': return warningSentence(h.code, h.detail);
   }
 }
 
