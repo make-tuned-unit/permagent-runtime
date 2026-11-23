@@ -2328,7 +2328,8 @@ struct VoiceView: View {
         .frame(maxWidth: .infinity)
         .frame(height: engine.reply.isEmpty ? 34 : VoiceConversationLayout.assistantChatHeight)
         .padding(.horizontal, 8)
-        .motion(Motion.expand, value: engine.reply)
+        // Keyed on the structural change, never on the text: `reply` grows per segment.
+        .motion(Motion.expand, value: engine.reply.isEmpty)
     }
 
     /// Status, teaching, and enrollment prompts stay independent from the
@@ -2418,8 +2419,9 @@ struct VoiceView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: DesignPolicy.voiceCaptionHeight(accessibilitySize: dynamicTypeSize.isAccessibilitySize), alignment: .bottom)
-        .motion(Motion.expand, value: engine.transcript)
-        .motion(Motion.expand, value: engine.transcriptPartial)
+        // Only the appearance of text animates; partials arrive several times a second.
+        .motion(Motion.expand, value: engine.transcript.isEmpty)
+        .motion(Motion.expand, value: engine.transcriptPartial.isEmpty)
     }
 
     private var controls: some View {
