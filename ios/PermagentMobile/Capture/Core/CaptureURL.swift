@@ -28,7 +28,10 @@ enum CaptureURL {
     private static let signatureParams: Set<String> = [
         "signature", "sig", "x-amz-signature", "x-amz-credential", "x-goog-signature",
         "token", "access_token", "expires", "x-amz-expires", "se", "sp",
+        "x-amz-security-token", "key-pair-id", "policy",
     ]
+    /// Meta/Instagram CDN links are signed by this pair together.
+    private static func isMetaSigned(_ names: Set<String>) -> Bool { names.contains("oh") && names.contains("oe") }
 
     /// `https` or `http` with a host. Nothing else is a capturable URL.
     static func parse(_ string: String) -> URL? {
@@ -52,13 +55,16 @@ enum CaptureURL {
               let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = comps.host?.lowercased(), !host.isEmpty
         else { return nil }
-        let items = comps.queryItems ?? []
-        if items.contains(where: { signatureParams.contains($0.name.lowercased()) }) { return nil }
+        // Work on the ENCODED items: names are compared decoded, but kept items
+        // are written back byte-for-byte, so `%2B` stays `%2B` and `a=` stays `a=`.
+        let items = comps.percentEncodedQueryItems ?? []
+        let names = Set(items.map { ($0.name.removingPercentEncoding ?? $0.name).lowercased() })
+        if !names.isDisjoint(with: signatureParams) || isMetaSigned(names) { return nil }
 
         let bareHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         let hostSpecific = trackingOnHosts.first { $0.hosts.contains(bareHost) }?.params ?? []
         let kept = items.filter { item in
-            let name = item.name.lowercased()
+            let name = (item.name.removingPercentEncoding ?? item.name).lowercased()
             if name.hasPrefix("utm_") { return false }
             if trackingAnywhere.contains(name) { return false }
             if hostSpecific.contains(name) { return false }
@@ -66,7 +72,11 @@ enum CaptureURL {
         }
         comps.scheme = scheme
         comps.host = host
-        comps.queryItems = kept.isEmpty ? nil : kept
+        // Only touch the query when something was actually removed; otherwise
+        // the original query (even a bare "?") passes through untouched.
+        if kept.count != items.count {
+            comps.percentEncodedQueryItems = kept.isEmpty ? nil : kept
+        }
         return comps.url?.absoluteString
     }
 

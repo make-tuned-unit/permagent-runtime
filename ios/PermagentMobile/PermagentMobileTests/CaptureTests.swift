@@ -399,6 +399,35 @@ final class CaptureURLTests: XCTestCase {
         XCTAssertNil(CaptureURL.canonical("https://cdn.example/x?sig=abc&expires=1"))
     }
 
+    func testKeptQueryValuesAreByteIdentical() {
+        // Percent-escapes in values that are kept must come back exactly as written.
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/s?q=c%2B%2B&utm_source=x"), "https://example.com/s?q=c%2B%2B")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/s?a=1%262&fbclid=z&next=%2Fa%3Fb"), "https://example.com/s?a=1%262&next=%2Fa%3Fb")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/s?flag&b=&utm_medium=m&a=1"), "https://example.com/s?flag&b=&a=1")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/s?k=1&k=2&utm_source=x&k=3"), "https://example.com/s?k=1&k=2&k=3")
+    }
+
+    func testNothingRemovedMeansTheQueryIsUntouched() {
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/s?q=c%2B%2B&x=%7E"), "https://example.com/s?q=c%2B%2B&x=%7E")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/s?"), "https://example.com/s?")
+    }
+
+    func testFragmentsSurviveEvenWhenTheyContainAQuestionMark() {
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p?utm_source=x#/route?utm_source=keep"), "https://example.com/p#/route?utm_source=keep")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p#a%2Bb"), "https://example.com/p#a%2Bb")
+    }
+
+    func testEncodedTrackingNamesAreStillRecognised() {
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p?utm%5Fsource=x&keep=1"), "https://example.com/p?keep=1")
+    }
+
+    func testMoreSignedURLShapesAreLeftAlone() {
+        XCTAssertNil(CaptureURL.canonical("https://d111.cloudfront.net/f?Policy=a&Signature=b&Key-Pair-Id=c&utm_source=x"))
+        XCTAssertNil(CaptureURL.canonical("https://scontent.cdninstagram.com/v/t.jpg?oh=abc&oe=65F&utm_source=x"))
+        XCTAssertNil(CaptureURL.canonical("https://b.s3.amazonaws.com/f?X-Amz-Security-Token=t"))
+        XCTAssertNotNil(CaptureURL.canonical("https://example.com/?oh=1"), "oh alone is not a signature")
+    }
+
     func testSchemeAndHostAreLowercasedPathCaseIsPreserved() {
         XCTAssertEqual(CaptureURL.canonical("HTTPS://Example.COM/Path/CaSe?x=1"), "https://example.com/Path/CaSe?x=1")
     }
