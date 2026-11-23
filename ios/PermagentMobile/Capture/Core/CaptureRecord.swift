@@ -33,9 +33,14 @@ enum CaptureIntent: String, Codable, CaseIterable, Sendable {
         self = CaptureIntent(rawValue: raw) ?? .save
     }
 
+    /// What VoiceOver says: the full phrase, not the chip's short label.
+    var spokenLabel: String { self == .save ? "Keep for later" : label }
+
     var label: String {
         switch self {
-        case .save: "Save"
+        // The owner's spec calls the default "Save for later". On a chip that
+        // sits above a button already named "Save", the chip says "Keep".
+        case .save: "Keep"
         case .research: "Research"
         case .task: "Task"
         case .idea: "Idea"

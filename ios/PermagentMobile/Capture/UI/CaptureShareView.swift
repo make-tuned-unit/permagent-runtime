@@ -18,6 +18,10 @@ enum CaptureMotion {
     static let reducedFade = Animation.easeOut(duration: 0.15)
     static let pressScale: CGFloat = 0.97
     static let enterScale: CGFloat = 0.97
+    /// Enter from 0.97 with opacity (rule 1); under Reduce Motion, opacity only.
+    static func enterTransition(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: enterScale).combined(with: .opacity)
+    }
     static func resolved(_ a: Animation, reduceMotion: Bool) -> Animation { reduceMotion ? reducedFade : a }
 }
 
@@ -31,7 +35,9 @@ struct CaptureShake: GeometryEffect {
     }
 }
 
-private struct CapturePressStyle: ButtonStyle {
+/// Press feedback on the press (rule 2). Also used by the app's inbox rows, so
+/// nothing here depends on `PressableCard`, which the motion line deletes.
+struct CapturePressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -44,6 +50,7 @@ private struct CapturePressStyle: ButtonStyle {
 struct CaptureShareView: View {
     @ObservedObject var model: CaptureShareModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var noteFocused: Bool
 
     var body: some View {
@@ -51,7 +58,7 @@ struct CaptureShareView: View {
             ChatSurface.bg.ignoresSafeArea()
             if model.phase == .saved {
                 savedState
-                    .transition(.scale(scale: CaptureMotion.enterScale).combined(with: .opacity))
+                    .transition(CaptureMotion.enterTransition(reduceMotion: reduceMotion))
             } else {
                 form.transition(.opacity)
             }
@@ -78,7 +85,7 @@ struct CaptureShareView: View {
                             sourceCard(draft)
                             noteField
                             intentPicker
-                            Text("Saved on this iPhone. Nothing runs automatically.")
+                            Text("Saves to this iPhone. Nothing runs automatically.")
                                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                         }
                     }
@@ -99,7 +106,7 @@ struct CaptureShareView: View {
                 .accessibilityHint("Closes without saving")
             Spacer()
             HStack(spacing: 6) {
-                Text("✻").font(.system(size: 16)).foregroundStyle(ChatSurface.ribbon)
+                Text("✻").font(.system(size: 16)).foregroundStyle(ChatSurface.ribbon).accessibilityHidden(true)
                 Text("Permagent").font(.brandHeading).foregroundStyle(ChatSurface.text)
             }
             .accessibilityElement(children: .combine)
@@ -171,21 +178,30 @@ struct CaptureShareView: View {
     private var intentPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("WHAT SHOULD HAPPEN").font(.brandLabel).tracking(0.88).foregroundStyle(ChatSurface.dim)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 8)], spacing: 8) {
+            // Four across normally; two columns at accessibility text sizes.
+            let columns = dynamicTypeSize.isAccessibilitySize
+                ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+                : [GridItem(.adaptive(minimum: 78), spacing: 8)]
+            LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(CaptureIntent.allCases, id: \.self) { intent in
                     let selected = model.intent == intent
                     Button { model.intent = intent } label: {
-                        Text(intent.label)
-                            .font(.inter(14, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: DesignPolicy.controlSize - 4)
-                            .foregroundStyle(selected ? Brand.cyanInk : ChatSurface.text)
-                            .background(selected ? Brand.cyanSoft : ChatSurface.control,
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(selected ? Brand.borderHi : Color.clear, lineWidth: 1))
+                        // Selection is not colour alone: a filled accent chip
+                        // with a checkmark; unselected chips stay quiet.
+                        HStack(spacing: 5) {
+                            if selected {
+                                Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
+                                    .accessibilityHidden(true)
+                            }
+                            Text(intent.label).font(.inter(14, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: DesignPolicy.controlSize)
+                        .foregroundStyle(selected ? ChatSurface.onSpark : ChatSurface.text)
+                        .background(selected ? AnyShapeStyle(ChatSurface.spark) : AnyShapeStyle(ChatSurface.control),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(CapturePressStyle())
-                    .accessibilityLabel(intent.label)
+                    .accessibilityLabel(intent.spokenLabel)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -217,8 +233,6 @@ struct CaptureShareView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
-                .modifier(CaptureShake(animatableData: reduceMotion ? 0 : CGFloat(model.failureCount)))
-                .animation(reduceMotion ? nil : .linear(duration: 0.35), value: model.failureCount)
                 .transition(.opacity)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Error. \(message)")
@@ -239,6 +253,12 @@ struct CaptureShareView: View {
             .disabled(!model.canSave)
             .accessibilityLabel(model.phase == .saving ? "Saving" : "Save to Permagent")
         }
+        // The shake sits on the footer, which lives through
+        // failed -> saving -> failed, so every new failure has an old value to
+        // animate from. It always comes with the error text and colour above;
+        // under Reduce Motion the shake is dropped and only those remain.
+        .modifier(CaptureShake(animatableData: reduceMotion ? 0 : CGFloat(model.failureCount)))
+        .animation(reduceMotion ? nil : .linear(duration: 0.35), value: model.failureCount)
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 12)
         .background(ChatSurface.bg)
     }

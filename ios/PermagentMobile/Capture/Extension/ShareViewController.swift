@@ -52,8 +52,13 @@ final class ShareViewController: UIViewController {
                 // A provider usually offers several representations of one
                 // thing. Take the URL one if present, else text; both are kept
                 // as values and the parser decides.
+                // First type that loads wins: public.plain-text conforms to
+                // public.text, so loading both would read the same text twice.
                 for type in [UTType.url, UTType.plainText, UTType.text] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
-                    reps.append(await loadOne(provider, type: type))
+                    let rep = await loadOne(provider, type: type)
+                    reps.append(rep)
+                    if case .failed = rep { continue }
+                    break
                 }
             }
         }
