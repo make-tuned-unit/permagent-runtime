@@ -630,7 +630,6 @@ struct DictateView: View {
             Spacer()
             Spacer()
         }
-        .transition(.opacity)
     }
 
     // ── Flow ─────────────────────────────────────────────────────────────────
