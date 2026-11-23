@@ -199,6 +199,7 @@ struct DictateView: View {
     /// slide forward; "start over" slides back. Flipped one render BEFORE the
     /// change, because a leaving view keeps the transition it was last drawn with.
     @State private var stageForward = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Bumped by a failed save only — shakes the review form beside the red text.
     @State private var shakeCount = 0
     @Environment(\.openURL) private var openURL
@@ -233,6 +234,13 @@ struct DictateView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sensoryFeedback(.impact(weight: .medium), trigger: recordTaps)
             .sensoryFeedback(.success, trigger: savedCount)
+            // The back slide waits for this: the render that carries
+            // `stageForward == false` has happened, so the stage on screen now
+            // leaves with the back transition. Acts on the false edge only;
+            // restoring `true` must not run the reset again.
+            .onChange(of: stageForward) { _, forward in
+                if !forward { finishBackReset() }
+            }
         }
     }
 
@@ -749,24 +757,57 @@ struct DictateView: View {
         }
     }
 
+    /// The stage a phase belongs to, for the slide direction (rule 4).
+    private static func stageIndex(_ phase: Phase) -> Int {
+        switch phase {
+        case .idle, .recording, .transcribing: return 0
+        case .review, .saving: return 1
+        case .saved: return 2
+        }
+    }
+
+    /// "Discard and start over" goes back; "Dictate another" after a save begins
+    /// a new run, so it slides forward instead of reading as an undo.
+    private static func resetSlidesForward(from phase: Phase) -> Bool {
+        Motion.slidesForward(from: stageIndex(phase), to: 0, startsNewRun: stageIndex(phase) == 2)
+    }
+
     private func reset() {
         recorder.cancel()
-        // Back mirrors forward (rule 4). The direction is flipped now so the
-        // stage on screen is redrawn with it, and the stage change itself
-        // follows on the next tick; the state clear moves with it so the
-        // leaving stage does not flash empty first.
-        stageForward = false
-        Task { @MainActor in
-            await Task.yield()
-            transcript = ""
-            todos = []
-            chosenProject = nil
-            errorText = nil
-            micDenied = false
-            Motion.animate(Motion.slide) { phase = .idle }
-            // Restore "forward" once the slide has finished, not before: the
-            // outgoing stage must keep the direction it was drawn with.
-            try? await Task.sleep(for: .milliseconds(600))
+        let forward = Self.resetSlidesForward(from: phase)
+        // Under Reduce Motion nothing slides, so there is no direction to set up.
+        if forward || reduceMotion {
+            clearDraft()
+            slideToCapture()
+        } else {
+            // Back mirrors forward. A leaving view keeps the transition it was
+            // last drawn with, so flip the direction now and let `onChange`
+            // swap the stage after SwiftUI has rendered that flip.
+            stageForward = false
+        }
+    }
+
+    /// Runs from `onChange` once the back direction has been rendered.
+    private func finishBackReset() {
+        clearDraft()
+        slideToCapture()
+    }
+
+    private func clearDraft() {
+        transcript = ""
+        todos = []
+        chosenProject = nil
+        errorText = nil
+        micDenied = false
+    }
+
+    private func slideToCapture() {
+        // Restore "forward" when the slide has actually finished, not on a
+        // timer: the outgoing stage must keep the direction it was drawn with.
+        withAnimation(Motion.resolved(Motion.slide, reduceMotion: reduceMotion),
+                      completionCriteria: .removed) {
+            phase = .idle
+        } completion: {
             stageForward = true
         }
     }
