@@ -199,14 +199,16 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
         )}
 
         {renderPaced && revealed < points.length && (
-          <button
-            type="button"
+          <Button
+            colors={colors}
+            variant="bare"
+            size="small"
             onClick={showAll}
             className="mt-1 text-pa-micro underline underline-offset-2 opacity-70 hover:opacity-100"
-            style={{ color: colors.textMuted, fontFamily: font.body }}
+            style={{ '--pa-btn-fg': colors.textMuted, fontFamily: font.body } as CSSProperties}
           >
             Show all
-          </button>
+          </Button>
         )}
 
         {ctx && (ctx.probed_memories.length > 0 || ctx.recalled_memories.length > 0) && (
