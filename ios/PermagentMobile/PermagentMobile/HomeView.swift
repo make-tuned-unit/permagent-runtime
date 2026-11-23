@@ -21,18 +21,6 @@ struct ActivityRow: Decodable, Identifiable {
     let title: String
 }
 
-/// Springy press affordance shared by every tappable card — the card gives
-/// slightly under the finger, so "this is a door" needs no chevron lecture.
-struct PressableCard: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.92 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
 struct HomeView: View {
     @ObservedObject private var identity = AgentIdentity.shared
     @EnvironmentObject var session: HubSession
@@ -90,6 +78,7 @@ struct HomeView: View {
                                             .monospacedDigit()
                                             .foregroundStyle(ChatSurface.spark)
                                             .contentTransition(.numericText())
+                                            .transition(.enterScaleFade)
                                     }
                                     Image(systemName: "chevron.right")
                                         .font(.caption2)
@@ -99,6 +88,7 @@ struct HomeView: View {
                                     Text("Nothing due. Dated cards from any project land here.")
                                         .font(.brandCaption)
                                         .foregroundStyle(ChatSurface.muted)
+                                        .transition(.enterScaleFade)
                                 } else {
                                     ForEach(snap.todos.prefix(3)) { todo in
                                         HStack(spacing: 8) {
@@ -114,12 +104,14 @@ struct HomeView: View {
                                                 .font(.inter(11, weight: .semibold))
                                                 .foregroundStyle(dueBucket(todo.dueDate).accent)
                                         }
+                                        .transition(.enterScaleFade)
                                     }
                                 }
                             }
+                            .clipped()
                         }
                     }
-                    .buttonStyle(PressableCard())
+                    .buttonStyle(.pressable)
 
                     // Recent activity (the hub's durable journal). Rows land
                     // where the event lives.
@@ -132,12 +124,15 @@ struct HomeView: View {
                                 Text("All quiet. \(identity.nameCapitalized) will note goal moves, decisions, and Librarian passes here.")
                                     .font(.brandCaption)
                                     .foregroundStyle(ChatSurface.muted)
+                                    .transition(.enterScaleFade)
                             } else {
                                 ForEach(snap.activity.prefix(8)) { row in
                                     activityRow(row)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                         }
+                        .clipped()
                     }
 
                     // The companion superpower, said plainly — and a door to it.
@@ -157,7 +152,7 @@ struct HomeView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    .buttonStyle(PressableCard())
+                    .buttonStyle(.pressable)
                 }
                 .padding()
             }
@@ -214,7 +209,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .buttonStyle(PressableCard())
+        .buttonStyle(.pressable)
         .accessibilityLabel("\(label): \(value.map(String.init) ?? "unknown"), \(hint). Opens \(label).")
     }
 
@@ -259,7 +254,7 @@ struct HomeView: View {
                 taps += 1
                 tab = dest
             } label: { content }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         } else {
             content
         }
@@ -297,19 +292,20 @@ struct HomeView: View {
         // being asked. Never reintroduce a decode here: a health check that
         // fails on payload shape cannot distinguish "hub is down" from "hub
         // answered in a format I didn't expect", and those need opposite fixes.
-        snap.healthy = ((try? await APIClient.shared.send("/status", method: "GET")) != nil)
+        let healthy = ((try? await APIClient.shared.send("/status", method: "GET")) != nil)
+        Motion.animate(Motion.enter) { snap.healthy = healthy }
         if let d = try? await APIClient.shared.get("/api/decisions", as: Decisions.self) {
-            withAnimation(Motion.spring) { snap.decisionsPending = d.summary?.total_pending }
+            Motion.animate(Motion.expand) { snap.decisionsPending = d.summary?.total_pending }
         }
         if let g = try? await APIClient.shared.get("/api/goals/active", as: Goals.self) {
-            withAnimation(Motion.spring) { snap.goalsActive = g.goals.count }
+            Motion.animate(Motion.expand) { snap.goalsActive = g.goals.count }
         }
         // The durable journal (#619); tolerant of the route not being live yet.
         if let a = try? await APIClient.shared.get("/api/activity", as: Activity.self) {
-            snap.activity = a.items ?? []
+            Motion.animate(Motion.expand) { snap.activity = a.items ?? [] }
         }
         if let due = try? await APIClient.shared.get("/api/cards/due", as: [DueCard].self) {
-            withAnimation(Motion.spring) { snap.todos = due }
+            Motion.animate(Motion.expand) { snap.todos = due }
         }
     }
 }

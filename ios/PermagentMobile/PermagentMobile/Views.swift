@@ -17,6 +17,8 @@ struct PairingView: View {
     @State private var cameraState: CameraState = .checking
     @State private var scannerID = UUID()
     @State private var isPairing = false
+    /// Bumped by a failed pairing attempt only (never a keystroke) — drives the shake.
+    @State private var shakeCount = 0
 
     var body: some View {
         ScrollView {
@@ -49,32 +51,40 @@ struct PairingView: View {
             }
             .padding(.horizontal, 32)
 
-            RaisedCard {
-                TextField("http://your-mac.tailnet.ts.net/ui/#claim=…", text: $url)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.jetbrainsMono(13))
-                    .foregroundStyle(ChatSurface.text)
-                    .tint(ChatSurface.spark)
+            // The field, its error text and the button shake together on a
+            // failed attempt (rule 3); the red text is the non-motion signal.
+            VStack(spacing: 20) {
+                RaisedCard {
+                    TextField("http://your-mac.tailnet.ts.net/ui/#claim=…", text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.jetbrainsMono(13))
+                        .foregroundStyle(ChatSurface.text)
+                        .tint(ChatSurface.spark)
+                }
+                .padding(.horizontal, 24)
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(Brand.danger)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                        .transition(.enterScaleFade)
+                }
+                SparkCTA(
+                    title: isPairing ? "Connecting…" : "Connect with pasted link",
+                    enabled: !(isPairing || url.trimmingCharacters(in: .whitespaces).isEmpty)
+                ) {
+                    Task { await pair(using: url) }
+                }
+                .padding(.horizontal, 24)
             }
-            .padding(.horizontal, 24)
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(Brand.danger)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-            }
-            SparkCTA(
-                title: isPairing ? "Connecting…" : "Connect with pasted link",
-                enabled: !(isPairing || url.trimmingCharacters(in: .whitespaces).isEmpty)
-            ) {
-                Task { await pair(using: url) }
-            }
-            .padding(.horizontal, 24)
+            .shake(trigger: shakeCount)
             Spacer(minLength: 28)
             }
             .frame(maxWidth: .infinity)
+            .motion(Motion.enter, value: errorMessage)
+            .motion(Motion.enter, value: cameraState)
         }
         .background(ChatSurface.bg.ignoresSafeArea())
         .task { await prepareCamera() }
@@ -88,7 +98,9 @@ struct PairingView: View {
                 .foregroundStyle(ChatSurface.muted)
                 .tint(ChatSurface.spark)
                 .frame(height: 210)
+                .transition(.enterScaleFade)
         case .ready:
+            Group {
             ZStack(alignment: .bottom) {
                 QRScannerView(
                     onCode: { code in
@@ -122,6 +134,8 @@ struct PairingView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(ChatSurface.spark)
             }
+            }
+            .transition(.enterScaleFade)
         case .denied:
             cameraNotice(
                 icon: "camera.fill",
@@ -148,6 +162,7 @@ struct PairingView: View {
             .padding(.vertical, 8)
         }
         .padding(.horizontal, 24)
+        .transition(.enterScaleFade)
     }
 
     private func prepareCamera() async {
@@ -174,6 +189,7 @@ struct PairingView: View {
         let result = await session.pair(from: value)
         isPairing = false
         guard case .failure(let error) = result else { return }
+        shakeCount += 1
         switch error {
         case .malformedURL:
             errorMessage = "That isn’t a valid pairing URL. On your Mac, open Settings → Devices and scan or copy a fresh link containing #claim= or #token=."
@@ -301,6 +317,8 @@ struct InboxView: View {
     @State private var busy: Set<String> = []
     @State private var errorText: String?
     @State private var resolvedCount = 0
+    /// Per-card shake counters, bumped only when that card's answer fails.
+    @State private var shakes: [String: Int] = [:]
 
     var body: some View {
         NavigationStack {
@@ -309,6 +327,7 @@ struct InboxView: View {
                     if let errorText {
                         Text(errorText).font(.brandCaption).foregroundStyle(Brand.danger)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .transition(.enterScaleFade)
                     }
                     if items.isEmpty {
                         SparkEmptyState(
@@ -316,6 +335,7 @@ struct InboxView: View {
                             caption: "\(identity.nameCapitalized) surfaces risk gates, reviews, and unblock requests here — approve or send back with a tap."
                         )
                         .padding(.top, 110)
+                        .transition(.enterScaleFade)
                     }
                     ForEach(items) { d in
                         RaisedCard {
@@ -337,9 +357,12 @@ struct InboxView: View {
                                 actions(for: d)
                             }
                         }
+                        .shake(trigger: shakes[d.id] ?? 0)
+                        .transition(.enterScaleFade)
                     }
                 }
                 .padding()
+                .motion(Motion.enter, value: errorText)
             }
             .background(ChatSurface.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -391,7 +414,7 @@ struct InboxView: View {
                 .foregroundStyle(tint)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .disabled(busy.contains(d.id))
     }
 
@@ -405,8 +428,9 @@ struct InboxView: View {
             do {
                 _ = try await APIClient.shared.post("/api/decisions/\(id)/answer", body: Body(answer: verb), as: Resp.self)
                 resolvedCount += 1
-                withAnimation(Motion.spring) { items.removeAll { $0.id == id } }
+                Motion.animate(Motion.expand) { items.removeAll { $0.id == id } }
             } catch {
+                shakes[id, default: 0] += 1
                 errorText = "Couldn't submit that — check the hub, or answer on the desktop."
             }
             busy.remove(id)
@@ -416,7 +440,7 @@ struct InboxView: View {
     func load() async {
         struct Resp: Decodable { let items: [OpenDecision] }
         if let resp = try? await APIClient.shared.get("/api/decisions", as: Resp.self) {
-            items = resp.items
+            Motion.animate(Motion.expand) { items = resp.items }
         }
     }
 }
@@ -472,12 +496,14 @@ struct ChatDecisionStrip: View {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(ChatSurface.border, lineWidth: 1)
                     )
+                    .transition(.enterScaleFade)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
             }
         }
+        .motion(Motion.expand, value: items.map(\.id))
         .task {
             await load()
             while !Task.isCancelled {
@@ -530,6 +556,7 @@ struct GoalsView: View {
                             caption: "Dispatched goals appear here the moment they start running on the hub."
                         )
                         .padding(.top, 110)
+                        .transition(.enterScaleFade)
                     }
                     ForEach(goals) { g in
                         RaisedCard {
@@ -544,9 +571,11 @@ struct GoalsView: View {
                                     .foregroundStyle(ChatSurface.dim)
                             }
                         }
+                        .transition(.enterScaleFade)
                     }
                 }
                 .padding()
+                .motion(Motion.expand, value: goals.map(\.id))
             }
             .background(ChatSurface.bg.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -602,7 +631,7 @@ struct ReasoningDisclosure: View {
         VStack(alignment: .leading, spacing: 5) {
             Button {
                 userToggled = true
-                withAnimation(Motion.ease) { expanded.toggle() }
+                Motion.animate(Motion.enter) { expanded.toggle() }
             } label: {
                 HStack(spacing: 5) {
                     Text("✦").foregroundStyle(Brand.cyanInk).opacity(hasAnswer ? 0.65 : 1)
@@ -615,7 +644,7 @@ struct ReasoningDisclosure: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             if expanded {
                 Text(thinking)
                     .font(.system(size: 12.5))
@@ -625,10 +654,14 @@ struct ReasoningDisclosure: View {
                     .overlay(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 1).fill(Brand.borderHi).frame(width: 2)
                     }
+                    // Grows from its own header (rule 1); the height itself is
+                    // free layout, clipped while it animates (rule 5).
+                    .transition(.enterFrom(.top))
             }
         }
+        .clipped()
         .onChange(of: hasAnswer) { _, has in
-            if has && !userToggled { withAnimation(Motion.ease) { expanded = false } }
+            if has && !userToggled { Motion.animate(Motion.enter) { expanded = false } }
         }
     }
 }
@@ -686,7 +719,7 @@ struct ChatView: View {
                 sessionId = id
                 browsingNonCurrent = false
                 sessionError = nil
-                withAnimation(Motion.ease) { messages = [] }
+                Motion.animate(Motion.enter) { messages = [] }
             } catch {
                 sessionError = Self.describeChatFailure(error)
             }
@@ -704,7 +737,7 @@ struct ChatView: View {
             sessionId = id
             browsingNonCurrent = id != currentChat.appliedId
             sessionError = nil
-            withAnimation(Motion.spring) { messages = loaded }
+            Motion.animate(Motion.expand) { messages = loaded }
         } catch {
             sessionError = Self.describeChatFailure(error)
         }
@@ -729,7 +762,7 @@ struct ChatView: View {
         sessionError = nil
         hubTurnLive = false
         let loaded = (try? await MobileSession.adopt(id)) ?? []
-        withAnimation(Motion.ease) { messages = loaded }
+        Motion.animate(Motion.enter) { messages = loaded }
     }
 
     /// Name the failure. One catch-all string ("Couldn't reach …") sent Jesse
@@ -787,14 +820,18 @@ struct ChatView: View {
                             VStack(alignment: .leading, spacing: 18) {
                                 if messages.isEmpty {
                                     emptyState
+                                        .transition(.enterScaleFade)
                                 }
                                 ForEach(messages) { row($0) }
                                 if hubTurnLive {
                                     catchingUpRow
+                                        .transition(.enterScaleFade)
                                 }
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
+                            .motion(Motion.enter, value: hubTurnLive)
+                            .motion(Motion.enter, value: messages.isEmpty)
                         }
                         // Drag the transcript down to put the keyboard away —
                         // the native idiom, and the one people try first. A
@@ -806,7 +843,7 @@ struct ChatView: View {
                         .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
                         .onChange(of: messages.count) { _, _ in
                             if let last = messages.last {
-                                withAnimation(Motion.spring) { proxy.scrollTo(last.id, anchor: .bottom) }
+                                Motion.animate(Motion.expand) { proxy.scrollTo(last.id, anchor: .bottom) }
                             }
                         }
                     }
@@ -871,7 +908,7 @@ struct ChatView: View {
                 if note.userInfo?["finished"] as? Bool == true {
                     Task {
                         if let loaded = try? await MobileSession.adopt(sid) {
-                            withAnimation(Motion.ease) { messages = loaded }
+                            Motion.animate(Motion.enter) { messages = loaded }
                         }
                     }
                 } else if !hubTurnLive {
@@ -897,6 +934,7 @@ struct ChatView: View {
                     .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                     .glassChrome(in: Circle(), interactive: true)
             }
+            .buttonStyle(.pressable)
             .accessibilityLabel("Past conversations")
 
             Spacer()
@@ -909,7 +947,7 @@ struct ChatView: View {
                 .foregroundStyle(ChatSurface.text)
                 .frame(minHeight: DesignPolicy.controlSize)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("\(identity.nameCapitalized), model settings")
 
             Spacer()
@@ -928,6 +966,7 @@ struct ChatView: View {
                     .glassChrome(in: Circle(), interactive: true)
             }
             .disabled(messages.isEmpty && sessionId == nil)
+            .buttonStyle(.pressable)
             .accessibilityLabel("New conversation")
         }
         .padding(.horizontal, 16)
@@ -991,7 +1030,7 @@ struct ChatView: View {
             }
         }
         .id(m.id)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(.enterFrom(.bottom))
     }
 
     // ── Composer ────────────────────────────────────────────────────────────
@@ -1028,6 +1067,7 @@ struct ChatView: View {
                         .foregroundStyle(ChatSurface.text)
                         .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                 }
+                .buttonStyle(.pressable)
                 Button {
                     showingModelPicker = true
                 } label: {
@@ -1046,7 +1086,7 @@ struct ChatView: View {
                     .frame(minHeight: DesignPolicy.controlSize)
                     .background(ChatSurface.control, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .accessibilityLabel(modelSelection.accessibilityLabel(scope: .chat))
                 .accessibilityHint("Applies to the next chat turn.")
                 Spacer()
@@ -1063,10 +1103,10 @@ struct ChatView: View {
                             .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                             .background(ChatSurface.spark, in: Circle())
                     }
+                    .buttonStyle(.pressable)
                     .disabled(!canSend)
-                    .opacity(canSend ? 1 : 0.5)
                     .accessibilityLabel("Send")
-                    .transition(.scale.combined(with: .opacity))
+                    .transition(.enterScaleFade)
                 } else {
                     dictateButton
                     Button { AppRoute.shared.talk() } label: {
@@ -1076,13 +1116,14 @@ struct ChatView: View {
                             .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
                             .background(ChatSurface.spark, in: Circle())
                     }
+                    .buttonStyle(.pressable)
                     .disabled(dictation.isRecording)
                     .accessibilityLabel("Talk with \(identity.name)")
-                    .transition(.scale.combined(with: .opacity))
+                    .transition(.enterScaleFade)
                 }
             }
         }
-        .animation(Motion.ease, value: hasDraft)
+        .motion(Motion.expand, value: hasDraft)
         .padding(16)
         .glassChrome(in: RoundedRectangle(cornerRadius: DesignPolicy.composerRadius, style: .continuous))
         .padding(.horizontal, 16)
@@ -1107,7 +1148,10 @@ struct ChatView: View {
             }
             .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
             .background(dictation.isRecording ? AnyShapeStyle(Brand.danger) : AnyShapeStyle(ChatSurface.control), in: Circle())
+            .motion(Motion.enter, value: dictation.isRecording)
+            .motion(Motion.enter, value: transcribing)
         }
+        .buttonStyle(.pressable)
         .disabled(transcribing)
         .accessibilityLabel(dictation.isRecording ? "Stop dictating" : "Dictate")
     }
@@ -1156,7 +1200,7 @@ struct ChatView: View {
         draft = ""
         sending = true
         sentCount += 1
-        withAnimation(Motion.spring) {
+        Motion.animate(Motion.expand) {
             messages.append(ChatBubble(role: "user", text: text))
             messages.append(ChatBubble(role: "assistant", text: ""))
         }
@@ -1214,7 +1258,7 @@ struct ChatView: View {
                 if ChatConnection.isLoss(error) {
                     hubTurnLive = true
                     if idx < messages.count && messages[idx].text.isEmpty && messages[idx].thinking.isEmpty {
-                        withAnimation(Motion.ease) { _ = messages.popLast() }
+                        Motion.animate(Motion.enter) { _ = messages.popLast() }
                     }
                     if scenePhase == .active {
                         await catchUpFromHub()
@@ -1255,7 +1299,7 @@ struct ChatView: View {
     private func catchUpFromHub() async {
         guard let sid = sessionId else { hubTurnLive = false; return }
         if let loaded = try? await MobileSession.adopt(sid) {
-            withAnimation(Motion.ease) { messages = loaded }
+            Motion.animate(Motion.enter) { messages = loaded }
         }
         do {
             for try await event in APIClient.shared.sessionEvents(sessionId: sid) {
@@ -1270,7 +1314,7 @@ struct ChatView: View {
                     hubTurnLive = true
                 case .finished:
                     if let loaded = try? await MobileSession.adopt(sid) {
-                        withAnimation(Motion.ease) { messages = loaded }
+                        Motion.animate(Motion.enter) { messages = loaded }
                     }
                     hubTurnLive = false
                     return
@@ -1282,7 +1326,7 @@ struct ChatView: View {
         }
         // Stream ended without a terminal frame — re-sync and settle.
         if let loaded = try? await MobileSession.adopt(sid) {
-            withAnimation(Motion.ease) { messages = loaded }
+            Motion.animate(Motion.enter) { messages = loaded }
         }
         hubTurnLive = false
     }

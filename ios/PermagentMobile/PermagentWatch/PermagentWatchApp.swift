@@ -28,6 +28,7 @@ struct PermagentWatchApp: App {
         WindowGroup {
             WatchHomeView()
                 .environmentObject(relay)
+                .themeInstant()
                 .task { relay.start() }
         }
     }

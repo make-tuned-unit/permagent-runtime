@@ -30,6 +30,8 @@ struct MeetingView: View {
     @State private var micDenied = false
     @State private var confirmingDelete: UUID?
     @State private var recordTaps = 0
+    /// Bumped when starting a recording fails — shakes the arm card beside the red text.
+    @State private var shakeCount = 0
 
     /// The project sheet serves two callers: arming a new recording, and
     /// giving a home to a recording that was stranded without one.
@@ -49,19 +51,32 @@ struct MeetingView: View {
             VStack(spacing: 16) {
                 if capture.isRecording {
                     liveCard
+                        .transition(.enterScaleFade)
                 } else {
                     armCard
+                        .shake(trigger: shakeCount)
+                        .transition(.enterScaleFade)
                 }
                 if let errorText {
                     errorCard(errorText)
+                        .transition(.enterScaleFade)
                 }
                 if !store.unfinished.isEmpty {
                     queueSection
+                        .transition(.enterScaleFade)
                 }
                 truthCard
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 18)
+            .motion(Motion.enter, value: capture.isRecording)
+            .motion(Motion.enter, value: errorText)
+            .motion(Motion.expand, value: store.unfinished.isEmpty)
+            .motion(Motion.enter, value: uploader.isDraining)
+            .motion(Motion.enter, value: chosenProject?.id)
+            .motion(Motion.enter, value: capture.lastProblem)
+            .motion(Motion.enter, value: uploader.lastError)
+            .motion(Motion.expand, value: store.unfinished.map(\.id))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { AppBackdrop() }
@@ -128,7 +143,7 @@ struct MeetingView: View {
                         .font(.caption).foregroundStyle(ChatSurface.dim)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
 
             if let free = MeetingCapture.freeMegabytes(), free < 600 {
                 Text("Only \(Int(free)) MB free on this phone. Audio waiting to send takes about \(Int(MeetingCapture.megabytesPerHour)) MB an hour.")
@@ -142,6 +157,7 @@ struct MeetingView: View {
             if chosenProject == nil {
                 Text("Pick a project first — that is where the notes and follow-ups go.")
                     .font(.caption2).foregroundStyle(ChatSurface.dim)
+                    .transition(.enterScaleFade)
             }
         }
     }
@@ -170,7 +186,7 @@ struct MeetingView: View {
                 .contentTransition(.numericText())
                 .foregroundStyle(ChatSurface.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(Motion.ease, value: Int(capture.elapsed))
+                .motion(Motion.enter, value: Int(capture.elapsed))
 
             LevelMeter(levels: capture.levels)
 
@@ -182,6 +198,7 @@ struct MeetingView: View {
 
             if let problem = capture.lastProblem {
                 Text(problem).font(.brandCaption).foregroundStyle(Brand.warning)
+                    .transition(.enterScaleFade)
             }
 
             SparkCTA(title: "Stop and write it up", systemImage: "stop.fill") {
@@ -227,10 +244,12 @@ struct MeetingView: View {
             if let error = uploader.lastError {
                 Text(error).font(.brandCaption).foregroundStyle(Brand.warning)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                    .transition(.enterScaleFade)
             }
 
             ForEach(store.unfinished) { recording in
                 queueRow(recording)
+                    .transition(.enterScaleFade)
             }
         }
     }
@@ -395,12 +414,14 @@ struct MeetingView: View {
         Task {
             guard await capture.requestPermission() == .granted else {
                 micDenied = true
+                shakeCount += 1
                 errorText = "Microphone access is off for Permagent. Turn it on in Settings to record a meeting."
                 return
             }
             do {
                 try capture.start(projectId: project.id, projectName: project.name)
             } catch {
+                shakeCount += 1
                 errorText = "Couldn't start the microphone — close other recording apps and try again."
             }
         }

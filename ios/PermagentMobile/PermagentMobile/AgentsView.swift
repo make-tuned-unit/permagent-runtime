@@ -21,12 +21,15 @@ struct AgentsView: View {
     @State private var busy: Set<String> = []
     @State private var stopCount = 0
     @State private var gateEnabled: [String: Bool] = [:]
+    /// Shake counters keyed by job id / gate key, bumped only when that action failed.
+    @State private var shakes: [String: Int] = [:]
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
                 if let errorText {
                     HubErrorCard(text: errorText) { await load() }
+                        .transition(.enterScaleFade)
                 }
 
                 RaisedCard {
@@ -48,8 +51,13 @@ struct AgentsView: View {
                                  : "Checking…")
                                 .font(.brandCaption)
                                 .foregroundStyle(ChatSurface.muted)
+                                .transition(.enterScaleFade)
                         } else {
-                            ForEach(running) { job in runningRow(job) }
+                            ForEach(running) { job in
+                                runningRow(job)
+                                    .shake(trigger: shakes[job.id] ?? 0)
+                                    .transition(.enterScaleFade)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -66,8 +74,13 @@ struct AgentsView: View {
                                  : "Loading…")
                                 .font(.brandCaption)
                                 .foregroundStyle(ChatSurface.muted)
+                                .transition(.enterScaleFade)
                         } else {
-                            ForEach(workers) { worker in workerRow(worker) }
+                            ForEach(workers) { worker in
+                                workerRow(worker)
+                                    .shake(trigger: shakes[worker.gate?.config_key ?? ""] ?? 0)
+                                    .transition(.enterScaleFade)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -79,10 +92,15 @@ struct AgentsView: View {
                             Text("DISPATCH")
                                 .font(.brandLabel).tracking(0.88)
                                 .foregroundStyle(ChatSurface.dim)
-                            ForEach(dispatch) { persona in dispatchRow(persona) }
+                            ForEach(dispatch) { persona in
+                                dispatchRow(persona)
+                                    .shake(trigger: shakes[persona.gate?.config_key ?? ""] ?? 0)
+                                    .transition(.enterScaleFade)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .transition(.enterScaleFade)
                 }
 
                 RaisedCard {
@@ -98,6 +116,11 @@ struct AgentsView: View {
                 }
             }
             .padding()
+            .motion(Motion.expand, value: errorText)
+            .motion(Motion.expand, value: running.map(\.id))
+            .motion(Motion.expand, value: workers.map(\.id))
+            .motion(Motion.expand, value: dispatch.map(\.id))
+            .motion(Motion.expand, value: loaded)
         }
         .background { AppBackdrop() }
         .navigationTitle("Agents at work")
@@ -133,7 +156,7 @@ struct AgentsView: View {
                     .foregroundStyle(Brand.onDanger)
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .disabled(busy.contains(job.id))
         }
     }
@@ -244,6 +267,7 @@ struct AgentsView: View {
                 try await APIClient.shared.upsertConfig(key, value: value)
             } catch {
                 gateEnabled[key] = prev
+                shakes[key, default: 0] += 1
                 errorText = "Couldn't update that switch — is the hub awake?"
             }
         }
@@ -259,6 +283,7 @@ struct AgentsView: View {
                 stopCount += 1
                 await load()
             } catch {
+                shakes[job.id, default: 0] += 1
                 errorText = "Couldn't stop \(job.name) — check the hub, or use the desktop."
             }
             busy.remove(job.id)

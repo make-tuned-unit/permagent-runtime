@@ -2159,6 +2159,7 @@ private struct BlobOrb: View {
 
 struct VoiceView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// An already-resolved hub session, when the caller has one. `nil` means
     /// "resolve it yourself" — see `VoiceEngine.start(sessionId:)`.
     var sessionId: String? = nil
@@ -2238,7 +2239,8 @@ struct VoiceView: View {
             teachWord: engine.teachWord,
             diameter: diameter
         )
-        .onTapGesture {
+        // A Button underneath, so the PRESS answers (scale 0.97), not the release.
+        .pressable {
             if engine.teachWord != nil { return }
             engine.interrupt()
         }
@@ -2251,7 +2253,7 @@ struct VoiceView: View {
             .font(.brandLabel)
             .foregroundStyle(statusColor)
             .padding(.top, 4)
-            .animation(Motion.ease, value: engine.state)
+            .motion(Motion.expand, value: engine.state)
     }
 
     private var header: some View {
@@ -2271,7 +2273,7 @@ struct VoiceView: View {
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("Open \(AgentIdentity.shared.displayName) agent controls")
             .accessibilityHint("Shows active and background agents.")
             Spacer()
@@ -2293,8 +2295,9 @@ struct VoiceView: View {
                 .foregroundStyle(Brand.text)
                 .frame(minWidth: 38, minHeight: 38)
                 .padding(.horizontal, modelSelection.voiceModel.isEmpty ? 0 : 8)
+                .glassChrome(in: Capsule(), interactive: true)
             }
-            .glassChrome(in: Capsule(), interactive: true)
+            .buttonStyle(.pressable)
             .accessibilityLabel(modelSelection.accessibilityLabel(scope: .voice))
             .accessibilityHint("Applies to the next spoken turn.")
             Button {
@@ -2305,8 +2308,9 @@ struct VoiceView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Brand.text)
                     .frame(width: 38, height: 38)
+                    .glassChrome(in: Circle(), interactive: true)
             }
-            .glassChrome(in: Circle(), interactive: true)
+            .buttonStyle(.pressable)
             .accessibilityLabel("End voice conversation")
         }
         .padding(.top, 16)
@@ -2318,12 +2322,14 @@ struct VoiceView: View {
                 VoiceReplyTranscriptView(text: engine.reply, highlight: engine.replyHighlight?.range)
                     .frame(height: VoiceConversationLayout.assistantChatHeight)
                     .accessibilityLabel("Agent reply")
+                    .transition(.enterScaleFade)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: engine.reply.isEmpty ? 34 : VoiceConversationLayout.assistantChatHeight)
         .padding(.horizontal, 8)
-        .animation(Motion.ease, value: engine.reply)
+        // Keyed on the structural change, never on the text: `reply` grows per segment.
+        .motion(Motion.expand, value: engine.reply.isEmpty)
     }
 
     /// Status, teaching, and enrollment prompts stay independent from the
@@ -2337,6 +2343,7 @@ struct VoiceView: View {
                     .font(.brandCaption.weight(.semibold))
                     .foregroundStyle(Brand.cyanInk)
                     .accessibilityLabel("Say \(word)")
+                    .transition(.enterScaleFade)
             }
             if let prompt = engine.enrollPrompt, !prompt.isEmpty {
                 Text(prompt)
@@ -2344,6 +2351,7 @@ struct VoiceView: View {
                     .foregroundStyle(Brand.text)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("Enrollment prompt")
+                    .transition(.enterScaleFade)
             }
             if let notice = engine.notice, !notice.isEmpty {
                 Text(notice)
@@ -2351,6 +2359,7 @@ struct VoiceView: View {
                     .foregroundStyle(Brand.warning)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("Voice status")
+                    .transition(.enterScaleFade)
             }
             if case .failed(let why) = engine.state {
                 Text(why)
@@ -2358,6 +2367,7 @@ struct VoiceView: View {
                     .foregroundStyle(Brand.danger)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("Voice unavailable")
+                    .transition(.enterScaleFade)
             }
             if engine.lastClipboard != nil {
                 Button("Copy again") {
@@ -2365,14 +2375,17 @@ struct VoiceView: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Brand.cyanInk)
+                .buttonStyle(.pressable)
+                .transition(.enterScaleFade)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 34, maxHeight: 96)
         .padding(.horizontal, 8)
-        .animation(Motion.ease, value: engine.notice)
-        .animation(Motion.ease, value: engine.teachWord)
-        .animation(Motion.ease, value: engine.enrollPrompt)
+        .motion(Motion.expand, value: engine.notice)
+        .motion(Motion.expand, value: engine.teachWord)
+        .motion(Motion.expand, value: engine.enrollPrompt)
+        .motion(Motion.expand, value: engine.lastClipboard != nil)
     }
 
     private var liveTranscript: some View {
@@ -2401,18 +2414,21 @@ struct VoiceView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("What you said")
                 .accessibilityValue(engine.transcript.isEmpty ? engine.transcriptPartial : engine.transcript)
+                .transition(.enterScaleFade)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: DesignPolicy.voiceCaptionHeight(accessibilitySize: dynamicTypeSize.isAccessibilitySize), alignment: .bottom)
-        .animation(Motion.ease, value: engine.transcript)
-        .animation(Motion.ease, value: engine.transcriptPartial)
+        // Only the appearance of text animates; partials arrive several times a second.
+        .motion(Motion.expand, value: engine.transcript.isEmpty)
+        .motion(Motion.expand, value: engine.transcriptPartial.isEmpty)
     }
 
     private var controls: some View {
         VStack(spacing: 18) {
             if !engine.handsFree {
                 pushToTalkButton
+                    .transition(.enterScaleFade)
             }
             Button {
                 engine.handsFree.toggle()
@@ -2426,14 +2442,16 @@ struct VoiceView: View {
                 .foregroundStyle(engine.handsFree ? Brand.cyanInk : Brand.textMuted)
                 .padding(.horizontal, 22)
                 .frame(minHeight: DesignPolicy.controlSize)
+                .glassChrome(in: Capsule(), interactive: true)
             }
-            .glassChrome(in: Capsule(), interactive: true)
+            .buttonStyle(.pressable)
             .disabled(!interactable)
             .accessibilityLabel(engine.handsFree ? "Hands-free enabled. Tap to switch to push to talk." : "Enable hands-free voice.")
-            .animation(Motion.ease, value: engine.handsFree)
+            .motion(Motion.expand, value: engine.handsFree)
 
         }
         .padding(.bottom, 12)
+        .motion(Motion.expand, value: engine.handsFree)
     }
 
     private var pushToTalkButton: some View {
@@ -2447,8 +2465,8 @@ struct VoiceView: View {
                 .font(.system(size: 28, weight: .semibold))
                 .foregroundStyle(pressing ? Brand.onAccent : Brand.cyan)
         }
-        .scaleEffect(pressing ? 1.08 : 1)
-        .animation(Motion.spring, value: pressing)
+        .scaleEffect(pressing && !reduceMotion ? 1.08 : 1)
+        .motion(Motion.expand, value: pressing)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in

@@ -293,6 +293,9 @@ targets:
       # here — without a microphone, a hub, or the app target.
       - path: PermagentMobile/MeetingQueue.swift
       - path: Shared/WatchBridge.swift
+      # The shared motion kit (tokens, rubber band, shake offsets). SwiftUI only,
+      # no Theme.swift dependency, so the test bundle can compile it directly.
+      - path: Shared/Motion.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.tests
