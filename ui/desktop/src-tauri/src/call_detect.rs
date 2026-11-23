@@ -163,8 +163,16 @@ pub enum Reason {
 /// What the tracker decided; `emit_transitions` turns these into events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transition {
-    Signal { tab: u32, mic: Capture, camera: Capture, since_ms: i64 },
-    Cleared { tab: u32, reason: Reason },
+    Signal {
+        tab: u32,
+        mic: Capture,
+        camera: Capture,
+        since_ms: i64,
+    },
+    Cleared {
+        tab: u32,
+        reason: Reason,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -189,7 +197,13 @@ struct Tab {
 
 impl Tab {
     fn new() -> Tab {
-        Tab { committed: IDLE, pending: None, session_since: None, idle_since: None, dismissed: false }
+        Tab {
+            committed: IDLE,
+            pending: None,
+            session_since: None,
+            idle_since: None,
+            dismissed: false,
+        }
     }
 }
 
@@ -229,8 +243,15 @@ impl Tracker {
             return None;
         }
         let pending = match entry.pending {
-            Some(p) if p.raw == raw => Pending { count: p.count + 1, ..p },
-            _ => Pending { raw, count: 1, first_ms: now_ms },
+            Some(p) if p.raw == raw => Pending {
+                count: p.count + 1,
+                ..p
+            },
+            _ => Pending {
+                raw,
+                count: 1,
+                first_ms: now_ms,
+            },
         };
         if pending.count < DEBOUNCE_POLLS {
             entry.pending = Some(pending);
@@ -253,7 +274,12 @@ impl Tracker {
                 pending.first_ms
             }
         };
-        Some(Transition::Signal { tab, mic: raw.0, camera: raw.1, since_ms })
+        Some(Transition::Signal {
+            tab,
+            mic: raw.0,
+            camera: raw.1,
+            since_ms,
+        })
     }
 
     /// Sessions whose grace has run out.
@@ -265,7 +291,10 @@ impl Tracker {
                     t.session_since = None;
                     t.idle_since = None;
                     t.dismissed = false;
-                    out.push(Transition::Cleared { tab: *tab, reason: Reason::Ended });
+                    out.push(Transition::Cleared {
+                        tab: *tab,
+                        reason: Reason::Ended,
+                    });
                 }
             }
         }
@@ -275,8 +304,14 @@ impl Tracker {
     /// Tabs the tracker knows that are no longer live. A tab must be missing on
     /// two consecutive polls before it is `gone`: the first miss only marks it.
     fn reconcile(&mut self, live: &[u32]) -> Vec<Transition> {
-        self.missing.retain(|t| !live.contains(t) && self.tabs.contains_key(t));
-        let absent: Vec<u32> = self.tabs.keys().copied().filter(|t| !live.contains(t)).collect();
+        self.missing
+            .retain(|t| !live.contains(t) && self.tabs.contains_key(t));
+        let absent: Vec<u32> = self
+            .tabs
+            .keys()
+            .copied()
+            .filter(|t| !live.contains(t))
+            .collect();
         let mut out = Vec::new();
         for tab in absent {
             if self.missing.contains(&tab) {
@@ -299,11 +334,18 @@ impl Tracker {
         }
         self.missing.remove(&tab);
         let state = self.tabs.remove(&tab)?;
-        state.session_since.map(|_| Transition::Cleared { tab, reason })
+        state
+            .session_since
+            .map(|_| Transition::Cleared { tab, reason })
     }
 
     /// One poll: observations first, then tabs that vanished, then expired graces.
-    pub fn apply(&mut self, now_ms: i64, reads: &[(u32, Option<Pair>)], live: &[u32]) -> Vec<Transition> {
+    pub fn apply(
+        &mut self,
+        now_ms: i64,
+        reads: &[(u32, Option<Pair>)],
+        live: &[u32],
+    ) -> Vec<Transition> {
         let mut out = Vec::new();
         for (tab, raw) in reads {
             if !live.contains(tab) {
@@ -456,7 +498,10 @@ pub fn normalize_host(raw: &str) -> Option<String> {
         if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
             return None;
         }
-        if !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-') {
+        if !bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
             return None;
         }
     }
@@ -469,7 +514,10 @@ pub fn normalize_bundle_id(raw: &str) -> Option<String> {
     if id.is_empty() || id.len() > 255 {
         return None;
     }
-    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
         return None;
     }
     Some(id.to_string())
@@ -499,18 +547,27 @@ impl NeverList {
             if list.entries.len() >= MAX_NEVER {
                 break;
             }
-            let Some(id) = normalize_id(e.kind, &e.id) else { continue };
+            let Some(id) = normalize_id(e.kind, &e.id) else {
+                continue;
+            };
             if list.contains(e.kind, &id) {
                 continue;
             }
-            list.entries.push(NeverEntry { kind: e.kind, id, added_ms: e.added_ms });
+            list.entries.push(NeverEntry {
+                kind: e.kind,
+                id,
+                added_ms: e.added_ms,
+            });
         }
         list
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(&NeverFile { version: 1, entries: self.entries.clone() })
-            .unwrap_or_else(|_| "{\"version\":1,\"entries\":[]}".to_string())
+        serde_json::to_string_pretty(&NeverFile {
+            version: 1,
+            entries: self.entries.clone(),
+        })
+        .unwrap_or_else(|_| "{\"version\":1,\"entries\":[]}".to_string())
     }
 
     pub fn entries(&self) -> &[NeverEntry] {
@@ -535,12 +592,18 @@ impl NeverList {
         if self.entries.len() >= MAX_NEVER {
             return Err(format!("The list is full ({MAX_NEVER}). Remove one first."));
         }
-        self.entries.push(NeverEntry { kind, id, added_ms: now_ms });
+        self.entries.push(NeverEntry {
+            kind,
+            id,
+            added_ms: now_ms,
+        });
         Ok(())
     }
 
     pub fn remove(&mut self, kind: NeverKind, raw: &str) -> bool {
-        let Some(id) = normalize_id(kind, raw) else { return false };
+        let Some(id) = normalize_id(kind, raw) else {
+            return false;
+        };
         let before = self.entries.len();
         self.entries.retain(|e| !(e.kind == kind && e.id == id));
         self.entries.len() != before
@@ -549,7 +612,9 @@ impl NeverList {
     /// The contract's matching rule: equal, or a subdomain of the entry.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn matches_host(&self, host: &str) -> bool {
-        let Some(h) = normalize_host(host) else { return false };
+        let Some(h) = normalize_host(host) else {
+            return false;
+        };
         self.entries
             .iter()
             .filter(|e| e.kind == NeverKind::Host)
@@ -566,8 +631,13 @@ pub struct NeverStore {
 
 impl NeverStore {
     pub fn with_path(path: PathBuf) -> NeverStore {
-        let list = std::fs::read_to_string(&path).map(|t| NeverList::from_json(&t)).unwrap_or_default();
-        NeverStore { list, path: Some(path) }
+        let list = std::fs::read_to_string(&path)
+            .map(|t| NeverList::from_json(&t))
+            .unwrap_or_default();
+        NeverStore {
+            list,
+            path: Some(path),
+        }
     }
 
     pub fn entries(&self) -> Vec<NeverEntry> {
@@ -575,7 +645,10 @@ impl NeverStore {
     }
 
     /// Mutate, save, and put the old list back if the save failed.
-    fn change(&mut self, f: impl FnOnce(&mut NeverList) -> Result<bool, String>) -> Result<(), String> {
+    fn change(
+        &mut self,
+        f: impl FnOnce(&mut NeverList) -> Result<bool, String>,
+    ) -> Result<(), String> {
         let before = self.list.clone();
         let changed = match f(&mut self.list) {
             Ok(c) => c,
@@ -594,7 +667,9 @@ impl NeverStore {
     }
 
     fn save(&self) -> std::io::Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         write_atomic(path, self.list.to_json().as_bytes())
     }
 
@@ -631,7 +706,10 @@ pub struct CallDetectState {
 
 impl CallDetectState {
     pub fn new() -> CallDetectState {
-        CallDetectState { tracker: Mutex::new(Tracker::new()), never: Mutex::new(NeverStore::default()) }
+        CallDetectState {
+            tracker: Mutex::new(Tracker::new()),
+            never: Mutex::new(NeverStore::default()),
+        }
     }
 }
 
@@ -654,14 +732,30 @@ static CAPTURE_API: AtomicU8 = AtomicU8::new(API_UNKNOWN);
 fn emit_transitions(app: &AppHandle, transitions: &[Transition]) {
     for t in transitions {
         match t {
-            Transition::Signal { tab, mic, camera, since_ms } => {
+            Transition::Signal {
+                tab,
+                mic,
+                camera,
+                since_ms,
+            } => {
                 let _ = app.emit(
                     EVENT_SIGNAL,
-                    CallSignalPayload { tab_id: *tab, mic: *mic, camera: *camera, since_ms: *since_ms },
+                    CallSignalPayload {
+                        tab_id: *tab,
+                        mic: *mic,
+                        camera: *camera,
+                        since_ms: *since_ms,
+                    },
                 );
             }
             Transition::Cleared { tab, reason } => {
-                let _ = app.emit(EVENT_CLEARED, CallSignalClearedPayload { tab_id: *tab, reason: *reason });
+                let _ = app.emit(
+                    EVENT_CLEARED,
+                    CallSignalClearedPayload {
+                        tab_id: *tab,
+                        reason: *reason,
+                    },
+                );
             }
         }
     }
@@ -672,8 +766,12 @@ fn emit_transitions(app: &AppHandle, transitions: &[Transition]) {
 /// pane teardown. A no-op for
 /// anything that is not a `browser-<n>` tab or had no open session.
 pub fn tab_closed(app: &AppHandle, webview_id: &str, reason: Reason) {
-    let Some(tab) = tab_id_from_label(webview_id) else { return };
-    let Some(state) = app.try_state::<CallDetectState>() else { return };
+    let Some(tab) = tab_id_from_label(webview_id) else {
+        return;
+    };
+    let Some(state) = app.try_state::<CallDetectState>() else {
+        return;
+    };
     close_locked(&state.tracker, tab, reason, |ts| emit_transitions(app, ts));
 }
 
@@ -681,7 +779,12 @@ pub fn tab_closed(app: &AppHandle, webview_id: &str, reason: Reason) {
 /// lock. The poller emits under the same lock (`tick_locked`), so a
 /// `call_signal` for a tab can never reach the UI after that tab's
 /// `call_signal_cleared`: whichever side takes the lock first emits first.
-fn close_locked(tracker: &Mutex<Tracker>, tab: u32, reason: Reason, mut emit: impl FnMut(&[Transition])) {
+fn close_locked(
+    tracker: &Mutex<Tracker>,
+    tab: u32,
+    reason: Reason,
+    mut emit: impl FnMut(&[Transition]),
+) {
     let mut tr = lock(tracker);
     if let Some(t) = tr.tab_removed(tab, reason, true) {
         emit(&[t]);
@@ -710,11 +813,17 @@ pub fn start(app: AppHandle) {
             *lock(&state.never) = NeverStore::with_path(dir.join(NEVER_FILE));
         }
     }
-    let _ = std::thread::Builder::new().name("call-detect".into()).spawn(move || run(app));
+    let _ = std::thread::Builder::new()
+        .name("call-detect".into())
+        .spawn(move || run(app));
 }
 
 fn live_tab_ids(app: &AppHandle) -> Vec<u32> {
-    let mut ids: Vec<u32> = app.webviews().keys().filter_map(|l| tab_id_from_label(l)).collect();
+    let mut ids: Vec<u32> = app
+        .webviews()
+        .keys()
+        .filter_map(|l| tab_id_from_label(l))
+        .collect();
     ids.sort_unstable();
     ids
 }
@@ -723,7 +832,9 @@ fn run(app: AppHandle) {
     let reader = WebviewReader { app: app.clone() };
     loop {
         std::thread::sleep(POLL_INTERVAL);
-        let Some(state) = app.try_state::<CallDetectState>() else { return };
+        let Some(state) = app.try_state::<CallDetectState>() else {
+            return;
+        };
         let live = live_tab_ids(&app);
         // No in-app browser tabs and nothing tracked: no ObjC call at all.
         if live.is_empty() && lock(&state.tracker).is_empty() {
@@ -731,7 +842,9 @@ fn run(app: AppHandle) {
         }
         let started = Instant::now();
         let reads = read_all(&reader, &live, || started.elapsed() > TICK_READ_BUDGET);
-        tick_locked(&state.tracker, now_ms(), &reads, &live, |ts| emit_transitions(&app, ts));
+        tick_locked(&state.tracker, now_ms(), &reads, &live, |ts| {
+            emit_transitions(&app, ts)
+        });
     }
 }
 
@@ -852,7 +965,10 @@ pub fn decline(
 
 #[tauri::command]
 pub fn call_detect_state(state: tauri::State<'_, CallDetectState>) -> StateSnapshot {
-    StateSnapshot { capture_api: capture_api_name(), tabs: lock(&state.tracker).snapshot() }
+    StateSnapshot {
+        capture_api: capture_api_name(),
+        tabs: lock(&state.tracker).snapshot(),
+    }
 }
 
 #[tauri::command]
@@ -863,7 +979,14 @@ pub fn call_detect_decline(
     host: Option<String>,
     bundle_id: Option<String>,
 ) -> Result<Vec<NeverEntry>, String> {
-    decline(&state, scope, tab_id, host.as_deref(), bundle_id.as_deref(), now_ms())
+    decline(
+        &state,
+        scope,
+        tab_id,
+        host.as_deref(),
+        bundle_id.as_deref(),
+        now_ms(),
+    )
 }
 
 #[tauri::command]
@@ -918,7 +1041,12 @@ mod tests {
     }
 
     fn signal(tab: u32, mic: Capture, camera: Capture, since_ms: i64) -> Transition {
-        Transition::Signal { tab, mic, camera, since_ms }
+        Transition::Signal {
+            tab,
+            mic,
+            camera,
+            since_ms,
+        }
     }
 
     #[test]
@@ -945,7 +1073,10 @@ mod tests {
         let (mut tr, fake) = (Tracker::new(), Fake::new());
         fake.set(1, Some((A, O)));
         assert!(step(&mut tr, &fake, 1000, &[1]).is_empty());
-        assert_eq!(step(&mut tr, &fake, 2000, &[1]), vec![signal(1, A, O, 1000)]);
+        assert_eq!(
+            step(&mut tr, &fake, 2000, &[1]),
+            vec![signal(1, A, O, 1000)]
+        );
         // No change, no event.
         assert!(step(&mut tr, &fake, 3000, &[1]).is_empty());
     }
@@ -976,7 +1107,10 @@ mod tests {
         step(&mut tr, &fake, 2000, &[2]);
         fake.set(2, Some((M, A)));
         assert!(step(&mut tr, &fake, 3000, &[2]).is_empty());
-        assert_eq!(step(&mut tr, &fake, 4000, &[2]), vec![signal(2, M, A, 1000)]);
+        assert_eq!(
+            step(&mut tr, &fake, 4000, &[2]),
+            vec![signal(2, M, A, 1000)]
+        );
         // Muted still counts as in the call: no clear.
         assert!(step(&mut tr, &fake, 30000, &[2]).is_empty());
     }
@@ -993,7 +1127,10 @@ mod tests {
         }
         assert_eq!(
             step(&mut tr, &fake, 11000, &[1]),
-            vec![Transition::Cleared { tab: 1, reason: Reason::Ended }]
+            vec![Transition::Cleared {
+                tab: 1,
+                reason: Reason::Ended
+            }]
         );
         // Once only, and the snapshot is empty.
         assert!(step(&mut tr, &fake, 12000, &[1]).is_empty());
@@ -1001,7 +1138,10 @@ mod tests {
         // A later call in the same tab is a new session.
         fake.set(1, Some((A, A)));
         step(&mut tr, &fake, 20000, &[1]);
-        assert_eq!(step(&mut tr, &fake, 21000, &[1]), vec![signal(1, A, A, 20000)]);
+        assert_eq!(
+            step(&mut tr, &fake, 21000, &[1]),
+            vec![signal(1, A, A, 20000)]
+        );
     }
 
     #[test]
@@ -1019,7 +1159,10 @@ mod tests {
         assert_eq!((snap[0].mic, snap[0].camera), (O, O));
         fake.set(1, Some((A, O)));
         step(&mut tr, &fake, 5000, &[1]);
-        assert_eq!(step(&mut tr, &fake, 6000, &[1]), vec![signal(1, A, O, 1000)]);
+        assert_eq!(
+            step(&mut tr, &fake, 6000, &[1]),
+            vec![signal(1, A, O, 1000)]
+        );
         assert!(step(&mut tr, &fake, 30000, &[1]).is_empty());
     }
 
@@ -1044,7 +1187,10 @@ mod tests {
         step(&mut tr, &fake, 2000, &[1]);
         assert_eq!(
             tr.tab_removed(1, Reason::Closed, true),
-            Some(Transition::Cleared { tab: 1, reason: Reason::Closed })
+            Some(Transition::Cleared {
+                tab: 1,
+                reason: Reason::Closed
+            })
         );
         // A read taken before the close arrives afterwards.
         assert!(step(&mut tr, &fake, 3000, &[1]).is_empty());
@@ -1064,12 +1210,18 @@ mod tests {
         assert!(step(&mut tr, &fake, 3000, &[]).is_empty());
         assert_eq!(
             step(&mut tr, &fake, 4000, &[]),
-            vec![Transition::Cleared { tab: 1, reason: Reason::Gone }]
+            vec![Transition::Cleared {
+                tab: 1,
+                reason: Reason::Gone
+            }]
         );
         assert!(tr.is_empty());
         // Not tombstoned: the id reappearing starts a fresh session.
         step(&mut tr, &fake, 5000, &[1]);
-        assert_eq!(step(&mut tr, &fake, 6000, &[1]), vec![signal(1, A, O, 5000)]);
+        assert_eq!(
+            step(&mut tr, &fake, 6000, &[1]),
+            vec![signal(1, A, O, 5000)]
+        );
     }
 
     #[test]
@@ -1120,17 +1272,38 @@ mod tests {
 
     #[test]
     fn host_and_bundle_normalisation() {
-        assert_eq!(normalize_host(" Meet.Google.com. ").as_deref(), Some("meet.google.com"));
-        assert_eq!(normalize_host("xn--bcher-kva.example").as_deref(), Some("xn--bcher-kva.example"));
+        assert_eq!(
+            normalize_host(" Meet.Google.com. ").as_deref(),
+            Some("meet.google.com")
+        );
+        assert_eq!(
+            normalize_host("xn--bcher-kva.example").as_deref(),
+            Some("xn--bcher-kva.example")
+        );
         for bad in [
-            "", ".", "a..b", "-a.com", "a-.com", "https://x.com", "x.com/path", "x.com:443", "a b.com", "us@x.com",
+            "",
+            ".",
+            "a..b",
+            "-a.com",
+            "a-.com",
+            "https://x.com",
+            "x.com/path",
+            "x.com:443",
+            "a b.com",
+            "us@x.com",
             "bücher.example",
         ] {
             assert_eq!(normalize_host(bad), None, "{bad}");
         }
         assert_eq!(normalize_host(&"a".repeat(64)), None);
-        assert_eq!(normalize_bundle_id("us.zoom.xos").as_deref(), Some("us.zoom.xos"));
-        assert_eq!(normalize_bundle_id("Cisco-Systems.Spark").as_deref(), Some("Cisco-Systems.Spark"));
+        assert_eq!(
+            normalize_bundle_id("us.zoom.xos").as_deref(),
+            Some("us.zoom.xos")
+        );
+        assert_eq!(
+            normalize_bundle_id("Cisco-Systems.Spark").as_deref(),
+            Some("Cisco-Systems.Spark")
+        );
         assert_eq!(normalize_bundle_id("bad id"), None);
         assert_eq!(normalize_bundle_id("a/b"), None);
         assert_eq!(normalize_bundle_id(""), None);
@@ -1160,7 +1333,10 @@ mod tests {
             l.add(NeverKind::Host, &format!("h{i}.example"), 0).unwrap();
         }
         assert!(l.add(NeverKind::Host, "one-more.example", 0).is_err());
-        assert!(l.add(NeverKind::Host, "h0.example", 0).is_ok(), "an existing entry is not an add");
+        assert!(
+            l.add(NeverKind::Host, "h0.example", 0).is_ok(),
+            "an existing entry is not an add"
+        );
     }
 
     #[test]
@@ -1178,7 +1354,9 @@ mod tests {
     }
 
     fn temp_file() -> PathBuf {
-        std::env::temp_dir().join(format!("call-detect-test-{}", uuid::Uuid::new_v4())).join(NEVER_FILE)
+        std::env::temp_dir()
+            .join(format!("call-detect-test-{}", uuid::Uuid::new_v4()))
+            .join(NEVER_FILE)
     }
 
     #[test]
@@ -1203,7 +1381,10 @@ mod tests {
         // The parent "directory" is a file, so create_dir_all fails.
         let base = std::env::temp_dir().join(format!("call-detect-test-{}", uuid::Uuid::new_v4()));
         std::fs::write(&base, b"x").unwrap();
-        let mut s = NeverStore { list: NeverList::default(), path: Some(base.join(NEVER_FILE)) };
+        let mut s = NeverStore {
+            list: NeverList::default(),
+            path: Some(base.join(NEVER_FILE)),
+        };
         assert!(s.add(NeverKind::Host, "meet.google.com", 1).is_err());
         assert!(s.entries().is_empty());
         let _ = std::fs::remove_file(&base);
@@ -1225,7 +1406,12 @@ mod tests {
         let list = decline(&state, Scope::Never, None, None, Some("us.zoom.xos"), 2).unwrap();
         assert_eq!(list.len(), 2);
         // Once leaves the list alone and reports it.
-        assert_eq!(decline(&state, Scope::Once, Some(5), None, None, 3).unwrap().len(), 2);
+        assert_eq!(
+            decline(&state, Scope::Once, Some(5), None, None, 3)
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     fn open_session(tr: &mut Tracker, fake: &Fake, tab: u32) {
@@ -1239,10 +1425,16 @@ mod tests {
         // Poller tick sees the webview missing (live computed after close()), then the hook runs.
         let (mut tr, fake) = (Tracker::new(), Fake::new());
         open_session(&mut tr, &fake, 1);
-        assert!(step(&mut tr, &fake, 3000, &[]).is_empty(), "one miss is not gone");
+        assert!(
+            step(&mut tr, &fake, 3000, &[]).is_empty(),
+            "one miss is not gone"
+        );
         assert_eq!(
             tr.tab_removed(1, Reason::Closed, true),
-            Some(Transition::Cleared { tab: 1, reason: Reason::Closed })
+            Some(Transition::Cleared {
+                tab: 1,
+                reason: Reason::Closed
+            })
         );
         // The next tick has nothing left to report.
         assert!(step(&mut tr, &fake, 4000, &[]).is_empty());
@@ -1255,11 +1447,17 @@ mod tests {
         open_session(&mut tr, &fake, 1);
         assert_eq!(
             tr.tab_removed(1, Reason::Closed, true),
-            Some(Transition::Cleared { tab: 1, reason: Reason::Closed })
+            Some(Transition::Cleared {
+                tab: 1,
+                reason: Reason::Closed
+            })
         );
         for t in [3000, 4000, 5000] {
             assert!(step(&mut tr, &fake, t, &[]).is_empty());
-            assert!(step(&mut tr, &fake, t + 500, &[1]).is_empty(), "a tombstoned tab cannot return");
+            assert!(
+                step(&mut tr, &fake, t + 500, &[1]).is_empty(),
+                "a tombstoned tab cannot return"
+            );
         }
     }
 
@@ -1274,7 +1472,10 @@ mod tests {
         assert_eq!(tr.snapshot().len(), 1);
         assert_eq!(
             step(&mut tr, &fake, 6000, &[]),
-            vec![Transition::Cleared { tab: 1, reason: Reason::Gone }]
+            vec![Transition::Cleared {
+                tab: 1,
+                reason: Reason::Gone
+            }]
         );
     }
 
@@ -1295,7 +1496,10 @@ mod tests {
                 std::thread::spawn(move || {
                     let reads = vec![(tab, Some((A, O)))];
                     tick_locked(&tracker, 2000, &reads, &[tab], |ts| {
-                        assert!(tracker.try_lock().is_err(), "tick emitted without holding the lock");
+                        assert!(
+                            tracker.try_lock().is_err(),
+                            "tick emitted without holding the lock"
+                        );
                         log.lock().unwrap().extend_from_slice(ts)
                     });
                 })
@@ -1304,7 +1508,10 @@ mod tests {
                 let (tracker, log) = (tracker.clone(), log.clone());
                 std::thread::spawn(move || {
                     close_locked(&tracker, tab, Reason::Closed, |ts| {
-                        assert!(tracker.try_lock().is_err(), "close emitted without holding the lock");
+                        assert!(
+                            tracker.try_lock().is_err(),
+                            "close emitted without holding the lock"
+                        );
                         log.lock().unwrap().extend_from_slice(ts)
                     });
                 })
@@ -1312,13 +1519,23 @@ mod tests {
             t1.join().unwrap();
             t2.join().unwrap();
             let log = log.lock().unwrap();
-            let cleared_at = log.iter().position(|t| matches!(t, Transition::Cleared { .. }));
+            let cleared_at = log
+                .iter()
+                .position(|t| matches!(t, Transition::Cleared { .. }));
             if let Some(c) = cleared_at {
                 assert!(
-                    !log[c..].iter().any(|t| matches!(t, Transition::Signal { .. })),
+                    !log[c..]
+                        .iter()
+                        .any(|t| matches!(t, Transition::Signal { .. })),
                     "signal after cleared: {log:?}"
                 );
-                assert_eq!(log[c], Transition::Cleared { tab, reason: Reason::Closed });
+                assert_eq!(
+                    log[c],
+                    Transition::Cleared {
+                        tab,
+                        reason: Reason::Closed
+                    }
+                );
             }
             // Either way the tab is gone from the tracker.
             assert!(tracker.lock().unwrap().snapshot().is_empty());
@@ -1331,38 +1548,65 @@ mod tests {
         let tracker = Mutex::new(Tracker::new());
         let log = RefCell::new(Vec::new());
         tick_locked(&tracker, 1000, &[(1, Some((A, O)))], &[1], |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         tick_locked(&tracker, 2000, &[(1, Some((A, O)))], &[1], |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         close_locked(&tracker, 1, Reason::Closed, |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         assert_eq!(
             *log.borrow(),
-            vec![signal(1, A, O, 1000), Transition::Cleared { tab: 1, reason: Reason::Closed }]
+            vec![
+                signal(1, A, O, 1000),
+                Transition::Cleared {
+                    tab: 1,
+                    reason: Reason::Closed
+                }
+            ]
         );
         // Close first: a stale read applied afterwards emits nothing.
         let tracker = Mutex::new(Tracker::new());
         let log = RefCell::new(Vec::new());
         tick_locked(&tracker, 1000, &[(2, Some((A, O)))], &[2], |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         close_locked(&tracker, 2, Reason::Closed, |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         tick_locked(&tracker, 2000, &[(2, Some((A, O)))], &[2], |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         tick_locked(&tracker, 3000, &[(2, Some((A, O)))], &[2], |ts| {
-            assert!(tracker.try_lock().is_err(), "emitted without holding the lock");
+            assert!(
+                tracker.try_lock().is_err(),
+                "emitted without holding the lock"
+            );
             log.borrow_mut().extend_from_slice(ts)
         });
         assert!(log.borrow().is_empty());
@@ -1370,20 +1614,47 @@ mod tests {
 
     #[test]
     fn payloads_serialise_as_the_contract_says() {
-        let s = serde_json::to_value(CallSignalPayload { tab_id: 3, mic: A, camera: O, since_ms: 9 }).unwrap();
-        assert_eq!(s, serde_json::json!({"tabId": 3, "mic": "active", "camera": "off", "sinceMs": 9}));
-        let c = serde_json::to_value(CallSignalClearedPayload { tab_id: 3, reason: Reason::Closed }).unwrap();
+        let s = serde_json::to_value(CallSignalPayload {
+            tab_id: 3,
+            mic: A,
+            camera: O,
+            since_ms: 9,
+        })
+        .unwrap();
+        assert_eq!(
+            s,
+            serde_json::json!({"tabId": 3, "mic": "active", "camera": "off", "sinceMs": 9})
+        );
+        let c = serde_json::to_value(CallSignalClearedPayload {
+            tab_id: 3,
+            reason: Reason::Closed,
+        })
+        .unwrap();
         assert_eq!(c, serde_json::json!({"tabId": 3, "reason": "closed"}));
-        let n = serde_json::to_value(NeverEntry { kind: NeverKind::App, id: "x.y".into(), added_ms: 4 }).unwrap();
-        assert_eq!(n, serde_json::json!({"kind": "app", "id": "x.y", "addedMs": 4}));
+        let n = serde_json::to_value(NeverEntry {
+            kind: NeverKind::App,
+            id: "x.y".into(),
+            added_ms: 4,
+        })
+        .unwrap();
+        assert_eq!(
+            n,
+            serde_json::json!({"kind": "app", "id": "x.y", "addedMs": 4})
+        );
         assert_eq!(serde_json::to_value(M).unwrap(), serde_json::json!("muted"));
     }
 
     /// Source text before the test module, with comment lines dropped.
     fn code_only() -> String {
         let src = include_str!("call_detect.rs");
-        let head = src.split(concat!("#[cfg(test)]", "\nmod tests")).next().unwrap();
-        head.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+        let head = src
+            .split(concat!("#[cfg(test)]", "\nmod tests"))
+            .next()
+            .unwrap();
+        head.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -1398,7 +1669,13 @@ mod tests {
             .lines()
             .map(str::trim)
             .filter(|l| l.starts_with("pub "))
-            .map(|l| l.trim_start_matches("pub ").split(':').next().unwrap().trim())
+            .map(|l| {
+                l.trim_start_matches("pub ")
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .trim()
+            })
             .collect();
         assert_eq!(fields, vec!["tab_id", "mic", "camera", "since_ms"]);
         let body = code
@@ -1410,7 +1687,13 @@ mod tests {
             .lines()
             .map(str::trim)
             .filter(|l| l.starts_with("pub "))
-            .map(|l| l.trim_start_matches("pub ").split(':').next().unwrap().trim())
+            .map(|l| {
+                l.trim_start_matches("pub ")
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .trim()
+            })
             .collect();
         assert_eq!(fields, vec!["tab_id", "reason"]);
     }
@@ -1440,8 +1723,13 @@ mod tests {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert!(v.get("remote").is_none(), "{} gained a remote block", path.display());
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert!(
+                v.get("remote").is_none(),
+                "{} gained a remote block",
+                path.display()
+            );
             seen += 1;
         }
         assert!(seen >= 1);
@@ -1454,26 +1742,46 @@ mod tests {
         let mut confs = 0;
         for entry in std::fs::read_dir(root).expect("src-tauri dir") {
             let path = entry.unwrap().path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
             if !(name.starts_with("tauri") && name.ends_with(".conf.json")) {
                 continue;
             }
             confs += 1;
-            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            if let Some(caps) = v.pointer("/app/security/capabilities").and_then(|c| c.as_array()) {
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if let Some(caps) = v
+                .pointer("/app/security/capabilities")
+                .and_then(|c| c.as_array())
+            {
                 for c in caps {
                     assert!(c.is_string(), "{name} declares an inline capability: {c}");
                 }
             }
-            assert!(v.pointer("/app/security/capabilities").is_none_or(|c| c.is_array()), "{name}");
+            assert!(
+                v.pointer("/app/security/capabilities")
+                    .is_none_or(|c| c.is_array()),
+                "{name}"
+            );
         }
         assert!(confs >= 1);
         // Every file in capabilities/ (any extension) has no remote block.
         for entry in std::fs::read_dir(root.join("capabilities")).expect("capabilities dir") {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
-            assert!(!text.contains("\"remote\""), "{} mentions a remote block", path.display());
-            assert!(!text.contains("\nremote"), "{} mentions a remote block", path.display());
+            assert!(
+                !text.contains("\"remote\""),
+                "{} mentions a remote block",
+                path.display()
+            );
+            assert!(
+                !text.contains("\nremote"),
+                "{} mentions a remote block",
+                path.display()
+            );
         }
         // Nothing in the Rust sources adds a capability at runtime.
         for entry in std::fs::read_dir(root.join("src")).expect("src dir") {
@@ -1488,23 +1796,52 @@ mod tests {
                 .filter(|l| !l.contains("concat!("))
                 .collect::<Vec<_>>()
                 .join("\n");
-            for banned in [concat!("add_", "capability"), concat!("Capability", "Builder"), concat!("Capability", "::new")] {
+            for banned in [
+                concat!("add_", "capability"),
+                concat!("Capability", "Builder"),
+                concat!("Capability", "::new"),
+            ] {
                 assert!(!code.contains(banned), "{} uses {banned}", path.display());
             }
         }
     }
 
     #[test]
-    fn the_poller_and_the_close_hook_go_through_the_locked_helpers_and_nothing_emits_outside_them() {
+    fn the_poller_and_the_close_hook_go_through_the_locked_helpers_and_nothing_emits_outside_them()
+    {
         let code = code_only();
-        let run = code.split("fn run(app: AppHandle)").nth(1).and_then(|t| t.split("\n}\n").next()).expect("run body");
-        assert!(run.contains("tick_locked("), "the poller must emit through tick_locked");
-        assert!(!run.contains("emit_transitions(&app, &transitions)") && !run.contains(".apply("), "no apply/emit outside the lock");
-        let hook = code.split("pub fn tab_closed(").nth(1).and_then(|t| t.split("\n}\n").next()).expect("tab_closed body");
-        assert!(hook.contains("close_locked("), "tab_closed must emit through close_locked");
-        assert!(!hook.contains(".tab_removed("), "tab_closed must not touch the tracker directly");
+        let run = code
+            .split("fn run(app: AppHandle)")
+            .nth(1)
+            .and_then(|t| t.split("\n}\n").next())
+            .expect("run body");
+        assert!(
+            run.contains("tick_locked("),
+            "the poller must emit through tick_locked"
+        );
+        assert!(
+            !run.contains("emit_transitions(&app, &transitions)") && !run.contains(".apply("),
+            "no apply/emit outside the lock"
+        );
+        let hook = code
+            .split("pub fn tab_closed(")
+            .nth(1)
+            .and_then(|t| t.split("\n}\n").next())
+            .expect("tab_closed body");
+        assert!(
+            hook.contains("close_locked("),
+            "tab_closed must emit through close_locked"
+        );
+        assert!(
+            !hook.contains(".tab_removed("),
+            "tab_closed must not touch the tracker directly"
+        );
         // emit_transitions is called only from those two closures.
-        assert_eq!(code.matches("emit_transitions(").count(), 3, "definition plus the two locked callers");
+        assert_eq!(
+            code.matches("emit_transitions(").count(),
+            3,
+            "definition plus the two locked callers"
+        );
     }
 
     #[test]
@@ -1519,15 +1856,34 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let head = text.split(concat!("#[cfg(test)]", "\nmod tests")).next().unwrap();
-            let code: String =
-                head.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+            let head = text
+                .split(concat!("#[cfg(test)]", "\nmod tests"))
+                .next()
+                .unwrap();
+            let code: String = head
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
             let is_self = path.file_name().and_then(|n| n.to_str()) == Some("call_detect.rs");
-            for banned in [concat!(".lis", "ten("), concat!("lis", "ten_any("), concat!(".on", "ce("), concat!("on", "ce_any(")] {
-                assert!(!code.contains(banned), "{} uses {banned}: Rust listeners are not allowed", path.display());
+            for banned in [
+                concat!(".lis", "ten("),
+                concat!("lis", "ten_any("),
+                concat!(".on", "ce("),
+                concat!("on", "ce_any("),
+            ] {
+                assert!(
+                    !code.contains(banned),
+                    "{} uses {banned}: Rust listeners are not allowed",
+                    path.display()
+                );
             }
             if !is_self {
-                for name in [concat!("EVENT_", "SIGNAL"), concat!("EVENT_", "CLEARED"), concat!("\"call_", "signal")] {
+                for name in [
+                    concat!("EVENT_", "SIGNAL"),
+                    concat!("EVENT_", "CLEARED"),
+                    concat!("\"call_", "signal"),
+                ] {
                     assert!(!code.contains(name), "{} refers to {name}", path.display());
                 }
             }

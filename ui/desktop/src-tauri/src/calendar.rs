@@ -125,7 +125,10 @@ pub async fn calendar_upcoming_events(days: Option<u32>) -> Result<Vec<CalendarE
 /// only want "today". The window is capped at 62 days so a bad argument cannot
 /// ask EventKit for years of events. Errors when access has not been granted.
 #[tauri::command]
-pub async fn calendar_events_in_range(start: String, end: String) -> Result<Vec<CalendarEvent>, String> {
+pub async fn calendar_events_in_range(
+    start: String,
+    end: String,
+) -> Result<Vec<CalendarEvent>, String> {
     #[cfg(target_os = "macos")]
     {
         let (start_secs, end_secs) = parse_range(&start, &end)?;
@@ -253,7 +256,10 @@ pub fn email_from_mailto(url: &str) -> Option<String> {
     if addr.is_empty() || addr.len() > 254 {
         return None;
     }
-    if addr.chars().any(|c| c.is_whitespace() || matches!(c, '%' | '<' | '>' | ',' | ';' | '"')) {
+    if addr
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '%' | '<' | '>' | ',' | ';' | '"'))
+    {
         return None;
     }
     let (local, domain) = addr.split_once('@')?;
@@ -269,37 +275,59 @@ pub fn person_from(name: Option<&str>, url: Option<&str>) -> Option<Person> {
     let email = url.and_then(email_from_mailto);
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     match (name, email) {
-        (Some(n), email) => Some(Person { name: n.chars().take(120).collect(), email }),
-        (None, Some(e)) => Some(Person { name: e.clone(), email: Some(e) }),
+        (Some(n), email) => Some(Person {
+            name: n.chars().take(120).collect(),
+            email,
+        }),
+        (None, Some(e)) => Some(Person {
+            name: e.clone(),
+            email: Some(e),
+        }),
         (None, None) => None,
     }
 }
 
 fn host_is_or_under(host: &str, base: &str) -> bool {
-    host == base || (host.len() > base.len() && host.ends_with(base) && host.as_bytes()[host.len() - base.len() - 1] == b'.')
+    host == base
+        || (host.len() > base.len()
+            && host.ends_with(base)
+            && host.as_bytes()[host.len() - base.len() - 1] == b'.')
 }
 
 /// Is this an https link to a known call host (Zoom, Meet, Teams, Webex,
 /// Whereby, Around, FaceTime, and a few more) with a real path?
 pub fn is_call_url(url: &url::Url) -> bool {
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
         return false;
     }
     if url.path().len() < 2 {
         return false;
     }
-    let Some(host) = url.host_str() else { return false };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
     let under = |b: &str| host_is_or_under(host, b);
     let path = url.path();
     // Marketing, help and download pages on a listed host are not calls.
     let first_label = host.split('.').next().unwrap_or("");
-    let help_host = matches!(first_label, "support" | "help" | "developer" | "developers" | "community" | "www");
-    let zoom_join = ["/j/", "/my/", "/wc/", "/s/", "/w/"].iter().any(|p| path.starts_with(p));
+    let help_host = matches!(
+        first_label,
+        "support" | "help" | "developer" | "developers" | "community" | "www"
+    );
+    let zoom_join = ["/j/", "/my/", "/wc/", "/s/", "/w/"]
+        .iter()
+        .any(|p| path.starts_with(p));
     (host == "meet.google.com" && !path.starts_with("/landing"))
         || ((under("zoom.us") || under("zoom.com") || under("zoomgov.com")) && zoom_join)
-        || (host == "teams.microsoft.com" && (path.starts_with("/l/meetup-join/") || path.starts_with("/meet/")))
+        || (host == "teams.microsoft.com"
+            && (path.starts_with("/l/meetup-join/") || path.starts_with("/meet/")))
         || (host == "teams.live.com" && path.starts_with("/meet/"))
-        || (under("teams.microsoft.us") && (path.starts_with("/l/meetup-join/") || path.starts_with("/meet/")))
+        || (under("teams.microsoft.us")
+            && (path.starts_with("/l/meetup-join/") || path.starts_with("/meet/")))
         || (under("webex.com") && !help_host)
         || under("whereby.com")
         || under("around.co")
@@ -365,13 +393,16 @@ pub fn extract_call_link(texts: &[Option<&str>]) -> Option<(String, String)> {
                 // runs to the end), or the candidate is too long and is skipped.
                 // A candidate that runs into the 64 KB cut is kept only when the
                 // full text ends it right there; otherwise it is truncated and dropped.
-                .or(if rest.len() <= MAX_CANDIDATE_BYTES && after_cut.is_none_or(is_delimiter) {
-                    Some(rest.len())
-                } else {
-                    None
-                });
+                .or(
+                    if rest.len() <= MAX_CANDIDATE_BYTES && after_cut.is_none_or(is_delimiter) {
+                        Some(rest.len())
+                    } else {
+                        None
+                    },
+                );
             if let Some(end) = end {
-                let candidate = window[..end.min(window.len())].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+                let candidate = window[..end.min(window.len())]
+                    .trim_end_matches(['.', ',', ';', ':', '!', '?']);
                 if let Ok(parsed) = url::Url::parse(candidate) {
                     if is_call_url(&parsed) {
                         if let Some(host) = parsed.host_str() {
@@ -465,7 +496,10 @@ impl From<&CalendarEvent> for CalendarNow {
 pub async fn calendar_now() -> Option<CalendarNow> {
     #[cfg(target_os = "macos")]
     {
-        tauri::async_runtime::spawn_blocking(macos::now_event).await.ok().flatten()
+        tauri::async_runtime::spawn_blocking(macos::now_event)
+            .await
+            .ok()
+            .flatten()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -652,29 +686,40 @@ mod macos {
                 if let Some(list) = participants.as_ref() {
                     for p in list.to_vec() {
                         let is_current_user = p.isCurrentUser();
-                        let status_declined = is_current_user && p.participantStatus() == EKParticipantStatus::Declined;
-                        super::fold_attendee(&mut people, &mut declined, is_current_user, status_declined, || {
-                            let name = p.name().map(|n| n.to_string());
-                            // `-[EKParticipant URL]` is bound as non-optional and a nil
-                            // would panic through the binding (failing the whole read,
-                            // which also feeds the Home card), so read it nil-safely.
-                            let mailto: Option<String> = {
-                                use objc2::msg_send;
-                                use objc2::runtime::AnyObject;
-                                let url_obj: *mut AnyObject = msg_send![&*p, URL];
-                                if url_obj.is_null() {
-                                    None
-                                } else {
-                                    let text: *mut AnyObject = msg_send![url_obj, absoluteString];
-                                    if text.is_null() {
+                        let status_declined = is_current_user
+                            && p.participantStatus() == EKParticipantStatus::Declined;
+                        super::fold_attendee(
+                            &mut people,
+                            &mut declined,
+                            is_current_user,
+                            status_declined,
+                            || {
+                                let name = p.name().map(|n| n.to_string());
+                                // `-[EKParticipant URL]` is bound as non-optional and a nil
+                                // would panic through the binding (failing the whole read,
+                                // which also feeds the Home card), so read it nil-safely.
+                                let mailto: Option<String> = {
+                                    use objc2::msg_send;
+                                    use objc2::runtime::AnyObject;
+                                    let url_obj: *mut AnyObject = msg_send![&*p, URL];
+                                    if url_obj.is_null() {
                                         None
                                     } else {
-                                        Some((&*(text as *const objc2_foundation::NSString)).to_string())
+                                        let text: *mut AnyObject =
+                                            msg_send![url_obj, absoluteString];
+                                        if text.is_null() {
+                                            None
+                                        } else {
+                                            Some(
+                                                (&*(text as *const objc2_foundation::NSString))
+                                                    .to_string(),
+                                            )
+                                        }
                                     }
-                                }
-                            };
-                            (name, mailto)
-                        });
+                                };
+                                (name, mailto)
+                            },
+                        );
                     }
                 }
                 let url = event
@@ -799,7 +844,8 @@ mod now_tests {
             ("HTTPS://Zoom.US/my/standup", "https://zoom.us/my/standup", "zoom.us"),
         ];
         for (text, want_link, want_host) in cases {
-            let got = extract_call_link(&[Some(text)]).unwrap_or_else(|| panic!("no link in {text}"));
+            let got =
+                extract_call_link(&[Some(text)]).unwrap_or_else(|| panic!("no link in {text}"));
             assert_eq!(got.0, want_link, "{text}");
             assert_eq!(got.1, want_host, "{text}");
         }
@@ -813,7 +859,11 @@ mod now_tests {
             Some("https://zoom.us/j/1"),
         ]);
         assert_eq!(got.as_deref(), Some("https://meet.google.com/aaa-bbbb-ccc"));
-        let got = link(&[None, None, Some("agenda https://docs.google.com/x then https://zoom.us/j/99")]);
+        let got = link(&[
+            None,
+            None,
+            Some("agenda https://docs.google.com/x then https://zoom.us/j/99"),
+        ]);
         assert_eq!(got.as_deref(), Some("https://zoom.us/j/99"));
         assert_eq!(link(&[None, Some(""), Some("no link here")]), None);
     }
@@ -841,9 +891,24 @@ mod now_tests {
 
     #[test]
     fn mailto_addresses_become_lowercase_emails_and_nothing_else_does() {
-        assert_eq!(email_from_mailto("mailto:Ann@Example.com").as_deref(), Some("ann@example.com"));
-        assert_eq!(email_from_mailto("MAILTO:bo@x.org?subject=hi").as_deref(), Some("bo@x.org"));
-        for bad in ["", "mailto:", "mailto:nobody", "mailto:a@b@c", "mailto:a b@c.com", "https://x.com", "/principal/abc", "mailto:a@b.com,c@d.com"] {
+        assert_eq!(
+            email_from_mailto("mailto:Ann@Example.com").as_deref(),
+            Some("ann@example.com")
+        );
+        assert_eq!(
+            email_from_mailto("MAILTO:bo@x.org?subject=hi").as_deref(),
+            Some("bo@x.org")
+        );
+        for bad in [
+            "",
+            "mailto:",
+            "mailto:nobody",
+            "mailto:a@b@c",
+            "mailto:a b@c.com",
+            "https://x.com",
+            "/principal/abc",
+            "mailto:a@b.com,c@d.com",
+        ] {
             assert_eq!(email_from_mailto(bad), None, "{bad}");
         }
     }
@@ -852,15 +917,24 @@ mod now_tests {
     fn people_keep_name_and_email_and_fall_back_sensibly() {
         assert_eq!(
             person_from(Some(" Ann Lee "), Some("mailto:ann@x.com")),
-            Some(Person { name: "Ann Lee".into(), email: Some("ann@x.com".into()) })
+            Some(Person {
+                name: "Ann Lee".into(),
+                email: Some("ann@x.com".into())
+            })
         );
         assert_eq!(
             person_from(Some("Bo"), Some("/principal/odd")),
-            Some(Person { name: "Bo".into(), email: None })
+            Some(Person {
+                name: "Bo".into(),
+                email: None
+            })
         );
         assert_eq!(
             person_from(None, Some("mailto:cy@x.com")),
-            Some(Person { name: "cy@x.com".into(), email: Some("cy@x.com".into()) })
+            Some(Person {
+                name: "cy@x.com".into(),
+                email: Some("cy@x.com".into())
+            })
         );
         assert_eq!(person_from(Some("  "), None), None);
         let json = serde_json::to_value(person_from(Some("Bo"), None).unwrap()).unwrap();
@@ -869,11 +943,24 @@ mod now_tests {
 
     #[test]
     fn now_window_is_ten_minutes_back_and_two_forward() {
-        for e in [ev("a", -8, 60), ev("b", 2, 30), ev("c", 0, 30), ev("d", -10, 60)] {
-            assert!(pick_now_event(std::slice::from_ref(&e), NOW).is_some(), "{}", e.id);
+        for e in [
+            ev("a", -8, 60),
+            ev("b", 2, 30),
+            ev("c", 0, 30),
+            ev("d", -10, 60),
+        ] {
+            assert!(
+                pick_now_event(std::slice::from_ref(&e), NOW).is_some(),
+                "{}",
+                e.id
+            );
         }
         for e in [ev("late", -11, 60), ev("early", 5, 30)] {
-            assert!(pick_now_event(std::slice::from_ref(&e), NOW).is_none(), "{}", e.id);
+            assert!(
+                pick_now_event(std::slice::from_ref(&e), NOW).is_none(),
+                "{}",
+                e.id
+            );
         }
         // Started in the window but already over.
         assert!(pick_now_event(&[ev("over", -1, 0)], NOW).is_none());
@@ -888,18 +975,27 @@ mod now_tests {
         let far = ev("far", -8, 30);
         let near = ev("near", 1, 30);
         let evs = [allday, declined, far, near];
-        assert_eq!(pick_now_event(&evs, NOW).map(|e| e.id.as_str()), Some("near"));
+        assert_eq!(
+            pick_now_event(&evs, NOW).map(|e| e.id.as_str()),
+            Some("near")
+        );
         // A tie goes to the one with a call link.
         let plain = ev("plain", 1, 30);
         let mut linked = ev("linked", 1, 30);
         linked.call_link = Some("https://meet.google.com/a-b-c".into());
-        assert_eq!(pick_now_event(&[plain, linked], NOW).map(|e| e.id.as_str()), Some("linked"));
+        assert_eq!(
+            pick_now_event(&[plain, linked], NOW).map(|e| e.id.as_str()),
+            Some("linked")
+        );
     }
 
     #[test]
     fn calendar_now_serialises_as_the_contract_says_and_omits_notes() {
         let mut e = ev("e1", 1, 30);
-        e.people = vec![Person { name: "Ann".into(), email: Some("ann@x.com".into()) }];
+        e.people = vec![Person {
+            name: "Ann".into(),
+            email: Some("ann@x.com".into()),
+        }];
         e.call_link = Some("https://zoom.us/j/1".into());
         e.call_host = Some("zoom.us".into());
         let v = serde_json::to_value(CalendarNow::from(&e)).unwrap();
@@ -927,9 +1023,18 @@ mod now_tests {
             .nth(1)
             .and_then(|t| t.split("\n    }\n").next())
             .expect("now_event body");
-        assert!(!body.contains(concat!("request_", "access")), "now_event must not prompt");
-        assert!(!body.contains(concat!("requestFull", "Access")), "now_event must not prompt");
-        assert!(body.contains("FullAccess"), "now_event must check for full access first");
+        assert!(
+            !body.contains(concat!("request_", "access")),
+            "now_event must not prompt"
+        );
+        assert!(
+            !body.contains(concat!("requestFull", "Access")),
+            "now_event must not prompt"
+        );
+        assert!(
+            body.contains("FullAccess"),
+            "now_event must check for full access first"
+        );
     }
 
     fn macos_fn_body<'a>(src: &'a str, name: &str) -> &'a str {
@@ -943,19 +1048,37 @@ mod now_tests {
     #[test]
     fn only_the_explicit_request_command_can_prompt_and_every_read_checks_full_access() {
         let src = include_str!("calendar.rs");
-        let head = src.split(concat!("#[cfg(test)]", "\nmod tests")).next().unwrap();
+        let head = src
+            .split(concat!("#[cfg(test)]", "\nmod tests"))
+            .next()
+            .unwrap();
         // Comments dropped, so prose that names these calls does not count.
-        let code: String = head.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        let prompt_calls = [concat!("requestAccessTo", "EntityType"), concat!("requestFull", "Access")];
+        let code: String = head
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let prompt_calls = [
+            concat!("requestAccessTo", "EntityType"),
+            concat!("requestFull", "Access"),
+        ];
         // The request surface: from request_access_blocking up to the first read.
-        let start = code.find("pub fn request_access_blocking(").expect("request fn");
+        let start = code
+            .find("pub fn request_access_blocking(")
+            .expect("request fn");
         let end = code.find("pub fn upcoming_events(").expect("first read fn");
         assert!(start < end);
         let (before, rest) = code.split_at(start);
         let (surface, after) = rest.split_at(end - start);
         for needle in prompt_calls {
-            assert!(surface.contains(needle), "{needle} should live in the request surface");
-            assert!(!before.contains(needle) && !after.contains(needle), "{needle} used outside the request surface");
+            assert!(
+                surface.contains(needle),
+                "{needle} should live in the request surface"
+            );
+            assert!(
+                !before.contains(needle) && !after.contains(needle),
+                "{needle} used outside the request surface"
+            );
         }
         // Only the explicit `request_calendar_access` command reaches the surface.
         let outside = format!("{before}{after}");
@@ -971,15 +1094,26 @@ mod now_tests {
         // Every read entry point checks for full access before touching the store.
         for name in ["upcoming_events", "now_event", "events_between"] {
             let body = macos_fn_body(macos_code, name);
-            assert!(body.contains("FullAccess"), "{name} must check for full access first");
+            assert!(
+                body.contains("FullAccess"),
+                "{name} must check for full access first"
+            );
             assert!(!body.contains("request_access"), "{name} must not prompt");
             for needle in prompt_calls {
                 assert!(!body.contains(needle), "{name} must not prompt");
             }
         }
         // The commands that read never call the request path.
-        for cmd in ["pub async fn calendar_now", "pub async fn calendar_upcoming_events", "pub async fn calendar_events_in_range"] {
-            let body = code.split(cmd).nth(1).and_then(|t| t.split("\n}\n").next()).expect(cmd);
+        for cmd in [
+            "pub async fn calendar_now",
+            "pub async fn calendar_upcoming_events",
+            "pub async fn calendar_events_in_range",
+        ] {
+            let body = code
+                .split(cmd)
+                .nth(1)
+                .and_then(|t| t.split("\n}\n").next())
+                .expect(cmd);
             assert!(!body.contains("request_access"), "{cmd} must not prompt");
         }
     }
@@ -988,7 +1122,10 @@ mod now_tests {
         let (mut people, mut declined) = (Vec::new(), false);
         for (me, dec, name, url) in rows {
             fold_attendee(&mut people, &mut declined, *me, *dec, || {
-                (Some(name.to_string()).filter(|n| !n.is_empty()), Some(url.to_string()).filter(|u| !u.is_empty()))
+                (
+                    Some(name.to_string()).filter(|n| !n.is_empty()),
+                    Some(url.to_string()).filter(|u| !u.is_empty()),
+                )
             });
         }
         (people, declined)
@@ -996,11 +1133,17 @@ mod now_tests {
 
     #[test]
     fn the_owner_is_never_listed_and_a_declined_owner_sets_the_flag() {
-        let (people, declined) = fold(&[(true, false, "Me", "mailto:me@x.com"), (false, false, "Ann", "mailto:ann@x.com")]);
+        let (people, declined) = fold(&[
+            (true, false, "Me", "mailto:me@x.com"),
+            (false, false, "Ann", "mailto:ann@x.com"),
+        ]);
         assert!(!declined);
         assert_eq!(people.len(), 1);
         assert_eq!(people[0].name, "Ann");
-        let (people, declined) = fold(&[(true, true, "Me", "mailto:me@x.com"), (false, false, "Ann", "mailto:ann@x.com")]);
+        let (people, declined) = fold(&[
+            (true, true, "Me", "mailto:me@x.com"),
+            (false, false, "Ann", "mailto:ann@x.com"),
+        ]);
         assert!(declined);
         assert_eq!(people.len(), 1);
         // Another attendee declining does not mark the owner declined.
@@ -1022,7 +1165,9 @@ mod now_tests {
         assert_eq!(people.len(), MAX_PEOPLE);
         assert_eq!(read, MAX_PEOPLE);
         // The owner row after the cap is still seen (declined must not be lost).
-        fold_attendee(&mut people, &mut declined, true, true, || panic!("the owner is never read"));
+        fold_attendee(&mut people, &mut declined, true, true, || {
+            panic!("the owner is never read")
+        });
         assert!(declined);
         assert_eq!(people.len(), MAX_PEOPLE);
     }
@@ -1030,7 +1175,13 @@ mod now_tests {
     #[test]
     fn a_missing_url_or_name_still_gives_a_sensible_row_and_nothing_gives_none() {
         let (people, _) = fold(&[(false, false, "Bo", "")]);
-        assert_eq!(people, vec![Person { name: "Bo".into(), email: None }]);
+        assert_eq!(
+            people,
+            vec![Person {
+                name: "Bo".into(),
+                email: None
+            }]
+        );
         let (people, _) = fold(&[(false, false, "", "mailto:cy@x.com")]);
         assert_eq!(people[0].email.as_deref(), Some("cy@x.com"));
         let (people, _) = fold(&[(false, false, "", "")]);
@@ -1047,11 +1198,21 @@ mod now_tests {
         // One long candidate, and a long candidate hiding a real link behind it.
         let long = format!("https://{}", "a".repeat(1_000_000));
         assert_eq!(extract_call_link(&[Some(&long)]), None);
-        let nested = format!("https://x.com/?{} https://zoom.us/j/1", "q=https://".repeat(100_000));
+        let nested = format!(
+            "https://x.com/?{} https://zoom.us/j/1",
+            "q=https://".repeat(100_000)
+        );
         let _ = extract_call_link(&[Some(&nested)]);
         let many = "https://x.example/a ".repeat(50_000);
-        assert_eq!(extract_call_link(&[Some(&many), Some(&many), Some(&many)]), None);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+        assert_eq!(
+            extract_call_link(&[Some(&many), Some(&many), Some(&many)]),
+            None
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
         // A returned link is always bounded.
         let padded = format!("{} https://zoom.us/j/42", "x ".repeat(10_000));
         let got = extract_call_link(&[Some(&padded)]).expect("link inside the scanned prefix");
@@ -1061,12 +1222,21 @@ mod now_tests {
     #[test]
     fn the_scan_stops_at_its_byte_and_candidate_limits() {
         // A link after MAX_SCAN_BYTES of filler is not looked for.
-        let late = format!("{} https://zoom.us/j/1", "a ".repeat(MAX_SCAN_BYTES / 2 + 10));
+        let late = format!(
+            "{} https://zoom.us/j/1",
+            "a ".repeat(MAX_SCAN_BYTES / 2 + 10)
+        );
         assert_eq!(extract_call_link(&[Some(&late)]), None);
         // A link after more than MAX_CANDIDATES non-call links is not looked for.
-        let crowded = format!("{} https://zoom.us/j/1", "https://x.example/a ".repeat(MAX_CANDIDATES));
+        let crowded = format!(
+            "{} https://zoom.us/j/1",
+            "https://x.example/a ".repeat(MAX_CANDIDATES)
+        );
         assert_eq!(extract_call_link(&[Some(&crowded)]), None);
-        let ok = format!("{} https://zoom.us/j/1", "https://x.example/a ".repeat(MAX_CANDIDATES - 1));
+        let ok = format!(
+            "{} https://zoom.us/j/1",
+            "https://x.example/a ".repeat(MAX_CANDIDATES - 1)
+        );
         assert!(extract_call_link(&[Some(&ok)]).is_some());
         // A candidate over the length cap is skipped; one at the cap is parsed.
         let over = format!("https://zoom.us/j/{}", "1".repeat(MAX_CANDIDATE_BYTES));
@@ -1089,13 +1259,23 @@ mod now_tests {
         assert!(pad_len + 20 < MAX_SCAN_BYTES + full.len());
         let text = format!("{pad}{}{}", " ".repeat(MAX_SCAN_BYTES - 20 - pad_len), full);
         assert_eq!(text.len(), MAX_SCAN_BYTES - 20 + full.len());
-        assert_eq!(extract_call_link(&[Some(&text)]), None, "truncated link must not be returned");
+        assert_eq!(
+            extract_call_link(&[Some(&text)]),
+            None,
+            "truncated link must not be returned"
+        );
         // The same link ending exactly at the cut with whitespace after it is complete.
         let exact = format!("{}{} tail", " ".repeat(MAX_SCAN_BYTES - full.len()), full);
-        assert_eq!(extract_call_link(&[Some(&exact)]).map(|l| l.0), Some("https://zoom.us/j/1234567890".to_string()));
+        assert_eq!(
+            extract_call_link(&[Some(&exact)]).map(|l| l.0),
+            Some("https://zoom.us/j/1234567890".to_string())
+        );
         // A link wholly before the cut still comes back whole.
         let early = format!("{full} {}", "a ".repeat(MAX_SCAN_BYTES));
-        assert_eq!(extract_call_link(&[Some(&early)]).map(|l| l.0), Some(full.to_string()));
+        assert_eq!(
+            extract_call_link(&[Some(&early)]).map(|l| l.0),
+            Some(full.to_string())
+        );
         // A text that is shorter than the cut and ends with the link is fine.
         assert!(extract_call_link(&[Some(full)]).is_some());
     }
