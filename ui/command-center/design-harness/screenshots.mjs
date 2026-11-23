@@ -62,7 +62,7 @@ const C2B = [
   ['real-rec-no-system-audio', 'no-system-audio'], ['real-rec-paused', 'paused'], ['real-rec-stopped-by-itself', 'stopped-by-itself'], ['real-rec-starting', 'starting'], ['real-rec-meeting-lost', 'meeting-lost'], ['real-rec-paused-after-reload', 'paused-after-reload'],
   ['real-rec-after-backfill', 'after-writing-backfill'], ['c2b-after-ready-backfill', 'after-ready-backfill'],
 ];
-const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' || process.env.SET === 'd1' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' || process.env.SET === 'd1' || process.env.SET === 'rail' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
 // Call detection (node D1c): [state id, file name, selector of the surface under review (default: the first surface)].
 const D1 = [
   ['d1-tab-offer', 'tab-offer-first', '[data-surface-kind="tab-strip"]'],
@@ -81,6 +81,20 @@ const D1 = [
   ['d1-start-rail', 'start-prefilled-rail', '[data-popover="popover"]'],
   ['d1-start-tab', 'start-prefilled-tab', '[data-popover="popover"]'],
   ['d1-settings', 'settings-meetings', '[data-surface="settings"]'],
+];
+// The rail's one Meetings control (2026-11-23): [state id, file name, steps].
+const RAIL_SEL = '[data-testid="meetings-rail"]';
+const RAIL = [
+  ['rail-collapsed-idle', 'rail-collapsed-idle', []],
+  ['rail-collapsed-idle', 'rail-collapsed-idle-hover', [['hover', RAIL_SEL]]],
+  ['rail-collapsed-idle', 'rail-collapsed-idle-keyboard-focus', [['focus', '[data-testid="meetings-library-rail"]']]],
+  ['rail-collapsed-live', 'rail-collapsed-live', []],
+  ['rail-collapsed-live', 'rail-collapsed-live-hover', [['hover', RAIL_SEL]]],
+  ['rail-collapsed-paused', 'rail-collapsed-paused', []],
+  ['rail-expanded-idle', 'rail-expanded-idle', []],
+  ['rail-expanded-live', 'rail-expanded-live', []],
+  ['rail-library-open', 'rail-library-open', []],
+  ['rail-library-open-collapsed', 'rail-library-open-collapsed', []],
 ];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
@@ -102,6 +116,8 @@ try {
     for (const [state, file] of C2B) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false });
   } else if (process.env.SET === 'd1') {
     for (const [state, file, sel] of D1) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel });
+  } else if (process.env.SET === 'rail') {
+    for (const [state, file, steps] of RAIL) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel: RAIL_SEL, w: 760, h: 560, steps });
   } else if (process.env.SET === 'real') {
     for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
     for (const x of REAL_EXTRA) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
@@ -144,6 +160,8 @@ try {
       for (const [kind, a, b] of shot.steps) {
         if (kind === 'click') await page.locator(a).first().click();
         else if (kind === 'fill') await page.locator(a).first().fill(b);
+        else if (kind === 'hover') await page.locator(a).first().hover();
+        else if (kind === 'focus') await page.locator(a).first().focus();
         else if (kind === 'wait') await page.waitForTimeout(a);
         else if (kind === 'scrollPopover') await page.evaluate(() => { const el = document.querySelector('[data-popover="popover"]'); if (el) el.scrollTop = el.scrollHeight; });
       }
