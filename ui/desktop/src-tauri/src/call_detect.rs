@@ -1506,4 +1506,31 @@ mod tests {
         // emit_transitions is called only from those two closures.
         assert_eq!(code.matches("emit_transitions(").count(), 3, "definition plus the two locked callers");
     }
+
+    #[test]
+    fn no_rust_code_listens_for_the_call_events() {
+        // Emitting under the tracker lock is safe only while nothing in Rust
+        // listens to these events (a listener could re-enter the tracker from
+        // inside `emit`). A Rust listener needs its own design review.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let head = text.split(concat!("#[cfg(test)]", "\nmod tests")).next().unwrap();
+            let code: String =
+                head.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+            let is_self = path.file_name().and_then(|n| n.to_str()) == Some("call_detect.rs");
+            for banned in [concat!(".lis", "ten("), concat!("lis", "ten_any("), concat!(".on", "ce("), concat!("on", "ce_any(")] {
+                assert!(!code.contains(banned), "{} uses {banned}: Rust listeners are not allowed", path.display());
+            }
+            if !is_self {
+                for name in [concat!("EVENT_", "SIGNAL"), concat!("EVENT_", "CLEARED"), concat!("\"call_", "signal")] {
+                    assert!(!code.contains(name), "{} refers to {name}", path.display());
+                }
+            }
+        }
+    }
 }
