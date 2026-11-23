@@ -87,7 +87,9 @@ struct CaptureInboxView: View {
             Button("Delete all", role: .destructive) { Task { await deleteAll() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes \(listing.records.count) capture\(listing.records.count == 1 ? "" : "s") from this iPhone and can't be undone.")
+            // Counts everything that will go, including items set aside.
+            let total = listing.records.count + setAside
+            Text("This removes \(total) item\(total == 1 ? "" : "s") from this iPhone\(setAside > 0 ? ", including \(setAside) set aside" : "") and can't be undone.")
         }
         .refreshable { await reload() }
         .task { await reload() }

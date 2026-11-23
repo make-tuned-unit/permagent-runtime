@@ -88,8 +88,11 @@ struct CaptureShareView: View {
                         if let draft = model.draft {
                             sourceCard(draft)
                             noteField
-                            quotedDisclosure
                             intentPicker
+                            // Below the intent picker: intent is the more important
+                            // control, and it must stay in view when the comment
+                            // field opens and the keyboard rises.
+                            quotedDisclosure
                             Text("Saves to this iPhone. Nothing runs automatically.")
                                 .font(.brandCaption).foregroundStyle(ChatSurface.muted)
                         }

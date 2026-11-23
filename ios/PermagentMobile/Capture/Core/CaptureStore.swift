@@ -118,6 +118,14 @@ final class CaptureStore: @unchecked Sendable {
     /// convention for data written while the phone may be locked). Files are
     /// written with the matching `completeFileProtectionUntilFirstUserAuthentication`.
     static let directoryProtection = FileProtectionType.completeUntilFirstUserAuthentication
+    /// A temp file this old is stranded, not in flight. A real save keeps a temp
+    /// file for milliseconds (write, F_FULLFSYNC, rename); the extension is
+    /// killed by the system within seconds of leaving the foreground, and the
+    /// sheet itself finishes the write before it shows "Saved". Two minutes is
+    /// far beyond any live save and short enough that a record stranded by a
+    /// crash reappears the next time the app is foregrounded instead of an hour
+    /// later (the recovery runs on every inbox load and foreground).
+    static let strandedAfter: TimeInterval = 120
     static let maxRecords = 2_000
     static let maxRecordBytes = 256 * 1_024
 
@@ -305,7 +313,7 @@ final class CaptureStore: @unchecked Sendable {
     ///   - zero length        -> removed (nothing was ever written)
     ///   - anything else      -> moved to quarantine/, never deleted
     @discardableResult
-    func recoverTemporaryFiles(olderThan age: TimeInterval = 3_600, now: Date = Date()) -> CaptureRecoveryReport {
+    func recoverTemporaryFiles(olderThan age: TimeInterval = CaptureStore.strandedAfter, now: Date = Date()) -> CaptureRecoveryReport {
         var report = CaptureRecoveryReport()
         try? prepareDirectories()   // captures/ may not exist yet if nothing was ever finalised
         guard let names = try? fm.contentsOfDirectory(atPath: tmpDir.path) else { return report }
@@ -338,6 +346,8 @@ final class CaptureStore: @unchecked Sendable {
         var deleted = 0
         /// Files that could not be removed (still on disk).
         var failed = 0
+        /// Set-aside (quarantined) files removed as well.
+        var setAside = 0
     }
 
     /// Delete every capture the owner has on this phone, including anything set
@@ -351,7 +361,8 @@ final class CaptureStore: @unchecked Sendable {
             for name in names {
                 do {
                     try fm.removeItem(at: dir.appendingPathComponent(name))
-                    if countsAsCapture && name.hasSuffix(".json") { report.deleted += 1 }
+                    if kind == 0 && name.hasSuffix(".json") { report.deleted += 1 }
+                    if kind == 1 { report.setAside += 1 }
                 } catch { report.failed += 1 }
             }
             // Commit the removals, so a crash right after cannot bring them back.

@@ -328,7 +328,9 @@ final class CaptureStoreTests: XCTestCase {
         _ = store.list()                                   // quarantines the bad file
         _ = try writeTemp("x.tmp", try CaptureStore.encoder.encode(makeRecord(note: "stranded")), age: 7_200)
         XCTAssertEqual(store.quarantinedCount, 1)
-        XCTAssertEqual(store.deleteAll().deleted, 1)
+        let report = store.deleteAll()
+        XCTAssertEqual(report.deleted, 1)
+        XCTAssertEqual(report.setAside, 1, "set-aside items are counted too")
         XCTAssertEqual(store.quarantinedCount, 0)
         XCTAssertEqual(store.recoverTemporaryFiles().recovered, 0, "a stranded record must not come back after Delete all")
         XCTAssertEqual(store.list().records.count, 0)
@@ -342,6 +344,26 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertEqual(store.currentHubBinding(), "mac.local", "the pairing is not a capture")
         XCTAssertEqual(try store.save(makeRecord(note: "after")), .created)
         XCTAssertEqual(store.list().records.map(\.userNote), ["after"])
+    }
+
+    func testDeleteAllCommitsTheDirectoriesItEmptied() throws {
+        nonisolated(unsafe) var synced: [String] = []
+        let store = CaptureStore(root: root, syncDirectory: { synced.append($0.lastPathComponent) })
+        try store.save(makeRecord())
+        synced.removeAll()
+        _ = store.deleteAll()
+        XCTAssertTrue(synced.contains("captures"), "a crash after Delete all must not bring captures back")
+    }
+
+    func testStrandedFilesAreRecoveredAfterTwoMinutesNotAnHour() throws {
+        XCTAssertEqual(CaptureStore.strandedAfter, 120)
+        let store = CaptureStore(root: root)
+        let r = makeRecord(note: "stranded 3 min ago")
+        _ = try writeTemp("\(r.idempotencyKey.uuidString).x.tmp", try CaptureStore.encoder.encode(r), age: 180)
+        XCTAssertEqual(store.recoverTemporaryFiles().recovered, 1)
+        let live = makeRecord(note: "in flight 5 s ago")
+        _ = try writeTemp("\(live.idempotencyKey.uuidString).y.tmp", try CaptureStore.encoder.encode(live), age: 5)
+        XCTAssertEqual(store.recoverTemporaryFiles().recovered, 0, "a live write is never touched")
     }
 
     func testDeleteAllOnAnEmptyOrMissingStoreIsANoOp() {
@@ -576,6 +598,13 @@ final class CaptureURLTests: XCTestCase {
         XCTAssertEqual(CaptureURL.canonical("https://example.com/s?a=1%262&fbclid=z&next=%2Fa%3Fb"), "https://example.com/s?a=1%262&next=%2Fa%3Fb")
         XCTAssertEqual(CaptureURL.canonical("https://example.com/s?flag&b=&utm_medium=m&a=1"), "https://example.com/s?flag&b=&a=1")
         XCTAssertEqual(CaptureURL.canonical("https://example.com/s?k=1&k=2&utm_source=x&k=3"), "https://example.com/s?k=1&k=2&k=3")
+    }
+
+    func testOddQueryShapesPassThroughByteForByte() {
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p?a=b=c"), "https://example.com/p?a=b=c")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p?=x"), "https://example.com/p?=x")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p?a=b=c&utm_source=x&=x"), "https://example.com/p?a=b=c&=x")
+        XCTAssertEqual(CaptureURL.canonical("https://example.com/p?=x&utm_medium=y"), "https://example.com/p?=x")
     }
 
     func testNothingRemovedMeansTheQueryIsUntouched() {
@@ -854,55 +883,6 @@ final class CaptureShareModelTests: XCTestCase {
         XCTAssertEqual(byURL["https://example.com/b"], "mac-b.local")
     }
 
-    func testMissingAppGroupContainerIsAnExplicitError() async {
-        let m = model(store: nil)
-        m.begin(items: [.url("https://example.com/a")], contextText: nil)
-        await m.save()
-        XCTAssertEqual(m.phase, .failed(CaptureStoreError.containerUnavailable.message))
-    }
-
-    func testUnsupportedPayloadCannotBeSaved() async {
-        let m = model(store: CaptureStore(root: root))
-        m.begin(items: [.url("file:///etc/hosts")], contextText: nil)
-        XCTAssertFalse(m.canSave)
-        if case .unsupported = m.phase {} else { XCTFail("\(m.phase)") }
-    }
-
-    func testCancelCallsBackWithoutWriting() {
-        let store = CaptureStore(root: root)
-        let m = model(store: store)
-        var cancelled = false
-        m.onCancel = { cancelled = true }
-        m.begin(items: [.url("https://example.com/a")], contextText: nil)
-        m.cancel()
-        XCTAssertTrue(cancelled)
-        XCTAssertEqual(store.list().records.count, 0)
-    }
-}
-
-// ── Unpaired inbox wording ───────────────────────────────────────────────────
-
-final class CaptureInboxContextTests: XCTestCase {
-    func testUnpairedBannerSaysWhereTheCapturesAre() {
-        XCTAssertEqual(CaptureInboxContext.unpairedBanner, "On this iPhone, not yet on your Mac")
-    }
-
-    func testUnpairedEntryIsAlwaysPresentWithAnHonestCount() {
-        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 0), "Captures on this iPhone")
-        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 1), "1 capture on this iPhone")
-        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 7), "7 captures on this iPhone")
-    }
-
-    func testAnUnpairedStoreStillListsLocalCaptures() throws {
-        // No pairing marker at all (never paired): saving and listing both work.
-        let root = tempRoot(); defer { try? FileManager.default.removeItem(at: root) }
-        let store = CaptureStore(root: root)
-        XCTAssertNil(store.currentHubBinding())
-        try store.save(makeRecord(note: "saved while unpaired"))
-        XCTAssertEqual(store.list().records.map(\.userNote), ["saved while unpaired"])
-        XCTAssertNil(store.list().records.first?.hubBinding)
-    }
-}
     // A failed directory sync happens AFTER the rename, so the file already
     // exists when the sheet shows the error.
     private func failingSyncStore(failures: Int) -> (CaptureStore, () -> Void) {
@@ -971,3 +951,52 @@ final class CaptureInboxContextTests: XCTestCase {
         XCTAssertEqual(m.idempotencyKey, key)
     }
 
+    func testMissingAppGroupContainerIsAnExplicitError() async {
+        let m = model(store: nil)
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        await m.save()
+        XCTAssertEqual(m.phase, .failed(CaptureStoreError.containerUnavailable.message))
+    }
+
+    func testUnsupportedPayloadCannotBeSaved() async {
+        let m = model(store: CaptureStore(root: root))
+        m.begin(items: [.url("file:///etc/hosts")], contextText: nil)
+        XCTAssertFalse(m.canSave)
+        if case .unsupported = m.phase {} else { XCTFail("\(m.phase)") }
+    }
+
+    func testCancelCallsBackWithoutWriting() {
+        let store = CaptureStore(root: root)
+        let m = model(store: store)
+        var cancelled = false
+        m.onCancel = { cancelled = true }
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        m.cancel()
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(store.list().records.count, 0)
+    }
+}
+
+// ── Unpaired inbox wording ───────────────────────────────────────────────────
+
+final class CaptureInboxContextTests: XCTestCase {
+    func testUnpairedBannerSaysWhereTheCapturesAre() {
+        XCTAssertEqual(CaptureInboxContext.unpairedBanner, "On this iPhone, not yet on your Mac")
+    }
+
+    func testUnpairedEntryIsAlwaysPresentWithAnHonestCount() {
+        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 0), "Captures on this iPhone")
+        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 1), "1 capture on this iPhone")
+        XCTAssertEqual(CaptureInboxContext.unpairedEntryTitle(count: 7), "7 captures on this iPhone")
+    }
+
+    func testAnUnpairedStoreStillListsLocalCaptures() throws {
+        // No pairing marker at all (never paired): saving and listing both work.
+        let root = tempRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let store = CaptureStore(root: root)
+        XCTAssertNil(store.currentHubBinding())
+        try store.save(makeRecord(note: "saved while unpaired"))
+        XCTAssertEqual(store.list().records.map(\.userNote), ["saved while unpaired"])
+        XCTAssertNil(store.list().records.first?.hubBinding)
+    }
+}
