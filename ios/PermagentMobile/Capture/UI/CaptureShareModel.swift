@@ -33,9 +33,14 @@ final class CaptureShareModel: ObservableObject {
     /// Incremented on each failed save; drives the one-shot shake.
     @Published private(set) var failureCount = 0
 
-    /// Fixed for the life of the sheet: a double tap on Save is the SAME
-    /// submission and the store refuses the second.
-    let idempotencyKey: UUID
+    /// One per submission: a double tap on Save is the SAME submission and the
+    /// store refuses the second. It changes only when the owner edits the note,
+    /// intent or comment after a FAILED attempt (see `save`), so a retry can
+    /// never report Saved over a file that holds the older text.
+    private(set) var idempotencyKey: UUID
+    /// What the last attempt tried to save (owner-authored fields only).
+    private struct Attempt: Equatable { var note: String?; var intent: CaptureIntent; var quoted: String? }
+    private var lastAttempt: Attempt?
     private let store: @Sendable () -> CaptureStore?
     private let now: @Sendable () -> Date
     private let finishDelay: Duration
@@ -72,6 +77,16 @@ final class CaptureShareModel: ObservableObject {
     func save() async {
         guard canSave, let draft else { return }
         phase = .saving
+        // If the note, intent or comment changed since a failed attempt, that
+        // attempt may already have left a file under the old key (a failed
+        // directory sync happens AFTER the rename). Reusing the key would make
+        // the retry a "duplicate", report Saved, and silently drop the edit. A
+        // new key keeps both: two records beat a lost edit (spec 6.3). Unchanged
+        // fields keep the key, so a plain retry stays idempotent.
+        let attempt = Attempt(note: CapturePayloadParser.cleanNote(note), intent: intent,
+                              quoted: CapturePayloadParser.cleanQuoted(quotedText))
+        if let last = lastAttempt, last != attempt { idempotencyKey = UUID() }
+        lastAttempt = attempt
         let store = self.store
         let (note, intent, key, at, quoted) = (self.note, self.intent, self.idempotencyKey, now(), self.quotedText)
         let result: Result<CaptureSaveOutcome, CaptureStoreError> = await Task.detached(priority: .userInitiated) {

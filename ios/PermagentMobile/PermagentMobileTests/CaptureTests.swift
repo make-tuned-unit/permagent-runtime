@@ -870,3 +870,71 @@ final class CaptureInboxContextTests: XCTestCase {
         XCTAssertNil(store.list().records.first?.hubBinding)
     }
 }
+    // A failed directory sync happens AFTER the rename, so the file already
+    // exists when the sheet shows the error.
+    private func failingSyncStore(failures: Int) -> (CaptureStore, () -> Void) {
+        nonisolated(unsafe) var remaining = failures
+        let store = CaptureStore(root: root, syncDirectory: { _ in
+            if remaining > 0 { remaining -= 1; throw POSIXError(.EIO) }
+        })
+        return (store, { remaining = 0 })
+    }
+
+    func testEditingAfterAFailedSaveStillSavesTheEdit() async throws {
+        let (store, _) = failingSyncStore(failures: 1)
+        let m = model(store: store)
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        m.note = "first note"
+        await m.save()
+        guard case .failed = m.phase else { return XCTFail("\(m.phase)") }
+        let firstKey = m.idempotencyKey
+        m.note = "edited note"                       // the owner edits before Try again
+        await m.save()
+        XCTAssertEqual(m.phase, .saved)
+        XCTAssertNotEqual(m.idempotencyKey, firstKey, "an edit after a failed attempt needs a new key")
+        let notes = Set(store.list().records.compactMap(\.userNote))
+        XCTAssertTrue(notes.contains("edited note"), "the edit must be on disk when the sheet says Saved")
+    }
+
+    func testChangingTheIntentOrTheCommentAfterAFailureAlsoMintsANewKey() async throws {
+        for change in ["intent", "comment"] {
+            let (store, _) = failingSyncStore(failures: 1)
+            let m = model(store: store)
+            m.begin(items: [.url("https://example.com/\(change)")], contextText: nil)
+            await m.save()
+            let firstKey = m.idempotencyKey
+            if change == "intent" { m.intent = .research } else { m.quotedText = "a comment" }
+            await m.save()
+            XCTAssertNotEqual(m.idempotencyKey, firstKey, change)
+            let saved = store.list().records.first { $0.originalURL == "https://example.com/\(change)" && ($0.intent == .research || $0.quotedText == "a comment") }
+            XCTAssertNotNil(saved, "the changed \(change) is on disk")
+            try? FileManager.default.removeItem(at: root.appendingPathComponent("captures"))
+        }
+    }
+
+    func testRetryingWithNothingChangedKeepsTheKeyAndStaysOneRecord() async throws {
+        let (store, _) = failingSyncStore(failures: 1)
+        let m = model(store: store)
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        m.note = "same note"
+        await m.save()
+        let firstKey = m.idempotencyKey
+        await m.save()
+        XCTAssertEqual(m.phase, .saved)
+        XCTAssertEqual(m.idempotencyKey, firstKey)
+        XCTAssertEqual(store.list().records.count, 1)
+        XCTAssertEqual(store.list().records.first?.userNote, "same note")
+    }
+
+    func testWhitespaceOnlyChangesDoNotCountAsAnEdit() async throws {
+        let (store, _) = failingSyncStore(failures: 1)
+        let m = model(store: store)
+        m.begin(items: [.url("https://example.com/a")], contextText: nil)
+        m.note = "note"
+        await m.save()
+        let key = m.idempotencyKey
+        m.note = "  note \n"      // cleans to the same text
+        await m.save()
+        XCTAssertEqual(m.idempotencyKey, key)
+    }
+
