@@ -276,6 +276,44 @@ final class CaptureStoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: b, encoding: .utf8), "b", "target untouched")
     }
 
+    // ── Delete all ───────────────────────────────────────────────────────────
+
+    func testDeleteAllRemovesEveryCaptureAndReportsTheCount() throws {
+        let store = CaptureStore(root: root)
+        for i in 0..<5 { try store.save(makeRecord(note: "n\(i)")) }
+        let report = store.deleteAll()
+        XCTAssertEqual(report, CaptureStore.DeleteReport(deleted: 5, failed: 0))
+        XCTAssertEqual(store.list().records.count, 0)
+        XCTAssertEqual(store.summary().count, 0)
+    }
+
+    func testDeleteAllAlsoClearsQuarantineAndStrandedTemporaryFiles() throws {
+        let store = CaptureStore(root: root)
+        try store.save(makeRecord())
+        try Data("bad".utf8).write(to: root.appendingPathComponent("captures/\(UUID().uuidString).json"))
+        _ = store.list()                                   // quarantines the bad file
+        _ = try writeTemp("x.tmp", try CaptureStore.encoder.encode(makeRecord(note: "stranded")), age: 7_200)
+        XCTAssertEqual(store.quarantinedCount, 1)
+        XCTAssertEqual(store.deleteAll().deleted, 1)
+        XCTAssertEqual(store.quarantinedCount, 0)
+        XCTAssertEqual(store.recoverTemporaryFiles().recovered, 0, "a stranded record must not come back after Delete all")
+        XCTAssertEqual(store.list().records.count, 0)
+    }
+
+    func testDeleteAllKeepsThePairingMarkerAndTheStoreStaysUsable() throws {
+        let store = CaptureStore(root: root)
+        try store.setCurrentHubBinding("mac.local")
+        try store.save(makeRecord())
+        _ = store.deleteAll()
+        XCTAssertEqual(store.currentHubBinding(), "mac.local", "the pairing is not a capture")
+        XCTAssertEqual(try store.save(makeRecord(note: "after")), .created)
+        XCTAssertEqual(store.list().records.map(\.userNote), ["after"])
+    }
+
+    func testDeleteAllOnAnEmptyOrMissingStoreIsANoOp() {
+        XCTAssertEqual(CaptureStore(root: root).deleteAll(), CaptureStore.DeleteReport(deleted: 0, failed: 0))
+    }
+
     // ── Hub binding (non-secret) ─────────────────────────────────────────────
 
     func testNoPairingMarkerMeansNoBinding() {

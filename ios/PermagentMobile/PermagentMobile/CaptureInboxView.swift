@@ -18,6 +18,8 @@ struct CaptureInboxView: View {
     @State private var setAside = 0
     @State private var storeUnavailable = false
     @State private var loaded = false
+    @State private var confirmDeleteAll = false
+    @State private var deleteFailed = 0
 
     var body: some View {
         ScrollView {
@@ -32,6 +34,9 @@ struct CaptureInboxView: View {
                         line: "Nothing captured yet.",
                         caption: "In Safari, Instagram or any app, tap Share and choose Permagent. It lands here."
                     ).padding(.top, 110)
+                }
+                if deleteFailed > 0 {
+                    notice("\(deleteFailed) item\(deleteFailed == 1 ? "" : "s") couldn't be deleted. Try again.")
                 }
                 if listing.unreadable > 0 {
                     notice("\(listing.unreadable) saved item\(listing.unreadable == 1 ? "" : "s") can't be read right now, possibly because the phone was only just unlocked. Pull down to try again.")
@@ -50,6 +55,28 @@ struct CaptureInboxView: View {
         .background(ChatSurface.bg.ignoresSafeArea())
         .navigationTitle("Captures")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !listing.records.isEmpty || setAside > 0 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Delete all captures…", systemImage: "trash", role: .destructive) { confirmDeleteAll = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .frame(minWidth: DesignPolicy.controlSize, minHeight: DesignPolicy.controlSize)
+                    }
+                    .accessibilityLabel("More")
+                }
+            }
+        }
+        .confirmationDialog(
+            "Delete all captures?",
+            isPresented: $confirmDeleteAll, titleVisibility: .visible
+        ) {
+            Button("Delete all", role: .destructive) { Task { await deleteAll() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes \(listing.records.count) capture\(listing.records.count == 1 ? "" : "s") from this iPhone and can't be undone.")
+        }
         .refreshable { await reload() }
         .task { await reload() }
         // The extension may have saved while the app was in the background.
@@ -61,6 +88,14 @@ struct CaptureInboxView: View {
         Text(text).font(.brandCaption).foregroundStyle(Brand.warning)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
+    }
+
+    private func deleteAll() async {
+        let failed = await Task.detached(priority: .userInitiated) {
+            CaptureStore.appGroup()?.deleteAll().failed ?? 0
+        }.value
+        deleteFailed = failed
+        await reload()
     }
 
     /// Reading and decoding happen off the main actor; only the result is published here.

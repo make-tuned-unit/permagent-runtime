@@ -314,6 +314,33 @@ final class CaptureStore: @unchecked Sendable {
         return report
     }
 
+    // ── Delete (the app; owner action) ───────────────────────────────────────
+
+    struct DeleteReport: Equatable {
+        /// Capture records removed from captures/.
+        var deleted = 0
+        /// Files that could not be removed (still on disk).
+        var failed = 0
+    }
+
+    /// Delete every capture the owner has on this phone, including anything set
+    /// aside in quarantine/ and stranded in tmp/. The pairing marker stays (it
+    /// describes the pairing, not a capture). Called only after the owner
+    /// confirms; the extension may still save new captures afterwards.
+    func deleteAll() -> DeleteReport {
+        var report = DeleteReport()
+        for (dir, countsAsCapture) in [(capturesDir, true), (quarantineDir, false), (tmpDir, false)] {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            for name in names {
+                do {
+                    try fm.removeItem(at: dir.appendingPathComponent(name))
+                    if countsAsCapture && name.hasSuffix(".json") { report.deleted += 1 }
+                } catch { report.failed += 1 }
+            }
+        }
+        return report
+    }
+
     // ── Internals ────────────────────────────────────────────────────────────
 
     private func quarantine(_ url: URL) -> Bool {
