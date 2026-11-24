@@ -148,22 +148,32 @@ async fn tailnet_status() -> Json<serde_json::Value> {
 }
 
 async fn detect_tailnet_status() -> serde_json::Value {
-    let not_running = serde_json::json!({
-        "installed": true, "running": false,
-        "magic_dns_name": null, "ips": [],
-    });
     for bin in TAILSCALE_BINS {
-        match run_tailscale(bin, &["status", "--json"]).await {
-            TailscaleRun::Missing => continue,
-            // Installed but wedged: "not running", not a hang.
-            TailscaleRun::TimedOut => return not_running,
-            // Installed but not up/logged in.
-            TailscaleRun::Done(out) if !out.status.success() => return not_running,
-            TailscaleRun::Done(out) => return parse_tailnet_status(&out.stdout),
+        if let Some(v) = status_from_run(run_tailscale(bin, &["status", "--json"]).await) {
+            return v;
         }
     }
     serde_json::json!({
         "installed": false, "running": false,
+        "magic_dns_name": null, "ips": [],
+    })
+}
+
+/// Maps one `status --json` run to the response. None = binary missing, try
+/// the next candidate. A timeout or a non-zero exit is "installed, not
+/// running" (wedged or logged out), never a hang or an error.
+fn status_from_run(run: TailscaleRun) -> Option<serde_json::Value> {
+    match run {
+        TailscaleRun::Missing => None,
+        TailscaleRun::TimedOut => Some(not_running_status()),
+        TailscaleRun::Done(out) if !out.status.success() => Some(not_running_status()),
+        TailscaleRun::Done(out) => Some(parse_tailnet_status(&out.stdout)),
+    }
+}
+
+fn not_running_status() -> serde_json::Value {
+    serde_json::json!({
+        "installed": true, "running": false,
         "magic_dns_name": null, "ips": [],
     })
 }
@@ -360,8 +370,11 @@ mod tailnet_tests {
     use super::*;
 
     const REAL_SERVE_JSON: &str = r#"{
-      "TCP": {"80": {"HTTP": true}},
+      "TCP": {"3002": {"HTTP": true}, "80": {"HTTP": true}},
       "Web": {
+        "my-mac.tail1234.ts.net:3002": {
+          "Handlers": {"/": {"Proxy": "http://127.0.0.1:3002"}}
+        },
         "my-mac.tail1234.ts.net:80": {
           "Handlers": {"/": {"Proxy": "http://127.0.0.1:3001"}}
         }
@@ -407,11 +420,12 @@ mod tailnet_tests {
     }
 
     #[test]
-    fn timeout_maps_to_not_running_shape() {
-        // detect_tailnet_status maps TimedOut to installed:true, running:false.
-        let v = parse_tailnet_status(b"");
-        assert_eq!(v["running"], false);
+    fn timeout_maps_to_not_running() {
+        let v = status_from_run(TailscaleRun::TimedOut).expect("timeout is an answer");
         assert_eq!(v["installed"], true);
+        assert_eq!(v["running"], false);
+        assert!(v["magic_dns_name"].is_null());
+        assert!(status_from_run(TailscaleRun::Missing).is_none());
     }
 
     #[test]
@@ -435,8 +449,12 @@ mod tailnet_tests {
     #[test]
     fn serve_url_ignores_other_ports_and_targets() {
         let parsed: serde_json::Value = serde_json::from_str(REAL_SERVE_JSON).unwrap();
-        // Hub on a different port: the mapping to :3001 is not ours.
-        assert_eq!(serve_url_from_json(&parsed, 3002), None);
+        // A hub on :3002 picks its own mapping, not the :80 one for :3001.
+        assert_eq!(
+            serve_url_from_json(&parsed, 3002).as_deref(),
+            Some("http://my-mac.tail1234.ts.net:3002")
+        );
+        assert_eq!(serve_url_from_json(&parsed, 3003), None);
         let other: serde_json::Value = serde_json::from_str(
             r#"{"Web":{"h.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}}}"#,
         )
@@ -447,12 +465,19 @@ mod tailnet_tests {
 
     #[test]
     fn serve_url_port_forms() {
-        let j = |key: &str| {
-            serde_json::json!({"Web": {key: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3001"}}}}})
-        };
-        assert_eq!(serve_url_from_json(&j("h.ts.net:443"), 3001).as_deref(), Some("https://h.ts.net"));
-        assert_eq!(serve_url_from_json(&j("h.ts.net:8443"), 3001).as_deref(), Some("http://h.ts.net:8443"));
-        assert_eq!(serve_url_from_json(&j("h.ts.net:80"), 3001).as_deref(), Some("http://h.ts.net"));
+        let j = |key: &str| serde_json::json!({"Web": {key: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3001"}}}}});
+        assert_eq!(
+            serve_url_from_json(&j("h.ts.net:443"), 3001).as_deref(),
+            Some("https://h.ts.net")
+        );
+        assert_eq!(
+            serve_url_from_json(&j("h.ts.net:8443"), 3001).as_deref(),
+            Some("http://h.ts.net:8443")
+        );
+        assert_eq!(
+            serve_url_from_json(&j("h.ts.net:80"), 3001).as_deref(),
+            Some("http://h.ts.net")
+        );
     }
 
     #[test]
