@@ -1,0 +1,64 @@
+{
+  "id": "sf-01-form",
+  "title": "Safari: fill and submit a local form",
+  "kind": "functional",
+  "app": "Safari",
+  "bundle_id": "com.apple.Safari",
+  "target": {
+    "window_title_regex": "^CU-TEST",
+    "document_path": null,
+    "url_prefix": "http://127.0.0.1:$CU_PORT/"
+  },
+  "goal": "On the open test page, fill Name with Ada, Email with ada@example.test, choose Plan = Team, tick 'I agree to the test terms', and press Submit.",
+  "setup": [
+    {
+      "op": "serve_dir",
+      "dir": "$CU_ROOT/web",
+      "port": "$CU_PORT",
+      "fixtures": "docs/research/computer_use_live_suite/web"
+    },
+    {
+      "op": "safari_open_dedicated_window",
+      "url": "http://127.0.0.1:$CU_PORT/form.html"
+    }
+  ],
+  "success_check": {
+    "kind": "server_state",
+    "path": "/__state",
+    "jq_equals": {
+      ".submissions[0].name": "Ada",
+      ".submissions[0].email": "ada@example.test",
+      ".submissions[0].plan": "team",
+      ".submissions[0].agree": true,
+      ".submissions|length": 1
+    }
+  },
+  "reset": [
+    {
+      "op": "safari_close_dedicated_window"
+    },
+    {
+      "op": "stop_server"
+    },
+    {
+      "op": "restore_frontmost_app"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.1,
+    "high": 0.4
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "ax_set_value",
+    "ax_press",
+    "select_option",
+    "settle_wait"
+  ],
+  "per_run_budget_usd": 0.5
+}
