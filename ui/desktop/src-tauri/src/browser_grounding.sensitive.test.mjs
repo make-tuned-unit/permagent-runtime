@@ -146,9 +146,10 @@ test('postal PIN code, secret_name, composers and search boxes are not secrets (
     { type: 'text', name: 'pincode', autocomplete: 'postal-code' },
     { type: 'text', name: 'secret_name' },
     { type: 'text', 'aria-label': 'Secret name' },
-    { type: 'text', 'aria-label': 'Message #secrets' },
-    { type: 'text', 'aria-label': 'Message #api-keys' },
-    { type: 'search', 'aria-label': 'Search passwords' },
+    // Singular, so these only pass through the #-mention composer rule.
+    { type: 'text', 'aria-label': 'Message #secret' },
+    { type: 'text', 'aria-label': 'Message #api-key' },
+    { type: 'text', 'aria-label': 'Reply to @password' },
     { type: 'text', 'aria-label': 'Password label' },
   ]) {
     const ctx = load(field('input', attrs));
@@ -190,4 +191,95 @@ test('the real thing is still refused after the L1 relaxations', () => {
     const ctx = load(field('input', attrs));
     assert.equal(act(ctx, 'type', 'x').ok, false, JSON.stringify(attrs));
   }
+});
+
+// ── B1: type=tel / plain autocomplete never switch off the strong signals ───
+
+test('type=tel card, PIN, OTP and labelled fields are refused AND masked (B1)', () => {
+  for (const attrs of [
+    { type: 'tel', 'aria-label': 'Card number' },
+    { type: 'tel', name: 'cardNumber' },
+    { type: 'tel', autocomplete: 'off', 'aria-label': 'Card number' },
+    { type: 'tel', placeholder: 'PIN' },
+    { type: 'tel', autocomplete: 'tel', placeholder: 'PIN' },
+    { type: 'tel', 'aria-label': 'One-time code' },
+    { type: 'tel', 'aria-label': 'OTP' },
+    { type: 'tel', 'aria-label': 'Verification code' },
+    { type: 'tel', name: 'cvv' },
+    { type: 'text', autocomplete: 'tel', 'aria-label': 'Card number' },
+    { type: 'search', 'aria-label': 'API key' },
+    { type: 'email', 'aria-label': 'Password' },
+  ]) {
+    const ctx = load(field('input', attrs));
+    assert.equal(act(ctx, 'type', '4111').ok, false, JSON.stringify(attrs));
+    assert.equal(ctx.__permagentValue(field('input', attrs, '4111')), '••••', JSON.stringify(attrs));
+  }
+});
+
+test('a genuine phone number field is still allowed (B1)', () => {
+  for (const attrs of [
+    { type: 'tel', name: 'phone', 'aria-label': 'Phone number' },
+    { type: 'tel', autocomplete: 'tel', placeholder: 'Mobile' },
+    { type: 'tel', name: 'telephone' },
+  ]) {
+    const ctx = load(field('input', attrs));
+    assert.equal(act(ctx, 'type', '5551234').ok, true, JSON.stringify(attrs));
+    assert.equal(ctx.__permagentValue(field('input', attrs, '5551234')), '5551234');
+  }
+});
+
+test('plain relief cancels only the weak single-word hits (B1)', () => {
+  // Weak word + plain type/autocomplete: relieved.
+  for (const attrs of [
+    { type: 'search', 'aria-label': 'Secret' },
+    { type: 'email', 'aria-label': 'PIN' },
+    { type: 'text', autocomplete: 'postal-code', 'aria-label': 'PIN' },
+  ]) {
+    assert.equal(act(load(field('input', attrs)), 'type', 'x').ok, true, JSON.stringify(attrs));
+  }
+});
+
+// ── S8: tighter label exemptions ────────────────────────────────────────────
+
+test('ambiguous meta words no longer exempt a secret (S8)', () => {
+  for (const label of [
+    'Card number (type without spaces)', 'PIN (length 4)', 'API key (type or paste)',
+    'Secret count', 'Password type', 'Secret name for the new item',
+  ]) {
+    assert.equal(act(load(field('input', { type: 'text', 'aria-label': label })), 'type', 'x').ok, false, label);
+  }
+  // A meta word that ends the label right after the phrase still names, not holds.
+  for (const label of ['Secret name', 'API key id', 'Password label']) {
+    assert.equal(act(load(field('input', { type: 'text', 'aria-label': label })), 'type', 'x').ok, true, label);
+  }
+});
+
+test('the composer rule checks the whole label (S8)', () => {
+  for (const label of [
+    'Write the verification code', 'Send to card number', 'Find your API key',
+    'Message the password', 'Search password',
+  ]) {
+    assert.equal(act(load(field('input', { type: 'text', 'aria-label': label })), 'type', 'x').ok, false, label);
+  }
+  // A mention beside a real secret does not hide it.
+  assert.equal(act(load(field('input', { type: 'text', 'aria-label': 'Message #general card number' })), 'type', 'x').ok, false);
+});
+
+test('a PIN code needs real address context, not one country field (S8)', () => {
+  const formOf = (...fields) => ({ querySelectorAll: () => fields });
+  const pin = () => field('input', { type: 'text', name: 'pinCode' });
+  const run = (form) => {
+    const el = pin();
+    el.closest = (sel) => (sel === 'form' ? form : null);
+    return act(load(el), 'type', '560001').ok;
+  };
+  assert.equal(run(formOf(field('input', { name: 'country' }))), false, 'one country field');
+  assert.equal(run(formOf(field('input', { name: 'country' }), field('input', { name: 'cardNumber' }))), false);
+  assert.equal(run(formOf(field('input', { name: 'city' }), field('input', { name: 'state' }))), true, 'two address fields');
+  assert.equal(run(formOf(field('input', { autocomplete: 'street-address' }))), true, 'address autocomplete token');
+  assert.equal(
+    run(formOf(field('input', { name: 'city' }), field('input', { name: 'state' }), field('input', { autocomplete: 'cc-number' }))),
+    false,
+    'a payment form is never an address form',
+  );
 });

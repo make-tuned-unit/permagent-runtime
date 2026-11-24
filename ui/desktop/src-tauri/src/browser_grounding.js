@@ -186,9 +186,12 @@ var __PERMAGENT_SENSITIVE_ALIASES = [
 // A sensitive word followed by one of these NAMES or DESCRIBES a secret rather
 // than holding it (`secret_name`, `password label`, `api key id`).
 var __PERMAGENT_META_WORDS = [
-  'name', 'label', 'title', 'description', 'id', 'type', 'count', 'length',
-  'policy', 'rules', 'requirements',
+  'name', 'label', 'title', 'description', 'id', 'policy', 'rules', 'requirements',
 ];
+// Single-word hits that are weak on their own. Only these may be cancelled by
+// the plain-type / plain-autocomplete relief; every phrase or alias hit (card
+// number, cvv, otp, verification code, password, api key ...) is strong.
+var __PERMAGENT_WEAK_WORDS = ['pin', 'secret'];
 // A chat/search composer that merely mentions a secret-ish channel or query.
 var __PERMAGENT_COMPOSER_LEADS = [
   'message', 'reply', 'chat', 'send', 'write', 'search', 'find', 'compose',
@@ -206,9 +209,17 @@ function __permagentTokens(label) {
     .filter(Boolean);
 }
 
-function __permagentLabelIsSensitive(label, addressContext) {
-  var toks = __permagentTokens(label);
-  if (toks.length && __PERMAGENT_COMPOSER_LEADS.indexOf(toks[0]) !== -1) return false;
+function __permagentLabelIsSensitive(label, addressContext, plain) {
+  var raw = '' + label;
+  var toks0 = __permagentTokens(raw);
+  // A composer that merely NAMES a channel or contact ("Message #secret") is
+  // not a secret field. Only the #/@ mention is dropped; the rest of the label
+  // is still checked, so "Send to card number" or "Write the verification
+  // code" stay refused.
+  if (toks0.length && __PERMAGENT_COMPOSER_LEADS.indexOf(toks0[0]) !== -1) {
+    raw = raw.replace(/[#@][A-Za-z0-9_-]+/g, ' ');
+  }
+  var toks = __permagentTokens(raw);
   for (var t = 0; t < toks.length; t++) {
     var tok = toks[t];
     if (__PERMAGENT_SENSITIVE_ALIASES.indexOf(tok) !== -1) return true;
@@ -223,7 +234,10 @@ function __permagentLabelIsSensitive(label, addressContext) {
       for (var j = 0; j < phrase.length; j++) if (toks[i + j] !== phrase[j]) { ok = false; break; }
       if (!ok) continue;
       var next = toks[i + phrase.length];
-      if (next && __PERMAGENT_META_WORDS.indexOf(next) !== -1) continue;
+      // Only a meta word that ENDS the label right after the phrase ("secret
+      // name", "API key id") makes it a name rather than a secret.
+      if (next && __PERMAGENT_META_WORDS.indexOf(next) !== -1 && i + phrase.length + 1 === toks.length) continue;
+      if (plain && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1) continue;
       // Indian "PIN code" is a postal code when the form around it is an address
       // form; on its own ("Enter your PIN code") it stays a secret.
       if (phrase.length === 1 && phrase[0] === 'pin' && next === 'code' && addressContext) continue;
@@ -237,10 +251,13 @@ var __PERMAGENT_ADDRESS_WORDS = [
   'address', 'street', 'city', 'state', 'country', 'zip', 'postal', 'postcode',
   'district', 'town', 'village', 'landmark', 'locality',
 ];
+// An autocomplete token that names an address part. `country` is deliberately
+// absent: every checkout form has one, so it says nothing about PIN codes.
 var __PERMAGENT_ADDRESS_AUTOCOMPLETE = [
-  'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-level1',
-  'address-level2', 'country', 'country-name',
+  'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-line3',
+  'address-level1', 'address-level2',
 ];
+var __PERMAGENT_PAYMENT_WORDS = ['card', 'cvv', 'cvc', 'expiry', 'expiration', 'expires'];
 
 // Adjacent fields in the same form/fieldset: do they make this an address form?
 function __permagentHasAddressContext(el) {
@@ -248,12 +265,16 @@ function __permagentHasAddressContext(el) {
   if (el.closest) box = el.closest('form') || el.closest('fieldset');
   if (!box || !box.querySelectorAll) return false;
   var peers = box.querySelectorAll('input, select, textarea');
+  var tokenHit = false;
+  var fieldHits = 0;
   for (var i = 0; i < peers.length; i++) {
     var peer = peers[i];
     if (peer === el || !peer.getAttribute) continue;
+    var peerAddr = false;
     var ac = ((peer.getAttribute('autocomplete') || '') + '').toLowerCase().split(/\s+/);
     for (var a = 0; a < ac.length; a++) {
-      if (__PERMAGENT_ADDRESS_AUTOCOMPLETE.indexOf(ac[a]) !== -1) return true;
+      if (ac[a].indexOf('cc-') === 0) return false; // a payment form
+      if (__PERMAGENT_ADDRESS_AUTOCOMPLETE.indexOf(ac[a]) !== -1) { tokenHit = true; peerAddr = true; }
     }
     var names = [peer.getAttribute('name'), peer.getAttribute('id'),
       peer.getAttribute('aria-label'), peer.getAttribute('placeholder')];
@@ -261,11 +282,13 @@ function __permagentHasAddressContext(el) {
       if (!names[n]) continue;
       var toks = __permagentTokens(names[n]);
       for (var t = 0; t < toks.length; t++) {
-        if (__PERMAGENT_ADDRESS_WORDS.indexOf(toks[t]) !== -1) return true;
+        if (__PERMAGENT_PAYMENT_WORDS.indexOf(toks[t]) !== -1) return false;
+        if (__PERMAGENT_ADDRESS_WORDS.indexOf(toks[t]) !== -1) peerAddr = true;
       }
     }
+    if (peerAddr) fieldHits++;
   }
-  return false;
+  return tokenHit || fieldHits >= 2;
 }
 
 // Autocomplete tokens that say "this is plainly not a secret", and input types
@@ -273,10 +296,11 @@ function __permagentHasAddressContext(el) {
 var __PERMAGENT_PLAIN_AUTOCOMPLETE = [
   'postal-code', 'street-address', 'address-line1', 'address-line2',
   'address-line3', 'address-level1', 'address-level2', 'country',
-  'country-name', 'email', 'tel', 'username', 'name', 'given-name',
+  'country-name', 'email', 'username', 'name', 'given-name',
   'family-name', 'organization',
 ];
-var __PERMAGENT_PLAIN_TYPES = ['search', 'email', 'url', 'tel', 'date', 'time'];
+// `tel` is in neither list: card, PIN and OTP boxes use it for the keypad.
+var __PERMAGENT_PLAIN_TYPES = ['search', 'email', 'url', 'date', 'time'];
 
 function __permagentIsSensitive(el) {
   var tag = el.tagName.toLowerCase();
@@ -287,10 +311,12 @@ function __permagentIsSensitive(el) {
   for (var i = 0; i < ac.length; i++) {
     if (__PERMAGENT_SENSITIVE_AUTOCOMPLETE.indexOf(ac[i]) !== -1) return true;
   }
+  // The plain relief only cancels the weak single-word hits (`pin`, `secret`);
+  // card number, cvv, OTP, verification code, password, API key still refuse.
+  var plain = __PERMAGENT_PLAIN_TYPES.indexOf(type) !== -1;
   for (var a = 0; a < ac.length; a++) {
-    if (__PERMAGENT_PLAIN_AUTOCOMPLETE.indexOf(ac[a]) !== -1) return false;
+    if (__PERMAGENT_PLAIN_AUTOCOMPLETE.indexOf(ac[a]) !== -1) plain = true;
   }
-  if (__PERMAGENT_PLAIN_TYPES.indexOf(type) !== -1) return false;
   var labels = [
     __permagentName(el),
     el.getAttribute && el.getAttribute('name'),
@@ -300,7 +326,7 @@ function __permagentIsSensitive(el) {
   ];
   var addressContext = __permagentHasAddressContext(el);
   for (var k = 0; k < labels.length; k++) {
-    if (labels[k] && __permagentLabelIsSensitive(labels[k], addressContext)) return true;
+    if (labels[k] && __permagentLabelIsSensitive(labels[k], addressContext, plain)) return true;
   }
   return false;
 }
