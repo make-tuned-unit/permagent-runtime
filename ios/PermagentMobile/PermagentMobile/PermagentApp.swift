@@ -166,6 +166,8 @@ final class HubSession: ObservableObject {
     }
 
     @Published var isPaired = false
+    /// Bumped on every successful pairing, so views showing hub state reload.
+    @Published var pairingEpoch = 0
     @Published var unread = 0
 
     func bootstrap() async {
@@ -238,41 +240,38 @@ final class HubSession: ObservableObject {
     /// in 3001 when the URL omits a port rewrites a working serve URL into the
     /// one address that is guaranteed to refuse the connection. An absent port
     /// means the scheme default, which is what every other HTTP client does.
-    func pair(from url: String) async -> Result<Void, PairingError> {
-        guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
-              let scheme = comps.scheme,
-              scheme == "http" || scheme == "https",
-              let host = comps.host,
-              let base = URL(string: comps.port.map { "\(scheme)://\(host):\($0)" }
-                  ?? "\(scheme)://\(host)")
-        else { return .failure(.malformedURL) }
-        func fragmentValue(_ key: String) -> String? {
-            comps.fragment?
-                .split(separator: "&")
-                .first(where: { $0.hasPrefix("\(key)=") })
-                .map { String($0.dropFirst(key.count + 1)) }
+    func pair(from url: String, flow: PairingFlow = .live) async -> Result<Void, PairingError> {
+        // The flow replaces the stored pairing only after the new one succeeds;
+        // on any failure the old pairing (if there is one) is untouched.
+        switch await flow.run(url: url) {
+        case .failure(let error): return .failure(error)
+        case .success:
+            break
         }
-
-        let token: String
-        /// The hub-minted per-pairing device id; nil for a legacy `#token=` pairing.
-        var pairingDeviceId: String?
-        if let code = fragmentValue("claim"), !code.isEmpty {
-            switch await Self.exchangeClaim(code: code, base: base) {
-            case .success(let claim): token = claim.token; pairingDeviceId = claim.deviceId
-            case .failure(let error): return .failure(error)
-            }
-        } else if let legacy = fragmentValue("token"), !legacy.isEmpty {
-            token = legacy
-        } else {
-            return .failure(.malformedURL)
-        }
-        await APIClient.shared.pair(HubConfig(baseURL: base, token: token))
         await AgentIdentity.shared.refresh()
         isPaired = true
-        await Self.publishCaptureBinding(deviceId: pairingDeviceId, baseURL: base)
+        pairingEpoch += 1
         HubWatchRelay.shared.pushStatus()
         await listen()
         return .success(())
+    }
+
+    /// A legacy `#token=` pairing has no claim to exchange; prove the token by
+    /// asking the hub's `/status` with it.
+    static func verifyToken(_ config: HubConfig) async -> Result<Void, PairingError> {
+        var req = URLRequest(url: config.baseURL.appendingPathComponent("/status"))
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return .failure(.unexpectedResponse(statusCode: nil)) }
+            if http.statusCode == 401 { return .failure(.claimRejected(statusCode: 401)) }
+            guard (200..<300).contains(http.statusCode) else { return .failure(.unexpectedResponse(statusCode: http.statusCode)) }
+            return .success(())
+        } catch {
+            return .failure(.hubUnreachable(detail: describeConnectionError(error)))
+        }
     }
 
     /// Tell the Share Extension which pairing this phone is on, so it can stamp
@@ -281,16 +280,17 @@ final class HubSession: ObservableObject {
     /// has no such id, so the marker is cleared and captures are stamped null
     /// until the owner pairs with a claim link. Called only when the pairing
     /// changes. Runs off the main actor: it is a small file write.
-    static func publishCaptureBinding(deviceId: String?, baseURL: URL) async {
+    static func publishCaptureBinding(deviceId: String?, baseURL: URL,
+                                      store: CaptureStore? = CaptureStore.appGroup()) async {
         await Task.detached(priority: .utility) {
-            try? CaptureStore.appGroup()?.setCurrentHubBinding(deviceId, label: CaptureHub.label(for: baseURL))
+            try? store?.setCurrentHubBinding(deviceId, label: CaptureHub.label(for: baseURL))
         }.value
     }
 
     /// Turn a URLSession failure into a short, specific phrase. The URLError
     /// code is what disambiguates the four ways pairing "can't connect": name
     /// resolution, a refused connection, no network at all, or a TLS problem.
-    private static func describeConnectionError(_ error: Error) -> String {
+    static func describeConnectionError(_ error: Error) -> String {
         guard let urlError = error as? URLError else {
             return error.localizedDescription
         }
@@ -314,9 +314,8 @@ final class HubSession: ObservableObject {
     /// The code is 128-bit random, single-use, 10-min lived; unknown/expired
     /// codes answer 404. Only `token` is needed here — the device name was
     /// fixed when the hub minted the code.
-    private struct ClaimResult { let token: String; let deviceId: String? }
-
-    private static func exchangeClaim(code: String, base: URL) async -> Result<ClaimResult, PairingError> {
+    
+    static func exchangeClaim(code: String, base: URL) async -> Result<PairingClaim, PairingError> {
         struct Req: Encodable { let code: String }
         struct Resp: Decodable {
             struct Device: Decodable { let id: String }
@@ -350,12 +349,16 @@ final class HubSession: ObservableObject {
             return .failure(.unexpectedResponse(statusCode: http.statusCode))
         }
         WatchVoiceProvisioner.rememberPairedDevice(claimResponse: data)
-        return .success(ClaimResult(token: decoded.token, deviceId: decoded.device?.id))
+        return .success(PairingClaim(token: decoded.token, deviceId: decoded.device?.id))
     }
 
+    private var listenTask: Task<Void, Never>?
+
     private func listen() async {
+        // A re-pair starts a fresh stream; the one on the old hub must not keep counting.
+        listenTask?.cancel()
         guard let stream = await APIClient.shared.eventStream() else { return }
-        Task {
+        listenTask = Task {
             for await event in stream {
                 if event.type == "decision_created" { unread += 1 }
                 if event.type == "identity_changed" {

@@ -28,6 +28,22 @@ actor APIClient {
 
     var isPaired: Bool { config != nil }
 
+    enum HubHealth: Equatable { case online, unreachable, rejected }
+
+    /// Short-timeout `GET /status`, for the "is my Mac there" row. Distinguishes
+    /// "no answer" from "the hub no longer accepts this phone" (401).
+    func probeHealth(timeout: TimeInterval = 8) async -> HubHealth {
+        guard let config = currentConfig() else { return .unreachable }
+        var req = URLRequest(url: config.baseURL.appendingPathComponent("/status"))
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return .unreachable }
+        if http.statusCode == 401 { return .rejected }
+        return (200..<300).contains(http.statusCode) ? .online : .unreachable
+    }
+
     /// The stored pairing (base URL + bearer token) — for consumers that open
     /// their own connections (the /voice WebSocket does query-param auth).
     func currentConfig() -> HubConfig? {
@@ -908,13 +924,18 @@ enum KeychainStore {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
+        // Update in place when an item exists, so a failed write can never
+        // leave the phone with no pairing (delete-then-add would).
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        if SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess { return }
         var add = query
-        add[kSecValueData as String] = data
         // The locked phone is the watch's network relay. Make the pairing
         // credential available after the first device unlock so a
         // WatchConnectivity background launch can authenticate while locked.
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add.merge(attributes) { _, new in new }
         SecItemAdd(add as CFDictionary, nil)
     }
     static func load() -> HubConfig? {
