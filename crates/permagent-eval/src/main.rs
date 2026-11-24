@@ -1599,6 +1599,23 @@ struct SweCriticReplayArgs {
     out: PathBuf,
 }
 
+/// The Keychain posture of a critic child. `--use-keyring` spends the live
+/// keys read-only: `PERMAGENT_KEYRING_SERVICE=permagent` opts the child into
+/// the live blob without ever rewriting it (the same opt-in `build_invocation`
+/// sets). Without that the child would use the default root's writable service
+/// and could rewrite the live Keychain blob.
+fn apply_critic_keyring_env(cmd: &mut std::process::Command, use_keyring: bool) {
+    if use_keyring {
+        cmd.env_remove("PERMAGENT_DISABLE_KEYRING");
+        cmd.env(
+            permagent_eval::invocation::LIVE_KEYRING_SERVICE_ENV,
+            permagent_eval::invocation::LIVE_KEYRING_SERVICE,
+        );
+    } else {
+        cmd.env("PERMAGENT_DISABLE_KEYRING", "1");
+    }
+}
+
 /// One model call through `permagent run --no-session --max-turns 1`.
 fn critic_model_call(
     args: &SweCriticReplayArgs,
@@ -1628,11 +1645,7 @@ fn critic_model_call(
     .stdout(std::process::Stdio::piped())
     // A full pipe would stall the child; its diagnostics are not needed.
     .stderr(std::process::Stdio::null());
-    if args.use_keyring {
-        cmd.env_remove("PERMAGENT_DISABLE_KEYRING");
-    } else {
-        cmd.env("PERMAGENT_DISABLE_KEYRING", "1");
-    }
+    apply_critic_keyring_env(&mut cmd, args.use_keyring);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawning permagent: {e}"))?;
@@ -4269,6 +4282,41 @@ fn resolved_binary(bin: &str) -> String {
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod critic_keyring_env_tests {
+    use super::apply_critic_keyring_env;
+    use std::ffi::OsStr;
+
+    fn env_of(cmd: &std::process::Command, key: &str) -> Option<Option<String>> {
+        cmd.get_envs()
+            .find(|(k, _)| *k == OsStr::new(key))
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn use_keyring_opts_the_critic_child_into_the_read_only_live_service() {
+        let mut cmd = std::process::Command::new("true");
+        apply_critic_keyring_env(&mut cmd, true);
+        assert_eq!(
+            env_of(&cmd, "PERMAGENT_KEYRING_SERVICE"),
+            Some(Some("permagent".to_string()))
+        );
+        // Removed (explicitly unset), not set to a value.
+        assert_eq!(env_of(&cmd, "PERMAGENT_DISABLE_KEYRING"), Some(None));
+    }
+
+    #[test]
+    fn without_use_keyring_the_critic_child_has_no_keychain_at_all() {
+        let mut cmd = std::process::Command::new("true");
+        apply_critic_keyring_env(&mut cmd, false);
+        assert_eq!(
+            env_of(&cmd, "PERMAGENT_DISABLE_KEYRING"),
+            Some(Some("1".to_string()))
+        );
+        assert_eq!(env_of(&cmd, "PERMAGENT_KEYRING_SERVICE"), None);
+    }
 }
 
 #[cfg(test)]
