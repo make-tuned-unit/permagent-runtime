@@ -574,8 +574,12 @@ pub const DEVICES_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              browser on the tailnet that opens the URL becomes a full Permagent client with a \
              token of its own. Paired devices are listed by name \
              with a last-seen time, and each one is revocable — the user can name a device, see \
-             when it last connected, and revoke its access from this surface. One Brain on the \
-             hub — other devices connect to it, nothing syncs",
+             when it last connected, and revoke its access from this surface. Only the hub's \
+             own app (its master token) can pair or manage devices: a paired device can rename \
+             or revoke only itself and cannot pair or revoke any other device. A paired phone can mint a \
+             voice-only credential for its own Apple Watch (named \"<phone> Watch\", 30 days, \
+             revocable, accepted only by the voice connection). One Brain on the hub — other \
+             devices connect to it, nothing syncs",
         why_it_matters:
             "For another device, read Settings → Devices status (`/api/tailnet/status`) for \
              installed, running and MagicDNS: installed does not mean connected. Explain any \
@@ -618,8 +622,11 @@ pub const IOS_COMPANION_FEATURE: crate::agents::self_knowledge::FeatureDescripto
             "A native iPhone app that is a pocket client of the hub — paired by pasting the \
              Settings → Devices URL. From it the user chats with you live (the phone and the \
              desktop are the same sessions on the same daemon), sees decisions pending and goals \
-             in flight, and dictates a note that the hub transcribes with its own local Whisper \
-             (no cloud speech-to-text) and files as a project note. Everything you do from the \
+             in flight, dictates a note that the hub transcribes with its own local Whisper \
+             (no cloud speech-to-text) and files as a project note, records a whole meeting \
+             (Notes tab) for the hub to transcribe, talks to you by voice, and manages agents, \
+             automations and the model from Control. Its Apple Watch app (chat orb, note \
+             dictation) goes through the phone and holds only a voice-only credential. Everything you do from the \
              phone acts on the hub and every connected screen renders it live; the phone keeps \
              only its pairing token in the Keychain and holds no user data",
         why_it_matters:
