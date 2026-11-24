@@ -10,7 +10,7 @@
 
 import { cardAttrs } from '../common/Card';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { font, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R, ROW_PAD, ROW_R } from './growGeometry';
@@ -24,6 +24,7 @@ import type { Project } from '../projects/types';
 import { ACTION_CATEGORY_LABELS, normalizeActionCategory } from './growActionTabs';
 import { GrowthSparkline } from './GrowthSparkline';
 import { Chip } from '../common/Chip';
+import { slabAttrs } from '../common/Slab';
 import { GrowHero } from './GrowHero';
 import { lastCumulativeNet } from './growthTrend';
 import { evenTileColumns } from './analyticsFormat';
@@ -281,11 +282,13 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
           </div>
         </>
       ) : (
-        <p style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5, margin: 0 }}>
-          No growth actions have been marked implemented on this project yet.
-          Send one to a coding agent from Actions, or verify it after you ship
-          — then the 7, 14 and 28-day windows land here.
-        </p>
+        <div {...slabAttrs} style={{ borderRadius: radius.xl, border: `1px solid ${colors.border}`, background: colors.surface, padding: space.huge }}>
+          <p style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5, margin: 0 }}>
+            No growth actions have been marked implemented on this project yet.
+            Send one to a coding agent from Actions, or verify it after you ship
+            — then the 7, 14 and 28-day windows land here.
+          </p>
+        </div>
       )}
 
       </div>
