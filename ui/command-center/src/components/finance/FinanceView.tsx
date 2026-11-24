@@ -59,6 +59,7 @@ import {
 import { Tooltip } from '../common/Tooltip';
 import { classifyQuoteError, unknownSymbolHint } from './quoteError';
 import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
 
 /** Keep each selected area readable at the width left by docked panels. */
 const FINANCE_CSS = `
@@ -406,7 +407,7 @@ function toneFor(n: number | null | undefined, colors: ThemeColors): string {
 }
 
 export function FinanceView() {
-  const { colors, gradient } = useTheme();
+  const { colors } = useTheme();
   const [board, setBoard] = useState<FinanceBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -562,7 +563,7 @@ export function FinanceView() {
         at all — in child position it is a text node, and it rendered as four
         lines of source across the top of the Finance tab in the shipped app.
         tsc is happy with it; only looking at the screen catches it. */}
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: gradient.workspace, fontFamily: font.body, color: colors.text }}>
+    <GlassView style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: font.body, color: colors.text }}>
       <ViewHeader
         title="Finance"
         subtitle="Holdings, household, and research. Optional desks stay off until you turn them on."
@@ -637,7 +638,7 @@ export function FinanceView() {
           </div>
         )}
       </div>
-    </div>
+    </GlassView>
     </MoneyContext.Provider>
   );
 }

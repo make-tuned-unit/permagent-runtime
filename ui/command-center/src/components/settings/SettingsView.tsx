@@ -7,7 +7,7 @@ import {
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
-import { concentric, font, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { concentric, font, getOnGlassColors, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
 import { switchThemeInstantly } from '../../lib/motion';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
@@ -60,6 +60,8 @@ import { stashChatSetupIntent } from '../../lib/wizardIntent';
 import { recommendModel, type ModelTier } from '../../lib/modelTiers';
 import { LOCAL_RUNTIME_PROVIDER } from '../wizard/providerChoices';
 import { ShakeAlert } from '../common/ShakeAlert';
+import { GlassView } from '../common/GlassView';
+import { slabAttrs } from '../common/Slab';
 
 // The PreviewBadge/PreviewNotice machinery (2026-07-10 audit) is gone: every
 // preview-only control has been either wired to real state or removed
@@ -2492,6 +2494,9 @@ export function SettingsView() {
   // Page Down / Space / arrows scroll the pane (QA 2026-10-07 Q4: in the native
   // webview focus stayed on <body> and the keys did nothing). Only taken from
   // <body> or the section rail, never from a field the user is typing in.
+  // The nav is printed on a glass slab, and this component sits ABOVE the GlassView
+  // that provides the on-glass ink, so it asks for the ink directly.
+  const glassInk = getOnGlassColors();
   const scrollRef = useRef<HTMLDivElement>(null);
   // The scroll container is shared by every pane, so switching panes kept the
   // old scroll offset (Tools scrolled down, then Models opened mid-page). A
@@ -2507,12 +2512,12 @@ export function SettingsView() {
   }, [section]);
 
   return (
-    <div className="pa-settings pa-field-scope" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
-      <div className="pa-settings-rail" style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
+    <GlassView className="pa-settings" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
+      <div className="pa-settings-rail" {...slabAttrs} style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
         <div style={{ ...type.heading, fontFamily: font.display, padding: `0 ${space.lg}px ${space.xxxl}px` }}>Settings</div>
         {CATEGORIES.map(cat => (
           <div key={cat.group} style={{ marginBottom: space.xxl }}>
-            <div style={{ ...type.label, color: colors.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
+            <div style={{ ...type.label, color: glassInk.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
             {cat.items.map(it => {
               const on = pane === it.key;
               return (
@@ -2534,7 +2539,7 @@ export function SettingsView() {
                   style={{
                     '--pa-btn-radius': `${shape.selection}px`,
                     '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-                    '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
+                    '--pa-btn-fg': on ? colors.accentText : glassInk.textMuted,
                     '--pa-btn-border': 'transparent',
                     '--pa-btn-border-hover': 'transparent',
                     '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
@@ -2573,6 +2578,6 @@ export function SettingsView() {
           {Panel && <Panel goto={gotoSection} section={section} />}
         </div>
       </div>
-    </div>
+    </GlassView>
   );
 }

@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { slabAttrs } from '../common/Slab';
 import { TextArea, TextField } from '../common/Field';
 import { ToggleLabelContext } from '../common/Toggle';
 
@@ -176,6 +177,7 @@ export function Section({ title, sub, children }: { title: string; sub?: string;
       )}
       <div
         className="pa-set-group"
+        {...slabAttrs}
         style={{
           '--pa-set-sep': colors.border,
           borderRadius: radius.lg,

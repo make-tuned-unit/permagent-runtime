@@ -54,11 +54,12 @@ html.native-vibrancy #root {
   background: transparent;
 }
 
-/* ---- Liquid Glass facelift, phase 1 --------------------------------------
-   The inset canvas, the ambient field and the pseudo-glass card/slab tiers.
-   Every value is a variable written by styles/tokens.ts `_syncCssVars` (so it
-   follows the theme, Reduce Transparency and Increase Contrast); this file
-   holds no colour and no radius literal.
+/* ---- Liquid Glass facelift (phase 1 + 2a) ---------------------------------
+   The inset canvas, the ONE app-level field, and the glass card/slab tiers.
+   Every value is a variable written by styles/tokens.ts `_syncCssVars` from
+   styles/glassPlanes.ts (so it follows the theme, Reduce Transparency and
+   Increase Contrast); this file holds no colour, shadow or radius literal, so
+   the look is retuned in glassPlanes.ts alone.
 
    GATING. Outside `html.native-vibrancy` (a phone, a remote browser: the same
    bundle at /ui/) the canvas column paints the OPAQUE canvas colour, nothing
@@ -66,7 +67,11 @@ html.native-vibrancy #root {
    pins both halves.
 
    NO `backdrop-filter` in any rule here, on purpose: the card and slab sit on
-   a smooth field, so blurring it returns the field (spec F.2). */
+   a smooth static field, so blurring it returns the field.
+
+   Markers the primitives carry (components/common): data-pa-card (Card, the
+   dashboard cell), data-pa-slab (a grouped plane: Slab, a settings group),
+   data-pa-solid (SolidPlane: a reading plane, deliberately NOT styled here). */
 .pa-canvas-col {
   background: var(--pa-canvas-bg);
 }
@@ -81,90 +86,110 @@ html.native-vibrancy .pa-canvas-col {
 html.native-vibrancy .pa-titlebar-spacer {
   height: var(--pa-canvas-inset);
 }
+/* THE FIELD, painted once, here. Views are transparent (<GlassView>); their
+   scroll containers sit inside this box, so the field stays put while the
+   content moves across it. */
 html.native-vibrancy .pa-canvas {
-  background: var(--pa-canvas-bg);
+  background: var(--field);
   border-radius: var(--pa-canvas-radius);
   box-shadow: var(--pa-canvas-shadow);
   overflow: hidden;
 }
 
-/* Direction "full": the field is the background of the (non-scrolling) view
-   root, so it stays put while the cards scroll across it. One element per
-   screen, static, no filter, no will-change. */
-html.native-vibrancy[data-glass-direction='full'] .pa-field-scope {
-  background: var(--field);
-}
-/* Home tiles. Inline styles carry the solid card, hence !important. The card
-   root is the single child of the cell's display:contents body wrapper. */
-html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-home-cell [data-home-card-body] > * {
+/* The glass card. Inline styles carry the solid card (cardSurface), hence
+   !important. A selected Card keeps its accent border. */
+html.native-vibrancy [data-pa-card],
+html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
   background: var(--glass-card) !important;
-  border-color: transparent !important;
   box-shadow: var(--glass-card-shadow) !important;
 }
-/* The hero tile (what needs you) takes the one accent hairline on its left edge. */
-html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-home-cell[data-home-section='attention'] [data-home-card-body] > * {
-  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--pa-accent-text) 65%, transparent), var(--glass-card-shadow) !important;
-}
-/* The view header over the field stays transparent (nothing scrolls under it
-   there), so the field runs up to the top of the canvas instead of being cut
-   by a flat band. */
-html.native-vibrancy[data-glass-direction='full'] .pa-field-scope [data-testid='view-header'] {
-  background: transparent !important;
-  box-shadow: none !important;
-}
-/* ---- Direction "bold": the same structure, turned up. Same gating. -------- */
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope {
-  background: var(--field-bold);
-}
-/* The cell clips at zero inset (overflow hidden); bold needs the card's outer
-   shadow and its lift to show, so the cell stops clipping. */
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell {
-  overflow: visible !important;
-}
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell [data-home-card-body] > * {
-  background: var(--glass-card-bold) !important;
+html.native-vibrancy [data-pa-card]:not([aria-pressed='true']),
+html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
   border-color: transparent !important;
-  box-shadow: var(--glass-card-bold-shadow) !important;
-  transition: transform var(--pa-dur-snappy) var(--pa-ease-snappy);
 }
-/* Hover lifts the tile on the snappy spring, transform only. */
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell:hover [data-home-card-body] > * {
-  transform: translateY(-2px);
+html.native-vibrancy [data-pa-card],
+html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
+  border-radius: var(--pa-glass-card-radius) !important;
 }
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell[data-home-section='attention'] [data-home-card-body] > * {
-  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--pa-accent-text) 65%, transparent), var(--glass-card-bold-shadow) !important;
-}
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope [data-testid='view-header'] {
-  background: transparent !important;
-  box-shadow: none !important;
-}
-html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-set-group,
-html.native-vibrancy[data-glass-direction='bold'] .pa-settings-rail {
-  background: var(--glass-slab-bold) !important;
-  border-color: transparent !important;
-  border-radius: var(--pa-radius-xl) !important;
-  box-shadow: var(--glass-slab-bold-shadow) !important;
-}
-html.native-vibrancy[data-glass-direction='bold'] .pa-settings-rail {
-  margin: var(--pa-space-xl) 0 var(--pa-space-xl) var(--pa-space-xl);
-}
-html.native-vibrancy[data-reduce-motion='true'][data-glass-direction='bold'] .pa-field-scope .pa-home-cell:hover [data-home-card-body] > * {
-  transform: none;
-}
-/* Settings groups and the settings nav are slabs. */
-html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-set-group,
-html.native-vibrancy[data-glass-direction='full'] .pa-settings-rail {
+/* The slab: a grouped plane (a settings group, a nav, an empty-state hero). */
+html.native-vibrancy [data-pa-slab] {
   background: var(--glass-slab) !important;
   border-color: transparent !important;
-  border-radius: var(--pa-radius-xl) !important;
+  border-radius: var(--pa-glass-slab-radius) !important;
   box-shadow: var(--glass-slab-shadow) !important;
 }
-html.native-vibrancy[data-glass-direction='full'] .pa-settings-rail {
+html.native-vibrancy .pa-settings-rail {
   margin: var(--pa-space-xl) 0 var(--pa-space-xl) var(--pa-space-xl);
 }
-/* Faithful: the settings nav is the rail pattern, a hairline and fills only. */
-html.native-vibrancy .pa-settings-rail {
+
+/* Home: the cell clips at zero inset (overflow hidden); the glass card needs
+   its outer shadow and its lift to show, so the cell stops clipping. */
+html.native-vibrancy .pa-home-cell {
+  overflow: visible !important;
+}
+/* An interactive card rises on hover on the snappy spring, transform only. */
+html.native-vibrancy [data-pa-card][role='button'],
+html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
+  transition: transform var(--pa-dur-snappy) var(--pa-ease-snappy);
+}
+html.native-vibrancy [data-pa-card][role='button']:hover,
+html.native-vibrancy .pa-home-cell:hover [data-home-card-body] > * {
+  transform: translateY(var(--pa-lift));
+}
+html.native-vibrancy[data-reduce-motion='true'] [data-pa-card][role='button']:hover,
+html.native-vibrancy[data-reduce-motion='true'] .pa-home-cell:hover [data-home-card-body] > * {
+  transform: none;
+}
+/* The rail's sliding active pill (components/sidebar/RailActivePill): under
+   the native material the pill is the selected fill and the row's own fill
+   steps aside; in a browser the pill is hidden (visibility) and the row keeps its fill. */
+.pa-rail-pill {
+  visibility: hidden; /* not display:none: the pill measures the active row while hidden */
+}
+html.native-vibrancy .pa-rail-pill {
+  visibility: visible;
+}
+html.native-vibrancy .pa-rail-row[aria-current='page'] {
   background: transparent !important;
+  border-color: transparent !important;
+}
+
+/* Over NATIVE window glass (the owner's wallpaper through Liquid Glass) the
+   canvas is a single-hue tint over the system material instead of an opaque
+   field. Nothing sets data-native-glass yet; the rule and its tokens
+   (glassPlanes.ts CANVAS_TINT) wait for the native-glass lane. */
+html.native-vibrancy[data-native-glass='true'] .pa-canvas {
+  background: var(--field-over-native);
+}
+
+/* A header over the field is transparent: nothing scrolls under it. A header
+   that DOES have content scrolling beneath it opts into the hard edge
+   (ViewHeader `hardEdge`) and keeps an opaque fill. */
+html.native-vibrancy [data-testid='view-header']:not([data-hard-edge]) {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* The chat dock: the field shows around it; its transcript is a SolidPlane. */
+html.native-vibrancy .pa-chat-dock {
+  background: transparent !important;
+  border-left-color: transparent !important;
+}
+html.native-vibrancy .pa-chat-dock-header {
+  background: transparent !important;
+  border-bottom-color: transparent !important;
+}
+/* The composer is a control-tier surface: its fill is the existing control
+   tier (inline), its rim is the control rim token. */
+html.native-vibrancy .pa-chat-composer {
+  margin: var(--pa-space-md);
+  background: var(--pa-glass-control-bg) !important;
+  border-radius: var(--pa-radius-xl);
+  box-shadow: var(--glass-control-rim) !important;
+  border-top-color: transparent !important;
+}
+html.native-vibrancy .pa-chat-transcript {
+  margin: 0 var(--pa-space-md);
 }
 
 /* Scrollbar styling — colors synced by _syncCssVars per theme */

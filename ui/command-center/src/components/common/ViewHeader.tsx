@@ -70,10 +70,16 @@ export interface ViewHeaderProps {
    *  glass belongs). Pass the view's own fill (`colors.bg`, `colors.surface`,
    *  …) when content can scroll behind it and must be cut off hard. */
   surface?: string;
+  /** Content scrolls UNDER this header: keep an opaque bar (D11's hard edge)
+   *  instead of floating over the field. Shorthand for `surface={colors.bg}`.
+   *  Over the glass field (`html.native-vibrancy`) the header is otherwise
+   *  TRANSPARENT (index.css), because nothing scrolls beneath it. */
+  hardEdge?: boolean;
 }
 
-export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface }: ViewHeaderProps) {
+export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
   const { colors, theme } = useTheme();
+  const surface = surfaceProp ?? (hardEdge ? colors.bg : undefined);
   // "There is no liquid glass anywhere": the one bar every view wears was
   // either bare (no `surface`) or an opaque fill, so the toolbar — the surface
   // Apple names first for glass — never wore the glass material. With no
@@ -113,6 +119,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
   return (
     <div
       data-testid="view-header"
+      data-hard-edge={surface ? '' : undefined}
       // The titlebar band is gone while the window is transparent (App.tsx), so
       // the header's empty space is what the user drags the window by.
       data-tauri-drag-region

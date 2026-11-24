@@ -10,6 +10,7 @@ import { SkillCard } from './SkillCard';
 import { SkillDetailPanel } from './SkillDetailPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { GlassView } from '../common/GlassView';
 /**
  * Full Skills Library. Reused as a workspace tool (no chrome) and as the
  * `activePanel:'skills'` overlay — when hosted as an overlay, `onClose` is
@@ -60,7 +61,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
   // glyph drew, the neutral hover fill (a white 5% wash vanished on silver).
 
   return (
-    <div className="flex h-full" style={{ backgroundColor: colors.bg }}>
+    <GlassView className="flex h-full">
       {/* Left: Skills list */}
       <div
         className={`flex flex-col ${selectedSkill ? 'w-1/2' : 'w-full'}`}
@@ -224,6 +225,6 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
           <SkillDetailPanel skill={selectedSkill} />
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }

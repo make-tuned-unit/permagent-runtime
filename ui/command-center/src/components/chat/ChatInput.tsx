@@ -264,7 +264,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   }, [addFiles]);
 
   return (
-    <div className="p-3" style={{ borderTop: `1px solid ${colors.border}`, backgroundColor: colors.surface }}>
+    <div className="p-3 pa-chat-composer" style={{ borderTop: `1px solid ${colors.border}`, backgroundColor: colors.surface }}>
       {!handoffReady && <div role="status" style={{ marginBottom: space.sm, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption }}>Restoring your unsent draft…</div>}
       {pendingSetup && (input || pendingFiles.length > 0) && input.trim() !== pendingSetup.text.trim() && (
         <details style={{ marginBottom: space.md, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption }}>

@@ -1,8 +1,7 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
 import { switchThemeInstantly } from '../lib/themeFlip';
-import './glassDirection';
 import {
-  BOLD_TEXT_MUTED, CANVAS, canvasCss, fieldBoldFor, fieldFor, planeBoldFill, planeBoldShadow, planeFill, planeShadow,
+  CANVAS, GLASS_INK, LIFT, PLANE_RADIUS, canvasCss, canvasTintCss, controlRim, fieldFor, fieldOverNativeCss, planeFill, planeShadow,
   type PlaneState,
 } from './glassPlanes';
 
@@ -1431,23 +1430,25 @@ export const CAPTION_INKS = [
   'text', 'textMuted', 'textMutedOnGlass',
 ] as const satisfies readonly (keyof ThemeColors)[];
 
-// Direction "bold" lifts the dark themes' muted ink (styles/glassPlanes.ts
-// BOLD_TEXT_MUTED); one cached object per theme so identity stays stable.
-const _boldColors: Partial<Record<ThemeId, ThemeColors>> = {};
-function _boldInk(c: ThemeColors, theme: ThemeId): ThemeColors {
-  const muted = BOLD_TEXT_MUTED[theme];
-  if (!muted) return c;
-  const hit = _boldColors[theme];
-  if (hit && hit.surface === c.surface) return hit;
-  return (_boldColors[theme] = { ...c, textMuted: muted });
+export function getThemedColors(): ThemeColors {
+  return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];
 }
 
-export function getThemedColors(): ThemeColors {
-  if (getIncreaseContrast()) return THEME_COLORS_IC[_activeTheme];
-  const c = THEME_COLORS[_activeTheme];
-  return typeof document !== 'undefined' && document.documentElement.dataset.glassDirection === 'bold'
-    ? _boldInk(c, _activeTheme)
-    : c;
+/**
+ * The theme's colours for text printed ON GLASS: the same palette with the
+ * secondary inks swapped for `GLASS_INK` (styles/glassPlanes.ts), which hold
+ * 4.5:1 over the glass cards at the field's worst case. `useTheme()` returns
+ * these inside an `OnGlassContext`. Increase Contrast keeps its own inks (its
+ * planes are 0.94 opaque, so its tuned colours already hold).
+ */
+const _glassInk: Record<string, ThemeColors> = {};
+export function getOnGlassColors(): ThemeColors {
+  const base = getThemedColors();
+  if (getIncreaseContrast()) return base;
+  const hit = _glassInk[_activeTheme];
+  if (hit && hit.surface === base.surface && hit.text === base.text) return hit;
+  const ink = GLASS_INK[_activeTheme];
+  return (_glassInk[_activeTheme] = { ...base, textMuted: ink.muted, textDim: ink.dim, accentText: ink.accent });
 }
 
 // ── Reactive appearance prefs ────────────────────────────────────────
@@ -1647,10 +1648,10 @@ function _syncCssVars() {
   // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
   // already collapsed to the flat surface with no filter under Reduce
   // Transparency — a CSS file cannot call getReduceTransparency().
-  // The facelift's content-layer tokens (styles/glassPlanes.ts). Only read by
-  // rules gated on `html.native-vibrancy`, so a browser never sees them.
-  // Reduce Transparency wins over Increase Contrast: both turn the field off,
-  // but only RT also drops the translucent fill.
+  // The glass look's tokens (styles/glassPlanes.ts), as CSS variables. Only
+  // read by rules gated on `html.native-vibrancy`, so a browser never sees
+  // them. Reduce Transparency wins over Increase Contrast: both turn the field
+  // off, but only RT also drops the translucent fill.
   const planeState: PlaneState = getReduceTransparency() ? 'opaque' : getIncreaseContrast() ? 'contrast' : 'glass';
   root.setProperty('--pa-canvas-inset', `${GLASS_INSET}px`);
   root.setProperty('--pa-canvas-radius', `${concentric(WINDOW_RADIUS, GLASS_INSET)}px`);
@@ -1662,12 +1663,13 @@ function _syncCssVars() {
     root.setProperty(`--glass-${tier}`, planeFill(tier, _activeTheme, planeState));
     root.setProperty(`--glass-${tier}-shadow`, planeShadow(tier, _activeTheme, planeState));
   }
-  // Direction "bold" (the third comparison direction), same states.
-  root.setProperty('--field-bold', fieldBoldFor(_activeTheme, planeState));
-  for (const tier of ['card', 'slab'] as const) {
-    root.setProperty(`--glass-${tier}-bold`, planeBoldFill(tier, _activeTheme, planeState));
-    root.setProperty(`--glass-${tier}-bold-shadow`, planeBoldShadow(tier, _activeTheme, planeState));
-  }
+  root.setProperty('--glass-control-rim', controlRim(_activeTheme, planeState));
+  root.setProperty('--pa-lift', `-${LIFT.rise}px`);
+  root.setProperty('--pa-glass-card-radius', `${PLANE_RADIUS.card}px`);
+  root.setProperty('--pa-glass-slab-radius', `${PLANE_RADIUS.slab}px`);
+  // Ready for a canvas that sits over native window glass (not used yet).
+  root.setProperty('--pa-canvas-tint', canvasTintCss(_activeTheme));
+  root.setProperty('--field-over-native', planeState === 'glass' ? fieldOverNativeCss(_activeTheme) : canvasTintCss(_activeTheme));
   const glass = getThemedGlass();
   const flat = getReduceTransparency();
   for (const tier of ['control', 'bar', 'panel'] as const) {

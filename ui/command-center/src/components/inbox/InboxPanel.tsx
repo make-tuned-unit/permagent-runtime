@@ -30,6 +30,7 @@ import { Button } from '../common/Button';
 import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { useGlass } from '../common/Glass';
+import { GlassView } from '../common/GlassView';
 
 function formatBytes(b: number | null): string {
   if (b == null) return '—';
@@ -104,7 +105,7 @@ const DESTINATION_LABEL: Record<RouteDestination, string> = {
  * `fillHover`/`fillActive`. Column headers pin with a hard scroll edge (D11).
  */
 export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
-  const { gradient, colors, reduceMotion } = useThemeHook();
+  const { colors, reduceMotion } = useThemeHook();
   // Floating toolbar material — only painted when `!embedded`. Calling the
   // hook unconditionally keeps the Reduce-Transparency bridge warm and
   // satisfies the rules of hooks.
@@ -259,9 +260,8 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   const contentPadY = embedded ? space.xxl : space.xxxl;
 
   return (
-    <div style={{
-      width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-      background: gradient.shell, color: colors.text, fontFamily: font.body,
+    <GlassView style={{
+      width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
     }}>
       {!embedded && (
         // Floating control layer (D1/D3): one glass plane for the panel chrome.
@@ -468,6 +468,6 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         )}
       </div>
-    </div>
+    </GlassView>
   );
 }

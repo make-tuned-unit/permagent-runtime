@@ -27,8 +27,7 @@ const BACKDROP_ARG = String(arg('backdrops', 'auto'));
 const MODE = String(arg('mode', 'native'));
 const ONLY = arg('only', null);
 const SENSITIVE = !!arg('include-sensitive', false);
-// Facelift comparison: data-glass-direction, and forced accessibility states.
-const DIRECTION = String(arg('direction', 'faithful'));
+// Forced accessibility states for the glass look.
 const A11Y = String(arg('a11y', 'none')); // none | reduce-transparency | increase-contrast
 const W = 1280, H = 800;
 
@@ -97,7 +96,7 @@ async function openPage(ctx, surface) {
   return page;
 }
 
-const manifest = { direction: DIRECTION, a11y: A11Y, sha: process.env.GLASS_SHA || '', when: new Date().toISOString(), viewport: `${W}x${H}@2x`, mode: MODE, shots: [], skipped: [], notCaptured: KNOWN_UNCAPTURED };
+const manifest = { a11y: A11Y, sha: process.env.GLASS_SHA || '', when: new Date().toISOString(), viewport: `${W}x${H}@2x`, mode: MODE, shots: [], skipped: [], notCaptured: KNOWN_UNCAPTURED };
 fs.mkdirSync(OUT, { recursive: true });
 const browser = await webkit.launch();
 
@@ -106,7 +105,7 @@ for (const theme of THEMES) for (const backdrop of backdropsFor(theme)) {
   fs.mkdirSync(dir, { recursive: true });
   const newCtx = async (tok) => {
     const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, colorScheme: theme === 'silver' ? 'light' : 'dark', ...(A11Y === 'increase-contrast' ? { contrast: 'more' } : {}) });
-    await ctx.addInitScript(([t, th, tok, dir, a11y]) => { try { if (tok) localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', th); localStorage.setItem('permagent-glass-direction', dir); if (a11y === 'reduce-transparency') localStorage.setItem('permagent-reduce-transparency', 'true'); } catch {} }, [token, theme, tok, DIRECTION, A11Y]);
+    await ctx.addInitScript(([t, th, tok, a11y]) => { try { if (tok) localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', th); if (a11y === 'reduce-transparency') localStorage.setItem('permagent-reduce-transparency', 'true'); } catch {} }, [token, theme, tok, A11Y]);
     return ctx;
   };
   const shoot = async (page, s) => {

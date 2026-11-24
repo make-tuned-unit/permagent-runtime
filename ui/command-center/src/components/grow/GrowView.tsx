@@ -34,6 +34,7 @@ import { GrowAnalytics } from './GrowAnalytics';
 import { StrategyLens } from './StrategyLens';
 import { CalendarSection } from './CalendarLens';
 import type { GrowLens, LoadState } from './growTypes';
+import { GlassView } from '../common/GlassView';
 
 /** How long the panel takes to fade out before the project actually changes,
  *  and to fade back in after. Long enough to read as a transition, short
@@ -57,7 +58,7 @@ const LENS_LABELS: Record<GrowLens, string> = {
 
 
 export function GrowView() {
-  const { colors, gradient, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsState, setProjectsState] = useState<LoadState>('loading');
   // Shared with Projects and Build (J7): opening a project in one of them
@@ -312,11 +313,10 @@ export function GrowView() {
   }, [activeId, setPendingProjectNavigation]);
 
   return (
-    <div
+    <GlassView
       data-grow-chrome=""
       style={{
-        width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-        background: gradient.workspace, color: colors.text, fontFamily: font.body,
+        width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
         ...growChromeVars(colors),
       }}
     >
@@ -483,6 +483,6 @@ export function GrowView() {
           projects. Pick one from the switcher above.
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }

@@ -36,7 +36,6 @@ import { onRepaintRegain, forceCompositorRepaint } from './lib/repaintOnRegain';
 import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
-import { initGlassDirection } from './styles/glassDirection';
 import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 
 // Re-exported: the startup classifier lives with the connect loop's helpers.
@@ -455,6 +454,5 @@ function hasToolType(node: LayoutNode, tool: string): boolean {
   return false;
 }
 
-initGlassDirection();
 
 export default App;

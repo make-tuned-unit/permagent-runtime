@@ -1,30 +1,42 @@
 /**
- * The Liquid Glass facelift's content-layer tokens (phase 1, 2026-11-24).
+ * The Liquid Glass look, in one file (facelift phase 1 + 2a, 2026-11-24).
  *
- * Pure data and string builders, no imports, so `tokens.ts` can emit them as
- * CSS variables without a cycle. Every value here is OPAQUE-by-default for a
- * browser: the stylesheet only reads them under `html.native-vibrancy`, the
- * class Tauri alone sets (lib/windowChrome.ts). A phone or remote browser
- * loading the same bundle at `/ui/` therefore keeps the opaque canvas.
+ * EVERY visual value of the glass look lives here and is emitted by
+ * `tokens.ts` as a CSS variable: the field, the canvas, the card and slab
+ * tiers, the control rim, the on-glass ink, the hover lift. Components and
+ * `index.css` only read `var(--...)`; nothing about the look is hard-coded
+ * anywhere else, so retuning the look is an edit to this file.
+ *
+ * Pure data and string builders with no imports, so `tokens.ts` can use them
+ * without a cycle.
+ *
+ * GATING. The look applies only under `html.native-vibrancy`, the class Tauri
+ * alone sets (lib/windowChrome.ts). A phone or a remote browser loading the
+ * same bundle at `/ui/` keeps the opaque canvas and solid cards.
+ *
+ * NO `backdrop-filter` on the card and slab, by construction and by test
+ * (`glassPlanes.test.ts`): they sit on a smooth static field, so a blur of it
+ * returns the field. The translucency shows the field through the fill; rim
+ * light and shadow, not fill contrast, define the edge. These are NEW tiers
+ * beside `GLASS_TIERS` (menus, popovers, bars), which are untouched.
  *
  * What lives here
- *   CANVAS      the opaque content plane (both directions)
- *   FIELD       the static ambient field behind Home and Settings (direction "full")
- *   PLANES      the pseudo-glass `card` and `slab` tiers (direction "full")
- *
- * The card and slab tiers have NO `backdrop-filter`, by construction and by
- * test (`glassPlanes.test.ts`): the field behind them is a smooth gradient,
- * so blurring it returns the field. The translucency shows the field through
- * the fill; rim light and shadow, not fill contrast, define the edge.
- * They are NEW tiers beside `GLASS_TIERS`; those and their tests are untouched.
+ *   CANVAS      the opaque content plane a browser sees, and the canvas edge
+ *   FIELD       the ambient field, painted ONCE on the app canvas
+ *   PLANES      the pseudo-glass `card` and `slab` tiers
+ *   CONTROL_RIM the rim of a control-tier surface (the chat composer)
+ *   GLASS_INK   secondary text colours for text printed on glass
+ *   LIFT        the hover lift of an interactive card
  */
 
 export type PlaneThemeId = 'dark' | 'aurora' | 'silver';
 export type Rgb = readonly [number, number, number];
+/** `glass` normal; `contrast` Increase Contrast; `opaque` Reduce Transparency. */
 export type PlaneState = 'glass' | 'contrast' | 'opaque';
+export type PlaneTier = 'card' | 'slab';
 
 // Geometry (GLASS_INSET 8, WINDOW_RADIUS 16, canvas radius concentric(16, 8) = 8)
-// is already in tokens.ts; the canvas reuses it.
+// is in tokens.ts; the canvas reuses it.
 
 const hexRgb = (hex: string): Rgb => {
   const s = hex.replace('#', '');
@@ -32,7 +44,9 @@ const hexRgb = (hex: string): Rgb => {
 };
 const rgba = (c: Rgb, a: number) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
-/** The opaque content plane: flat colour plus a faint vertical lift at the top. */
+/** The opaque content plane (what a browser sees): flat colour plus a faint
+ *  vertical lift at the top. `edge` is the shadow that frames the canvas over
+ *  the native material. */
 export interface CanvasSpec { base: string; top: string; fade: number; edge: string }
 export const CANVAS: Record<PlaneThemeId, CanvasSpec> = {
   dark: { base: '#0B1220', top: '#101A2E', fade: 240,
@@ -47,131 +61,62 @@ export function canvasCss(t: PlaneThemeId): string {
   return `linear-gradient(180deg, ${c.top} 0, ${c.base} ${c.fade}px), ${c.base}`;
 }
 
-/** The ambient field: a base and soft static radial blobs. `alpha` is each blob's peak. */
-export interface FieldSpec { base: string; blobs: readonly { rgb: Rgb; alpha: number; at: string; size: string }[] }
-export const FIELD: Record<PlaneThemeId, FieldSpec> = {
-  dark: { base: '#0B1220', blobs: [
-    { rgb: [0, 213, 255], alpha: 0.16, at: '18% 12%', size: '60% 50%' },
-    { rgb: [141, 68, 174], alpha: 0.12, at: '85% 80%', size: '50% 45%' },
-  ] },
-  // Aurora is the purple-led dark theme: the same two inks, swapped in weight.
-  aurora: { base: '#0E0A1E', blobs: [
-    { rgb: [141, 68, 174], alpha: 0.20, at: '18% 12%', size: '60% 50%' },
-    { rgb: [0, 213, 255], alpha: 0.10, at: '85% 80%', size: '50% 45%' },
-  ] },
-  silver: { base: '#F8FAFC', blobs: [
-    { rgb: [0, 191, 239], alpha: 0.22, at: '18% 12%', size: '60% 50%' },
-    { rgb: [139, 92, 255], alpha: 0.16, at: '85% 80%', size: '50% 45%' },
-  ] },
-};
-export function fieldCss(t: PlaneThemeId): string {
-  const f = FIELD[t];
-  return [...f.blobs.map(b => `radial-gradient(${b.size} at ${b.at}, ${rgba(b.rgb, b.alpha)}, transparent 70%)`), f.base].join(', ');
-}
-
-/**
- * One pseudo-glass tier: a translucent base (`base` at `alpha`) under a sheen
- * that runs `sheenTop` to `sheenBottom` alpha down the plane. Fills are
- * surface-tinted, never white veils, on dark (a white veil drops textMuted to
- * 4.17:1, spec F.2).
- */
-export interface PlaneSpec {
-  base: string; alpha: number;
-  sheen: Rgb; sheenTop: number; sheenBottom: number; sheenStop: string;
-  /** The Reduce Transparency fill (the theme's flat surface). */
-  opaque: string;
-  /** Hairline under Reduce Transparency. */
-  hairline: string;
-  /** Rim light and shadow, outermost last. */
-  rim: readonly string[];
-  /** Increase Contrast: opaque-ish fill, 1px rim at 0.5. */
-  rimContrast: readonly string[];
-}
-export type PlaneTier = 'card' | 'slab';
-
-const DARK_RIM = ['inset 0 0 0 0.5px rgba(255,255,255,0.10)', 'inset 0 1px 0 rgba(255,255,255,0.14)'];
-const SILVER_RIM = ['inset 0 0 0 0.5px rgba(167,176,190,0.45)', 'inset 0 1px 0 rgba(255,255,255,0.90)'];
-
-const darkPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
-  base: '#1E2433', alpha, sheen: [255, 255, 255], sheenTop: 0.07, sheenBottom: 0, sheenStop: '42%',
-  opaque: '#1E2433', hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)',
-  rim: [...DARK_RIM, ...outer],
-  rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.50)', '0 1px 2px rgba(0,0,0,0.24)'],
-});
-const silverPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
-  base: '#FFFFFF', alpha, sheen: [255, 255, 255], sheenTop: 0.55, sheenBottom: 0.2, sheenStop: '100%',
-  opaque: '#FFFFFF', hairline: 'inset 0 0 0 1px rgba(167,176,190,0.35)',
-  rim: [...SILVER_RIM, ...outer],
-  rimContrast: ['inset 0 0 0 1px rgba(30,37,48,0.50)', '0 1px 2px rgba(30,37,48,0.08)'],
-});
-
-export const PLANES: Record<PlaneTier, Record<PlaneThemeId, PlaneSpec>> = {
-  card: {
-    dark: darkPlane(0.55, ['0 1px 2px rgba(0,0,0,0.24)', '0 8px 24px rgba(0,0,0,0.18)']),
-    aurora: darkPlane(0.55, ['0 1px 2px rgba(0,0,0,0.26)', '0 8px 24px rgba(0,0,0,0.22)']),
-    silver: silverPlane(0.60, ['0 1px 2px rgba(30,37,48,0.08)', '0 6px 20px rgba(30,37,48,0.06)']),
-  },
-  // The slab is text-dense (a settings group), so it is a touch more opaque and
-  // casts the quieter shadow; the corner is the larger `radius.xl`.
-  slab: {
-    dark: darkPlane(0.62, ['0 1px 2px rgba(0,0,0,0.22)', '0 6px 20px rgba(0,0,0,0.14)']),
-    aurora: darkPlane(0.62, ['0 1px 2px rgba(0,0,0,0.24)', '0 6px 20px rgba(0,0,0,0.18)']),
-    silver: silverPlane(0.66, ['0 1px 2px rgba(30,37,48,0.07)', '0 4px 16px rgba(30,37,48,0.05)']),
-  },
-};
-
-/** The plane's `background` for a state. No `backdrop-filter` anywhere (tested). */
-export function planeFill(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
-  const p = PLANES[tier][t];
-  if (state === 'opaque') return p.opaque;
-  if (state === 'contrast') return rgba(hexRgb(p.base), 0.94);
-  const sheen = `linear-gradient(180deg, ${rgba(p.sheen, p.sheenTop)}, ${rgba(p.sheen, p.sheenBottom)} ${p.sheenStop})`;
-  return `${sheen}, ${rgba(hexRgb(p.base), p.alpha)}`;
-}
-export function planeShadow(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
-  const p = PLANES[tier][t];
-  if (state === 'opaque') return [p.hairline, p.rim[p.rim.length - 2]].join(', ');
-  if (state === 'contrast') return p.rimContrast.join(', ');
-  return p.rim.join(', ');
-}
-/** Reduce Transparency and Increase Contrast turn the field off: flat canvas colour. */
-export function fieldFor(t: PlaneThemeId, state: PlaneState): string {
-  return state === 'glass' ? fieldCss(t) : FIELD[t].base;
-}
-
-/* ==========================================================================
- * Direction "bold" (phase 1, third comparison direction)
- *
- * The same ideas as "full", turned up: a richer static field with a light
- * source top-left and a hair of grain, and translucent planes with real
- * liquid-glass edges. Still NO `backdrop-filter` anywhere: over a smooth
- * static field a blur returns the field. "full" above is left untouched.
- * ======================================================================== */
+/* ---- The field --------------------------------------------------------- */
 
 /** A soft radial blob in unit coordinates: centre (x, y), radii (rx, ry) as
  *  fractions of the field's width and height, so the geometry is aspect-free. */
 export interface Blob { rgb: Rgb; alpha: number; x: number; y: number; rx: number; ry: number }
 /** The blob fades linearly to transparent at this fraction of its radii. */
 export const BLOB_END = 0.7;
-export interface BoldFieldSpec { base: string; blobs: readonly Blob[]; grain: { rgb: Rgb; alpha: number } }
+export interface FieldSpec { base: string; blobs: readonly Blob[]; grain: { rgb: Rgb; alpha: number } }
 
-export const FIELD_BOLD: Record<PlaneThemeId, BoldFieldSpec> = {
-  // Light source top-left: cyan strongest there, purple and a deep blue answer from the right and below.
+/**
+ * ONE hue family: cyan into teal into navy (never a rainbow). A light source
+ * top-left (the brightest, cyan blob), a teal answer mid-right, and a navy
+ * floor. Dark and aurora share the hues; aurora keeps its own violet-black base.
+ * Silver is the matching cool single-hue tint.
+ */
+export const FIELD: Record<PlaneThemeId, FieldSpec> = {
   dark: { base: '#0B1220', grain: { rgb: [255, 255, 255], alpha: 0.04 }, blobs: [
-    { rgb: [0, 213, 255], alpha: 0.28, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
-    { rgb: [141, 68, 174], alpha: 0.26, x: 0.92, y: 0.46, rx: 0.50, ry: 0.48 },
-    { rgb: [58, 123, 255], alpha: 0.22, x: 0.62, y: 1.0, rx: 0.60, ry: 0.50 },
+    { rgb: [0, 200, 235], alpha: 0.26, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
+    { rgb: [0, 140, 170], alpha: 0.20, x: 0.90, y: 0.40, rx: 0.50, ry: 0.48 },
+    { rgb: [18, 52, 120], alpha: 0.30, x: 0.60, y: 1.0, rx: 0.65, ry: 0.55 },
   ] },
   aurora: { base: '#0E0A1E', grain: { rgb: [255, 255, 255], alpha: 0.04 }, blobs: [
-    { rgb: [141, 68, 174], alpha: 0.30, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
-    { rgb: [0, 213, 255], alpha: 0.20, x: 0.92, y: 0.46, rx: 0.50, ry: 0.48 },
-    { rgb: [58, 123, 255], alpha: 0.22, x: 0.62, y: 1.0, rx: 0.60, ry: 0.50 },
+    { rgb: [0, 200, 235], alpha: 0.24, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
+    { rgb: [0, 140, 170], alpha: 0.18, x: 0.90, y: 0.40, rx: 0.50, ry: 0.48 },
+    { rgb: [18, 52, 120], alpha: 0.32, x: 0.60, y: 1.0, rx: 0.65, ry: 0.55 },
   ] },
   silver: { base: '#F3F6FA', grain: { rgb: [30, 37, 48], alpha: 0.04 }, blobs: [
-    { rgb: [0, 191, 239], alpha: 0.34, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
-    { rgb: [139, 92, 255], alpha: 0.28, x: 0.92, y: 0.50, rx: 0.52, ry: 0.50 },
+    { rgb: [0, 170, 220], alpha: 0.30, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
+    { rgb: [60, 130, 220], alpha: 0.22, x: 0.90, y: 0.48, rx: 0.52, ry: 0.50 },
   ] },
 };
+
+/**
+ * The same tint as a single colour + alpha, for the day the canvas sits OVER
+ * native window glass (the owner's own wallpaper showing through Liquid
+ * Glass): the field's blobs then ride on this wash instead of an opaque base.
+ * The static field above stays the fallback layer wherever native glass is
+ * unavailable; its worst case is what the contrast tests pin. NOT used yet:
+ * `index.css` carries the (inert) rule keyed on `data-native-glass`.
+ */
+export const CANVAS_TINT: Record<PlaneThemeId, { rgb: Rgb; alpha: number }> = {
+  dark: { rgb: [6, 56, 78], alpha: 0.38 },
+  aurora: { rgb: [14, 40, 80], alpha: 0.38 },
+  silver: { rgb: [150, 200, 235], alpha: 0.30 },
+};
+/** The tint alone: what a translucent canvas wears over native glass. */
+export function canvasTintCss(t: PlaneThemeId): string {
+  const c = CANVAS_TINT[t];
+  return rgba(c.rgb, c.alpha);
+}
+/** The blobs without the opaque base, over the tint wash, for the native-glass canvas. */
+export function fieldOverNativeCss(t: PlaneThemeId): string {
+  const f = FIELD[t];
+  const blobs = f.blobs.map(b => `radial-gradient(${pct(b.rx)} ${pct(b.ry)} at ${pct(b.x)} ${pct(b.y)}, ${rgba(b.rgb, b.alpha)}, transparent ${BLOB_END * 100}%)`);
+  return [...blobs, canvasTintCss(t)].join(', ');
+}
 
 /** A tiny tiling noise, baked into the image's own alpha (so no CSS filter and no
  *  opacity layer is involved): `feTurbulence` rendered once into a data URI. */
@@ -189,17 +134,18 @@ function grainUri(rgb: Rgb, alpha: number): string {
   return `url("data:image/svg+xml,${q(svg)}")`;
 }
 const pct = (v: number) => `${+(v * 100).toFixed(1)}%`;
-export function fieldBoldCss(t: PlaneThemeId): string {
-  const f = FIELD_BOLD[t];
+export function fieldCss(t: PlaneThemeId): string {
+  const f = FIELD[t];
   const blobs = f.blobs.map(b => `radial-gradient(${pct(b.rx)} ${pct(b.ry)} at ${pct(b.x)} ${pct(b.y)}, ${rgba(b.rgb, b.alpha)}, transparent ${BLOB_END * 100}%)`);
   return [`${grainUri(f.grain.rgb, f.grain.alpha)} 0 0 / 160px 160px repeat`, ...blobs, f.base].join(', ');
 }
-export function fieldBoldFor(t: PlaneThemeId, state: PlaneState): string {
-  return state === 'glass' ? fieldBoldCss(t) : FIELD_BOLD[t].base;
+/** Reduce Transparency and Increase Contrast turn the field off: the flat base. */
+export function fieldFor(t: PlaneThemeId, state: PlaneState): string {
+  return state === 'glass' ? fieldCss(t) : FIELD[t].base;
 }
 /** The field's colour at a unit-square point (grain excluded; the test adds its bound). */
-export function fieldBoldAt(t: PlaneThemeId, nx: number, ny: number): Rgb {
-  const f = FIELD_BOLD[t];
+export function fieldAt(t: PlaneThemeId, nx: number, ny: number): Rgb {
+  const f = FIELD[t];
   let c = hexRgb(f.base);
   // CSS paints the first listed layer on top, so composite from the last blob up.
   for (const b of [...f.blobs].reverse()) {
@@ -210,66 +156,111 @@ export function fieldBoldAt(t: PlaneThemeId, nx: number, ny: number): Rgb {
   return c;
 }
 
-/** A bold plane: translucent base under a stack of sheens, each fading to
+/* ---- Card and slab ----------------------------------------------------- */
+
+/** A plane: translucent base under a stack of sheens, each fading to
  *  transparent at `stop`. `angle` 180 = from the top, 135 = from the top-left. */
-export interface BoldPlaneSpec {
+export interface PlaneSpec {
   base: string; alpha: number;
   sheens: readonly { angle: number; rgb: Rgb; alpha: number; stop: number }[];
+  /** The Reduce Transparency fill (the theme's flat surface). */
   opaque: string; hairline: string;
+  /** Rim light, outer shadow, contact shadow. */
   rim: readonly string[]; rimContrast: readonly string[];
 }
-const boldDark = (alpha: number, outer: readonly string[]): BoldPlaneSpec => ({
-  base: '#1E2433', alpha,
+// Lighter panes of the SAME tint (a teal-navy lift of the field), thinner and
+// brighter rim, a quieter sheen. `opaque` stays the theme's flat surface.
+const darkPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
+  base: '#1C3444', alpha,
   sheens: [
-    { angle: 180, rgb: [255, 255, 255], alpha: 0.14, stop: 38 },
-    { angle: 135, rgb: [255, 255, 255], alpha: 0.08, stop: 60 },
+    { angle: 180, rgb: [255, 255, 255], alpha: 0.12, stop: 36 },
+    { angle: 135, rgb: [255, 255, 255], alpha: 0.04, stop: 55 },
   ],
   opaque: '#1E2433', hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)',
-  rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.16)', 'inset 0 1px 0 rgba(255,255,255,0.20)', ...outer],
+  rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.24)', 'inset 0 1px 0 rgba(255,255,255,0.30)', ...outer],
   rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.50)', '0 1px 2px rgba(0,0,0,0.30)'],
 });
-const boldSilver = (alpha: number, outer: readonly string[]): BoldPlaneSpec => ({
+const silverPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
   base: '#FFFFFF', alpha,
   sheens: [
-    { angle: 180, rgb: [255, 255, 255], alpha: 0.55, stop: 38 },
-    { angle: 135, rgb: [255, 255, 255], alpha: 0.35, stop: 60 },
+    { angle: 180, rgb: [255, 255, 255], alpha: 0.50, stop: 36 },
+    { angle: 135, rgb: [255, 255, 255], alpha: 0.20, stop: 55 },
   ],
   opaque: '#FFFFFF', hairline: 'inset 0 0 0 1px rgba(167,176,190,0.35)',
-  rim: ['inset 0 0 0 0.5px rgba(30,37,48,0.10)', 'inset 0 1px 0 rgba(255,255,255,0.95)', ...outer],
+  rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.95)', 'inset 0 1px 0 rgba(255,255,255,1)', ...outer],
   rimContrast: ['inset 0 0 0 1px rgba(30,37,48,0.50)', '0 1px 2px rgba(30,37,48,0.12)'],
 });
-export const PLANES_BOLD: Record<PlaneTier, Record<PlaneThemeId, BoldPlaneSpec>> = {
-  // Outer shadow then the contact shadow, per the brief (the opaque state keeps the contact shadow only).
+export const PLANES: Record<PlaneTier, Record<PlaneThemeId, PlaneSpec>> = {
+  // Outer shadow then the contact shadow (the opaque state keeps the contact shadow only).
   card: {
-    dark: boldDark(0.42, ['0 10px 30px rgba(0,0,0,0.28)', '0 1px 2px rgba(0,0,0,0.30)']),
-    aurora: boldDark(0.42, ['0 10px 30px rgba(0,0,0,0.32)', '0 1px 2px rgba(0,0,0,0.32)']),
-    silver: boldSilver(0.46, ['0 10px 30px rgba(30,37,48,0.14)', '0 1px 2px rgba(30,37,48,0.12)']),
+    dark: darkPlane(0.42, ['0 10px 30px rgba(0,0,0,0.28)', '0 1px 2px rgba(0,0,0,0.30)']),
+    aurora: darkPlane(0.42, ['0 10px 30px rgba(0,0,0,0.32)', '0 1px 2px rgba(0,0,0,0.32)']),
+    silver: silverPlane(0.46, ['0 10px 30px rgba(30,37,48,0.12)', '0 1px 2px rgba(30,37,48,0.10)']),
   },
   slab: {
-    dark: boldDark(0.45, ['0 10px 30px rgba(0,0,0,0.26)', '0 1px 2px rgba(0,0,0,0.28)']),
-    aurora: boldDark(0.45, ['0 10px 30px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.30)']),
-    silver: boldSilver(0.50, ['0 10px 30px rgba(30,37,48,0.12)', '0 1px 2px rgba(30,37,48,0.10)']),
+    dark: darkPlane(0.45, ['0 10px 30px rgba(0,0,0,0.26)', '0 1px 2px rgba(0,0,0,0.28)']),
+    aurora: darkPlane(0.45, ['0 10px 30px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.30)']),
+    silver: silverPlane(0.50, ['0 10px 30px rgba(30,37,48,0.10)', '0 1px 2px rgba(30,37,48,0.08)']),
   },
 };
-export function planeBoldFill(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
-  const p = PLANES_BOLD[tier][t];
+/** Corner radius of the glass planes, px (applied by index.css; the Card/Slab
+ *  inline radius is the opaque fallback a browser keeps). */
+export const PLANE_RADIUS: Record<PlaneTier, number> = { card: 16, slab: 20 };
+export function planeFill(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
+  const p = PLANES[tier][t];
   if (state === 'opaque') return p.opaque;
   if (state === 'contrast') return rgba(hexRgb(p.base), 0.94);
   const sheens = p.sheens.map(s => `linear-gradient(${s.angle}deg, ${rgba(s.rgb, s.alpha)}, transparent ${s.stop}%)`);
   return [...sheens, rgba(hexRgb(p.base), p.alpha)].join(', ');
 }
-export function planeBoldShadow(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
-  const p = PLANES_BOLD[tier][t];
+export function planeShadow(tier: PlaneTier, t: PlaneThemeId, state: PlaneState): string {
+  const p = PLANES[tier][t];
   if (state === 'opaque') return [p.hairline, p.rim[p.rim.length - 1]].join(', ');
   if (state === 'contrast') return p.rimContrast.join(', ');
   return p.rim.join(', ');
 }
 
+/* ---- The control tier's rim ---------------------------------------------- */
+
+/** The rim of a control-tier surface (the chat composer): the same specular
+ *  edge as the planes, with the control's shorter shadow. The fill is the
+ *  existing `control` glass tier (`THEME_GLASS`), untouched. */
+export const CONTROL_RIM: Record<PlaneThemeId, { rim: readonly string[]; rimContrast: readonly string[]; hairline: string }> = {
+  dark: { rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.16)', 'inset 0 1px 0 rgba(255,255,255,0.20)', '0 6px 18px rgba(0,0,0,0.26)', '0 1px 2px rgba(0,0,0,0.30)'],
+    rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.60)'], hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)' },
+  aurora: { rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.16)', 'inset 0 1px 0 rgba(255,255,255,0.20)', '0 6px 18px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.32)'],
+    rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.60)'], hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)' },
+  silver: { rim: ['inset 0 0 0 0.5px rgba(30,37,48,0.10)', 'inset 0 1px 0 rgba(255,255,255,0.95)', '0 6px 18px rgba(30,37,48,0.10)', '0 1px 2px rgba(30,37,48,0.10)'],
+    rimContrast: ['inset 0 0 0 1px rgba(30,37,48,0.55)'], hairline: 'inset 0 0 0 1px rgba(167,176,190,0.35)' },
+};
+export function controlRim(t: PlaneThemeId, state: PlaneState): string {
+  const c = CONTROL_RIM[t];
+  return (state === 'opaque' ? [c.hairline] : state === 'contrast' ? c.rimContrast : c.rim).join(', ');
+}
+
+/* ---- Ink on glass ------------------------------------------------------- */
+
 /**
- * Brighter secondary text for dark planes in direction "bold" (the new on-glass
- * ink). With the fill at 0.42-0.45 over a field this bright, the app's
- * `textMuted` (#B0B7C3) falls to about 3.6:1 in the worst case, so under bold
- * the dark themes' muted ink is lifted. Silver's own `textMuted` already holds.
- * `tokens.ts` swaps it in only while `data-glass-direction="bold"`.
+ * Secondary text colours for text PRINTED ON GLASS (and on the field itself).
+ * The app's `textMuted`/`textDim` are tuned for solid planes; on a plane at
+ * 0.42-0.45 over this field they fall to about 3.6:1 and 2.2:1 at worst, so
+ * text on glass wears these instead; `accent` is the link/label colour on glass,
+ * a neutral (accent discipline: cyan is for the ONE primary action, the active
+ * nav item and live dots only). Applied through `OnGlassContext`
+ * (`<GlassView>` and `<Card>` provide it; `<SolidPlane>` takes it off), never
+ * as a global swap, so reading planes keep their tuned colours.
  */
-export const BOLD_TEXT_MUTED: Partial<Record<PlaneThemeId, string>> = { dark: '#D3D8E0', aurora: '#D3D8E0' };
+export const GLASS_INK: Record<PlaneThemeId, { muted: string; dim: string; accent: string }> = {
+  dark: { muted: '#D3D8E0', dim: '#C9CFD8', accent: '#E6EAF0' },
+  aurora: { muted: '#D3D8E0', dim: '#C9CFD8', accent: '#E6EAF0' },
+  silver: { muted: '#4B5563', dim: '#566172', accent: '#1E2530' },
+};
+
+/* ---- Interaction -------------------------------------------------------- */
+
+/** How far an interactive card rises on hover, in px (transform only, on the snappy spring). */
+export const LIFT = { rise: 2 } as const;
+
+/** Where the text sits on a card, for the worst-case contrast test: at least
+ *  this far inside a card at least this big, where the sheens have already faded. */
+export const TEXT_SAFE = { x: 16, y: 16, w: 240, h: 120 } as const;

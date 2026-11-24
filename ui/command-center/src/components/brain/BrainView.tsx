@@ -27,6 +27,7 @@ import { toast } from '../../lib/notifications';
 
 import { Tooltip } from '../common/Tooltip';
 import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
+import { GlassView } from '../common/GlassView';
 
 /** H1: the view-mode enum's labels. */
 const VIEW_MODE_LABEL: Record<ViewMode, string> = { graph: 'Graph', list: 'List' };
@@ -70,7 +71,7 @@ export function brainSliderRight(
 }
 
 export function BrainView() {
-  const { gradient, colors, glass, reduceTransparency, reduceMotion } = useTheme();
+  const { colors, glass, reduceTransparency, reduceMotion } = useTheme();
 
   // The floating control layer's material (D1/D7): header bars, the mode
   // toggle, the time slider and the hover tooltip all share this one glass
@@ -463,7 +464,7 @@ export function BrainView() {
   // three-year-old memory and a three-month-old one with the same four words.
 
   return (
-    <div ref={wrapperRef} style={{ position: 'relative', width: '100%', height: '100%', background: gradient.workspace, overflow: 'hidden' }}>
+    <GlassView ref={wrapperRef} style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
       {/* Three.js canvas container — hidden in list mode */}
       <div ref={containerRef} style={{ position: 'absolute', inset: 0, display: viewMode === 'graph' ? 'block' : 'none' }} />
 
@@ -1210,7 +1211,7 @@ export function BrainView() {
           </span>
         </Tooltip>
       </div>
-    </div>
+    </GlassView>
   );
 }
 

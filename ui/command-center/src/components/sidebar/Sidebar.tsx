@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
+import { RailActivePill } from './RailActivePill';
+import { RailStatus, type RailStatusProps } from './RailStatus';
 import { RAIL_FILL_OVER_VIBRANCY, font, glassSeamShadow, radius, space, shell, textSize, shape, z, metrics, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
@@ -146,10 +148,12 @@ interface SidebarRowProps {
   shortcut?: string;
   onHover?: (el: HTMLElement | null, label: string, shortcut?: string) => void;
   onLeave?: () => void;
+  /** A quiet count pill (decisions waiting, unread). Omit or 0 for none. */
+  count?: number;
 }
 
 function SidebarRow({
-  icon, label, active, open, onClick, shortcut, onHover, onLeave,
+  icon, label, active, open, onClick, shortcut, onHover, onLeave, count,
 }: SidebarRowProps) {
   const { colors, reduceMotion } = useTheme();
   // Still local state, but only for what CSS cannot do from here: the icon's
@@ -224,11 +228,33 @@ function SidebarRow({
         <RowGlyph icon={icon} style={iconStyle} />
       </span>
       {open && <span className="pa-fade-in" style={{ whiteSpace: 'nowrap' }}>{label}</span>}
+      {count !== undefined && count > 0 && (
+        // A quiet pill, not an alarm: neutral fill and muted ink (accent discipline).
+        <span
+          data-testid="rail-count"
+          style={{
+            position: 'absolute', right: open ? space.lg : -2, top: open ? '50%' : -2,
+            transform: open ? 'translateY(-50%)' : undefined,
+            minWidth: 18, height: 18, padding: '0 6px', boxSizing: 'border-box',
+            borderRadius: radius.pill, background: colors.fillActive, color: colors.textMuted,
+            fontSize: textSize.micro, fontWeight: 600, lineHeight: '18px', textAlign: 'center',
+          }}
+        >{count > 99 ? '99+' : count}</span>
+      )}
     </Button>
   );
 }
 
-export function Sidebar() {
+export interface SidebarProps {
+  /** Count pills by row label ("Home", "Settings", ...). TODO(wire): feed real
+   *  counts (decisions waiting, unread); nothing is passed in the shipped app yet. */
+  counts?: Record<string, number>;
+  /** The quiet status widget at the rail's bottom. TODO(wire): today's model
+   *  spend vs budget, or the running-agent count. Omitted: nothing renders. */
+  status?: Omit<RailStatusProps, 'open'>;
+}
+
+export function Sidebar({ counts, status }: SidebarProps = {}) {
   // THE RAIL'S MATERIAL. "There is no liquid glass anywhere" was the report:
   // the rail painted `gradient.sidebar`, a hand-picked tint that no other
   // surface shared, ignored Reduce Transparency, and had nothing to be
@@ -272,6 +298,7 @@ export function Sidebar() {
   // Call detection needs two facts about the rail: whether it is expanded, and whether the free space above Meetings
   // (the flex spacer) can hold the offer's block; if not, the dot is used (design 4b).
   const railSpacerRef = useRef<HTMLDivElement>(null);
+  const railRootRef = useRef<HTMLDivElement>(null);
   useEffect(() => { useCallOfferStore.getState().patchEnv({ railOpen: open }); }, [open]);
   useEffect(() => {
     const el = railSpacerRef.current;
@@ -320,7 +347,7 @@ export function Sidebar() {
   }, [workspaces, goToWorkspace]);
 
   return (
-    <div data-pa-rail style={{
+    <div ref={railRootRef} data-pa-rail style={{
       width: W, height: '100%', flexShrink: 0,
       // No `borderRight`: the rim draws the seam's hairline, and a border
       // beside it doubled it. The rim is the SEAMED one, hairline on the right
@@ -340,6 +367,9 @@ export function Sidebar() {
       // labels fade in instead (opacity, .pa-fade-in).
       overflow: 'hidden',
     }}>
+      {/* The sliding active pill: behind every row, one element (RailActivePill). */}
+      <RailActivePill railRef={railRootRef} />
+
       {/* The titlebar band, which belongs to the rail. The window runs
           `titleBarStyle: Overlay` + `hiddenTitle`, so this area is ours to draw
           and the native traffic lights composite over it — they are a native
@@ -386,6 +416,7 @@ export function Sidebar() {
               key={ws.id}
               icon={iconPath}
               label={ws.name}
+              count={counts?.[ws.name]}
               active={isActive}
               open={open}
               onClick={() => goToWorkspace(ws.id)}
@@ -406,6 +437,7 @@ export function Sidebar() {
             key={ws.id}
             icon={iconPath}
             label={ws.name}
+            count={counts?.[ws.name]}
             active={isActive}
             open={open}
             onClick={() => goToWorkspace(ws.id)}
@@ -462,6 +494,9 @@ export function Sidebar() {
         onHover={showTooltip}
         onLeave={hideTooltip}
       />
+
+      {/* The quiet status slot (nothing renders until a caller passes data). */}
+      {status && <RailStatus open={open} {...status} />}
 
       {/* Collapse / Expand toggle */}
       {open ? (

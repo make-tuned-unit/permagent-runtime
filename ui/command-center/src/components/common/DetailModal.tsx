@@ -25,6 +25,8 @@ import { duration, ease, exitScale, font, icon, radius, shape, space, textSize, 
 import { originFromTrigger } from '../../lib/motion';
 import { lastTrigger } from '../../lib/lastTrigger';
 import { useTheme } from '../../styles/useTheme';
+import { isNativeVibrancy } from '../../lib/windowChrome';
+import { useGlass } from './Glass';
 import { Tooltip } from './Tooltip';
 import { IconButton } from './IconButton';
 import { isPopoverOpen } from './Popover';
@@ -114,6 +116,10 @@ export function DetailModal({
   placement = 'center', align = 'center', stopEscapePropagation,
 }: Props) {
   const { colors, reduceMotion } = useTheme();
+  // A floating modal over the native material wears the PANEL glass tier (its
+  // rim is the tier's; the veil behind it dims the page). Elsewhere (a phone, a
+  // remote browser) and for a docked pane it stays the opaque surface.
+  const panelGlass = useGlass('panel');
   const panelRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
@@ -399,6 +405,9 @@ export function DetailModal({
           // shadow-sheet = elevationFloating), not the content card's
           // contact shadow; a dock sits in the layout and casts none.
           boxShadow: modal ? [colors.elevationFloating, colors.cardHighlight].filter(Boolean).join(', ') : 'none',
+          ...(modal && isNativeVibrancy()
+            ? { ...panelGlass, boxShadow: [panelGlass.boxShadow, colors.elevationFloating].filter(Boolean).join(', ') }
+            : null),
           overflow: 'hidden',
           display: 'flex', flexDirection: 'column',
         }}

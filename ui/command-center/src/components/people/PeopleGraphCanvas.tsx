@@ -24,6 +24,7 @@ import { PersonFace } from './PersonFace';
 import { shouldShowLabel } from './peopleFace';
 import { isQuiet } from './contactAge';
 import { fitPeopleGraph, GRAPH_FOV, insetsAvoiding, LABEL_LIFT, YOU_MARKER_SIZE_PX, type CameraPose, type Insets, type Rect, type Viewport } from './graphFit';
+import { GlassView } from '../common/GlassView';
 
 /** Chrome over the canvas the graph must stay clear of: the filter field at
  *  the top (placed at `space.xl`, ~30px tall, plus a gap). The Key — chip or
@@ -37,7 +38,7 @@ const GRAPH_INSETS: Insets = {
 type Status = 'loading' | 'error' | 'ready';
 
 export function PeopleGraph() {
-  const { colors, gradient, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const openPersonDetail = useCommandCenter(s => s.openPersonDetail);
   const personDetail = useCommandCenter(s => s.personDetail);
   const peopleRev = useCommandCenter(s => s.peopleRev);
@@ -151,7 +152,7 @@ export function PeopleGraph() {
   const byId = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes]);
 
   return (
-    <div ref={hostRef} style={{ position: 'relative', width: '100%', height: '100%', background: gradient.workspace }}>
+    <GlassView ref={hostRef} style={{ position: 'relative', width: '100%', height: '100%' }}>
       <TextField
         value={query}
         onChange={e => setQuery(e.target.value)}
@@ -291,7 +292,7 @@ export function PeopleGraph() {
         </Canvas>
         </ErrorBoundary>
       )}
-    </div>
+    </GlassView>
   );
 }
 

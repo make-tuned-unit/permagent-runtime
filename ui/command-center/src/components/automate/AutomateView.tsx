@@ -60,6 +60,7 @@ import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
 import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
 // ── Types ────────────────────────────────────────────────────────────
 
 
@@ -463,7 +464,7 @@ export function AutomateView() {
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
   const jobsRequestGeneration = useRef(0);
-  const { gradient, colors } = useTheme();
+  const { colors } = useTheme();
 
   const skills = useCommandCenter(s => s.skills);
   const skillsLoading = useCommandCenter(s => s.skillsLoading);
@@ -779,7 +780,7 @@ export function AutomateView() {
 
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView style={{ width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
 
       {/* ── Main column: fixed header + scrolling content ──
           The header used to live INSIDE the scroll container and slid out of
@@ -1196,7 +1197,7 @@ export function AutomateView() {
       )}
 
       {showModal && <NewAutomationModal onClose={() => setShowModal(false)} onCreated={() => { setShowModal(false); fetchJobs(); }} />}
-    </div>
+    </GlassView>
   );
 }
 

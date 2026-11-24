@@ -41,6 +41,7 @@ import {
   CardPresentationProvider, ExpandCardButton, FocusBar, supportsFocusMorph, useHomeFocus,
   type CardPresentation,
 } from './homeFocus';
+import { GlassView } from '../common/GlassView';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 function persistAndNotify(
@@ -307,7 +308,7 @@ export function Dashboard() {
 
   if (loading || !data) {
     return (
-      <div style={{ width: '100%', height: '100%', background: colors.bg, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {!loading && error ? (
           // Initial load failed with nothing to show — an explicit, recoverable
           // dead-end instead of a spinner that never resolves.
@@ -339,7 +340,7 @@ export function Dashboard() {
         ) : (
           <Mobius size={120} state="thinking" />
         )}
-      </div>
+      </GlassView>
     );
   }
 
@@ -371,11 +372,9 @@ export function Dashboard() {
   const currentTypes = layout.cards.map(c => c.type);
 
   return (
-    <div
+    <GlassView
       ref={rootRef}
-      // No fill of its own: the inset canvas (index.css `.pa-canvas`) is the
-      // opaque plane, and direction "full" paints the ambient field here.
-      className="pa-field-scope"
+      // No fill of its own: the glass field is painted once on the app canvas.
       style={{
         width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
       }}
@@ -779,7 +778,7 @@ export function Dashboard() {
           onKeepCurrent={() => clearDashboardLayoutPreview()}
         />
       )}
-    </div>
+    </GlassView>
   );
 }
 
