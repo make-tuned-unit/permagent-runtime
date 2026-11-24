@@ -99,7 +99,9 @@ enum Motion {
     /// The animation a container or `withAnimation` should use. Under Reduce
     /// Motion it is `nil`: layout reflow, expansion and scrolling land at once.
     /// (A view that enters or leaves still fades, because its transition
-    /// carries its own animation; see `carried`.)
+    /// carries its own animation; see `carried`. Verified empirically: an
+    /// attached transition animation plays with no animation in the transaction,
+    /// in a VStack, a ZStack and under `.animation(nil, value:)`.)
     static func resolved(_ animation: Animation, reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : animation
     }
@@ -336,7 +338,9 @@ private struct ThemeInstantModifier: ViewModifier {
 }
 
 extension View {
-    /// `.animation(_:value:)` that swaps to the 150 ms fade under Reduce Motion.
+    /// `.animation(_:value:)` that is nil under Reduce Motion (layout lands at once).
+    /// Views that enter or leave still fade 150 ms: their transition carries its
+    /// own animation (verified on the simulator with Reduce Motion on, 2026-11-23).
     func motion<V: Equatable>(_ animation: Animation = Motion.enter, value: V) -> some View {
         modifier(MotionAnimationModifier(animation: animation, value: value))
     }

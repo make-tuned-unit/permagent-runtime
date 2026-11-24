@@ -16,6 +16,7 @@
 		077ACDFA1F054C65BC437F68 /* mobius_43.webp in Resources */ = {isa = PBXBuildFile; fileRef = EE1056C318BBC7C0F5755D94 /* mobius_43.webp */; };
 		094405C9B9F6023A2B1E5C28 /* JetBrainsMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D0BB820907A45AEF52B8EF66 /* JetBrainsMono-Medium.ttf */; };
 		0A15DF3328C25A3EF138FA44 /* mobius_66.webp in Resources */ = {isa = PBXBuildFile; fileRef = 5241FED37E727F70D96EF7AA /* mobius_66.webp */; };
+		0B8C80D3ADA523DDCD2A9FF0 /* MotionProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B1BE5E5CE312593F25B7D21 /* MotionProbe.swift */; };
 		0BA6F5E49D525DC85BD3BE8E /* mobius_70.webp in Resources */ = {isa = PBXBuildFile; fileRef = F4403DC20C2D5999DD1B1673 /* mobius_70.webp */; };
 		0C0765B499B73F0045CF12AF /* CaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21562F60203798AFEA7547D1 /* CaptureStore.swift */; };
 		0CD59DA1B934C4B413721DE0 /* WatchHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 204239DAF319855936001BD3 /* WatchHomeView.swift */; };
@@ -398,6 +399,7 @@
 		35FFE4F55D2B4E8532D3FAD0 /* PermagentCaptureUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PermagentCaptureUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		37120DC59C45803562C55A0A /* Inter-SemiBold.otf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-SemiBold.otf"; sourceTree = "<group>"; };
 		3912E993F9E11DE9579D5DA2 /* VoiceIdleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceIdleTests.swift; sourceTree = "<group>"; };
+		3B1BE5E5CE312593F25B7D21 /* MotionProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionProbe.swift; sourceTree = "<group>"; };
 		3D71A28310BFC06A57F5C545 /* mobius_13.webp */ = {isa = PBXFileReference; path = mobius_13.webp; sourceTree = "<group>"; };
 		4002AFFA392F4F378F587763 /* ControlHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlHub.swift; sourceTree = "<group>"; };
 		423261D9233DB68AF1B0BFDE /* Manrope-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Manrope-SemiBold.ttf"; sourceTree = "<group>"; };
@@ -699,6 +701,7 @@
 				E42505E2B61F537431E47F2D /* MobiusView.swift */,
 				E08AFB4AE75FC1E977EF1630 /* ModelPickerView.swift */,
 				6E7272C87F066B416D0CC2AF /* ModelSwitchFeedback.swift */,
+				3B1BE5E5CE312593F25B7D21 /* MotionProbe.swift */,
 				8F97923677E193EC119FAB68 /* NotesView.swift */,
 				27F090C554069B3A53A77509 /* Permagent.icon */,
 				C775F55DDB9DE14F8D4323E6 /* PermagentApp.swift */,
@@ -1260,6 +1263,7 @@
 				935D68C6F3150B93748E1239 /* ModelPickerView.swift in Sources */,
 				7219EB8F6F16327D314F360A /* ModelSwitchFeedback.swift in Sources */,
 				B8D2DBEDC4E292F3A6BDD93F /* Motion.swift in Sources */,
+				0B8C80D3ADA523DDCD2A9FF0 /* MotionProbe.swift in Sources */,
 				9B082791DC9A6835AEF5B8CB /* NotesView.swift in Sources */,
 				8F94851B95D12EF04506A591 /* PermagentApp.swift in Sources */,
 				FF4CA05E39094AB9DAD35A01 /* PronunciationView.swift in Sources */,

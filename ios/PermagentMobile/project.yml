@@ -417,6 +417,17 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_TARGET_NAME: Permagent
 schemes:
+  # The shipping scheme: `xcodebuild archive -scheme Permagent` needs a shared
+  # scheme (xcodegen does not create one once `schemes:` is declared). Building
+  # it builds the embedded Watch app and the Share extension too.
+  Permagent:
+    build:
+      targets:
+        Permagent: all
+    run:
+      config: Debug
+    archive:
+      config: Release
   PermagentCaptureUITests:
     build:
       targets:

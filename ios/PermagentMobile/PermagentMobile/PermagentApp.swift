@@ -46,7 +46,9 @@ private struct RootView: View {
         ZStack {
             ChatSurface.bg.ignoresSafeArea()
             #if DEBUG
-            if let preview = DesignPreview.screen {
+            if ProcessInfo.processInfo.arguments.contains("--motion-probe") {
+                MotionProbeView()
+            } else if let preview = DesignPreview.screen {
                 DesignPreviewRoot(screen: preview)
             } else if session.isPaired {
                 MainTabs().environmentObject(session)
