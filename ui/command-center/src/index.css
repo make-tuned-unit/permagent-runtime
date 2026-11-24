@@ -54,6 +54,73 @@ html.native-vibrancy #root {
   background: transparent;
 }
 
+/* ---- Liquid Glass facelift, phase 1 --------------------------------------
+   The inset canvas, the ambient field and the pseudo-glass card/slab tiers.
+   Every value is a variable written by styles/tokens.ts `_syncCssVars` (so it
+   follows the theme, Reduce Transparency and Increase Contrast); this file
+   holds no colour and no radius literal.
+
+   GATING. Outside `html.native-vibrancy` (a phone, a remote browser: the same
+   bundle at /ui/) the canvas column paints the OPAQUE canvas colour, nothing
+   is inset, and no rule below the first block applies. styles/glassPlanes.test.ts
+   pins both halves.
+
+   NO `backdrop-filter` in any rule here, on purpose: the card and slab sit on
+   a smooth field, so blurring it returns the field (spec F.2). */
+.pa-canvas-col {
+  background: var(--pa-canvas-bg);
+}
+.pa-titlebar-spacer {
+  flex-shrink: 0;
+  height: var(--pa-titlebar-h);
+}
+html.native-vibrancy .pa-canvas-col {
+  background: transparent;
+  padding: 0 var(--pa-canvas-inset) var(--pa-canvas-inset) 0;
+}
+html.native-vibrancy .pa-titlebar-spacer {
+  height: var(--pa-canvas-inset);
+}
+html.native-vibrancy .pa-canvas {
+  background: var(--pa-canvas-bg);
+  border-radius: var(--pa-canvas-radius);
+  box-shadow: var(--pa-canvas-shadow);
+  overflow: hidden;
+}
+
+/* Direction "full": the field is the background of the (non-scrolling) view
+   root, so it stays put while the cards scroll across it. One element per
+   screen, static, no filter, no will-change. */
+html.native-vibrancy[data-glass-direction='full'] .pa-field-scope {
+  background: var(--field);
+}
+/* Home tiles. Inline styles carry the solid card, hence !important. The card
+   root is the single child of the cell's display:contents body wrapper. */
+html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-home-cell [data-home-card-body] > * {
+  background: var(--glass-card) !important;
+  border-color: transparent !important;
+  box-shadow: var(--glass-card-shadow) !important;
+}
+/* The hero tile (what needs you) takes the one accent hairline on its left edge. */
+html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-home-cell[data-home-section='attention'] [data-home-card-body] > * {
+  box-shadow: inset 2px 0 0 0 var(--pa-accent-text), var(--glass-card-shadow) !important;
+}
+/* Settings groups and the settings nav are slabs. */
+html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-set-group,
+html.native-vibrancy[data-glass-direction='full'] .pa-settings-rail {
+  background: var(--glass-slab) !important;
+  border-color: transparent !important;
+  border-radius: var(--pa-radius-xl) !important;
+  box-shadow: var(--glass-slab-shadow) !important;
+}
+html.native-vibrancy[data-glass-direction='full'] .pa-settings-rail {
+  margin: var(--pa-space-xl) 0 var(--pa-space-xl) var(--pa-space-xl);
+}
+/* Faithful: the settings nav is the rail pattern, a hairline and fills only. */
+html.native-vibrancy .pa-settings-rail {
+  background: transparent !important;
+}
+
 /* Scrollbar styling — colors synced by _syncCssVars per theme */
 ::-webkit-scrollbar {
   width: 6px;

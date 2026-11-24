@@ -66,7 +66,7 @@ const COMPACT_TILE_PX = 3 * ROW_HEIGHT + 2 * GAP;
 const COMPACT_TILE_SPAN = 3;
 
 export function Dashboard() {
-  const { gradient, colors, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const { data, loading, error, lastOkAt, failing, retry, refresh } = useDashboard();
   const currentModel = useCommandCenter(s => s.currentModel);
   const chatRoute = useCommandCenter(s => s.chatResolvedRoute);
@@ -373,9 +373,11 @@ export function Dashboard() {
   return (
     <div
       ref={rootRef}
+      // No fill of its own: the inset canvas (index.css `.pa-canvas`) is the
+      // opaque plane, and direction "full" paints the ambient field here.
+      className="pa-field-scope"
       style={{
         width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-        background: gradient.workspace,
       }}
     >
       {navigationNotice && <div role="status" style={{ padding: `${space.sm}px ${space.xl}px`, fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted }}>{navigationNotice}</div>}

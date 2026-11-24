@@ -1,5 +1,9 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
 import { switchThemeInstantly } from '../lib/themeFlip';
+import {
+  CANVAS, canvasCss, fieldFor, planeFill, planeShadow,
+  type PlaneState,
+} from './glassPlanes';
 
 /**
  * THE canonical Permagent neon accent (issue #193, ruled 2026-06-23:
@@ -1624,6 +1628,21 @@ function _syncCssVars() {
   // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
   // already collapsed to the flat surface with no filter under Reduce
   // Transparency — a CSS file cannot call getReduceTransparency().
+  // The facelift's content-layer tokens (styles/glassPlanes.ts). Only read by
+  // rules gated on `html.native-vibrancy`, so a browser never sees them.
+  // Reduce Transparency wins over Increase Contrast: both turn the field off,
+  // but only RT also drops the translucent fill.
+  const planeState: PlaneState = getReduceTransparency() ? 'opaque' : getIncreaseContrast() ? 'contrast' : 'glass';
+  root.setProperty('--pa-canvas-inset', `${GLASS_INSET}px`);
+  root.setProperty('--pa-canvas-radius', `${concentric(WINDOW_RADIUS, GLASS_INSET)}px`);
+  root.setProperty('--pa-titlebar-h', `${shell.titlebar}px`);
+  root.setProperty('--pa-canvas-bg', canvasCss(_activeTheme));
+  root.setProperty('--pa-canvas-shadow', planeState === 'glass' ? CANVAS[_activeTheme].edge : 'none');
+  root.setProperty('--field', fieldFor(_activeTheme, planeState));
+  for (const tier of ['card', 'slab'] as const) {
+    root.setProperty(`--glass-${tier}`, planeFill(tier, _activeTheme, planeState));
+    root.setProperty(`--glass-${tier}-shadow`, planeShadow(tier, _activeTheme, planeState));
+  }
   const glass = getThemedGlass();
   const flat = getReduceTransparency();
   for (const tier of ['control', 'bar', 'panel'] as const) {

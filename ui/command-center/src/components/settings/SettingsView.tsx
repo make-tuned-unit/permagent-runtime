@@ -2507,7 +2507,7 @@ export function SettingsView() {
   }, [section]);
 
   return (
-    <div className="pa-settings" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', background: gradient.shell, color: colors.text, fontFamily: font.body }}>
+    <div className="pa-settings pa-field-scope" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
       <div className="pa-settings-rail" style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
         <div style={{ ...type.heading, fontFamily: font.display, padding: `0 ${space.lg}px ${space.xxxl}px` }}>Settings</div>
         {CATEGORIES.map(cat => (

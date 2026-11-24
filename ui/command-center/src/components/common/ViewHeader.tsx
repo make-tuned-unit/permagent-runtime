@@ -113,6 +113,9 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
   return (
     <div
       data-testid="view-header"
+      // The titlebar band is gone while the window is transparent (App.tsx), so
+      // the header's empty space is what the user drags the window by.
+      data-tauri-drag-region
       style={{
         display: 'flex',
         alignItems: 'center',
