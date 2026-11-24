@@ -11,6 +11,28 @@ use rmcp::model::Tool;
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
+/// Self-knowledge: the permission mode every tool call passes through (Guard
+/// category, always-on, Static). A user's per-tool rule beats the mode, Auto
+/// included — before 2026-11-06 Auto silently ignored a Never allow.
+pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
+    crate::agents::self_knowledge::FeatureDescriptor {
+        id: "permission_modes",
+        display_name: "Permission mode",
+        category: crate::agents::self_knowledge::FeatureCategory::Guard,
+        what_it_does:
+            "Every tool call passes the user's permission mode: Chat makes no tool calls, Auto \
+             runs them, Approve asks before any tool that is not read-only, Smart approve has a \
+             model judge which calls are sensitive and asks only for those. A \
+             per-tool rule the user set always holds: Never allow denies the call even in Auto, \
+             and Ask before asks even in Auto",
+        why_it_matters:
+            "You cannot loosen your own mode: a change to autonomy is a proposal the user \
+             approves (configure_propose). A denied or waiting call is the user's rule, so say \
+             so rather than retrying it or reaching the same effect through another tool",
+        state_source: crate::agents::self_knowledge::StateSource::Static,
+        teaching: &[],
+    };
+
 fn is_request_read_only(detected_request_ids: &HashSet<String>, request: &ToolRequest) -> bool {
     detected_request_ids.contains(&request.id)
 }

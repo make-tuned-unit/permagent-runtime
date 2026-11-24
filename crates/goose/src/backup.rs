@@ -29,6 +29,28 @@
 //! so the kept set SPANS history and stays bounded. See [`KEEP_DAILY`] for why
 //! span beats count, and why keeping exactly one snapshot is the worst option.
 
+/// Self-knowledge descriptor for the backup surface (Settings → Privacy & data →
+/// Backups and export). The snapshots were taken and listed by the daemon with
+/// no descriptor, so the agent could not say whether the user's memory was
+/// backed up. Static: editorial, no live status claim.
+pub const BACKUPS_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
+    crate::agents::self_knowledge::FeatureDescriptor {
+        id: "backups",
+        display_name: "Backups",
+        category: crate::agents::self_knowledge::FeatureCategory::Surface,
+        what_it_does:
+            "Permagent snapshots its own databases in the background — Brain memory, graph and \
+             recognition, plus sessions and config — into ~/.permagent/backups on this Mac, \
+             keeping daily, weekly and monthly copies. Settings → Privacy & data → Backups and \
+             export lists the latest snapshot of each and offers Back up now",
+        why_it_matters:
+            "When the user asks whether their memory or history is safe, point them here and \
+             read what the list shows; the copies are local to this Mac, and you cannot run or \
+             restore a backup yourself",
+        state_source: crate::agents::self_knowledge::StateSource::Static,
+        teaching: &[],
+    };
+
 use chrono::{DateTime, Utc};
 use rusqlite::OpenFlags;
 use serde::Serialize;
