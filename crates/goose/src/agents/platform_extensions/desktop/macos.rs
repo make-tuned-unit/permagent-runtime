@@ -12,7 +12,11 @@
 //! at snapshot time and verified by role/title — a mismatch means the UI
 //! changed and the action is refused as stale rather than mis-aimed.
 
+use super::denylist::DenyPolicy;
+use super::focus_guard::Observed;
+use super::gate::{pre_event_check, Target};
 use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
+use super::WindowSkip;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
@@ -488,6 +492,7 @@ pub(super) fn snapshot_app(
     pid: i32,
     max_depth: usize,
     node_cap: usize,
+    skip_window: WindowSkip,
 ) -> Result<Vec<RawElement>, String> {
     guarded("desktop_tree", || {
         require_trusted()?;
@@ -504,6 +509,17 @@ pub(super) fn snapshot_app(
             if w.is_null() {
                 out.push(RawElement {
                     role: "AXUnknown".to_string(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            // A window outside the requested scope, or a denied one, is never
+            // walked: only its title is read so the caller can name it.
+            let title = attr_string(w, "AXTitle");
+            if skip_window(title.as_deref()) {
+                out.push(RawElement {
+                    role: "AXWindow".to_string(),
+                    title,
                     ..Default::default()
                 });
                 continue;
@@ -560,10 +576,59 @@ fn resolve_element(pid: i32, locator: &Locator) -> Result<Owned, String> {
     Ok(current)
 }
 
+/// What is frontmost right now, as plain data: the frontmost app (pid, bundle
+/// id) and its focused window (title, document). Any failure is an `Err` and
+/// the caller refuses: an event is never sent on an unverified focus.
+fn observe_focus() -> Result<Observed, String> {
+    let (pid, bundle_id) = objc2::rc::autoreleasepool(|_pool| unsafe {
+        let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if ws.is_null() {
+            return Err("NSWorkspace unavailable".to_string());
+        }
+        let app: *mut AnyObject = msg_send![ws, frontmostApplication];
+        if app.is_null() {
+            return Err("no frontmost application".to_string());
+        }
+        let pid: i32 = msg_send![app, processIdentifier];
+        let bid_ns: *mut NSString = msg_send![app, bundleIdentifier];
+        let bundle_id = if bid_ns.is_null() {
+            None
+        } else {
+            Some((*bid_ns).to_string())
+        };
+        Ok((pid, bundle_id))
+    })?;
+    let app = app_element(pid)?;
+    let window = copy_attr(app.get(), "AXFocusedWindow").map_err(ax_err)?;
+    let (window_title, document_path) = match window {
+        Some(w) => (
+            attr_string(w.get(), "AXTitle"),
+            attr_string(w.get(), "AXDocument"),
+        ),
+        None => (None, None),
+    };
+    Ok(Observed {
+        pid,
+        bundle_id,
+        window_title,
+        document_path,
+        url: None,
+    })
+}
+
+/// The deny-list + focus guard, run immediately before the AX event inside
+/// the same `guarded` closure (no gap for a window switch between check and
+/// send beyond the AX call itself).
+fn guard_event(target: &Target) -> Result<(), String> {
+    pre_event_check(target, observe_focus(), &DenyPolicy::from_config())
+}
+
 /// Perform `AXPress` on the element a locator points at.
-pub(super) fn press_element(pid: i32, locator: &Locator) -> Result<(), String> {
+pub(super) fn press_element(target: &Target) -> Result<(), String> {
+    let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_click", || {
         require_trusted()?;
+        guard_event(target)?;
         let element = resolve_element(pid, locator)?;
         let action = cfstr("AXPress");
         let code = unsafe { AXUIElementPerformAction(element.get(), action.get()) };
@@ -576,9 +641,11 @@ pub(super) fn press_element(pid: i32, locator: &Locator) -> Result<(), String> {
 }
 
 /// Replace the value of a text-input element with `text`.
-pub(super) fn set_element_value(pid: i32, locator: &Locator, text: &str) -> Result<(), String> {
+pub(super) fn set_element_value(target: &Target, text: &str) -> Result<(), String> {
+    let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_type", || {
         require_trusted()?;
+        guard_event(target)?;
         let element = resolve_element(pid, locator)?;
         // Re-verify against the LIVE role — never type into a secure field,
         // even if the snapshot raced a field switching to secure entry.

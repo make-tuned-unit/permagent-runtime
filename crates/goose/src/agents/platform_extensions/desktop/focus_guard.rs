@@ -53,6 +53,49 @@ pub enum Refusal {
     BadExpectation(String),
 }
 
+impl Refusal {
+    /// Stable machine-readable name, the head of the named error.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Refusal::NoFocusedWindow => "no_focused_window",
+            Refusal::WrongPid { .. } => "wrong_app",
+            Refusal::WrongBundle { .. } => "wrong_app_bundle",
+            Refusal::TitleMismatch { .. } => "wrong_window",
+            Refusal::DocumentOutsideRoot { .. } => "document_outside_root",
+            Refusal::UrlMismatch { .. } => "url_mismatch",
+            Refusal::BadExpectation(_) => "bad_expectation",
+        }
+    }
+
+    /// The error text returned to the model: names the refusal and says what
+    /// to do. Nothing was sent.
+    pub fn named_error(&self) -> String {
+        let detail = match self {
+            Refusal::WrongPid { actual, .. } => {
+                format!("the frontmost app (pid {actual}) is not the app this action targets")
+            }
+            Refusal::WrongBundle { actual, .. } => format!(
+                "the frontmost app ({}) is not the app this action targets",
+                actual.as_deref().unwrap_or("unknown bundle")
+            ),
+            Refusal::TitleMismatch { actual } => format!(
+                "the focused window ({}) is not the window this action targets",
+                actual
+                    .as_deref()
+                    .map_or("untitled".to_string(), |t| format!("{t:?}"))
+            ),
+            Refusal::NoFocusedWindow => "the target app has no focused window".to_string(),
+            other => format!("{other:?}"),
+        };
+        format!(
+            "focus_guard_refused ({}): {detail}. Nothing was sent. Ask the user to bring the \
+             target window to the front (Desktop Control never switches windows itself), then \
+             take a fresh desktop_tree snapshot and retry.",
+            self.code()
+        )
+    }
+}
+
 /// Lexical containment check: `path` must sit strictly under `root`, with no
 /// `..` segment that could climb out (symlinks are the caller's problem; the
 /// runner creates the root itself and refuses to follow links inside it).
@@ -62,6 +105,20 @@ fn under_root(path: &str, root: &str) -> bool {
     }
     let root = root.trim_end_matches('/');
     !root.is_empty() && path.starts_with(&format!("{root}/"))
+}
+
+/// Build the expectation for an action on `window_title` of the app with
+/// `pid`/`bundle_id`. The title is matched literally and in full.
+pub fn expectation_for(pid: i32, bundle_id: Option<&str>, window_title: Option<&str>) -> Expected {
+    Expected {
+        pid,
+        bundle_id: bundle_id.unwrap_or_default().to_string(),
+        window_title_regex: window_title
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("^{}$", regex::escape(t))),
+        document_root: None,
+        url_prefix: None,
+    }
 }
 
 /// `Ok(())` only when every configured check passes. A missing window (no

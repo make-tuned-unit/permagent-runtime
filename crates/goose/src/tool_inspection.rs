@@ -495,6 +495,15 @@ pub fn apply_inspection_results_to_permissions(
                 }
             }
             InspectionAction::RequireApproval(_) => {
+                // A call that is already denied stays denied: asking the user
+                // about a NeverAllow'd call would put it in BOTH lists.
+                if permission_result
+                    .denied
+                    .iter()
+                    .any(|req| req.id == *request_id)
+                {
+                    continue;
+                }
                 // Remove from approved, add to needs_approval if not already there
                 permission_result
                     .approved

@@ -21,8 +21,11 @@ pub const DELETE: &str = "desktop_delete";
 pub const SEND: &str = "desktop_send";
 /// A form/dialog is committed (agree, confirm, authorize).
 pub const SUBMIT: &str = "desktop_submit";
-/// Quit / shut down / log out style system-level keys.
+/// Quit / shut down / log out style system-level keys and labels.
 pub const SYSTEM: &str = "desktop_system";
+/// Input aimed at a target the gate cannot read (a Peekaboo coordinate or
+/// element id, a script body). Cannot be judged by content, so it asks.
+pub const OPAQUE_INPUT: &str = "desktop_opaque_input";
 
 fn tokens(s: &str) -> Vec<String> {
     s.to_lowercase()
@@ -104,6 +107,14 @@ pub fn classify_label(label: &str) -> Option<&'static str> {
     {
         return Some(SUBMIT);
     }
+    if has_word(&t, &["quit", "logout", "restart", "reboot"])
+        || has_phrase(&t, &["shut", "down"])
+        || has_phrase(&t, &["log", "out"])
+        || has_phrase(&t, &["sign", "out"])
+        || has_phrase(&t, &["force", "quit"])
+    {
+        return Some(SYSTEM);
+    }
     None
 }
 
@@ -177,6 +188,11 @@ mod tests {
             ("Submit", SUBMIT),
             ("I Agree", SUBMIT),
             ("Sign In", SUBMIT),
+            ("Quit Safari", SYSTEM),
+            ("Shut Down…", SYSTEM),
+            ("Restart…", SYSTEM),
+            ("Log Out Jesse…", SYSTEM),
+            ("Force Quit", SYSTEM),
         ] {
             assert_eq!(classify_label(label), Some(class), "{label}");
         }
@@ -185,8 +201,23 @@ mod tests {
     #[test]
     fn benign_labels_are_not_flagged() {
         for label in [
-            "Bold", "Cancel", "Save", "Open", "Close", "Sendai", "Undelete", "Spin", "Next",
-            "Reload", "Copy", "Equals", "7", "",
+            "Bold",
+            "Cancel",
+            "Save",
+            "Open",
+            "Close",
+            "Sendai",
+            "Undelete",
+            "Spin",
+            "Next",
+            "Reload",
+            "Copy",
+            "Equals",
+            "7",
+            "",
+            "Quitter",
+            "Restore",
+            "Shutdown Timer Info",
         ] {
             assert_eq!(classify_label(label), None, "{label}");
         }
@@ -240,7 +271,7 @@ mod tests {
     fn classes_are_unseeded_and_fail_closed_by_name() {
         // Guard: these class names must never silently collide with a seeded
         // low-tier class; unseeded => Tier 2 via tier_for_action_class.
-        for c in [PURCHASE, DELETE, SEND, SUBMIT, SYSTEM] {
+        for c in [PURCHASE, DELETE, SEND, SUBMIT, SYSTEM, OPAQUE_INPUT] {
             assert!(c.starts_with("desktop_"));
             assert!(
                 !crate::agents::platform_extensions::gate_classifier::SEEDED_CLASSES

@@ -2331,6 +2331,16 @@ impl Agent {
             session_manager.clone(),
         ))));
 
+        // Computer-use gate (G1): consequential desktop actions (delete, send,
+        // purchase, submit, system, blind input) ask EVEN IN Automatic mode.
+        // The classes are unseeded in risk_policy, so they fail closed to
+        // Tier 2; a per-tool NeverAllow still denies.
+        tool_inspection_manager.add_inspector(Box::new(
+            crate::agents::platform_extensions::desktop::gate::DesktopGateInspector::new(Some(
+                session_manager.clone(),
+            )),
+        ));
+
         // Coding harness roots are planners/orchestrators. They may inspect,
         // research, and build the graph, but mutation belongs to a dispatched
         // DAG node so verification and approval cannot be bypassed.
