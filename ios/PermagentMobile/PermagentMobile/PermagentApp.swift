@@ -468,7 +468,9 @@ extension PairingFlow {
             if case .found(let config) = KeychainStore.loadResult() { return config }
             return nil
         },
-        revokeOldDevice: { request in await HubSession.revokeOldDevice(request) }
+        // Detached: pairing is already saved and must never wait on (or be held up by) a
+        // silent clean-up call that can take 10 s against a stalled hub.
+        revokeOldDevice: { request in _ = Task.detached(priority: .utility) { await HubSession.revokeOldDevice(request) } }
     ) }
 }
 
