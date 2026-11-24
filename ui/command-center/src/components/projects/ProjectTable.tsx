@@ -52,10 +52,10 @@ export function ProjectTable({ projects, signals, onOpen }: {
                 <span aria-hidden="true" style={{ width: 28, height: 28, borderRadius: radius.md, background: colors.fillHover, color: colors.textMuted, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: textSize.micro, fontWeight: 700, flexShrink: 0 }}>{initials(p.name)}</span>
                 <span style={{ minWidth: 0 }}>
                   <span style={{ display: 'block', fontSize: textSize.small, fontWeight: 600, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
-                  {p.description && <span style={{ display: 'block', fontSize: textSize.caption1, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.description}</span>}
+                  {p.description && <span style={{ display: 'block', fontSize: textSize.micro, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.description}</span>}
                 </span>
               </span>
-              <span role="cell" style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: textSize.caption1, color: colors[tone.text] }}>
+              <span role="cell" style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: textSize.micro, color: colors[tone.text] }}>
                 <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: colors[tone.dot] }} />
                 {p.id === PERSONAL_ID ? 'Default' : tone.label}
               </span>
@@ -64,11 +64,11 @@ export function ProjectTable({ projects, signals, onOpen }: {
                   <span aria-hidden="true" style={{ flex: 1, height: 4, borderRadius: radius.xs, background: colors.fillHover, overflow: 'hidden' }}>
                     <span style={{ display: 'block', height: '100%', width: `${Math.round((open / maxOpen) * 100)}%`, background: colors.textMuted, borderRadius: radius.xs }} />
                   </span>
-                  <span style={{ fontSize: textSize.caption1, color: colors.text, fontVariantNumeric: 'tabular-nums', minWidth: 18, textAlign: 'right' }}>{open}</span>
+                  <span style={{ fontSize: textSize.micro, color: colors.text, fontVariantNumeric: 'tabular-nums', minWidth: 18, textAlign: 'right' }}>{open}</span>
                 </>) : <span style={{ color: colors.textDim }}>—</span>}
               </span>
-              <span role="cell" style={{ fontSize: textSize.caption1, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>{sig ? sig.goalsInFlight : '—'}</span>
-              <span role="cell" style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
+              <span role="cell" style={{ fontSize: textSize.micro, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>{sig ? sig.goalsInFlight : '—'}</span>
+              <span role="cell" style={{ fontSize: textSize.micro, color: colors.textMuted }}>
                 {sig?.lastActivityAt ? (relativeTimeAgo(sig.lastActivityAt) || 'just now') : '—'}
               </span>
             </div>
