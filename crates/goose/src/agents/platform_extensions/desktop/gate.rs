@@ -558,7 +558,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pm = Arc::new(PermissionManager::new(dir.path().to_path_buf()));
         if let Some(level) = rule {
-            pm.update_user_permission(base_name(&req.tool_call.as_ref().unwrap().name), level);
+            pm.update_user_permission(base_name(&req.tool_call.as_ref().unwrap().name), level.clone());
             pm.update_user_permission(&req.tool_call.as_ref().unwrap().name, level);
         }
         let mut mgr = ToolInspectionManager::new();
