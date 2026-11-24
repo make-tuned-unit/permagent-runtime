@@ -67,20 +67,20 @@ tabs:
     reads: config
     description: >-
       The Settings tab is where providers, models, appearance, and scheduling
-      defaults are configured. It also hosts the Console pages (Sessions,
-      Inbox, Activity/trace, Spend) and the sovereign controls — spend and
-      budget, the sovereignty data boundary with its egress audit log, the
-      worker roster, the Guard's security-sweep toggle, and the Features
-      switches for the off-by-default workers (Initiative, Playbook, Concierge,
-      Steward git-health, The Guard, The Council).
+      defaults are configured. Sessions, Downloads, Activity/trace and Spend
+      live in the History tab, not here. Settings hosts the sovereign controls
+      — the data boundary with its egress audit log (Privacy & data), the
+      worker roster, the Guard's security-sweep toggle, and the Agents switches
+      for the off-by-default workers (Initiative, Playbook, Concierge, Steward
+      git-health, The Guard, The Council).
     affords:
       - Configure AI provider (Anthropic, OpenAI, Ollama)
       - Adjust appearance / theme
       - Set Librarian schedule
-      - Review spend per project/session and set budget caps (Spend section)
-      - Toggle the data boundary and read the egress audit log (Sovereignty section)
-      - Enable or disable the Guard's security sweeps (Models section)
-      - Switch on or off Initiative, the Decision Playbook, the Concierge, the Steward's git-health sweep, The Guard, and The Council (Features section)
+      - Review spend per project/session and set budget caps (History → Spend)
+      - Toggle the data boundary and read the egress audit log (Privacy & data)
+      - Enable or disable the Guard's security sweeps (Agents)
+      - Switch on or off Initiative, the Decision Playbook, the Concierge, the Steward's git-health sweep, The Guard, and The Council (Agents)
     suggest_when:
       - User asks how to configure a provider, change model, or adjust the Librarian
       - User asks what something is costing, wants a spend cap, or worries about a bill

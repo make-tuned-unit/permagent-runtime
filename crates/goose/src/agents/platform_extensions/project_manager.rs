@@ -483,7 +483,7 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              never chatbot boilerplate. Grow also ranks suggestions as cards that move \
              suggested, started, done, verified, measuring, judged. Only a copy-test suggestion \
              (a wording change checked against the project's source) can be Sent as one coding \
-             goal, Started, Verified as shipped and finished as Done; Send is the owner's \
+             goal, Started, marked Done and Verified as shipped; Send is the owner's \
              alone and lands only after their Approve and an independent review. Analyst cards \
              are marked not yet checked against the source and cannot be sent or verified yet. \
              Read them with observe_app surface grow (project scope); you cannot Send, Verify \
@@ -635,13 +635,15 @@ pub const IOS_COMPANION_FEATURE: crate::agents::self_knowledge::FeatureDescripto
              automations and the model from Control. Its Apple Watch app (chat orb, note \
              dictation) goes through the phone and holds only a voice-only credential. Everything you do from the \
              phone acts on the hub and every connected screen renders it live; the phone keeps \
-             only its pairing token in the Keychain and holds no user data",
+             its pairing token in the Keychain and holds no user data except \
+             a recording not yet sent to the hub, which it keeps until the hub has returned its \
+             transcript",
         why_it_matters:
             "It is how the user reaches you away from the desk: an ask from the phone runs on \
              the Mac, so a request to open a site steers the desktop browser and a dispatched \
              goal moves the desktop board. Because it is remote hands rather than a second \
              brain, nothing syncs and a lost phone leaks one individually revocable device \
-             token, zero data",
+             token and any recording not yet sent, no other data",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };

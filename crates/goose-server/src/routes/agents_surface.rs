@@ -65,7 +65,7 @@ enum LiveState {
 /// tell "this agent has no switch" from "the switch is off".
 ///
 /// There is deliberately no write route for it here. The switch is written with
-/// the existing `POST /config/upsert`, the same call Settings → Agents makes,
+/// the existing `POST /config/upsert`, the same call Settings → Features makes,
 /// so a second key for the same flag cannot come into existence.
 #[derive(Serialize, Clone)]
 struct Gate {

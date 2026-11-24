@@ -205,7 +205,7 @@ pub const WEB_SEARCH_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
             },
             crate::agents::self_knowledge::TeachingStep {
                 title: "Paste it in Settings and prove it works",
-                body: "Bring them to the Search & tools section, tell them to paste the key next \
+                body: "Bring them to Settings → Services (Search providers), tell them to paste the key next \
                        to their provider and press Save, then press Test. Only a passing test — \
                        or the search tools appearing in your own tool list — counts as done; a \
                        saved key alone proves nothing.",

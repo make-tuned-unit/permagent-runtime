@@ -920,7 +920,7 @@ impl AppState {
         // Initiative driver (#360): native tick loop consuming the same event
         // bus as the ingester above. Explicitly gated (initiative_enabled,
         // default off) — the loop always spawns and re-reads the flag every
-        // tick, so a Settings → Agents flip needs no restart; spawn() logs
+        // tick, so a Settings → Features flip needs no restart; spawn() logs
         // the on/off state either way.
         if let Ok(pool) = agent_manager.session_manager().pool_clone().await {
             permagent::initiative::driver::spawn(pool);

@@ -253,7 +253,7 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
 
     // The Concierge (#640): flag-gated (`concierge_enabled`, default OFF),
     // draft-only, local-tier inbox triage. The loop always spawns and re-reads
-    // the flag every tick, so a Settings → Agents flip needs no restart.
+    // the flag every tick, so a Settings → Features flip needs no restart.
     crate::concierge::spawn(app_state.clone());
 
     // Strix — the security sweep. No-ops unless `strix_enabled` is set, and
