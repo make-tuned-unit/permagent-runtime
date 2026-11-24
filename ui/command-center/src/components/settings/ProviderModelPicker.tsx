@@ -343,7 +343,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
 
             {isExpanded && <div
               className="flex justify-end px-3 py-1"
-              style={{ backgroundColor: colors.bg }}
+              style={{ backgroundColor: colors.fillSubtle }}
             >
               <ModelFreshness
                 updatedAt={provider.discoveredAt}
@@ -354,7 +354,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
             {isExpanded && modelErrors[provider.name] && <div
               role="status"
               className="px-3 py-1.5"
-              style={{ ...typeScale.micro, fontFamily: font.body, color: colors.warning, backgroundColor: colors.bg }}
+              style={{ ...typeScale.micro, fontFamily: font.body, color: colors.warning, backgroundColor: colors.fillSubtle }}
             >{modelErrors[provider.name]}</div>}
 
             {isExpanded && entries.map(entry => {
