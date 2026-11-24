@@ -2733,6 +2733,9 @@ struct ReviewNotes {
     analysis: Vec<recommendation::DiagnosisNote>,
     validation: Option<ValidationView>,
     council: Option<ConsultOutcome>,
+    /// Why no copy test was attempted this time (cap, no price, provider
+    /// error), so the review says so instead of only logging it.
+    copy_skipped: Option<String>,
 }
 
 /// Review = a fresh reassessment
@@ -2914,6 +2917,10 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, sea
                     .to_string(),
             );
         }
+    }
+
+    if reason.is_none() {
+        reason = notes.copy_skipped.clone();
     }
 
     // Newly persisted suggestions can themselves already be in the tree — the
@@ -3212,6 +3219,7 @@ async fn admit_copy_hypothesis(
         Ok(hold) => hold,
         Err(why) => {
             tracing::warn!(target: "permagentd::growth", "copy test skipped: {why}");
+            notes.copy_skipped = Some(format!("No copy test this time: {why}."));
             return Vec::new();
         }
     };
@@ -3227,6 +3235,7 @@ async fn admit_copy_hypothesis(
         Err(why) => {
             meter.fail(hold);
             tracing::warn!(target: "permagentd::growth", "copy test call failed: {why}");
+            notes.copy_skipped = Some(format!("No copy test this time: the call failed ({why})."));
             return Vec::new();
         }
     };
