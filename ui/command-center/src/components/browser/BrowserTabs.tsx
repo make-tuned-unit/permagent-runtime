@@ -36,9 +36,11 @@ function TabCallGlyph({ kind, active }: { kind: 'call' | 'notes' | null; active:
   const shown = useLastValue(kind);
   return (
     <FadePresence show={kind !== null}>
-      <span role="img" aria-label={shown ? glyphTooltip(shown) : undefined} title={shown ? glyphTooltip(shown) : undefined} data-call-glyph={shown ?? undefined} style={{ display: 'inline-flex', color: active ? colors.cyan : colors.textMutedOnGlass }}>
-        <FiMic size={11} aria-hidden="true" />
-      </span>
+      <Tooltip content={shown ? glyphTooltip(shown) : null} placement="bottom">
+        <span role="img" aria-label={shown ? glyphTooltip(shown) : undefined} data-call-glyph={shown ?? undefined} style={{ display: 'inline-flex', color: active ? colors.cyan : colors.textMutedOnGlass }}>
+          <FiMic size={11} aria-hidden="true" />
+        </span>
+      </Tooltip>
     </FadePresence>
   );
 }

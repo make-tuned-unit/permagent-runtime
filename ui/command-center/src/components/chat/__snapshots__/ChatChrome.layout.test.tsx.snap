@@ -345,90 +345,99 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -875,90 +884,99 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1798,90 +1816,99 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -2328,90 +2355,99 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -3251,90 +3287,99 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -3781,90 +3826,99 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #FFFFFF;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(176, 183, 195); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -4725,90 +4779,99 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -5255,90 +5318,99 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           </div>
         </div>
         <div
-          class="flex items-center min-w-0"
-          style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          data-bookmarks-slot=""
+          style="position: relative;"
         >
-          <span
-            style="display: inline-flex;"
-            tabindex="0"
+          <div
+            style="opacity: 1; transition: opacity 150ms ease-out;"
           >
-            <button
-              aria-label="Bookmark this page"
-              class="pa-btn pa-btn--bare"
-              data-size="legacy"
-              disabled=""
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
+            <div
+              class="flex items-center min-w-0"
+              style="gap: 4px; padding: 4px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
             >
               <span
-                class="pa-btn__label"
+                style="display: inline-flex;"
+                tabindex="0"
               >
-                <svg
-                  fill="none"
-                  height="13"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="13"
-                  xmlns="http://www.w3.org/2000/svg"
+                <button
+                  aria-label="Bookmark this page"
+                  class="pa-btn pa-btn--bare"
+                  data-size="legacy"
+                  disabled=""
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 4px; --pa-btn-fg-hover: #1E2530;"
                 >
-                  <polygon
-                    points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
-                  />
-                </svg>
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="13"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </span>
-            </button>
-          </span>
-          <div
-            class="flex flex-1 items-center min-w-0 overflow-x-auto"
-            style="gap: 4px;"
-          >
-            <span
-              class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
-            >
-              No bookmarks yet
-            </span>
-          </div>
-          <div
-            class="relative shrink-0"
-          >
-            <button
-              class="pa-btn pa-btn--bare"
-              data-hit="extend"
-              data-size="legacy"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
-            >
-              <span
-                class="pa-btn__label"
+              <div
+                class="flex flex-1 items-center min-w-0 overflow-x-auto"
+                style="gap: 4px;"
               >
-                <svg
-                  fill="none"
-                  height="11"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                  width="11"
-                  xmlns="http://www.w3.org/2000/svg"
+                <span
+                  class="select-none"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
                 >
-                  <polygon
-                    points="12 2 2 7 12 12 22 7 12 2"
-                  />
-                  <polyline
-                    points="2 17 12 22 22 17"
-                  />
-                  <polyline
-                    points="2 12 12 17 22 12"
-                  />
-                </svg>
-                <span>
-                  Tabs
+                  No bookmarks yet
                 </span>
-              </span>
-            </button>
+              </div>
+              <div
+                class="relative shrink-0"
+              >
+                <button
+                  class="pa-btn pa-btn--bare"
+                  data-hit="extend"
+                  data-size="legacy"
+                  style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
+                >
+                  <span
+                    class="pa-btn__label"
+                  >
+                    <svg
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <polygon
+                        points="12 2 2 7 12 12 22 7 12 2"
+                      />
+                      <polyline
+                        points="2 17 12 22 22 17"
+                      />
+                      <polyline
+                        points="2 12 12 17 22 12"
+                      />
+                    </svg>
+                    <span>
+                      Tabs
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

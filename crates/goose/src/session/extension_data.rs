@@ -125,6 +125,14 @@ impl EnabledExtensionsState {
         extension_data: Option<&ExtensionData>,
         config: &Config,
     ) -> Vec<ExtensionConfig> {
+        // A scoped session (a scheduled recipe run) is held to the set it was
+        // created with: no additive merge, and a missing snapshot means "none",
+        // never "everything enabled". See `ExtensionScopeState`.
+        if let Some(data) = extension_data.filter(|d| ExtensionScopeState::is_scoped(d)) {
+            return Self::from_extension_data(data)
+                .map(|state| state.extensions)
+                .unwrap_or_default();
+        }
         extension_data
             .and_then(Self::from_extension_data)
             .map(|state| {
@@ -165,6 +173,55 @@ impl EnabledExtensionsState {
     ) -> Vec<ExtensionConfig> {
         let session = session_manager.get_session(session_id, false).await.ok();
         Self::extensions_or_default(session.as_ref().map(|s| &s.extension_data), config)
+    }
+}
+
+/// Marks a session whose extension set is an explicit scope rather than a
+/// snapshot to refresh from config.
+///
+/// 2026-11-06 (QA flow-tests Area 5, S1/S2): scheduled runs were meant to load
+/// only what their recipe declares, but a session's stored set is merged with
+/// every config-enabled extension whenever an agent is rebuilt for it
+/// (`extensions_or_default`) or a resident agent sees a config change
+/// (`Agent::sync_extensions_with_config`). So opening, resuming or restarting a
+/// scheduled session pulled in the whole enabled set, and a recipe declaring
+/// `extensions: []` persisted no snapshot at all, which read back as
+/// "everything enabled".
+///
+/// Kept as its own key, not a field on `EnabledExtensionsState`, so the places
+/// that rewrite the enabled set (`persist_extension_state` after every
+/// add/remove) cannot drop the marker by constructing a fresh state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtensionScopeState {
+    /// Who set the scope, for diagnostics (e.g. "scheduled_recipe").
+    pub source: String,
+}
+
+impl ExtensionState for ExtensionScopeState {
+    const EXTENSION_NAME: &'static str = "extension_scope";
+    const VERSION: &'static str = "v0";
+}
+
+impl ExtensionScopeState {
+    pub fn new(source: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+        }
+    }
+
+    pub fn is_scoped(extension_data: &ExtensionData) -> bool {
+        <Self as ExtensionState>::from_extension_data(extension_data).is_some()
+    }
+
+    /// Record `extensions` as this session's whole scope: the enabled set
+    /// (written even when empty, so "none" survives a reload) plus the marker.
+    pub fn write_scope(
+        extension_data: &mut ExtensionData,
+        extensions: Vec<ExtensionConfig>,
+        source: &str,
+    ) -> Result<()> {
+        EnabledExtensionsState::new(extensions).to_extension_data(extension_data)?;
+        Self::new(source).to_extension_data(extension_data)
     }
 }
 

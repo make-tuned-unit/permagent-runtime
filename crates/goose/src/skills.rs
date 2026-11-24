@@ -1149,6 +1149,15 @@ mod tests {
             status: &str,
             age: &str,
         ) {
+            // tasks.session_id references sessions(id) and SQLite enforces it,
+            // so the session has to exist before a task can name it.
+            if let Some(session) = session {
+                sqlx::query("INSERT OR IGNORE INTO sessions (id, working_dir) VALUES (?, '/tmp')")
+                    .bind(session)
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
             sqlx::query(
                 "INSERT INTO tasks (id, user_id, session_id, description, tool_used, argument_shape_hash, status, completed_at)
                  VALUES (?, 'default', ?, 'Resolve project issue', 'developer__shell', 'shape-global', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))",

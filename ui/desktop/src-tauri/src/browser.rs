@@ -1194,8 +1194,27 @@ pub async fn hide_browser(app: AppHandle, webview_id: String) -> Result<(), Stri
     Ok(())
 }
 
+/// Which reason a `close_browser` reports to call detection: `closed` only
+/// when the OWNER asked for it (`owner: true`), `gone` for every programmatic
+/// close (OAuth completion, a dead download tab, an expired navigation).
+fn close_reason(owner: Option<bool>) -> crate::call_detect::Reason {
+    if owner.unwrap_or(false) {
+        crate::call_detect::Reason::Closed
+    } else {
+        crate::call_detect::Reason::Gone
+    }
+}
+
+/// Close a child browser webview. `owner` is true only when the person closed
+/// the tab themselves; it defaults to false, so a programmatic close can never
+/// start the call-end countdown.
 #[tauri::command]
-pub async fn close_browser(app: AppHandle, webview_id: String) -> Result<(), String> {
+pub async fn close_browser(
+    app: AppHandle,
+    webview_id: String,
+    owner: Option<bool>,
+) -> Result<(), String> {
+    let reason = close_reason(owner);
     let Some(webview) = app.get_webview(&webview_id) else {
         // The native child is already gone; forgetting the stale registry
         // entry is the only safe cleanup in this case.
@@ -1205,7 +1224,7 @@ pub async fn close_browser(app: AppHandle, webview_id: String) -> Result<(), Str
             .unwrap()
             .remove(&webview_id);
         eprintln!("[permagent-app] browser close: {webview_id} already absent");
-        crate::call_detect::tab_closed(&app, &webview_id, crate::call_detect::Reason::Closed);
+        crate::call_detect::tab_closed(&app, &webview_id, reason);
         return Ok(());
     };
 
@@ -1225,8 +1244,9 @@ pub async fn close_browser(app: AppHandle, webview_id: String) -> Result<(), Str
                 .unwrap()
                 .remove(&webview_id);
             eprintln!("[permagent-app] browser close: {webview_id} media stop requested and webview closed");
-            // The owner's own close (the only reason that may start the call-end countdown).
-            crate::call_detect::tab_closed(&app, &webview_id, crate::call_detect::Reason::Closed);
+            // `Closed` only for the owner's own close (the only reason that may
+            // start the call-end countdown); a programmatic close is `Gone`.
+            crate::call_detect::tab_closed(&app, &webview_id, reason);
             Ok(())
         }
         Err(e) => {
@@ -2109,6 +2129,83 @@ mod tests {
                 "accepted {unsafe_url}"
             );
         }
+    }
+
+    fn close_browser_body() -> &'static str {
+        include_str!("browser.rs")
+            .split("pub async fn close_browser")
+            .nth(1)
+            .and_then(|tail| tail.split("/// Child browser webviews").next())
+            .expect("close_browser body")
+    }
+
+    #[test]
+    fn only_an_owner_close_reports_closed() {
+        use crate::call_detect::Reason;
+        assert_eq!(close_reason(Some(true)), Reason::Closed);
+        assert_eq!(close_reason(Some(false)), Reason::Gone);
+        assert_eq!(
+            close_reason(None),
+            Reason::Gone,
+            "omitted means programmatic"
+        );
+    }
+
+    #[test]
+    fn close_browser_hooks_call_detection_on_both_success_arms_and_never_on_failure() {
+        let close = close_browser_body();
+        // Already-absent arm and the Ok arm of webview.close() both report, with the computed reason.
+        assert_eq!(
+            close
+                .matches("crate::call_detect::tab_closed(&app, &webview_id, reason)")
+                .count(),
+            2
+        );
+        assert!(
+            !close.contains("Reason::Closed"),
+            "the reason comes from `owner`, never hard-coded"
+        );
+        // The Ok arm: hook after the registry removal, inside `Ok(()) =>`.
+        let ok_arm = close
+            .split("Ok(()) =>")
+            .nth(1)
+            .and_then(|t| t.split("Err(e) =>").next())
+            .expect("ok arm");
+        assert!(ok_arm.contains("tab_closed("));
+        // The Err arm has no hook: a failed close leaves the tab tracked.
+        let err_arm = close.split("Err(e) =>").nth(1).expect("err arm");
+        assert!(
+            !err_arm.contains("tab_closed("),
+            "no hook when the close fails"
+        );
+        // The hook runs after the native close.
+        assert!(close.find("match webview.close()").unwrap() < close.rfind("tab_closed(").unwrap());
+    }
+
+    #[test]
+    fn reaps_and_pane_teardown_report_gone() {
+        let src = include_str!("browser.rs");
+        let head = src
+            .split(concat!("#[cfg(test)]", "\nmod tests"))
+            .next()
+            .unwrap();
+        let reap = head
+            .split("pub async fn reap_orphan_browsers")
+            .nth(1)
+            .and_then(|t| t.split("/// Tear down a detached pane window").next())
+            .expect("reap body");
+        assert!(reap.contains("tab_closed(&app, label, crate::call_detect::Reason::Gone)"));
+        assert!(!reap.contains("Reason::Closed"));
+        // The hook sits after the failure `continue`, so a failed close is not tombstoned.
+        assert!(reap.find("close {label} failed").unwrap() < reap.find("tab_closed(").unwrap());
+        let pane = head
+            .split("pub async fn destroy_pane_window")
+            .nth(1)
+            .expect("pane body");
+        assert!(pane.contains("tab_closed(&app, id, crate::call_detect::Reason::Gone)"));
+        assert!(!pane.contains("Reason::Closed"));
+        // Every hook in the file is accounted for: close_browser (2), reap (1), pane (1).
+        assert_eq!(head.matches("call_detect::tab_closed(").count(), 4);
     }
 
     #[test]

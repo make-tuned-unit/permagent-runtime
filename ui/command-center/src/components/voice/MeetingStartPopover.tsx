@@ -3,8 +3,7 @@
  * Meetings row. Not a modal: no scrim, the page stays visible, a click anywhere
  * else closes it. Resting it holds the project (pre-filled), one primary Start
  * and an Options disclosure; the privacy caption sits under Start every time.
- * Options holds title, people, which sides, and the app to listen to. "All
- * meetings" opens the library (the second Meetings rail row is gone). Nothing
+ * Options holds title, people, which sides, and the app to listen to. Nothing
  * in Options blocks Start. Props only; MeetingRecorder owns the hook.
  */
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
@@ -63,7 +62,7 @@ export interface MeetingStartPopoverProps {
   onStart: () => unknown;
   /** From a call offer or a calendar event: the heading and the one line under it (design 3.8). */
   heading?: { title: string; sub: string } | null;
-  /** Opens the Meetings library (the rail no longer has a second Meetings row). */
+  /** Only when Start is opened from the COLLAPSED rail, which has no list button: a quiet link on the title row. */
   onOpenLibrary?: () => void;
   /** For tests and the harness. */
   initialOptionsOpen?: boolean;
@@ -171,12 +170,20 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
     <Popover open={p.open} onClose={p.onClose} anchorRef={p.anchorRef} placement={p.placement ?? 'right-end'} label="New meeting" minWidth={320} panelRef={panelRef} onKeyDown={onKeyDown}>
       <MeetingMotionStyles />
       <div style={{ width: 304, boxSizing: 'border-box', padding: space.md, display: 'flex', flexDirection: 'column', gap: space.xl, fontFamily: font.body }}>
-        {p.heading ? (
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md, minWidth: 0 }}>
+          {p.heading ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxs, minWidth: 0 }}>
             <div style={{ ...type.heading, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.heading.title}</div>
             <div style={caption}>{p.heading.sub}</div>
           </div>
         ) : <div style={{ ...type.heading, color: colors.text }}>New meeting</div>}
+          {p.onOpenLibrary && (
+            <Button colors={colors} variant="bare" size="small" flashSuccess={false} data-testid="meeting-open-library" onClick={p.onOpenLibrary}
+              style={{ '--pa-btn-fg': colors.textMutedOnGlass, '--pa-btn-fg-hover': colors.accentText, flexShrink: 0, marginRight: -space.sm } as CSSProperties}>
+              All meetings
+            </Button>
+          )}
+        </div>
         <div style={fieldLabel}>
           <span>Notes go to</span>
           {project}
@@ -204,19 +211,12 @@ export function MeetingStartPopover(p: MeetingStartPopoverProps) {
             .map((t, i) => <div key={i} style={caption}>{t}</div>)}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center' }}>
           <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => setOptions(o => !o)}
             aria-expanded={options} aria-controls={optionsId}
             style={{ '--pa-btn-fg': colors.textMutedOnGlass, gap: space.xs, marginLeft: -space.sm } as CSSProperties}>
             {options ? <FiChevronDown size={13} /> : <FiChevronRight size={13} />} Options
           </Button>
-          {p.onOpenLibrary && (
-            <Button colors={colors} variant="bare" size="regular" flashSuccess={false} data-testid="meeting-open-library"
-              onClick={p.onOpenLibrary}
-              style={{ '--pa-btn-fg': colors.accentText, marginLeft: 'auto', marginRight: -space.sm } as CSSProperties}>
-              All meetings
-            </Button>
-          )}
         </div>
 
         <Expand open={options}>

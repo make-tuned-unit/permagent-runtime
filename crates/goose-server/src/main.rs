@@ -45,6 +45,12 @@ fn pin_config_for_daemon_bin_tests() {
     permagent::config::base::pin_config_to_temp_root_for_tests();
 }
 
+/// `main.rs` re-declares `mod routes`, so route tests that name
+/// `crate::brain_bootstrap` need it at this crate's root too. It is the
+/// library's module, not a second copy.
+#[cfg(test)]
+use permagent_daemon::brain_bootstrap;
+
 mod finance_rsi_sweep;
 mod picker_close_scan;
 mod routes;

@@ -306,9 +306,10 @@ describe('the card at each step', () => {
     await act(async () => {
       root.render(<ActionCard project={project} action={suggestion()} colors={colors} lane="actions" onChanged={() => {}} />);
     });
-    const box = container.querySelector('[data-testid="ship-together"] input') as HTMLInputElement;
-    expect(box.checked).toBe(false);
+    const box = container.querySelector('[data-testid="ship-together"] button[role="switch"][aria-label="Ship together instead (one step)"]') as HTMLButtonElement;
+    expect(box.getAttribute('aria-checked')).toBe('false');
     await act(async () => { box.click(); });
+    expect(box.getAttribute('aria-checked')).toBe('true');
     expect(text('action-measure-first')).toBe(`Ship together. ${SHIP_TOGETHER_LABEL}`);
     expect(container.textContent).not.toContain('Step 1 of 2 · Prompt');
     expect(prompt()).toContain('Collapse the plan picker');

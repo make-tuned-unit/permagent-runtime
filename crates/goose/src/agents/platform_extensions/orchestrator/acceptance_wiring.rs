@@ -355,7 +355,7 @@ async fn evaluate_candidate(
             // Lane T2c: keep the candidate's touched-file run on the card so
             // the escalated brief can quote the test it newly broke.
             if !baseline_tests::store_candidate_touched(pool, &card.id, &after).await {
-                tracing::debug!(target: "acceptance", "could not store the touched-file run");
+                tracing::warn!(target: "acceptance", "could not store the touched-file run");
             }
             Some(after.failing_ids)
         }

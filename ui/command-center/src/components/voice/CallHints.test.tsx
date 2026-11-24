@@ -101,6 +101,10 @@ describe('the Browser\'s wiring to the detector (source pins)', () => {
     expect(close.indexOf("invoke('close_browser'")).toBeGreaterThan(-1);
     expect(close.indexOf('noteOwnerClosed(')).toBeGreaterThan(close.indexOf("invoke('close_browser'"));
     expect(close.indexOf('noteOwnerClosed(')).toBeLessThan(close.indexOf('setTabs('));
+    // Only that owner path tells the shell it is an owner close; the programmatic closes omit `owner`.
+    expect(src.match(/owner: true/g)).toHaveLength(1);
+    expect(close.indexOf('owner: true')).toBeGreaterThan(close.indexOf("invoke('close_browser'"));
+    expect(close.indexOf('owner: true')).toBeLessThan(close.indexOf('noteOwnerClosed('));
   });
   it('a pop-out window feeds no detector, and the bookmarks row sits in the offer\'s slot', () => {
     expect(src).toMatch(/if \(detached\) return;\s*useCallOfferStore\.getState\(\)\.publishBrowser/);

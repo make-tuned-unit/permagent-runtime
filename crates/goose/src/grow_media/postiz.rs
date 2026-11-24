@@ -5,8 +5,9 @@
 //! *this user's* secret store. There is no shared app key and no project is
 //! special-cased.
 //!
-//! Auth is the raw key in `Authorization` (not `Bearer`). Default base is
-//! Postiz Cloud so Instagram/LinkedIn OAuth apps stay with Postiz.
+//! Auth is the raw key in `Authorization` (not `Bearer`). Saving without a
+//! base URL binds the key to Postiz Cloud so Instagram/LinkedIn OAuth apps stay
+//! with Postiz; a key with no stored base URL is never sent anywhere.
 
 use std::path::Path;
 use std::time::Duration;
@@ -41,17 +42,31 @@ pub struct CreatedPost {
     pub integration: String,
 }
 
+/// Usable only when BOTH the key and the endpoint it was saved for are present.
+///
+/// 2026-11-06 (QA Area 7 G1, P0 #3): the key lives in the secret store and the
+/// base URL in per-root config. When they diverged (another data root, a reset
+/// config.yaml) the old fallback paired the user's self-hosted key with the
+/// public Postiz Cloud host, so the next call would have sent it there. Saving
+/// in Grow always writes the base URL (Cloud included), so a key with no stored
+/// endpoint is unbound: report it unconfigured and send nothing.
 pub fn api_key_configured() -> bool {
-    read_secret(API_KEY).is_some()
+    read_secret(API_KEY).is_some() && configured_base_url().is_some()
 }
 
-pub fn base_url() -> String {
+/// The endpoint explicitly saved alongside the key, if any. Never defaulted.
+pub fn configured_base_url() -> Option<String> {
     Config::global()
         .get_param::<String>(BASE_URL_KEY)
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_BASE.to_string())
+}
+
+/// Display value only (status / settings form). Requests use
+/// [`configured_base_url`] via [`PostizClient::from_user_secrets`].
+pub fn base_url() -> String {
+    configured_base_url().unwrap_or_else(|| DEFAULT_BASE.to_string())
 }
 
 fn read_secret(key: &str) -> Option<String> {
@@ -70,8 +85,13 @@ pub struct PostizClient {
 
 impl PostizClient {
     pub fn from_user_secrets() -> Option<Self> {
-        let api_key = read_secret(API_KEY)?;
-        Some(Self::new(base_url(), api_key))
+        Self::from_bound_parts(read_secret(API_KEY), configured_base_url())
+    }
+
+    /// A client only for a key AND an explicitly stored endpoint — never a key
+    /// paired with [`DEFAULT_BASE`] by omission (see [`api_key_configured`]).
+    fn from_bound_parts(api_key: Option<String>, base_url: Option<String>) -> Option<Self> {
+        Some(Self::new(base_url?, api_key?))
     }
 
     pub fn new(base_url: String, api_key: String) -> Self {
@@ -324,6 +344,27 @@ mod tests {
         assert_eq!(providers_for("li"), ["linkedin", "linkedin-page"]);
         assert_eq!(channel_label("ig"), "Instagram");
         assert!(providers_for("tiktok").is_empty());
+    }
+
+    /// QA 2026-11-06 (Area 7 G1): a key without its saved endpoint must not be
+    /// paired with the public Cloud default — no client, so nothing is sent.
+    #[tokio::test]
+    async fn key_without_bound_base_url_sends_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        assert!(PostizClient::from_bound_parts(Some("live-key".into()), None).is_none());
+        assert!(PostizClient::from_bound_parts(None, Some(server.uri())).is_none());
+
+        let bound = PostizClient::from_bound_parts(Some("k".into()), Some(server.uri()))
+            .expect("key + explicit endpoint is usable");
+        assert_eq!(bound.base_url, server.uri());
+        assert_ne!(bound.base_url, DEFAULT_BASE);
+        // `expect(0)` is verified when `server` drops; no request was made.
     }
 
     #[tokio::test]

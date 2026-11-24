@@ -53,6 +53,8 @@ struct FeaturesView: View {
     )
     @State private var errors: [String: String] = [:]
     @State private var gmailToken: Bool?
+    /// Per-row shake counters, bumped only when saving that switch failed.
+    @State private var shakes: [String: Int] = [:]
 
     var body: some View {
         ScrollView {
@@ -84,6 +86,7 @@ struct FeaturesView: View {
                                     Text(err)
                                         .font(.caption2)
                                         .foregroundStyle(Brand.danger)
+                                        .transition(.enterScaleFade)
                                 }
                             }
                             Spacer(minLength: 8)
@@ -99,9 +102,13 @@ struct FeaturesView: View {
                             }
                         }
                     }
+                    .shake(trigger: shakes[row.key] ?? 0)
                 }
             }
             .padding()
+            .motion(Motion.expand, value: errors)
+            .motion(Motion.enter, value: gmailToken)
+            .motion(Motion.enter, value: flags)
         }
         .background { AppBackdrop() }
         .navigationTitle("Features")
@@ -144,6 +151,7 @@ struct FeaturesView: View {
                 try await APIClient.shared.upsertConfig(key, value: value)
             } catch {
                 flags[key] = prev
+                shakes[key, default: 0] += 1
                 errors[key] = "Couldn't save — is the hub awake?"
             }
         }

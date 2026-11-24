@@ -16,6 +16,7 @@ import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import { IconButton } from '../common/IconButton';
 import { TextArea, TextField } from '../common/Field';
+import { Tooltip } from '../common/Tooltip';
 import { Menu, MenuItem, MenuSeparator } from '../common/Popover';
 import { LiveHint, type LiveHintValue } from './LiveHint';
 import { MeetingAttendeesField } from './MeetingAttendeesField';
@@ -71,6 +72,8 @@ export interface LivePanelProps {
   onPause: () => unknown;
   onResume: () => unknown;
   onDiscard: () => unknown;
+  /** Opens the meetings library (an item in More). */
+  onOpenLibrary?: () => void;
   /** For tests and the harness: start with something open. */
   initial?: { menuOpen?: boolean; section?: LiveSection | null; discardConfirm?: boolean; largerNotepad?: boolean };
 }
@@ -146,7 +149,9 @@ export function LivePanel(p: LivePanelProps) {
         )}
         <span style={{ flex: 1 }} />
         {p.callLabel && (
-          <span data-call-label="" title={p.callLabel} style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 2 }}>{p.callLabel}</span>
+          <Tooltip content={p.callLabel} placement="bottom">
+            <span data-call-label="" style={{ fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flexShrink: 2 }}>{p.callLabel}</span>
+          </Tooltip>
         )}
         <span style={{ ...tabularNums, fontSize: textSize.caption, color: colors.textMutedOnGlass, whiteSpace: 'nowrap' }}>
           {paused || busy && p.state === 'pausing' ? (p.elapsed ? `Paused at ${p.elapsed}` : 'Paused') : p.elapsed}
@@ -231,6 +236,7 @@ export function LivePanel(p: LivePanelProps) {
         <MenuItem onSelect={() => toggle('transcript')}>{section === 'transcript' ? 'Hide transcript' : 'Show transcript'}</MenuItem>
         <MenuItem onSelect={() => toggle('sound')}>Sound…</MenuItem>
         <MenuItem onSelect={() => setLarge(v => !v)}>{large ? 'Smaller notepad' : 'Larger notepad'}</MenuItem>
+        {p.onOpenLibrary && <MenuItem onSelect={() => p.onOpenLibrary?.()}>All meetings</MenuItem>}
         <MenuSeparator />
         <MenuItem destructive onSelect={() => setConfirming(true)}>Discard meeting…</MenuItem>
       </Menu>
@@ -274,11 +280,11 @@ function TranscriptPeek({ lines }: { lines: TranscriptLine[] }) {
 const shaken = new Set<string>();
 
 /** "Starting…": the panel while the recorder starts (up to 5 s), so it is never blank. Props only. */
-export function StartingBody({ title }: { title: string }) {
+export function StartingBody({ meetingTitle }: { meetingTitle: string }) {
   const { colors } = useTheme();
   return (
     <>
-      <div style={{ ...type.headline, color: colors.text }}>{title}</div>
+      <div style={{ ...type.headline, color: colors.text }}>{meetingTitle}</div>
       <div role="status" style={{ fontSize: textSize.body, color: colors.text }}>Starting…</div>
     </>
   );

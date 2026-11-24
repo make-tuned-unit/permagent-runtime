@@ -7,6 +7,7 @@
  * a list that reorders on every review.
  */
 
+import { Toggle } from '../common/Toggle';
 import { useCallback, useState, useId } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -50,9 +51,6 @@ export interface SentGoal {
   landedCommit?: string | null;
   /** False when an earlier Send had already created this goal. */
   created: boolean;
-  /** 1 for the action's own goal, 2 for the change that follows a
-   *  tracking-first goal. */
-  step?: number;
 }
 
 const GOAL_STATE_LABEL: Record<string, string> = {
@@ -65,17 +63,13 @@ const GOAL_STATE_LABEL: Record<string, string> = {
 };
 
 /** What the card says once an action has a goal. */
-export function sentGoalLine(goal: SentGoal, twoStep = false): string {
+export function sentGoalLine(goal: SentGoal): string {
   if (goal.landedCommit) {
     return `Landed as ${goal.landedCommit.slice(0, 12)} after an independent review. Use Verify to start measuring it.`;
   }
   const state = goal.goalState ? (GOAL_STATE_LABEL[goal.goalState] ?? goal.goalState) : 'created';
   const lead = goal.created ? 'Goal created' : 'This action already has a goal';
-  const what = goal.step === 2 ? ' for the change' : twoStep ? ' for the tracking' : '';
-  const base = `${lead}${what} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
-  return twoStep && goal.step !== 2
-    ? `${base} The change is offered once the tracking events have arrived.`
-    : base;
+  return `${lead} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
 }
 
 /** The agent last chosen for this project, or the first agent when none is stored. */
@@ -326,12 +320,12 @@ export function ActionCard({
     setSending(true);
     setMoveError(null);
     try {
-      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null; step?: number }>(
+      const sent = await apiFetch<{ goal: SentGoal; warning?: string | null }>(
         `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
-        + `${encodeURIComponent(actionId)}/send${stage === 'ready' ? '?step=2' : ''}`,
+        + `${encodeURIComponent(actionId)}/send`,
         { method: 'POST' },
       );
-      setSentGoal({ ...sent.goal, step: sent.step ?? sent.goal.step });
+      setSentGoal(sent.goal);
       setSendWarning(typeof sent.warning === 'string' && sent.warning.trim() ? sent.warning : null);
       onChanged();
     } catch (e) {
@@ -339,7 +333,7 @@ export function ActionCard({
     } finally {
       setSending(false);
     }
-  }, [actionId, project.id, onChanged, stage]);
+  }, [actionId, project.id, onChanged]);
 
   const sendToAgent = useCallback(async () => {
     const agent = codingAgentById(agentId);
@@ -413,16 +407,7 @@ export function ActionCard({
   const canDismiss = lane === 'actions' && !!actionId;
   /** Only an admitted, source-bound change can become a goal: it is the one
    *  kind the server can verify against the repository before creating work. */
-  const canSendAsGoal = !!actionId && (
-    action.artifactKind === 'source_text_change'
-    || (action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && flow !== 'ended')
-  );
-  const sendLabel = stage === 'ready' ? 'Send the change' : flow === 'step1' ? 'Send tracking first' : 'Send';
-  const sendTip = flow === 'step1'
-    ? 'Create a goal that adds only the new tracking. The change follows once the new events have arrived. It lands only after you approve it in the Inbox and an independent review passes.'
-    : stage === 'ready'
-      ? 'The tracking has arrived. Create a goal for the change itself. It lands only after you approve it in the Inbox and an independent review passes.'
-      : 'Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.';
+  const canSendAsGoal = action.artifactKind === 'source_text_change' && !!actionId;
   const canStart = lane === 'actions' && isSuggestion && !!actionId;
   /** A two-step action whose before-reading is frozen: its change may start. */
   const canStartStepTwo = lane === 'actions' && stage === 'ready' && !!actionId;
@@ -692,15 +677,15 @@ export function ActionCard({
               ))}
             </Select>
             {canSendAsGoal && (
-              <Tooltip content={flow === 'waiting' ? 'The change waits until the new tracking has built a before-reading.' : sendTip}>
+              <Tooltip content="Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.">
                 <Button
                   colors={colors}
                   onClick={() => void sendAsGoal()}
-                  disabled={sending || !!sentGoal || flow === 'waiting'}
+                  disabled={sending || !!sentGoal}
                   size="regular"
                   style={smallBtn}
                   data-testid="action-send-goal"
-                >{sending ? 'Sending…' : sentGoal ? 'Sent' : sendLabel}</Button>
+                >{sending ? 'Sending…' : sentGoal ? 'Sent' : 'Send'}</Button>
               </Tooltip>
             )}
             <Tooltip content={!project.rootPath
@@ -722,7 +707,7 @@ export function ActionCard({
               data-testid="action-sent-goal"
               style={{ marginBottom: space.sm, fontSize: textSize.micro, color: colors.textMuted }}
             >
-              {sentGoalLine(sentGoal, flow === 'step1' || (sentGoal.step === 1 && !!twoStep))}
+              {sentGoalLine(sentGoal)}
             </div>
           )}
           {sentGoal && sendWarning && (
@@ -742,12 +727,12 @@ export function ActionCard({
           {hint && (
             <label
               data-testid="ship-together"
-              style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
+              style={{ display: 'flex', alignItems: 'flex-start', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
             >
-              <input
-                type="checkbox"
-                checked={shipTogether}
-                onChange={(e) => setShipTogether(e.target.checked)}
+              <Toggle
+                on={shipTogether}
+                onChange={(next) => { setShipTogether(next); }}
+                label="Ship together instead (one step)"
               />
               <span>Ship together instead (one step). {SHIP_TOGETHER_LABEL}</span>
             </label>
@@ -762,7 +747,7 @@ export function ActionCard({
       )}
       {lane === 'actions' && action.evidenceStatus !== 'verified' && (
         <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
-          This legacy suggestion is unverified. Review its source and repository before acting; Grow has disabled its coding prompt.
+          Not yet checked against the source. Review its source and repository before acting; Grow has disabled its coding prompt.
         </div>
       )}
       {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode !== 'implementation' && action.actionMode !== 'review_only' && (

@@ -288,6 +288,7 @@ targets:
           - "Info.plist"
       - path: PermagentMobile/Theme.swift
       - path: PermagentMobile/DesignPolicy.swift
+      - path: Shared/Motion.swift
       - path: PermagentMobile/Fonts
     entitlements:
       path: Capture/Entitlements/PermagentShare.entitlements
@@ -380,6 +381,9 @@ targets:
       # sheet's state machine. Foundation/SwiftUI only, so no app, no extension.
       - path: Capture/Core
       - path: Capture/UI/CaptureShareModel.swift
+      # The shared motion kit (tokens, rubber band, shake offsets). SwiftUI only,
+      # no Theme.swift dependency, so the test bundle can compile it directly.
+      - path: Shared/Motion.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.tests

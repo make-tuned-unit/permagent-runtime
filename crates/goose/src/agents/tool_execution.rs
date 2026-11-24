@@ -1503,8 +1503,26 @@ mod tests {
         assert_eq!(cancelled["status"], "blocked");
         assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
 
-        // Auto mode authorizes this fixture call. The MCP client is reached
-        // once, receives the parent scope, and its error bit survives wrapping.
+        // Auto mode respects an explicit per-tool AskBefore (QA 2026-11-06,
+        // 32676b44b): the tool is still AskBefore here, so Auto must not
+        // dispatch it.
+        let auto_ask = invoke_sentinel_nested_tool(
+            &fixture,
+            GooseMode::Auto,
+            false,
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(auto_ask["status"], "blocked");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
+
+        // With the explicit AskBefore lifted, Auto mode authorizes this fixture
+        // call. The MCP client is reached once, receives the parent scope, and
+        // its error bit survives wrapping.
+        fixture
+            .permission_manager
+            .update_user_permission(tool, PermissionLevel::AlwaysAllow);
         let dispatched = invoke_sentinel_nested_tool(
             &fixture,
             GooseMode::Auto,

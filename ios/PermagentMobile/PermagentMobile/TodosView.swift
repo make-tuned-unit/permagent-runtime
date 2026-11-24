@@ -82,12 +82,14 @@ struct TodosView: View {
             VStack(spacing: 14) {
                 if let error {
                     HubErrorCard(text: error) { await load() }
+                        .transition(.enterScaleFade)
                 } else if loaded && items.isEmpty {
                     SparkEmptyState(
                         line: "Nothing due.",
                         caption: "Clear runway. Dated cards from any project board land here the moment they exist."
                     )
                     .padding(.top, 60)
+                    .transition(.enterScaleFade)
                 } else {
                     ForEach(grouped, id: \.0) { bucket, rows in
                         RaisedCard {
@@ -103,13 +105,17 @@ struct TodosView: View {
                                 }
                                 ForEach(rows) { row in
                                     todoRow(row, accent: bucket.accent)
+                                        .transition(.enterScaleFade)
                                 }
                             }
+                            .clipped()
                         }
+                        .transition(.enterScaleFade)
                     }
                 }
             }
             .padding()
+            .motion(Motion.enter, value: error)
         }
         .background { AppBackdrop() }
         .navigationTitle("To-dos")
@@ -130,7 +136,7 @@ struct TodosView: View {
                     .font(.body)
                     .foregroundStyle(ChatSurface.spark)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
             .accessibilityLabel("Dismiss \(row.title) from to-dos")
 
             VStack(alignment: .leading, spacing: 2) {
@@ -156,7 +162,7 @@ struct TodosView: View {
     private func dismiss(_ row: DueCard) async {
         // Optimistic: the row leaves with a spring; a failed POST puts it back.
         let snapshot = items
-        withAnimation(Motion.spring) { items.removeAll { $0.id == row.id } }
+        Motion.animate(Motion.expand) { items.removeAll { $0.id == row.id } }
         dismissedCount += 1
         struct Card: Decodable { let id: String }
         do {
@@ -166,14 +172,14 @@ struct TodosView: View {
                 as: Card.self
             )
         } catch {
-            withAnimation(Motion.spring) { items = snapshot }
+            Motion.animate(Motion.expand) { items = snapshot }
         }
     }
 
     private func load() async {
         do {
             let due = try await APIClient.shared.get("/api/cards/due", as: [DueCard].self)
-            withAnimation(Motion.spring) {
+            Motion.animate(Motion.expand) {
                 items = due
                 loaded = true
                 error = nil

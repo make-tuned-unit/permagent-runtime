@@ -876,7 +876,33 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
     assert_eq!(card["evidenceRefs"][0]["key"], "D-TREND-sessions");
     assert_eq!(card["measurementPlan"]["metric"], "sessions");
     assert_eq!(card["council"]["status"], "not_debated");
-    assert!(card["impactDetail"]["score"].is_number(), "{card}");
+    // An analyst card has no admission receipt, so the board renders it as
+    // unverified and withholds the impact (a53fa9eac fail-closed evidence;
+    // 74dd7d084 left the analyst-action gate to follow).
+    assert_eq!(card["evidenceStatus"], "unverified", "{card}");
+    assert!(card["impactDetail"].is_null(), "{card}");
+    // Withheld on the card, but the analyst's scored impact is still kept on
+    // the stored row (it is what a later evidence check will release).
+    let stored = growth_store::get(
+        &pool,
+        &reviewed.id,
+        card["identity"]["id"].as_str().expect("card identity id"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        stored.impact_json.is_some(),
+        "the scored impact is kept on the row"
+    );
+    // Fresh analyst cards are not legacy rows.
+    assert!(
+        card["evidence"]
+            .as_str()
+            .unwrap()
+            .starts_with("Not yet checked against the source"),
+        "{card}"
+    );
     let replaced = growth_store::get(&pool, &reviewed.id, &stale.id)
         .await
         .unwrap()

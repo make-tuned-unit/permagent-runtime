@@ -137,13 +137,20 @@ actor APIClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    /// Live events over the hub's /events WebSocket (public route).
+    /// Live events over the hub's /events WebSocket.
+    ///
+    /// 2026-11-06 (QA flow-tests Area 6, Flow 2): this is NOT a public route —
+    /// `routes/events.rs` validates the token before the upgrade, so opening it
+    /// bare always got 401 and the Decisions badge never moved. Send the device
+    /// token as `?token=`, the transport `sessionEvents` already uses and the
+    /// server accepts alongside the bearer header.
     nonisolated func eventStream() async -> AsyncStream<DaemonEvent>? {
         await loadSavedPairing()
         guard let config = await self.config else { return nil }
         var comps = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false)!
         comps.scheme = comps.scheme == "https" ? "wss" : "ws"
         comps.path = "/events"
+        comps.queryItems = [URLQueryItem(name: "token", value: config.token)]
         let task = URLSession.shared.webSocketTask(with: comps.url!)
         task.resume()
         return AsyncStream { continuation in
@@ -165,43 +172,73 @@ actor APIClient {
         }
     }
 
-    /// Ask Henry on the hub (POST /reply → an SSE stream of MessageEvents).
-    /// Yields the assistant's reply as it arrives — `text` (the answer) and
-    /// `thinking` (the reasoning, if an extended-thinking model). The hub does
-    /// the work; this device only relays the ask and renders the reply. Matches
-    /// the daemon's `data: {json}\n\n` framing and `type`-tagged MessageEvent enum.
+    /// Ask Henry on the hub and stream the reply. Yields the assistant's reply
+    /// as it arrives — `text` (the answer) and `thinking` (the reasoning, if an
+    /// extended-thinking model). The hub does the work; this device only
+    /// relays the ask and renders the reply.
+    ///
+    /// 2026-11-06 (QA flow-tests Area 6, Flow 3, F7): this used legacy
+    /// `POST /reply`, whose agent is cancelled the moment the HTTP stream
+    /// breaks (`reply.rs`), so a phone that locked or lost signal killed the
+    /// task on the Mac, and `/sessions/{id}/events` never saw the turn, so
+    /// catch-up concluded "nothing running". Now it takes the desktop's path:
+    /// subscribe to `GET /sessions/{id}/events`, then `POST
+    /// /sessions/{id}/reply` (returns at once; the hub owns the turn), and
+    /// render only frames tagged with this turn's request id. Dropping this
+    /// stream cancels nothing on the hub; callers treat a loss as "stopped
+    /// watching" and catch up from the transcript.
     nonisolated func replyStream(_ text: String, sessionId: String) -> AsyncThrowingStream<ReplyDelta, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let work = Task {
                 do {
                     await loadSavedPairing()
                     guard let config = await self.config else {
                         continuation.finish(throwing: APIError.notPaired); return
                     }
-                    var req = URLRequest(url: config.baseURL.appendingPathComponent("/reply"))
+                    let requestId = UUID().uuidString.lowercased()
+
+                    // 1. Watch first, so no frame of this turn can slip past
+                    //    between starting it and listening (the hub's replay
+                    //    buffer would cover that too; this is cheaper).
+                    var comps = URLComponents(
+                        url: config.baseURL.appendingPathComponent("/sessions/\(sessionId)/events"),
+                        resolvingAgainstBaseURL: false
+                    )!
+                    comps.queryItems = [URLQueryItem(name: "token", value: config.token)]
+                    var watch = URLRequest(url: comps.url!)
+                    watch.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    watch.timeoutInterval = 600
+                    let (bytes, watchResp) = try await URLSession.shared.bytes(for: watch)
+                    try Self.check(watchResp)
+
+                    // 2. Start the turn on the hub.
+                    var req = URLRequest(url: config.baseURL.appendingPathComponent("/sessions/\(sessionId)/reply"))
                     req.httpMethod = "POST"
                     req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     let msg = ReplyMessage(
                         role: "user",
                         created: Int(Date().timeIntervalSince1970),
                         content: [ReplyContent(type: "text", text: text, thinking: nil)],
                         metadata: ReplyMeta(userVisible: true, agentVisible: true)
                     )
-                    req.httpBody = try JSONEncoder().encode(ReplyRequest(user_message: msg, session_id: sessionId))
+                    req.httpBody = try JSONEncoder().encode(
+                        SessionReplyRequest(request_id: requestId, user_message: msg)
+                    )
+                    let (body, resp) = try await URLSession.shared.data(for: req)
+                    if let http = resp as? HTTPURLResponse,
+                       let refusal = ChatConnection.replyRefusal(status: http.statusCode, body: body) {
+                        throw APIError.daemon(refusal)
+                    }
+                    try Self.check(resp)
 
-                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-                    guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
-                    if http.statusCode == 401 { throw APIError.unauthorized }
-                    guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
-
-                    // The parsing — including the segment-break bookkeeping
-                    // that fixes "…works.Let me dig deeper…" — lives in
-                    // ReplyStreamParser (ChatStream.swift) so the regression
-                    // tests can drive it with raw SSE lines.
+                    // 3. Render this turn's frames. The parsing — including the
+                    //    segment-break bookkeeping that fixes "…works.Let me dig
+                    //    deeper…" — lives in ReplyStreamParser (ChatStream.swift)
+                    //    so the regression tests can drive it with raw SSE lines.
                     var parser = ReplyStreamParser()
                     for try await line in bytes.lines {
+                        guard SessionFrame.chatRequestId(of: line) == requestId else { continue }
                         switch parser.consume(line: line) {
                         case .none:
                             break
@@ -213,12 +250,23 @@ actor APIClient {
                             continuation.finish(throwing: APIError.daemon(message)); return
                         }
                     }
-                    continuation.finish()
+                    // The watch ended without a terminal frame (hub restart, or
+                    // the hub closing a lagging subscriber). The turn's fate is
+                    // unknown here: report a loss so the caller catches up from
+                    // the transcript instead of showing a silently cut answer.
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in work.cancel() }
         }
+    }
+
+    private static func check(_ resp: URLResponse) throws {
+        guard let http = resp as? HTTPURLResponse else { throw APIError.badStatus(0) }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
     }
 
     /// One frame from the session's reattachable event stream.
@@ -260,7 +308,15 @@ actor APIClient {
                     if http.statusCode == 401 { throw APIError.unauthorized }
                     guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
 
-                    struct Frame: Decodable { let type: String; let request_ids: [String]? }
+                    struct Frame: Decodable {
+                        let type: String
+                        let request_ids: [String]?
+                        let chat_request_id: String?
+                    }
+                    // 2026-11-06 (F7): phone turns now run on this bus too, and
+                    // a plain connect replays earlier turns' frames — an old
+                    // turn's Finish must not end the wait for the live one.
+                    var live = Set<String>()
                     for try await line in bytes.lines {
                         guard line.hasPrefix("data: ") else { continue }
                         guard let data = String(line.dropFirst(6)).data(using: .utf8),
@@ -268,8 +324,11 @@ actor APIClient {
                         else { continue }
                         switch frame.type {
                         case "ActiveRequests":
+                            live = Set(frame.request_ids ?? [])
                             continuation.yield(.activeRequests(frame.request_ids ?? []))
                         case "Finish", "Error":
+                            // An untagged Error is the hub's "reload" signal.
+                            if let rid = frame.chat_request_id, !live.contains(rid) { break }
                             // Either way the turn is over; the transcript holds
                             // whatever truth there is.
                             continuation.yield(.finished)

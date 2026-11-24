@@ -27,14 +27,14 @@ const PEOPLE = [
   { entity_uuid: 'e6', canonical_id: 'c6', display_name: 'Sam Whitby', role: 'Sales', company: 'Acme', email: 'sam.w@example.com' },
 ];
 const PROJECTS = [{ id: 'acme', name: 'Acme renewal', status: 'active' }, { id: 'onb', name: 'Onboarding', status: 'active' }];
-const START_STEPS = [['click', 'button[aria-label="Meetings"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 700], ['fill', 'input[aria-label="Search people to add to this meeting"]', 'Sam'], ['wait', 900]];
+const START_STEPS = [['click', '[data-testid="meetings-rail-button"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 700], ['fill', 'input[aria-label="Search people to add to this meeting"]', 'Sam'], ['wait', 900]];
 const REAL_EXTRA = [
   { id: 'real-start-options', file: 'real-start-options-after-1280x800', w: 1280, h: 800, steps: START_STEPS },
   { id: 'real-start-options', file: 'real-start-options-after-1024x640', w: 1024, h: 640, steps: START_STEPS },
-  { id: 'real-start', file: 'real-start-1280x800', w: 1280, h: 800, steps: [['click', 'button[aria-label="Meetings"]'], ['wait', 500]] },
+  { id: 'real-start', file: 'real-start-1280x800', w: 1280, h: 800, steps: [['click', '[data-testid="meetings-rail-button"]'], ['wait', 500]] },
   { id: 'real-dock', file: 'real-dock-people-1024x640', w: 1024, h: 640, steps: [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 300], ['click', '[role="menuitem"]:has-text("People")'], ['wait', 900]] },
 ];
-const OPEN_OPTIONS = [['click', 'button[aria-label="Meetings"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 800]];
+const OPEN_OPTIONS = [['click', '[data-testid="meetings-rail-button"]'], ['wait', 500], ['click', 'button:has-text("Options")'], ['wait', 800]];
 const FIX = [
   { id: 'real-dock', file: 'real-dock-people-1024x640', w: 1024, h: 640, steps: [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 300], ['click', '[role="menuitem"]:has-text("People")'], ['wait', 900]] },
   { id: 'real-start-options', file: 'real-start-options-after-1280x800', w: 1280, h: 800, steps: START_STEPS },
@@ -62,7 +62,7 @@ const C2B = [
   ['real-rec-no-system-audio', 'no-system-audio'], ['real-rec-paused', 'paused'], ['real-rec-stopped-by-itself', 'stopped-by-itself'], ['real-rec-starting', 'starting'], ['real-rec-meeting-lost', 'meeting-lost'], ['real-rec-paused-after-reload', 'paused-after-reload'],
   ['real-rec-after-backfill', 'after-writing-backfill'], ['c2b-after-ready-backfill', 'after-ready-backfill'],
 ];
-const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' || process.env.SET === 'd1' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
+const STATES = process.env.HARNESS_STATES ? process.env.HARNESS_STATES.split(',') : process.env.SET === 'more' || process.env.SET === 'fix' || process.env.SET === 'c2b' || process.env.SET === 'd1' || process.env.SET === 'rail' ? [] : process.env.SET === 'real' ? [] : process.env.SET === 'upa' ? UPA : ['start', 'start-options', 'live', 'live-hint', 'live-docked', 'after-writing', 'after', 'page', 'page-transcript', 'library', 'library-empty'];
 // Call detection (node D1c): [state id, file name, selector of the surface under review (default: the first surface)].
 const D1 = [
   ['d1-tab-offer', 'tab-offer-first', '[data-surface-kind="tab-strip"]'],
@@ -73,7 +73,7 @@ const D1 = [
   ['d1-rail-block', 'rail-block-other-tab', '[data-surface-kind="rail-block"]'],
   ['d1-rail-block-app', 'rail-block-zoom', '[data-surface-kind="rail-block"]'],
   ['d1-rail-block-declined', 'rail-block-declined-note', '[data-surface-kind="rail-block"]'],
-  ['d1-rail-dot', 'rail-dot-collapsed', 'button[aria-label="Meetings"]'],
+  ['d1-rail-dot', 'rail-dot-collapsed', '[data-testid="meetings-rail-button"]'],
   ['d1-calendar-line', 'calendar-line', '[data-calendar-line]'],
   ['d1-call-over', 'call-over-hint', '[role="group"][aria-label="Meeting in progress"]'],
   ['d1-countdown', 'tab-closed-countdown', '[role="group"][aria-label="Meeting in progress"]'],
@@ -81,6 +81,21 @@ const D1 = [
   ['d1-start-rail', 'start-prefilled-rail', '[data-popover="popover"]'],
   ['d1-start-tab', 'start-prefilled-tab', '[data-popover="popover"]'],
   ['d1-settings', 'settings-meetings', '[data-surface="settings"]'],
+];
+// The rail's one Meetings control (2026-11-23): [state id, file name, steps].
+const RAIL_SEL = '[data-testid="meetings-rail"]';
+const MIC = '[data-testid="meetings-rail-button"]';
+const RAIL = [
+  ['rail-collapsed-idle', 'rail-collapsed-idle', []],
+  ['rail-collapsed-live', 'rail-collapsed-live', []],
+  ['rail-collapsed-paused', 'rail-collapsed-paused', []],
+  ['rail-expanded-idle', 'rail-expanded-idle', []],
+  ['rail-expanded-live', 'rail-expanded-live', []],
+  ['rail-library-open', 'rail-library-open', []],
+  ['rail-library-open-collapsed', 'rail-library-open-collapsed', []],
+  ['rail-collapsed-idle', 'rail-start-from-collapsed', [['click', MIC], ['wait', 600]]],
+  ['rail-expanded-idle', 'rail-start-from-expanded', [['click', MIC], ['wait', 600]]],
+  ['rail-collapsed-live', 'rail-live-menu-open', [['wait', 400], ['click', 'button[aria-label^="More"]'], ['wait', 500]]],
 ];
 const THEMES = [['dark', 'dark'], ['silver', 'light']];
 // Words the spec bans from the meeting journey's copy (machinery, not meaning).
@@ -102,6 +117,8 @@ try {
     for (const [state, file] of C2B) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false });
   } else if (process.env.SET === 'd1') {
     for (const [state, file, sel] of D1) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel });
+  } else if (process.env.SET === 'rail') {
+    for (const [state, file, steps] of RAIL) for (const [theme, name] of THEMES) shots.push({ state, theme, file: `${file}-${name}.png`, rt: false, sel: RAIL_SEL, w: 1000, h: 700, steps });
   } else if (process.env.SET === 'real') {
     for (const k of REAL) for (const [theme, name] of THEMES) shots.push({ state: `real-${k}`, theme, file: `real-${k}-${name}.png`, rt: false });
     for (const x of REAL_EXTRA) for (const [theme, name] of THEMES) shots.push({ state: x.id, theme, file: `${x.file}-${name}.png`, rt: false, w: x.w, h: x.h, steps: x.steps });
@@ -144,6 +161,8 @@ try {
       for (const [kind, a, b] of shot.steps) {
         if (kind === 'click') await page.locator(a).first().click();
         else if (kind === 'fill') await page.locator(a).first().fill(b);
+        else if (kind === 'hover') await page.locator(a).first().hover();
+        else if (kind === 'focus') await page.locator(a).first().focus();
         else if (kind === 'wait') await page.waitForTimeout(a);
         else if (kind === 'scrollPopover') await page.evaluate(() => { const el = document.querySelector('[data-popover="popover"]'); if (el) el.scrollTop = el.scrollHeight; });
       }

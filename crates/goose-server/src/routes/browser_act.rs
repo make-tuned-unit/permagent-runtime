@@ -217,13 +217,15 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/browser/snapshot/{request_id}", post(fulfill_snapshot))
         .route("/api/browser/act", post(act))
         .route("/api/browser/act/{request_id}", post(fulfill_act))
-        // Same-box only (#630), same rail as the read path: the daemon token,
-        // no proxy headers, a loopback Host, inside the loopback-peer check.
+        // Same-box only (#630), same rail as the read path. Two guards: the
+        // loopback peer plus the bridge/master credential (F1), then no proxy
+        // headers, a loopback Host and the credential again.
         .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_bridge_credential,
         ))
-        .layer(axum::middleware::from_fn(
+        .layer(axum::middleware::from_fn_with_state(
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_loopback,
         ))
         .with_state(state)

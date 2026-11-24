@@ -29,7 +29,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CS
 import { createPortal } from 'react-dom';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { api, apiFetch, apiFetchOptional, type MeetingTriageReceipt } from '../../lib/api';
-import { duration, font, radius, shape, space, textSize } from '../../styles/tokens';
+import { duration, font, metrics, radius, shape, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, appAvailability, meetingNoteTitle, meetingSidesOf,
@@ -137,11 +137,19 @@ export function summaryLeadLines(markdown: string | null | undefined, max = 2): 
 export function recordButtonTooltip(state: MeetingDictationState, hint?: { dot?: string | null; event?: string | null }): string {
   if (state === 'idle' || state === 'error') {
     if (hint?.dot) return `${hint.dot} Take notes?`;
-    if (hint?.event) return `${hint.event}. Record meeting`;
+    if (hint?.event) return `${hint.event}. Start a meeting`;
   }
   if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') return 'Show the meeting';
   if (state === 'finishing') return 'Saving the meeting…';
   return 'Start a meeting';
+}
+
+/** The rail control's accessible name: the visible state text first (WCAG 2.5.3,
+ *  so "click Recording" works), then what pressing it does right now. Pure; tested. */
+export function recordRailLabel(state: MeetingDictationState, stateText: string | null, hint?: { dot?: string | null; event?: string | null }): string {
+  if (state === 'finishing') return 'Saving… The meeting is being saved';
+  const action = recordButtonTooltip(state, hint);
+  return stateText ? `${stateText}. ${action}` : action;
 }
 
 /** "2:00 PM": the event's start in the owner's own clock. */
@@ -187,7 +195,7 @@ let failureEvents = 0;
 export type DictationSource = typeof useMeetingDictation;
 
 export function MeetingRecorder({ open, dictation = useMeetingDictation }: { open: boolean; dictation?: DictationSource }) {
-  const { colors } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const useDictation = dictation;
   const {
     state, elapsedSeconds, target, hasUnsavedTranscript, unsavedRecovery, stopRequested, dictationReadiness,
@@ -525,9 +533,11 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const meetingsOpen = useCommandCenter(s => s.activePanel === 'meetings');
   const openLibrary = useCallback(() => {
     closeStart();
+    // Always the list: from a meeting's page it returns to the library, and it
+    // never toggles the owner away to chat.
     const cc = useCommandCenter.getState();
-    if (cc.activePanel !== 'meetings') cc.closeMeeting();
-    cc.setActivePanel(cc.activePanel === 'meetings' ? 'chat' : 'meetings');
+    cc.closeMeeting();
+    cc.setActivePanel('meetings');
   }, [closeStart]);
   const openLast = () => {
     if (!triage) return;
@@ -556,7 +566,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             appName={activeSources?.app?.name ?? null}
             callLabel={boundHost}
             canResume={!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed}
-            onEnd={handleStop} onPause={pause} onResume={resume} onDiscard={discard}
+            onEnd={handleStop} onOpenLibrary={openLibrary} onPause={pause} onResume={resume} onDiscard={discard}
           />
         </PanelFrame>
       );
@@ -564,7 +574,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
     if (starting) {
       return (
         <PanelFrame docked={docked} label="Starting the meeting">
-          <StartingBody title={meetingTitle || autoTitle} />
+          <StartingBody meetingTitle={meetingTitle || autoTitle} />
         </PanelFrame>
       );
     }
@@ -668,16 +678,31 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const recording = state === 'recording';
   const paused = state === 'paused' || state === 'pausing' || state === 'stop-unconfirmed' || state === 'resuming';
   const railActive = startOpen || meetingsOpen;
+  // What the row says about the meeting; the accessible name leads with the same words.
+  const railText = recording ? `Recording ${formatElapsed(elapsedSeconds)}`
+    : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
+    : state === 'finishing' ? 'Saving…' : open ? 'Meetings' : null;
+  const railHint = { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null };
   const frame = useExitFrame(panel);
+  // Collapsed, the rail shows only the mic cell; the library is a link inside Start (idle)
+  // or an item in the live panel's menu. Expanded, the visible list button is beside the row.
+  const startFromCollapsedRail = !open && popoverPlacement === 'right-end';
+  // The mic cell wears the selected fill for Start, and for the library when the rail has no list button.
+  // Collapsed, the mic cell stands in for the library, so it is the current page while the library is open and Start is not.
+  const libraryIsPage = !open && meetingsOpen && !startOpen;
+  const micSelected = startOpen || (meetingsOpen && !open);
   return (
     <>
-      {/* One Meetings control for Start / live / library. Neutral in every state:
-          the only red is the 8px dot on the mic while a meeting is running.
-          Accent fill + edge mark while Start is open or the library is up.
-          Expanded rail adds a list control; collapsed uses right-click or
-          Start → All meetings. Snaps with SidebarRow (no inline transition). */}
+      {/* One Meetings control: the mic row starts, shows or surfaces the meeting.
+          Expanded, a list control beside it is the library (the only aria-current).
+          Collapsed there is only the mic cell: the library is a link in Start, an
+          item in the live panel's menu, or a right-click. The mic row is neutral
+          (the only red is the 8px dot on the mic while a meeting runs) and wears
+          the accent fill while Start is open, or the library is open in the
+          collapsed rail. */}
       <div
         data-testid="meetings-rail"
+        className="pa-meetings-rail"
         style={{
           display: 'flex', alignItems: 'center', gap: open ? space.xs : 0,
           width: open ? `calc(100% - ${space.xxl}px)` : 40,
@@ -693,35 +718,40 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             borderRadius: shape.mark, background: colors.cyan,
             opacity: railActive ? 1 : 0,
             transform: railActive ? 'scaleY(1)' : 'scaleY(0)',
+            // Same grow-from-centre as SidebarRow's mark.
+            transition: reduceMotion ? 'none' : `${transition('selection', 'transform')}, ${transition('hover', 'opacity')}`,
             pointerEvents: 'none',
           }}
         />
-        <Tooltip content={recordButtonTooltip(state, { dot: call.surface === 'rail-dot' && call.offer ? call.offer.line1 + '.' : null, event: call.calendarLine ? `${call.calendarLine.event.title}, ${eventTime(call.calendarLine.event.startMs)}` : null })} placement="right">
-          <Button size="legacy"
+        <Tooltip content={recordButtonTooltip(state, railHint)} placement="right">
+          <Button
             ref={recordRef}
             colors={colors}
             variant="bare"
+            size="regular"
+            className="pa-rail-row"
+            data-testid="meetings-rail-button"
             onClick={onButton}
             onContextMenu={e => { e.preventDefault(); openLibrary(); }}
-            aria-label="Meetings"
+            aria-label={recordRailLabel(state, railText ?? (libraryIsPage ? 'Meetings' : null), railHint)}
             aria-haspopup="dialog"
             aria-expanded={startOpen}
-            aria-current={meetingsOpen ? 'page' : undefined}
+            aria-current={libraryIsPage ? 'page' : undefined}
             style={{
-              '--pa-btn-bg': railActive ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': railActive ? colors.accentText : colors.textMuted,
-              '--pa-btn-border': railActive ? colors.borderHi : 'transparent',
-              '--pa-btn-bg-hover': railActive ? colors.cyanSoft : colors.borderHi,
-              '--pa-btn-border-hover': railActive ? colors.borderHi : 'transparent',
+              '--pa-btn-bg': micSelected ? colors.cyanSoft : 'transparent',
+              '--pa-btn-fg': micSelected ? colors.accentText : colors.textMuted,
+              '--pa-btn-border': micSelected ? colors.borderHi : 'transparent',
+              '--pa-btn-bg-hover': micSelected ? colors.cyanSoft : colors.fillHover,
+              '--pa-btn-border-hover': micSelected ? colors.borderHi : 'transparent',
               '--pa-btn-fg-hover': colors.accentText,
-              '--pa-btn-bg-active': railActive ? colors.cyanSoft : colors.borderHi,
+              '--pa-btn-bg-active': micSelected ? colors.cyanSoft : colors.fillActive,
               '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
               '--pa-btn-radius': `${shape.selection}px`,
-              '--pa-btn-weight': busy || railActive ? 600 : 500,
+              '--pa-btn-weight': busy || micSelected ? 600 : 500,
               flex: open ? 1 : undefined,
               minWidth: 0,
               width: open ? undefined : 40,
-              height: 40,
+              height: metrics.row.sidebarLarge,
               gap: space.xl,
               justifyContent: open ? 'flex-start' : 'center',
               cursor: state === 'finishing' ? 'default' : 'pointer',
@@ -729,7 +759,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
               textAlign: 'left',
             } as CSSProperties}
           >
-            <span style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
+            <span className="pa-rail-glyph" style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
               <FiMic size={18} />
               <FadePresence show={call.surface === 'rail-dot' && !recording && !paused}>
                 <span aria-hidden data-call-dot="" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
@@ -743,11 +773,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             </span>
             {open && (
               <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', lineHeight: 1.2 }}>
-                <span style={{ whiteSpace: 'nowrap' }}>
-                  {recording ? `Recording ${formatElapsed(elapsedSeconds)}`
-                    : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
-                    : state === 'finishing' ? 'Saving…' : 'Meetings'}
-                </span>
+                <span style={{ whiteSpace: 'nowrap' }}>{railText}</span>
                 {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
                 <FadePresence show={Boolean(call.calendarLine) && !recording && !paused && state !== 'finishing'}>
                   <span data-calendar-line="" style={{ display: 'flex', minWidth: 0, marginRight: -space.xl, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>
@@ -762,9 +788,10 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         </Tooltip>
         {open && (
           <Tooltip content="All meetings" placement="right">
-            <Button size="legacy"
+            <Button
               colors={colors}
               variant="bare"
+              size="regular"
               data-testid="meetings-library-rail"
               aria-label="All meetings"
               aria-current={meetingsOpen ? 'page' : undefined}
@@ -773,11 +800,12 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
                 '--pa-btn-bg': meetingsOpen ? colors.cyanSoft : 'transparent',
                 '--pa-btn-fg': meetingsOpen ? colors.accentText : colors.textMuted,
                 '--pa-btn-border': 'transparent',
-                '--pa-btn-bg-hover': colors.borderHi,
+                '--pa-btn-bg-hover': meetingsOpen ? colors.cyanSoft : colors.fillHover,
                 '--pa-btn-fg-hover': colors.accentText,
+                '--pa-btn-bg-active': meetingsOpen ? colors.cyanSoft : colors.fillActive,
                 '--pa-btn-pad': '0',
                 '--pa-btn-radius': `${shape.selection}px`,
-                width: 32, height: 40, flexShrink: 0,
+                width: 32, height: metrics.row.sidebarLarge, flexShrink: 0,
                 justifyContent: 'center',
               } as CSSProperties}
             >
@@ -804,7 +832,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
         heading={prefill ? { title: prefill.heading, sub: prefill.sub } : null}
         attendees={attendees} onAddAttendee={addAttendee} onRemoveAttendee={removeAttendee}
         onStart={handleStart}
-        onOpenLibrary={() => { closeStart(); const cc = useCommandCenter.getState(); cc.closeMeeting(); cc.setActivePanel('meetings'); }}
+        onOpenLibrary={startFromCollapsedRail ? openLibrary : undefined}
       />
 
       {frame && createPortal(frame, dockSlot ?? document.body)}

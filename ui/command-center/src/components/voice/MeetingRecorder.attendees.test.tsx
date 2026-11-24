@@ -41,7 +41,7 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 const popover = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="New meeting"]');
 const flush = () => act(async () => { await new Promise(r => setTimeout(r, 0)); await new Promise(r => requestAnimationFrame(() => r(null))); });
 async function openStart(options = true) {
-  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Meetings"]')!.click());
+  act(() => host.querySelector<HTMLButtonElement>('[data-testid="meetings-rail-button"]')!.click());
   await flush();
   if (options) { act(() => btn('Options').click()); await flush(); }
 }
