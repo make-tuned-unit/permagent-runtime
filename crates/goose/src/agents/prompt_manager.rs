@@ -1382,7 +1382,7 @@ mod tests {
     /// Raised 23_400 -> 23_900 (2026-11-24, self-knowledge audit): descriptors now
     /// carry facts the agent lacked (call detection, device authority and the Watch
     /// credential, the Grow suggestion lifecycle, voice wake and voiceprint, Backups,
-    /// the permission-mode guard). Measured worst case 23,859 (`qwen-local`) after
+    /// the permission-mode guard). Measured worst case 23,864 (`qwen-local`) after
     /// trimming; the desktop chat's default compact inventory is 199 bytes SMALLER
     /// than before (25,329 against 25,528).
     const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 23_900;
@@ -1413,7 +1413,11 @@ mod tests {
     /// table had gone stale (see the unscoped ceiling's note), so the drift
     /// was never seen. Set just above the measured size; trimming is
     /// follow-up work.
-    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_900;
+    ///
+    /// Raised 3_900 -> 3_950 (2026-11-24, self-knowledge audit): guards render in
+    /// scoped sessions too, and the new permission-mode guard plus the reworded
+    /// Sovereignty guard add about 90 tokens; measured worst 3,936 (`qwen-local`).
+    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_950;
 
     /// The extension set `crates/goose-cli/src/recipes/builtin/permagent-coding.yaml`
     /// declares. Representative of every scoped session shape.

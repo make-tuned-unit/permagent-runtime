@@ -3,25 +3,25 @@ source: crates/goose/src/agents/prompt_manager.rs
 expression: table
 ---
 ## unscoped (GooseDesktop — full product-contract inventory)
-shared body (no family selected): 92470 bytes / ~23118 tokens
+shared body (no family selected): 94989 bytes / ~23748 tokens
 
 family        overlay_bytes  total_bytes  approx_total_tokens
-anthropic               233        92704                23176
-openai                  300        92771                23193
-deepseek                253        92724                23181
-glm                     287        92758                23190
-xai                     215        92686                23172
-qwen-local              465        92936                23234
-other                     0        92470                23118
+anthropic               233        95223                23806
+openai                  300        95290                23823
+deepseek                253        95243                23811
+glm                     287        95277                23820
+xai                     215        95205                23802
+qwen-local              465        95455                23864
+other                     0        94989                23748
 
 ## scoped (GooseCli — declares developer, analyze, summon)
-shared body (no family selected): 14924 bytes / ~3731 tokens
+shared body (no family selected): 15275 bytes / ~3819 tokens
 
 family        overlay_bytes  total_bytes  approx_total_tokens
-anthropic               233        15158                 3790
-openai                  300        15225                 3807
-deepseek                253        15178                 3795
-glm                     287        15212                 3803
-xai                     215        15140                 3785
-qwen-local              465        15390                 3848
-other                     0        14924                 3731
+anthropic               233        15509                 3878
+openai                  300        15576                 3894
+deepseek                253        15529                 3883
+glm                     287        15563                 3891
+xai                     215        15491                 3873
+qwen-local              465        15741                 3936
+other                     0        15275                 3819
