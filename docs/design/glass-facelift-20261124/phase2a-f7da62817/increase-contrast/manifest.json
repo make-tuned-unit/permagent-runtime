@@ -1,0 +1,43 @@
+{
+ "a11y": "increase-contrast",
+ "sha": "f7da62817",
+ "when": "2026-11-24T19:18:42.864Z",
+ "viewport": "1280x800@2x",
+ "mode": "native",
+ "shots": [
+  {
+   "id": "home",
+   "group": "Workspaces",
+   "how": "Sidebar Home (default landing)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/home.png"
+  },
+  {
+   "id": "settings-preferences",
+   "group": "Settings",
+   "how": "Sidebar Settings, then \"Preferences\" in the Settings rail",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/settings-preferences.png"
+  },
+  {
+   "id": "chat-dock-open",
+   "group": "Chat",
+   "how": "Click \"Chat with <agent>\" (ChatDock opens at the right)",
+   "theme": "dark",
+   "backdrop": "dark",
+   "file": "dark-backdrop/dark/chat-dock-open.png"
+  }
+ ],
+ "skipped": [],
+ "notCaptured": [
+  "Toast stack and the activePanel=skills overlay: only reachable through the zustand store / agent events, which the bundle does not expose to the page.",
+  "Goal detail modal (GoalDetailModalHost): needs a goal card in Review; no fixture seeded.",
+  "Decision inbox / review (dashboard/decisions): needs pending decisions; seed more via sqlite to capture.",
+  "Terminal and Browser panes (terminal/, browser/): native Tauri webviews / PTY, not renderable in a browser.",
+  "Call-offer rail and meeting recorder popovers (voice/): need native call detection / microphone.",
+  "Provider modals (ConfigureProviderModal, AddCustomProviderModal): reachable from Settings > Models with provider rows; not scripted.",
+  "World sub-places (PlacePanel, WorldAppearance, PickerHUD): WebGL; only the World entry view is captured."
+ ]
+}

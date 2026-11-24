@@ -19,7 +19,7 @@
  * provides it (index.css); in a browser the pill is `display: none` and the row
  * keeps its own fill, as before.
  */
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import { SPRING_LINEAR, ease, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -62,7 +62,9 @@ export function RailActivePill({ railRef }: { railRef: RefObject<HTMLElement> })
   const motion = useRef(reduceMotion);
   motion.current = reduceMotion;
 
-  useLayoutEffect(() => {
+  // useEffect, not useLayoutEffect: the rail root's ref is attached AFTER this child's
+  // layout effects run, so a layout effect would see a null ref and never retry.
+  useEffect(() => {
     const rail = railRef.current; const el = elRef.current;
     if (!rail || !el) return;
     const place = (animate: boolean) => {
@@ -82,10 +84,11 @@ export function RailActivePill({ railRef }: { railRef: RefObject<HTMLElement> })
     };
     place(false);
     const mo = new MutationObserver(() => place(true));
-    mo.observe(rail, { subtree: true, attributes: true, attributeFilter: ['aria-current'] });
-    const ro = new ResizeObserver(() => place(false));
-    ro.observe(rail);
-    return () => { mo.disconnect(); ro.disconnect(); };
+    // childList too: workspaces arrive after mount, and a row appearing already active is not an attribute change.
+    mo.observe(rail, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-current'] });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => place(false));
+    ro?.observe(rail);
+    return () => { mo.disconnect(); ro?.disconnect(); };
   }, [railRef]);
 
   return (

@@ -57,7 +57,7 @@ Before/after contact sheet: shoot once on the base commit (`before`) and again o
 ```
 node scripts/glass-shots/contact.mjs after before=<before-dir>
 ```
-(`compare.html` in the first directory; extra `label=dir` arguments add columns.) `present.mjs <phase-dir> <before-dir> <out>`
+(`compare.html` in the first directory; extra `label=dir` arguments add columns.) `present.mjs <out> "<name>.png=<label>@<dir>/<backdrop>/<theme>/<id> ..."` (see its header)
 builds side-by-side PNGs if you need images to show.
 
 ## Definition of done

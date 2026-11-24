@@ -389,7 +389,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 213, 255);"
+                style="font-weight: 700; color: rgb(230, 234, 240);"
               >
                 Brain
               </span>
@@ -409,7 +409,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -829,7 +829,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 213, 255);"
+                style="font-weight: 700; color: rgb(230, 234, 240);"
               >
                 Brain
               </span>
@@ -849,7 +849,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -1269,7 +1269,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 120, 151);"
+                style="font-weight: 700; color: rgb(30, 37, 48);"
               >
                 Brain
               </span>
@@ -1289,7 +1289,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #007897; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #1E2530; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -1709,7 +1709,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 120, 151);"
+                style="font-weight: 700; color: rgb(30, 37, 48);"
               >
                 Brain
               </span>
@@ -1729,7 +1729,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #007897; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #1E2530; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -2149,7 +2149,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 213, 255);"
+                style="font-weight: 700; color: rgb(230, 234, 240);"
               >
                 Brain
               </span>
@@ -2169,7 +2169,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -2589,7 +2589,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 213, 255);"
+                style="font-weight: 700; color: rgb(230, 234, 240);"
               >
                 Brain
               </span>
@@ -2609,7 +2609,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -3029,7 +3029,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 120, 151);"
+                style="font-weight: 700; color: rgb(30, 37, 48);"
               >
                 Brain
               </span>
@@ -3049,7 +3049,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #007897; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #1E2530; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -3469,7 +3469,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(0, 120, 151);"
+                style="font-weight: 700; color: rgb(30, 37, 48);"
               >
                 Brain
               </span>
@@ -3489,7 +3489,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #007897; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #1E2530; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span

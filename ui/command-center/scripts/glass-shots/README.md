@@ -4,7 +4,7 @@ Repeatable WebKit screenshots of the Command Center for the Liquid Glass facelif
 
     ui/command-center/scripts/glass-shots/run.sh <out-dir> [--port N] [--out-dist DIR] [--themes dark,silver] [--only home,settings-*] [--backdrops auto|bright|dark|both] [--mode native|browser] [--a11y reduce-transparency|increase-contrast]
     node contact.mjs <after-dir> before=<before-dir> [label=<dir> ...]     # compare.html, one column per directory
-    node present.mjs <phase-dir> <before-dir> <out-dir>                     # side-by-side PNGs
+    node present.mjs <out-dir> "name.png=Label@<dir>/<backdrop>/<theme>/<id> ..."   # side-by-side PNGs
 
 Several lanes can run at once from separate worktrees: give each its own `--port` (never 3001) and `--out-dist`; the daemon root, home, log and vite cache are per port. See `docs/design/glass-facelift-20261124/LANE_RECIPE.md`.
 

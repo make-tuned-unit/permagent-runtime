@@ -1166,7 +1166,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   aria-haspopup="dialog"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #E6EAF0; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -2645,7 +2645,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                   aria-haspopup="dialog"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #007897; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #1E2530; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -4145,7 +4145,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   aria-haspopup="dialog"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #00D5FF; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                  style="--pa-btn-fg: #FFFFFF; --pa-btn-fg-hover: #E6EAF0; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span
@@ -5645,7 +5645,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                   aria-haspopup="dialog"
                   aria-label="Choose chat session"
                   class="pa-btn"
-                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #007897; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
+                  style="--pa-btn-fg: #1E2530; --pa-btn-fg-hover: #1E2530; --pa-btn-bg-hover: transparent; --pa-btn-pad: 0; --pa-btn-weight: 600; display: flex; justify-content: flex-start; gap: 4px; max-width: 100%; font-size: 13px; line-height: 1.5; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
                   type="button"
                 >
                   <span

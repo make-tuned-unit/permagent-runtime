@@ -149,7 +149,7 @@ html.native-vibrancy[data-reduce-motion='true'] .pa-home-cell:hover [data-home-c
 html.native-vibrancy .pa-rail-pill {
   visibility: visible;
 }
-html.native-vibrancy .pa-rail-row[aria-current='page'] {
+html.native-vibrancy [data-pa-rail] .pa-rail-row[aria-current='page'] {
   background: transparent !important;
   border-color: transparent !important;
 }
