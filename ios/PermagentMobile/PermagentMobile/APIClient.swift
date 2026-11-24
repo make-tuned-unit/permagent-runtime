@@ -25,18 +25,22 @@ actor APIClient {
 
     enum HubHealth: Equatable { case online, unreachable, rejected }
 
-    /// Short-timeout `GET /status`, for the "is my Mac there" row. Distinguishes
-    /// "no answer" from "the hub no longer accepts this phone" (401).
+    /// Short-timeout probe for the "Your Mac" row. Uses a route that REQUIRES the
+    /// bearer (`/status` is public), so a 401 really means "the hub no longer
+    /// accepts this phone"; no answer at all means unreachable.
     func probeHealth(timeout: TimeInterval = 8) async -> HubHealth {
         guard let config = currentConfig() else { return .unreachable }
-        var req = URLRequest(url: config.baseURL.appendingPathComponent("/status"))
+        var req = URLRequest(url: config.baseURL.appendingPathComponent(HubRoutes.tokenProbe))
         req.httpMethod = "GET"
         req.timeoutInterval = timeout
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         guard let (_, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse else { return .unreachable }
-        if http.statusCode == 401 { return .rejected }
-        return (200..<300).contains(http.statusCode) ? .online : .unreachable
+        switch HubRoutes.tokenVerdict(statusCode: http.statusCode) {
+        case .rejected: return .rejected
+        case .accepted: return .online
+        case .unreachable: return .unreachable
+        }
     }
 
     /// The stored pairing (base URL + bearer token) — for consumers that open

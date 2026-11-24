@@ -251,18 +251,20 @@ final class HubSession: ObservableObject {
     }
 
     /// A legacy `#token=` pairing has no claim to exchange; prove the token by
-    /// asking the hub's `/status` with it.
+    /// asking a route that REQUIRES it (`/status` is public and ignores it).
     static func verifyToken(_ config: HubConfig) async -> Result<Void, PairingError> {
-        var req = URLRequest(url: config.baseURL.appendingPathComponent("/status"))
+        var req = URLRequest(url: config.baseURL.appendingPathComponent(HubRoutes.tokenProbe))
         req.httpMethod = "GET"
         req.timeoutInterval = 15
         req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
         do {
             let (_, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse else { return .failure(.unexpectedResponse(statusCode: nil)) }
-            if http.statusCode == 401 { return .failure(.claimRejected(statusCode: 401)) }
-            guard (200..<300).contains(http.statusCode) else { return .failure(.unexpectedResponse(statusCode: http.statusCode)) }
-            return .success(())
+            switch HubRoutes.tokenVerdict(statusCode: http.statusCode) {
+            case .rejected: return .failure(.claimRejected(statusCode: 401))
+            case .accepted: return .success(())
+            case .unreachable: return .failure(.unexpectedResponse(statusCode: http.statusCode))
+            }
         } catch {
             return .failure(.hubUnreachable(detail: describeConnectionError(error)))
         }

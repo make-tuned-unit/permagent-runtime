@@ -10,6 +10,23 @@ struct HubConfig: Codable, Equatable, Sendable {
     var token: String      // daemon_token (the pairing secret)
 }
 
+/// Routes used to ask the hub a question about a TOKEN. `/status` is public and
+/// ignores the bearer, so it can say whether the hub is up but never whether a
+/// token is accepted; this route sits behind the auth middleware.
+enum HubRoutes {
+    static let reachability = "/status"
+    static let tokenProbe = "/api/henry/status"
+
+    /// What a token-probe answer means. 401 is the hub refusing the token; any
+    /// other answer below 500 means the hub took it (a hub too old to have the
+    /// route still proves it is there and spoke).
+    enum TokenVerdict: Equatable { case accepted, rejected, unreachable }
+    static func tokenVerdict(statusCode: Int) -> TokenVerdict {
+        if statusCode == 401 { return .rejected }
+        return statusCode < 500 ? .accepted : .unreachable
+    }
+}
+
 enum HubPairingError: Error, Sendable {
     case malformedURL
     // Carries the underlying URLSession failure so the UI can name the real

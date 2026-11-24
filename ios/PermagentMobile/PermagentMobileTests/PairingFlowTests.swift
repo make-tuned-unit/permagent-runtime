@@ -25,6 +25,22 @@ final class HubAddressTests: XCTestCase {
     }
 }
 
+final class HubRoutesTests: XCTestCase {
+    func testTokenProbeIsNotThePublicStatusRoute() {
+        // /status ignores the bearer, so it can never answer 401 and proves nothing about a token.
+        XCTAssertNotEqual(HubRoutes.tokenProbe, HubRoutes.reachability)
+        XCTAssertEqual(HubRoutes.reachability, "/status")
+        XCTAssertEqual(HubRoutes.tokenProbe, "/api/henry/status")
+    }
+
+    func testVerdictFromStatusCode() {
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 401), .rejected)
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 200), .accepted)
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 404), .accepted)
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 503), .unreachable)
+    }
+}
+
 final class PairingFlowTests: XCTestCase {
     private var root: URL!
     private var store: CaptureStore!
@@ -101,6 +117,8 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(store.currentPairing()?.hubLabel, "mac.ts.net:3001")
     }
 
+    /// `verify` stands in for a probe of `HubRoutes.tokenProbe`, a route behind the
+    /// auth middleware, so a 401 there is real (see HubRoutesTests).
     func testLegacyTokenIsVerifiedBeforeItReplacesAnything() async {
         let stored = Box(oldConfig)
         let bad = await flow(claim: .failure(.malformedURL), verify: .failure(.claimRejected(statusCode: 401)), stored: stored)
