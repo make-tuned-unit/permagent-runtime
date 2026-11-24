@@ -468,6 +468,26 @@ mod tests {
         let (new_token, new) = state.device_registry.pair("Capture re-pair: new entry");
         let app = crate::routes::configure(state.clone());
         let revoke_old = format!("/api/devices/{}/revoke", old.id);
+        let revoke_new = format!("/api/devices/{}/revoke", new.id);
+        // A watch credential under each phone entry, to see the cascade.
+        let now = chrono::Utc::now();
+        let ttl = chrono::Duration::hours(1);
+        let (old_watch, _) = state
+            .device_registry
+            .mint_voice_credential(&old.id, None, ttl, now)
+            .unwrap();
+        let (new_watch, _) = state
+            .device_registry
+            .mint_voice_credential(&new.id, None, ttl, now)
+            .unwrap();
+
+        // The adversarial case: the OLD token tries to revoke the NEW entry's id (403, and
+        // nothing changes). Only a device may retire itself.
+        assert_eq!(
+            call(&app, "POST", &revoke_new, &old_token, None).await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!state.device_registry.get(&new.id).unwrap().revoked);
 
         // The NEW token is another device: it cannot retire the old entry (403).
         assert_eq!(
@@ -498,6 +518,16 @@ mod tests {
             call(&app, "GET", "/api/devices", &new_token, None).await,
             StatusCode::OK
         );
+
+        // The old entry's watch credential died with it; the new entry's still verifies.
+        assert!(state
+            .device_registry
+            .verify_voice(&old_watch, chrono::Utc::now())
+            .is_none());
+        assert!(state
+            .device_registry
+            .verify_voice(&new_watch, chrono::Utc::now())
+            .is_some());
 
         // Repeating the call with the dead token is a plain 401 and changes nothing.
         assert_eq!(
