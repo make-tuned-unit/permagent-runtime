@@ -32,6 +32,19 @@ describe('resolvePairingBase', () => {
     expect(resolvePairingBase({ serveUrl: null, typedHost: '', fallbackBase: 'http://mac.tail1.ts.net' }))
       .toBe('http://mac.tail1.ts.net');
   });
+  it('accepts only an http(s) scheme on a typed host', () => {
+    expect(resolvePairingBase({ serveUrl: null, typedHost: 'https://mac.tail1.ts.net', fallbackBase: loop }))
+      .toBe('https://mac.tail1.ts.net');
+    for (const t of ['javascript://x', 'ftp://mac.ts.net', 'file://mac.ts.net']) {
+      expect(resolvePairingBase({ serveUrl: null, typedHost: t, fallbackBase: loop })).toBeNull();
+    }
+  });
+  it('treats [::], v4-mapped loopback and trailing-dot forms as loopback', () => {
+    for (const h of ['[::]', '[::ffff:127.0.0.1]', 'localhost.', '127.0.0.1.']) {
+      expect(isLoopbackHost(h), h).toBe(true);
+      expect(resolvePairingBase({ serveUrl: null, typedHost: h, fallbackBase: loop }), h).toBeNull();
+    }
+  });
   it('classifies loopback hosts', () => {
     for (const h of ['localhost', '127.0.0.1', '[::1]', '0.0.0.0']) expect(isLoopbackHost(h)).toBe(true);
     expect(isLoopbackHost('mac.ts.net')).toBe(false);

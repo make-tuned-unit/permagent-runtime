@@ -6,8 +6,8 @@
  *  Remote access" message instead of a QR. */
 
 export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0'
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '::' || h === '0.0.0.0' || h.startsWith('::ffff:7f') || h.startsWith('::ffff:127.')
     || /^127\.\d+\.\d+\.\d+$/.test(h);
 }
 
@@ -39,7 +39,8 @@ export function resolvePairingBase(opts: {
   if (typed) {
     const u = parseBase(typed);
     if (!u || isLoopbackHost(u.hostname)) return null;
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(typed)) return typed; // explicit scheme: as typed
+    if (/^https?:\/\//i.test(typed)) return typed; // explicit http(s): as typed
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(typed)) return null; // any other scheme is not a pairing base
     // Tailscale Serve publishes on :80/:443, never the local hub port, and an
     // explicit port from the user always wins.
     const explicitPort = u.port !== '' || /:\d+$/.test(typed);
