@@ -99,8 +99,14 @@ struct CaptureSyncStore: Sendable {
 
     /// Every capture's state, plus the keys whose file exists but is unreadable. The
     /// drain skips those for the pass: not sent, not held, not re-asked.
-    func allWithUnreadable() -> (states: [UUID: CaptureSyncState], unreadable: Set<UUID>) {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return ([:], []) }
+    /// `listable` is false when the state directory EXISTS but cannot be listed: that is
+    /// "unknown", not "never tried", so the pass must be skipped (listing nothing would
+    /// make every capture look fresh and re-send or re-prompt). A directory that is
+    /// simply missing is a normal first run.
+    func allWithUnreadable() -> (states: [UUID: CaptureSyncState], unreadable: Set<UUID>, listable: Bool) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else {
+            return ([:], [], !FileManager.default.fileExists(atPath: stateDir.path))
+        }
         var states: [UUID: CaptureSyncState] = [:]
         var unreadable: Set<UUID> = []
         for name in names where name.hasSuffix(".json") {
@@ -110,7 +116,7 @@ struct CaptureSyncStore: Sendable {
             case .unreadable: unreadable.insert(key)
             }
         }
-        return (states, unreadable)
+        return (states, unreadable, true)
     }
 
     func all() -> [UUID: CaptureSyncState] { allWithUnreadable().states }

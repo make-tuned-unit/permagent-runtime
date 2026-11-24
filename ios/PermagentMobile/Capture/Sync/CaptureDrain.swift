@@ -68,6 +68,8 @@ struct CaptureDrainReport: Equatable, Sendable {
     var noPairing = false
     /// Another pass was already running.
     var busy = false
+    /// The sync-state directory exists but could not be listed, so the pass was skipped.
+    var stateUnreadable = false
 }
 
 @MainActor
@@ -112,6 +114,8 @@ final class CaptureDrain: ObservableObject {
         let records: [CaptureRecord]
         let states: [UUID: CaptureSyncState]
         let unreadable: Set<UUID>
+        /// False when the state directory exists but could not be listed: skip, don't guess.
+        let listable: Bool
         let promptedFor: String?
     }
 
@@ -124,7 +128,7 @@ final class CaptureDrain: ObservableObject {
             return (store.list(quarantining: false).records, sync.allWithUnreadable(), sync.promptedFor())
         }.value
         return Snapshot(store: store, config: config, records: records, states: read.states,
-                        unreadable: read.unreadable, promptedFor: promptedFor)
+                        unreadable: read.unreadable, listable: read.listable, promptedFor: promptedFor)
     }
 
     /// Recompute what is held and whether the one-time prompt is due.
@@ -133,6 +137,7 @@ final class CaptureDrain: ObservableObject {
             held = []; promptPending = false; hostName = nil
             return
         }
+        guard snap.listable else { return }
         let current = CurrentHub(config: snap.config)
         let plan = CaptureDrainPlanner.plan(records: snap.records, states: snap.states, current: current,
                                             now: clock(), unreadable: snap.unreadable)
@@ -168,6 +173,9 @@ final class CaptureDrain: ObservableObject {
             await refresh()
             return report
         }
+        // The sync state could not be listed: nothing is known about what was tried or
+        // approved, so this pass sends nothing and asks nothing.
+        guard snap.listable else { rerunRequested = false; report.stateUnreadable = true; return report }
 
         let sync = CaptureSyncStore(root: snap.store.root)
         let current = CurrentHub(config: snap.config)

@@ -636,6 +636,26 @@ final class CaptureDrainEngineTests: XCTestCase {
         XCTAssertTrue(sync.read(kept.idempotencyKey).localOnly)
     }
 
+    func testAStateDirectoryThatCannotBeListedSkipsThePassInsteadOfReadingAsNeverTried() async throws {
+        let kept = try save("kept-dir", binding: "hub-A")
+        var s = CaptureSyncState(); s.localOnly = true
+        try sync.write(s, for: kept.idempotencyKey)
+        let dir = root.appendingPathComponent("state")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        XCTAssertFalse(sync.allWithUnreadable().listable)
+
+        let report = await engine().drain()
+        XCTAssertTrue(report.stateUnreadable)
+        XCTAssertEqual(report.sent, 0)
+        XCTAssertTrue(transport.sent.isEmpty, "an unlistable state directory must not read as nothing-tried-yet")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        XCTAssertTrue(sync.allWithUnreadable().listable)
+        XCTAssertTrue(CaptureSyncStore(root: root.appendingPathComponent("never-made")).allWithUnreadable().listable,
+                      "a directory that is simply missing is a normal first run")
+    }
+
     func testAMissingStateFileIsStillJustNeverTried() async throws {
         let r = try save("fresh", binding: "hub-A")
         XCTAssertEqual(sync.readStrict(r.idempotencyKey), .state(CaptureSyncState()))
