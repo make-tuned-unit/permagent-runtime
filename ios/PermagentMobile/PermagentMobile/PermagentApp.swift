@@ -337,6 +337,26 @@ final class HubSession: ObservableObject {
         }
     }
 
+    /// `POST /api/devices/{old id}/revoke`, authenticated with the OLD token. Silent: a
+    /// 401 means the old token was already invalid, anything else is ignored. It never
+    /// throws and never touches the new pairing. The id is always the caller's own, which
+    /// is the only thing the hub accepts from a device.
+    static func revokeOldDevice(_ request: OldPairingRevocation.Request) async {
+        var url = request.baseURL.appendingPathComponent("/api/devices")
+        url.appendPathComponent(request.deviceId)
+        url.appendPathComponent("revoke")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("Bearer \(request.oldToken)", forHTTPHeaderField: "Authorization")
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            NSLog("permagent-pair: old device entry: no answer (ignored)")
+            return
+        }
+        NSLog("permagent-pair: old device entry: %@", String(describing: OldPairingRevocation.outcome(statusCode: http.statusCode)))
+    }
+
     /// `GET /api/hub/identity` with the pairing's own bearer: the hub's install id,
     /// or nil if it cannot or will not say (older hub, unreachable, rejected).
     static func fetchHubId(config: HubConfig, timeout: TimeInterval = 8) async -> String? {
@@ -442,7 +462,13 @@ extension PairingFlow {
         verifyToken: { config in await HubSession.verifyToken(config) },
         commit: { config in await APIClient.shared.pair(config) },
         publishBinding: { config in await HubSession.publishCaptureBinding(config: config) },
-        fetchHubId: { config in await HubSession.fetchHubId(config: config) }
+        fetchHubId: { config in await HubSession.fetchHubId(config: config) },
+        previousPairing: {
+            // Only a pairing that READ cleanly counts; an unreadable Keychain revokes nothing.
+            if case .found(let config) = KeychainStore.loadResult() { return config }
+            return nil
+        },
+        revokeOldDevice: { request in await HubSession.revokeOldDevice(request) }
     ) }
 }
 

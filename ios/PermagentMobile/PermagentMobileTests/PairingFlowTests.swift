@@ -82,18 +82,24 @@ final class PairingFlowTests: XCTestCase {
     private let oldConfig = HubConfig(baseURL: URL(string: "http://old-mac.ts.net")!, token: "old-token")
 
     /// A flow wired to an in-memory "keychain" (`stored`) and the real marker writer on a temp store.
+    final class Revokes: @unchecked Sendable { var requests: [OldPairingRevocation.Request] = []; var order: [String] = [] }
+
     private func flow(claim: Result<PairingClaim, HubPairingError>,
                       verify: Result<Void, HubPairingError> = .success(()),
                       saves: Bool = true,
                       learnedHubId: String? = nil,
+                      previous: HubConfig? = nil,
+                      revokes: Revokes = Revokes(),
                       stored: Box) -> PairingFlow {
         let marker = StoreBox(store)
         return PairingFlow(
             exchangeClaim: { _, _ in claim },
             verifyToken: { _ in verify },
-            commit: { if saves { stored.config = $0 }; return saves },
+            commit: { if saves { stored.config = $0 }; revokes.order.append("commit"); return saves },
             publishBinding: { config in await PairingMarker.publish(hubId: config.hubId, baseURL: config.baseURL, store: marker.store) },
-            fetchHubId: { _ in learnedHubId }
+            fetchHubId: { _ in learnedHubId },
+            previousPairing: { previous },
+            revokeOldDevice: { revokes.order.append("revoke"); revokes.requests.append($0) }
         )
     }
     final class StoreBox: @unchecked Sendable { let store: CaptureStore; init(_ s: CaptureStore) { store = s } }
@@ -321,5 +327,124 @@ final class PairingHubIdUpdateTests: XCTestCase {
 
     func testAnEmptyIdIsNotAnId() {
         XCTAssertNil(PairingHubIdUpdate.updated(current: .found(a), expected: a, hubId: ""))
+    }
+}
+
+// Same Mac, new pairing: the old device entry is revoked with the OLD token (owner decision).
+final class OldPairingRevocationTests: XCTestCase {
+    private let base = URL(string: "http://my-mac.tail1234.ts.net")!
+    private func old(hub: String? = "hub-A", device: String? = "dev-OLD", token: String = "tok-OLD") -> HubConfig {
+        HubConfig(baseURL: URL(string: "http://old-address.ts.net")!, token: token, deviceId: device, hubId: hub)
+    }
+    private func new(hub: String? = "hub-A", device: String? = "dev-NEW", token: String = "tok-NEW") -> HubConfig {
+        HubConfig(baseURL: base, token: token, deviceId: device, hubId: hub)
+    }
+
+    func testTheSameMacRevokesTheOldEntryWithTheOldTokenAndItsOwnId() {
+        let r = OldPairingRevocation.request(old: old(), new: new())
+        XCTAssertEqual(r, OldPairingRevocation.Request(baseURL: base, deviceId: "dev-OLD", oldToken: "tok-OLD"))
+    }
+
+    func testADifferentMacIsLeftAlone() {
+        XCTAssertNil(OldPairingRevocation.request(old: old(hub: "hub-A"), new: new(hub: "hub-B")))
+    }
+
+    func testAnUnknownHubIdOnEitherSideIsLeftAlone() {
+        XCTAssertNil(OldPairingRevocation.request(old: old(hub: nil), new: new(hub: "hub-A")), "old pairing predates hub ids")
+        XCTAssertNil(OldPairingRevocation.request(old: old(hub: "hub-A"), new: new(hub: nil)), "the new hub cannot name itself")
+        XCTAssertNil(OldPairingRevocation.request(old: old(hub: nil), new: new(hub: nil)), "nil never equals nil")
+        XCTAssertNil(OldPairingRevocation.request(old: old(hub: ""), new: new(hub: "")), "empty is not an id")
+    }
+
+    func testNoOldPairingOrALegacyOneWithoutADeviceIdRevokesNothing() {
+        XCTAssertNil(OldPairingRevocation.request(old: nil, new: new()))
+        XCTAssertNil(OldPairingRevocation.request(old: old(device: nil), new: new()))
+        XCTAssertNil(OldPairingRevocation.request(old: old(), new: new(device: nil)))
+    }
+
+    func testTheSameEntryOrTheSameTokenIsNeverRevoked() {
+        XCTAssertNil(OldPairingRevocation.request(old: old(device: "dev-X"), new: new(device: "dev-X")),
+                     "revoking the entry we just claimed would undo the pairing")
+        XCTAssertNil(OldPairingRevocation.request(old: old(token: "same"), new: new(token: "same")))
+        XCTAssertNil(OldPairingRevocation.request(old: old(token: ""), new: new()))
+    }
+
+    func testTheHubsAnswerNeverBecomesAnAlarm() {
+        XCTAssertEqual(OldPairingRevocation.outcome(statusCode: 200), .revoked)
+        for code in [401, 403, 404] { XCTAssertEqual(OldPairingRevocation.outcome(statusCode: code), .alreadyGone, "\(code): the old token is already invalid") }
+        XCTAssertEqual(OldPairingRevocation.outcome(statusCode: 500), .failed)
+    }
+}
+
+final class PairingFlowRevokesOldDeviceTests: XCTestCase {
+    private var root: URL!
+    private var store: CaptureStore!
+    override func setUp() {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("pairing-revoke-\(UUID().uuidString)")
+        store = CaptureStore(root: root)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+    private let oldSameMac = HubConfig(baseURL: URL(string: "http://old.ts.net")!, token: "tok-OLD", deviceId: "dev-OLD", hubId: "hub-A")
+
+    private func flow(previous: HubConfig?, claimHub: String?, saves: Bool = true, revokes: PairingFlowTests.Revokes,
+                      stored: PairingFlowTests.Box) -> PairingFlow {
+        let marker = PairingFlowTests.StoreBox(store)
+        return PairingFlow(
+            exchangeClaim: { _, _ in .success(PairingClaim(token: "tok-NEW", deviceId: "dev-NEW", hubId: claimHub)) },
+            verifyToken: { _ in .success(()) },
+            commit: { if saves { stored.config = $0 }; revokes.order.append("commit"); return saves },
+            publishBinding: { await PairingMarker.publish(hubId: $0.hubId, baseURL: $0.baseURL, store: marker.store) },
+            previousPairing: { previous },
+            revokeOldDevice: { revokes.order.append("revoke"); revokes.requests.append($0) }
+        )
+    }
+
+    func testSameMacRePairRevokesTheOldEntryOnlyAfterTheNewPairingIsSaved() async {
+        let revokes = PairingFlowTests.Revokes(), stored = PairingFlowTests.Box(oldSameMac)
+        let result = await flow(previous: oldSameMac, claimHub: "hub-A", revokes: revokes, stored: stored)
+            .run(url: "http://my-mac.tail1234.ts.net/ui/#claim=good")
+        guard case .success(let hub) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(revokes.order, ["commit", "revoke"], "the old token is used only after the new pairing is saved")
+        XCTAssertEqual(revokes.requests, [OldPairingRevocation.Request(baseURL: hub.config.baseURL, deviceId: "dev-OLD", oldToken: "tok-OLD")])
+        XCTAssertEqual(stored.config, hub.config)
+        XCTAssertEqual(hub.config.token, "tok-NEW", "the new token is the one that is kept")
+    }
+
+    func testADifferentMacRevokesNothing() async {
+        let revokes = PairingFlowTests.Revokes(), stored = PairingFlowTests.Box(oldSameMac)
+        _ = await flow(previous: oldSameMac, claimHub: "hub-OTHER", revokes: revokes, stored: stored)
+            .run(url: "http://other.ts.net/ui/#claim=good")
+        XCTAssertTrue(revokes.requests.isEmpty)
+    }
+
+    func testAnOldPairingWithNoHubIdOrANewHubWithNoIdRevokesNothing() async {
+        var noId = oldSameMac; noId.hubId = nil
+        for (previous, claimHub) in [(noId, "hub-A"), (oldSameMac, nil), (nil, "hub-A")] as [(HubConfig?, String?)] {
+            let revokes = PairingFlowTests.Revokes(), stored = PairingFlowTests.Box(previous)
+            let result = await flow(previous: previous, claimHub: claimHub, revokes: revokes, stored: stored)
+                .run(url: "http://my-mac.tail1234.ts.net/ui/#claim=good")
+            guard case .success = result else { return XCTFail("the new pairing must still succeed: \(result)") }
+            XCTAssertTrue(revokes.requests.isEmpty)
+        }
+    }
+
+    func testAFailedSaveRevokesNothingAndKeepsTheOldPairingUsable() async {
+        let revokes = PairingFlowTests.Revokes(), stored = PairingFlowTests.Box(oldSameMac)
+        let result = await flow(previous: oldSameMac, claimHub: "hub-A", saves: false, revokes: revokes, stored: stored)
+            .run(url: "http://my-mac.tail1234.ts.net/ui/#claim=good")
+        guard case .failure(.couldNotSave) = result else { return XCTFail("\(result)") }
+        XCTAssertTrue(revokes.requests.isEmpty, "the old token is still the only working credential")
+        XCTAssertEqual(stored.config, oldSameMac)
+    }
+
+    func testTheRevokeCallCannotBreakTheNewPairing() async {
+        // The closure cannot throw and returns nothing, so however it fares the pairing stands.
+        let revokes = PairingFlowTests.Revokes(), stored = PairingFlowTests.Box(oldSameMac)
+        let result = await flow(previous: oldSameMac, claimHub: "hub-A", revokes: revokes, stored: stored)
+            .run(url: "http://my-mac.tail1234.ts.net/ui/#claim=good")
+        guard case .success(let hub) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(stored.config?.token, "tok-NEW")
+        XCTAssertEqual(store.currentPairing()?.hubBinding, hub.config.hubId)
     }
 }

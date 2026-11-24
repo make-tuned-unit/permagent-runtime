@@ -144,6 +144,13 @@ struct PairingFlow: Sendable {
     /// (`GET /api/hub/identity`), when the claim response did not carry one.
     /// Best effort: nil means "could not learn it", never an error.
     var fetchHubId: @Sendable (_ config: HubConfig) async -> String? = { _ in nil }
+    /// The pairing the phone holds BEFORE this one (read from the Keychain before the
+    /// commit overwrites it), so the old device entry can be revoked afterwards.
+    var previousPairing: @Sendable () async -> HubConfig? = { nil }
+    /// Ask the hub to revoke the OLD device entry, using the OLD bearer token as
+    /// proof of possession. Best effort and silent: it returns nothing and cannot
+    /// throw, so it can never break the new pairing.
+    var revokeOldDevice: @Sendable (_ request: OldPairingRevocation.Request) async -> Void = { _ in }
 
     func run(url: String) async -> Result<PairedHub, HubPairingError> {
         guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
@@ -159,6 +166,9 @@ struct PairingFlow: Sendable {
                 .map { String($0.dropFirst(key.count + 1)) }
         }
 
+        // Read before the commit overwrites the Keychain item: the old token is held in
+        // memory only until the new pairing is saved, then used once and dropped.
+        let previous = await previousPairing()
         var config: HubConfig
         if let code = fragmentValue("claim"), !code.isEmpty {
             switch await exchangeClaim(code, base) {
@@ -180,7 +190,54 @@ struct PairingFlow: Sendable {
         // marker never names a pairing the Keychain does not hold.
         guard await commit(config) else { return .failure(.couldNotSave) }
         await publishBinding(config)
+        // Same Mac, new pairing: the phone's OLD device entry is now dead weight on the
+        // hub (and a live bearer token). Revoke it with its own token. Only after the new
+        // pairing is saved, and a failure changes nothing.
+        if let request = OldPairingRevocation.request(old: previous, new: config) {
+            await revokeOldDevice(request)
+        }
         return .success(PairedHub(config: config))
+    }
+}
+
+/// Re-pairing with the SAME Mac mints a new device entry and leaves the old one valid.
+/// This decides whether the phone should revoke the old one, and how.
+///
+/// Proof of possession: the request is authenticated with the OLD bearer token, and the
+/// hub only lets a device revoke ITSELF (`POST /api/devices/{id}/revoke` answers 403 for
+/// any id that is not the caller's own, so nothing here can name another device).
+/// Only when both pairings carry the same hub install id (the same Mac), and are
+/// genuinely different entries. A different Mac, an unknown id on either side, a legacy
+/// pairing with no device id, or the same token all mean: do nothing.
+enum OldPairingRevocation {
+    struct Request: Equatable, Sendable {
+        /// The hub to ask: the one just paired with (it is the same Mac by install id).
+        let baseURL: URL
+        /// The old device entry's id: always the caller's OWN id on the old token.
+        let deviceId: String
+        /// The old bearer token, used as the credential for this one call.
+        let oldToken: String
+    }
+
+    static func request(old: HubConfig?, new: HubConfig) -> Request? {
+        guard let old,
+              let oldHub = old.hubId, !oldHub.isEmpty,
+              let newHub = new.hubId, newHub == oldHub,
+              let oldDevice = old.deviceId, !oldDevice.isEmpty,
+              let newDevice = new.deviceId, newDevice != oldDevice,
+              !old.token.isEmpty, old.token != new.token
+        else { return nil }
+        return Request(baseURL: new.baseURL, deviceId: oldDevice, oldToken: old.token)
+    }
+
+    /// What the hub's answer means. None of it is shown to the owner.
+    enum Outcome: Equatable { case revoked, alreadyGone, failed }
+    static func outcome(statusCode: Int) -> Outcome {
+        switch statusCode {
+        case 200..<300: .revoked
+        case 401, 403, 404: .alreadyGone   // the old token is already invalid, or the entry is gone
+        default: .failed
+        }
     }
 }
 

@@ -452,4 +452,58 @@ mod tests {
         );
         assert!(!state.device_registry.get(&a.id).unwrap().revoked);
     }
+
+    /// Owner decision 2026-11-24: when a phone re-pairs with the SAME Mac, its OLD
+    /// device entry is revoked with the OLD bearer token (proof of possession). The hub
+    /// already lets a device revoke ITSELF and only itself, which is all that needs. This
+    /// pins the properties the phone relies on: the new entry keeps working, nobody but the
+    /// old token can retire the old entry, an id in a request body is never obeyed, and a
+    /// repeat with the dead token is a plain 401 that changes nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn an_old_device_entry_revokes_itself_and_leaves_its_replacement_working() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let (old_token, old) = state.device_registry.pair("Capture re-pair: old entry");
+        let (new_token, new) = state.device_registry.pair("Capture re-pair: new entry");
+        let app = crate::routes::configure(state.clone());
+        let revoke_old = format!("/api/devices/{}/revoke", old.id);
+
+        // The NEW token is another device: it cannot retire the old entry (403).
+        assert_eq!(
+            call(&app, "POST", &revoke_old, &new_token, None).await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!state.device_registry.get(&old.id).unwrap().revoked);
+
+        // The OLD token revokes itself. A body naming the OTHER device is ignored: the hub
+        // revokes only the id in the path, and only when it is the caller's own.
+        let body = format!(r#"{{"id":"{}","device_id":"{}"}}"#, new.id, new.id);
+        assert_eq!(
+            call(&app, "POST", &revoke_old, &old_token, Some(body.as_str())).await,
+            StatusCode::OK
+        );
+        assert!(state.device_registry.get(&old.id).unwrap().revoked);
+        assert!(
+            !state.device_registry.get(&new.id).unwrap().revoked,
+            "the replacement is untouched"
+        );
+
+        // The old token is dead; the new one still works.
+        assert_eq!(
+            call(&app, "GET", "/api/devices", &old_token, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/devices", &new_token, None).await,
+            StatusCode::OK
+        );
+
+        // Repeating the call with the dead token is a plain 401 and changes nothing.
+        assert_eq!(
+            call(&app, "POST", &revoke_old, &old_token, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(!state.device_registry.get(&new.id).unwrap().revoked);
+    }
 }
