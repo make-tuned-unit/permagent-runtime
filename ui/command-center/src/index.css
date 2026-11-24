@@ -103,7 +103,14 @@ html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-home-cell 
 }
 /* The hero tile (what needs you) takes the one accent hairline on its left edge. */
 html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-home-cell[data-home-section='attention'] [data-home-card-body] > * {
-  box-shadow: inset 2px 0 0 0 var(--pa-accent-text), var(--glass-card-shadow) !important;
+  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--pa-accent-text) 65%, transparent), var(--glass-card-shadow) !important;
+}
+/* The view header over the field stays transparent (nothing scrolls under it
+   there), so the field runs up to the top of the canvas instead of being cut
+   by a flat band. */
+html.native-vibrancy[data-glass-direction='full'] .pa-field-scope [data-testid='view-header'] {
+  background: transparent !important;
+  box-shadow: none !important;
 }
 /* Settings groups and the settings nav are slabs. */
 html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-set-group,
