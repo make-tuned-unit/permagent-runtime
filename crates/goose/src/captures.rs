@@ -613,20 +613,21 @@ mod tests {
 
     #[test]
     fn size_limits_are_enforced_per_field() {
+        // The limit counts graphemes with 5% slack (see `exceeds`), so "over" here means 10% over.
         let mut i = incoming();
-        i.user_note = Some("n".repeat(MAX_NOTE_LEN + 1));
+        i.user_note = Some("n".repeat(MAX_NOTE_LEN * 11 / 10));
         assert!(validate(i).is_err());
         let mut i = incoming();
-        i.shared_text = Some("s".repeat(MAX_SHARED_TEXT_LEN + 1));
+        i.shared_text = Some("s".repeat(MAX_SHARED_TEXT_LEN * 11 / 10));
         assert!(validate(i).is_err());
         let mut i = incoming();
-        i.quoted_text = Some("q".repeat(MAX_QUOTED_TEXT_LEN + 1));
+        i.quoted_text = Some("q".repeat(MAX_QUOTED_TEXT_LEN * 11 / 10));
         assert!(validate(i).is_err());
         let mut i = incoming();
-        i.original_url = Some(format!("https://example.com/{}", "a".repeat(MAX_URL_LEN)));
+        i.original_url = Some(format!("https://example.com/{}", "a".repeat(MAX_URL_LEN * 11 / 10)));
         assert!(validate(i).is_err());
         let mut i = incoming();
-        i.hub_binding = Some("h".repeat(MAX_BINDING_LEN + 1));
+        i.hub_binding = Some("h".repeat(MAX_BINDING_LEN * 11 / 10));
         assert!(validate(i).is_err());
         let mut i = incoming();
         i.user_note = Some("n".repeat(MAX_NOTE_LEN));
