@@ -10,6 +10,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useRef, us
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import { concentric, duration, ease, font, inkOnTrim, radius, space, tabularNums, type, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { getOnGlassColors } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { api, apiFetch, uploadFinanceStatement } from '../../lib/api';
 import { ViewHeader } from '../common/ViewHeader';
@@ -25,7 +26,6 @@ import { GLOSSARY } from '../../lib/vocabulary';
 import { AGENT_TRIM } from '../world/shared/palette';
 import { PolybotKeys } from './PolybotKeys';
 import { FundamentalsKey } from './FundamentalsKey';
-import { sparklinePolyline, sparklineZeroY } from '../grow/growthTrend';
 import {
   BASE_CURRENCY,
   DISPLAY_CURRENCIES,
@@ -60,6 +60,11 @@ import { Tooltip } from '../common/Tooltip';
 import { classifyQuoteError, unknownSymbolHint } from './quoteError';
 import { Expand } from '../common/Expand';
 import { GlassView } from '../common/GlassView';
+import { SolidPlane } from '../common/SolidPlane';
+import { Slab } from '../common/Slab';
+import { cardAttrs, cardSurface } from '../common/Card';
+import { FiUploadCloud } from 'react-icons/fi';
+import { HeroStat, fmtPct, pctChange } from './FinanceHero';
 
 /** Keep each selected area readable at the width left by docked panels. */
 const FINANCE_CSS = `
@@ -407,7 +412,9 @@ function toneFor(n: number | null | undefined, colors: ThemeColors): string {
 }
 
 export function FinanceView() {
-  const { colors } = useTheme();
+  // Everything below the GlassView is printed on glass: use the on-glass inks.
+  useTheme();
+  const colors = getOnGlassColors();
   const [board, setBoard] = useState<FinanceBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -852,23 +859,39 @@ function SummaryStrip({
 
 function HoldingsSummary({ board, colors }: { board: FinanceBoard; colors: ThemeColors }) {
   const money = useMoney();
+  const h = board.holdings;
+  const trend = h.trend ?? [];
+  const empty = h.rows.length === 0;
+  const change = trend.length >= 2 ? trend[trend.length - 1] - trend[trend.length - 2] : null;
+  const caption = (
+    <>
+      Net P&amp;L · {h.openCount} open
+      {' · '}
+      {h.source === 'picker' ? 'Picker journal' : 'local ledger'}
+    </>
+  );
   return (
-        <Card colors={colors} testId="finance-holdings-card">
-          <Eyebrow colors={colors}>Holdings</Eyebrow>
-          {board.holdings.rows.length === 0
-            ? <p style={{ color: colors.textMuted }}>No trades recorded. This ledger does not represent a connected portfolio.</p>
-            : <Hero colors={colors} value={money.signed(board.holdings.netPnl)} tone={toneFor(board.holdings.netPnl, colors)} />}
-          <div style={{ ...type.caption, color: colors.textMuted, marginTop: space.xs }}>
-            Net P&amp;L · {board.holdings.openCount} open
-            {' · '}
-            {board.holdings.source === 'picker' ? 'Picker journal' : 'local ledger'}
-          </div>
-          <div style={{ display: 'flex', gap: 14, marginTop: space.lg, flexWrap: 'wrap' }}>
-            <Mini colors={colors} label="Unrealized" value={money.signed(board.holdings.netUnrealized)} tone={toneFor(board.holdings.netUnrealized, colors)} />
-            <Mini colors={colors} label="Realized" value={money.signed(board.holdings.netRealized)} tone={toneFor(board.holdings.netRealized, colors)} />
-          </div>
-          <HoldingsSparkline values={board.holdings.trend ?? []} colors={colors} />
-        </Card>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: space.xl }}>
+      <HeroStat
+        colors={colors}
+        testId="finance-holdings-card"
+        label="Holdings"
+        value={empty ? '—' : money.signed(h.netPnl)}
+        tone={empty ? undefined : toneFor(h.netPnl, colors)}
+        caption={empty
+          ? 'No trades recorded. This ledger does not represent a connected portfolio. Record one under Lots below and the P&L and its trend land here.'
+          : caption}
+        delta={change == null ? null : {
+          text: money.signed(change), up: change >= 0, tone: change === 0 ? 'flat' : change > 0 ? 'good' : 'bad', label: 'latest move',
+        }}
+        series={trend}
+        seriesLabel="Holdings net P&L trend"
+        seriesTestId="holdings-sparkline"
+        style={{ gridColumn: 'span 2', minWidth: 'min(100%, 320px)' }}
+      />
+      <HeroStat colors={colors} label="Unrealized" value={money.signed(h.netUnrealized)} tone={toneFor(h.netUnrealized, colors)} caption="Open lots, at the last quote" />
+      <HeroStat colors={colors} label="Realized" value={money.signed(h.netRealized)} tone={toneFor(h.netRealized, colors)} caption="Closed lots" />
+    </div>
   );
 }
 
@@ -1365,7 +1388,7 @@ function HoldingsSection({
   };
 
   return (
-    <Card colors={colors}>
+    <Card colors={colors} solid>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: space.xl, marginBottom: space.xl }}>
         <SectionTitle colors={colors}>Lots</SectionTitle>
         <Button
@@ -1665,7 +1688,7 @@ function PicksSection({
   const hidden = ranked.length - visible.length;
 
   return (
-    <Card colors={colors} testId="finance-picks-card">
+    <Card colors={colors} testId="finance-picks-card" solid>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: space.md, marginBottom: space.md }}>
         <SectionTitle colors={colors}>Picks</SectionTitle>
         {/* A bare agent name is not a label — it says who, never what pressing
@@ -1974,103 +1997,138 @@ function HouseholdSection({
   // as a measured zero, so the figures say "—" until there is something to
   // measure (QA 2026-09-24).
   const noData = household.recent.length === 0;
+  const spendSeries = dailySpend(household.recent);
+  const pace = noData ? null : pctChange(household.forecast.runRate30d, household.forecast.runRate90d);
+
+  const dropZone = (
+    <div
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        if (e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
+      }}
+      style={{
+        border: `1px dashed ${dragOver ? colors.cyan : colors.border}`,
+        borderRadius: radius.md,
+        padding: `${space.xl}px ${space.xxl}px`,
+        transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
+        display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap',
+      }}
+    >
+      <span style={{ ...type.small, color: colors.textMuted }}>
+        Drop a CSV, OFX, QFX, or a PDF/screenshot
+      </span>
+      <Button colors={colors} size="regular" type="button" variant={noData ? 'primary' : 'ghost'} disabled={busy} onClick={() => fileRef.current?.click()}>
+        Choose file
+      </Button>
+      <input
+        ref={fileRef}
+        type="file"
+        hidden
+        accept=".csv,.ofx,.qfx,.pdf,.png,.jpg,.jpeg,.webp,.txt"
+        onChange={(e) => {
+          if (e.target.files?.length) onFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      {hint && <p style={{ ...type.caption, color: colors.textMuted, margin: 0, flexBasis: '100%' }}>{hint}</p>}
+    </div>
+  );
 
   return (
-    <Card colors={colors}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
       <SectionTitle colors={colors}>Household</SectionTitle>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: space.xl, margin: '12px 0 16px' }}>
-        <Mini colors={colors} label="30-day run-rate" value={noData ? '—' : money.fmt(household.forecast.runRate30d)} large />
-        <Mini colors={colors} label="90-day run-rate" value={noData ? '—' : money.fmt(household.forecast.runRate90d)} large />
-        <Mini colors={colors} label="Spent (window)" value={noData ? '—' : money.fmt(household.forecast.spend90d)} large />
-        <Mini colors={colors} label="Days" value={noData ? '—' : String(household.forecast.daysUsed)} large />
-      </div>
-      <div
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          if (e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
-        }}
-        style={{
-          border: `1px dashed ${dragOver ? colors.cyan : colors.border}`,
-          borderRadius: radius.sm,
-          padding: `${space.xl}px 14px`,
-          marginBottom: 14,
-          transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
-        }}
-      >
-        <span style={{ ...type.small, color: colors.textMuted }}>
-          Drop a CSV, OFX, QFX, or a PDF/screenshot
-        </span>
-        {' '}
-        <Button colors={colors} size="regular" type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
-          Choose file
-        </Button>
-        <input
-          ref={fileRef}
-          type="file"
-          hidden
-          accept=".csv,.ofx,.qfx,.pdf,.png,.jpg,.jpeg,.webp,.txt"
-          onChange={(e) => {
-            if (e.target.files?.length) onFiles(e.target.files);
-            e.target.value = '';
-          }}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: space.xl }}>
+        <HeroStat
+          colors={colors}
+          label="30-day run-rate"
+          value={noData ? '—' : money.fmt(household.forecast.runRate30d)}
+          delta={pace == null ? null : { text: fmtPct(pace), up: pace >= 0, tone: Math.abs(pace) < 0.5 ? 'flat' : pace > 0 ? 'bad' : 'good', label: 'vs 90-day pace' }}
+          series={spendSeries}
+          seriesLabel="Daily spend across the imported window"
+          seriesColor={colors.textMuted}
+          style={{ gridColumn: 'span 2', minWidth: 'min(100%, 320px)' }}
         />
-        {hint && <p style={{ ...type.caption, color: colors.textMuted, margin: '8px 0 0' }}>{hint}</p>}
+        <HeroStat colors={colors} label="90-day run-rate" value={noData ? '—' : money.fmt(household.forecast.runRate90d)} />
+        <HeroStat colors={colors} label="Spent (window)" value={noData ? '—' : money.fmt(household.forecast.spend90d)}
+          caption={noData ? undefined : `${household.forecast.daysUsed} days of statements`} />
       </div>
+      {noData ? (
+        <Slab style={{ textAlign: 'center', padding: space.huge, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.md }}>
+          <FiUploadCloud size={28} aria-hidden="true" style={{ color: colors.textMuted }} />
+          <p style={{ ...type.body, margin: 0, color: colors.text }}>No imported transactions yet.</p>
+          <p style={{ ...type.caption, margin: 0, color: colors.textMuted }}>Add a statement and the run-rate, pace and categories fill in.</p>
+          <div style={{ width: '100%', maxWidth: 560, marginTop: space.md }}>{dropZone}</div>
+        </Slab>
+      ) : dropZone}
       {household.forecast.byCategory.length > 0 && (
-        <div style={{ display: 'flex', gap: space.xxl, flexWrap: 'wrap', marginBottom: space.xl }}>
+        <div style={{ display: 'flex', gap: space.xl, flexWrap: 'wrap' }}>
           {household.forecast.byCategory.slice(0, 6).map((c) => (
-            <Mini key={c.category} colors={colors} label={c.category} value={money.fmt(c.amount)} />
+            <Card key={c.category} colors={colors}>
+              <Mini colors={colors} label={c.category} value={money.fmt(c.amount)} />
+            </Card>
           ))}
         </div>
       )}
-      {household.recent.length === 0 ? (
-        <p style={{ ...type.small, color: colors.textMuted, margin: 0 }}>No imported transactions yet.</p>
-      ) : (
-        <table style={tableStyle()}>
-          <thead>
-            <tr>
-              <th style={th(colors)}>Date</th>
-              <th style={th(colors)}>Payee</th>
-              <th style={{ ...th(colors), textAlign: 'right' }}>Amount</th>
-              <th style={th(colors)}>Category</th>
-            </tr>
-          </thead>
-          <tbody>
-            {household.recent.map((t) => (
-              <tr key={t.id}>
-                <td style={{ ...td(colors), ...tabularNums, color: colors.textMuted }}>{t.date}</td>
-                <td style={td(colors)}>{t.payee}</td>
-                <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: toneFor(t.amount, colors) }}>
-                  {money.signed(t.amount)}
-                </td>
-                <td style={td(colors)}>
-                  <Select
-                    value={t.category}
-                    disabled={busy}
-                    onChange={(e) => void mutate(() =>
-                      apiFetch(`/api/finance/transactions/${encodeURIComponent(t.id)}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ category: e.target.value }),
-                      }),
-                    )}
-                    wrapperStyle={FIELD_MIN}
-                  >
-                    {CATEGORIES.map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </Select>
-                </td>
+      {!noData && (
+        <SolidPlane tone="surface" padding={space.xxl}>
+          <table style={tableStyle()}>
+            <thead>
+              <tr>
+                <th style={th(colors)}>Date</th>
+                <th style={th(colors)}>Payee</th>
+                <th style={{ ...th(colors), textAlign: 'right' }}>Amount</th>
+                <th style={th(colors)}>Category</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {household.recent.map((t) => (
+                <tr key={t.id}>
+                  <td style={{ ...td(colors), ...tabularNums, color: colors.textMuted }}>{t.date}</td>
+                  <td style={td(colors)}>{t.payee}</td>
+                  <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: toneFor(t.amount, colors) }}>
+                    {money.signed(t.amount)}
+                  </td>
+                  <td style={td(colors)}>
+                    <Select
+                      value={t.category}
+                      disabled={busy}
+                      onChange={(e) => void mutate(() =>
+                        apiFetch(`/api/finance/transactions/${encodeURIComponent(t.id)}`, {
+                          method: 'PATCH',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ category: e.target.value }),
+                        }),
+                      )}
+                      wrapperStyle={FIELD_MIN}
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </Select>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </SolidPlane>
       )}
-    </Card>
+    </div>
   );
+}
+
+/** Daily spend over the imported transactions, oldest first. Expenses are the
+ *  negative amounts; a statement with none negative is read by magnitude. */
+function dailySpend(recent: Transaction[]): number[] {
+  const anyNeg = recent.some((t) => t.amount < 0);
+  const byDay = new Map<string, number>();
+  for (const t of recent) {
+    const v = anyNeg ? (t.amount < 0 ? -t.amount : 0) : Math.abs(t.amount);
+    byDay.set(t.date, (byDay.get(t.date) ?? 0) + v);
+  }
+  return [...byDay.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v);
 }
 
 function WatchlistSection({
@@ -2101,7 +2159,7 @@ function WatchlistSection({
   };
 
   return (
-    <Card colors={colors}>
+    <Card colors={colors} solid>
       <SectionTitle colors={colors}>Watchlist</SectionTitle>
       {board.watchlist.length === 0 && (
         <p style={{ ...type.small, color: colors.textMuted, margin: '0 0 12px' }}>
@@ -2198,7 +2256,7 @@ function NotesSection({
   };
 
   return (
-    <Card colors={colors}>
+    <Card colors={colors} solid>
       <SectionTitle colors={colors}>Notes</SectionTitle>
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg }}>
         {board.notes.map((n) => (
@@ -2237,87 +2295,33 @@ function NotesSection({
   );
 }
 
-function HoldingsSparkline({ values, colors }: { values: number[]; colors: ThemeColors }) {
-  if (values.length < 2) return null;
-  const W = 240;
-  const H = 40;
-  const poly = sparklinePolyline(values, W, H);
-  const zeroY = sparklineZeroY(values, H);
-  const n = values.length;
-  let sumX = 0;
-  let sumY = 0;
-  let sumXY = 0;
-  let sumXX = 0;
-  values.forEach((y, i) => {
-    sumX += i;
-    sumY += y;
-    sumXY += i * y;
-    sumXX += i * i;
-  });
-  const denom = n * sumXX - sumX * sumX || 1;
-  const slope = (n * sumXY - sumX * sumY) / denom;
-  const intercept = (sumY - slope * sumX) / n;
-  const fitted = values.map((_, i) => intercept + slope * i);
-  const min = Math.min(0, ...values);
-  const max = Math.max(0, ...values);
-  const span = max - min || 1;
-  const pad = 2;
-  const innerW = Math.max(1, W - pad * 2);
-  const innerH = Math.max(1, H - pad * 2);
-  const yOf = (v: number) => pad + innerH - ((v - min) / span) * innerH;
-  const x0 = pad;
-  const x1 = pad + innerW;
-  const trend = `${x0.toFixed(1)},${yOf(fitted[0]).toFixed(1)} ${x1.toFixed(1)},${yOf(fitted[n - 1]).toFixed(1)}`;
-
-  return (
-    // F1 pushed this card to the full width of Finance's left column
-    // (~1600px at 2560px wide, QA 2026-09-25) while the chart kept its fixed
-    // 40px height, so a real trend read as a near-flat hairline. The SVG's
-    // own viewBox (240x40, `preserveAspectRatio="none"`) already stretches
-    // non-uniformly to fill whatever box it's given, so giving that box a
-    // sensible height is all this needs — no change to the plotting math.
-    <div style={{ marginTop: space.lg, height: 'clamp(120px, 12vw, 200px)' }}>
-      <svg
-        data-testid="holdings-sparkline"
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        width="100%"
-        height="100%"
-        role="img"
-        aria-label="Holdings net P&L trend"
-        style={{ display: 'block' }}
-      >
-        {zeroY != null && (
-          <line x1={0} x2={W} y1={zeroY} y2={zeroY} stroke={colors.border} strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        )}
-        {poly && (
-          <polyline points={poly} fill="none" stroke={colors.success} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-        )}
-        <polyline points={trend} fill="none" stroke={AGENT_TRIM.financier} strokeWidth={1.25} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
-      </svg>
-    </div>
-  );
-}
-
 function Card({
-  children, colors, warn, testId,
+  children, colors, warn, testId, solid,
 }: {
   children: ReactNode;
   colors: ThemeColors;
   warn?: boolean;
   testId?: string;
+  /** A reading surface (a table, a long list, a form): a SolidPlane, not glass. */
+  solid?: boolean;
 }) {
+  const edge = warn ? `1px solid ${warnFill(colors.warning, 0.45)}` : undefined;
+  if (solid) {
+    return (
+      <SolidPlane as="section" tone="surface" padding={space.xxl} data-testid={testId}
+        style={edge ? { border: edge } : undefined}>
+        {children}
+      </SolidPlane>
+    );
+  }
   return (
     <section
+      {...cardAttrs}
       data-testid={testId}
       style={{
-        // Resting tint, not a hand-rolled per-theme rgba ternary — the same
-        // white-alpha-idiom replacement Reduce Transparency and every hover
-        // fill in the app already read from (see fillSubtle in tokens.ts).
-        background: colors.fillSubtle,
-        border: `1px solid ${warn ? warnFill(colors.warning, 0.45) : colors.border}`,
-        borderRadius: radius.lg,
-        padding: `14px ${space.xxl}px`,
+        ...cardSurface(colors),
+        ...(edge ? { border: edge } : {}),
+        padding: space.xxl,
         overflow: 'hidden',
         minWidth: 0,
       }}

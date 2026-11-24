@@ -5,6 +5,8 @@ import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { Button } from '../common/Button';
 import { glassSurface } from '../common/Glass';
+import { Slab } from '../common/Slab';
+import { SolidPlane } from '../common/SolidPlane';
 import { Mobius } from '../mobius/Mobius';
 import { BrainScene, type TypeFilters } from './BrainScene';
 import { useBrainData, type GraphMemory, type GraphEntity } from './useBrainData';
@@ -78,7 +80,6 @@ export function BrainView() {
   // recipe. `glassHi` is reserved for the side panel — the largest surface on
   // this screen, so the most opaque one (D6).
   const glassMat = glassSurface(glass.glass, reduceTransparency);
-  const glassHiMat = glassSurface(glass.glassHi, reduceTransparency);
   // Every floating shell on this screen is a top-level surface anchored to
   // the window edge, so each one takes the outermost concentric radius (D4)
   // rather than a second hand-picked number.
@@ -86,11 +87,6 @@ export function BrainView() {
   // Chips nested one level inside a shell inherit their radius from the
   // shell's own padding via the concentric rule (D4): `max(0, r_outer - pad)`.
   const chipRadius = concentric(shellRadius, 6);
-  // A very faint cyan wash behind the empty/loading/error states. No token
-  // sits at this alpha — `cyanSoft` is 14%, `cyanGlow` is 45% — so this
-  // derives the tint from `colors.cyan` itself rather than writing a fresh
-  // hex literal (filed: a `cyanFaint` token for this and any future ~4% use).
-  const cyanWash = `radial-gradient(ellipse 70% 50% at 50% 45%, ${alpha(colors.cyan, 0.039)} 0%, transparent 70%)`;
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<BrainScene | null>(null);
   // Fit-to-visible-rect (QA 2026-09-25): the header, the bottom time-slider
@@ -470,7 +466,7 @@ export function BrainView() {
 
       {/* List view */}
       {viewMode === 'list' && (
-        <div style={{ position: 'absolute', inset: 0, top: Math.max(64, space.xxl + headerHeight), bottom: Math.max(64, sliderClearance) }}>
+        <SolidPlane tone="surface" style={{ position: 'absolute', inset: 0, top: Math.max(64, space.xxl + headerHeight), left: space.xxl, right: space.xxl, bottom: Math.max(64, sliderClearance) }}>
           <BrainList
             onSelect={onSelect}
             selectedId={selected?.id ?? null}
@@ -483,23 +479,24 @@ export function BrainView() {
             graphMemories={data?.memories ?? []}
             filters={filters}
           />
-        </div>
+        </SolidPlane>
       )}
 
       {sceneError && viewMode === 'graph' && <div role="status" style={{ position: 'absolute', inset: 0,
-        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg,
-        background: colors.surface, zIndex: 11 }}>
-        <p>The graph could not start. Your saved memories are still available in List.</p>
-        <Button colors={colors} size="regular" onClick={() => setViewMode('list')}>Open memory list</Button>
-        <Button colors={colors} size="regular" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
+        display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 11 }}>
+        <Slab style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.lg, textAlign: 'center', maxWidth: 420 }}>
+          <p style={{ margin: 0 }}>The graph could not start. Your saved memories are still available in List.</p>
+          <Button colors={colors} size="regular" variant="primary" onClick={() => setViewMode('list')}>Open memory list</Button>
+          <Button colors={colors} size="regular" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
+        </Slab>
       </div>}
       {/* Empty state overlay */}
       {error && !data && (
         <div style={{
           position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
           alignItems: 'center', justifyContent: 'center', zIndex: 11, gap: space.xl,
-          background: cyanWash,
         }}>
+          <Slab style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.xl, padding: space.huge }}>
           <div style={{ fontSize: textSize.display, color: colors.textMuted }}>◇</div>
           <h2 style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: colors.text }}>
             Can't reach the Brain
@@ -523,6 +520,7 @@ export function BrainView() {
               marginTop: space.xs, lineHeight: 1.5,
             } as CSSProperties}
           >Try again</Button>
+          </Slab>
         </div>
       )}
 
@@ -532,7 +530,6 @@ export function BrainView() {
         <div style={{
           position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
           alignItems: 'center', justifyContent: 'center', zIndex: 10, gap: space.xxl,
-          background: cyanWash,
         }}>
           <Mobius size={160} state={reduceMotion ? 'idle' : 'thinking'} />
           <p style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
@@ -545,15 +542,16 @@ export function BrainView() {
         <div style={{
           position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
           alignItems: 'center', justifyContent: 'center', zIndex: 10,
-          background: cyanWash,
         }}>
-          <Mobius size={200} state="idle" />
-          <h2 style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 700, color: colors.text, marginTop: space.huge }}>
+          <Slab style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: space.huge }}>
+          <Mobius size={160} state="idle" />
+          <h2 style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 700, color: colors.text, marginTop: space.xl, marginBottom: 0 }}>
             Your agent's memory grows here.
           </h2>
-          <p style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.textMuted, marginTop: space.md }}>
+          <p style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.textMuted, marginTop: space.md, marginBottom: 0 }}>
             Begin a conversation.
           </p>
+          </Slab>
         </div>
       )}
 
@@ -774,13 +772,7 @@ export function BrainView() {
         transform: selected ? 'translateX(0)' : 'translateX(105%)',
         transition: `transform ${duration.smooth}ms ${ease.smooth}`,
       }}>
-        <div style={{
-          height: '100%', overflow: 'hidden',
-          ...glassHiMat,
-          border: `1px solid ${colors.borderHi}`,
-          borderRadius: shellRadius, padding: space.huge,
-          display: 'flex', flexDirection: 'column',
-        }}>
+        <SolidPlane tone="surface" radius={shellRadius} padding={space.huge} style={{ height: '100%', position: 'relative', borderColor: colors.borderHi }}>
           {selected && (<>
             {/* Close */}
             <Button size="legacy"
@@ -1165,7 +1157,7 @@ export function BrainView() {
               );
             })()}
           </>)}
-        </div>
+        </SolidPlane>
       </div>
 
       {/* The graph's key. Only in graph mode, and not over an empty or broken
