@@ -11,7 +11,7 @@ const [phase, before, out] = process.argv.slice(2).map(p => path.resolve(p));
 fs.mkdirSync(out, { recursive: true });
 const shot = (dir, backdrop, theme, id) => path.join(dir, `${backdrop}-backdrop`, theme, `${id}.png`);
 async function panel(file, label) {
-  const svg = `<svg width="1280" height="800" xmlns="http://www.w3.org/2000/svg"><rect x="14" y="760" rx="14" width="${28 + label.length * 8.6}" height="28" fill="rgba(0,0,0,0.62)"/><text x="28" y="779" font-family="-apple-system,Helvetica,Arial" font-size="14" font-weight="600" fill="#fff">${label}</text></svg>`;
+  const svg = `<svg width="1280" height="800" xmlns="http://www.w3.org/2000/svg"><rect x="340" y="760" rx="14" width="${28 + label.length * 8.6}" height="28" fill="rgba(0,0,0,0.62)"/><text x="354" y="779" font-family="-apple-system,Helvetica,Arial" font-size="14" font-weight="600" fill="#fff">${label}</text></svg>`;
   return sharp(file).resize(1280, 800).composite([{ input: Buffer.from(svg) }]).png().toBuffer();
 }
 async function sheet(name, panels) {
