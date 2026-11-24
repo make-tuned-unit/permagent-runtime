@@ -486,7 +486,7 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              Started or dismissed; only a copy-test suggestion (a wording change checked against \
              the project's source) can be Sent as one coding goal, marked Done or Verified as \
              shipped, all by the owner, and Send lands only after their Approve and an \
-             independent review. Analyst cards read Not yet checked against the source and cannot \
+             independent review. Analyst cards read Not checked against the source and cannot \
              be sent or verified yet. Read them with observe_app surface grow (project scope)",
         why_it_matters:
             "It is where the user takes a project to market with you. When they want to reach an \

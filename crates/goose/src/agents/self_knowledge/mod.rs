@@ -2669,7 +2669,7 @@ mod tests {
         // suggestions can be Sent, Started, Verified and Done; analyst cards
         // are not yet checked against the source and cannot be sent or verified.
         assert!(brief.contains("copy-test suggestion"));
-        assert!(brief.contains("Not yet checked against the source"));
+        assert!(brief.contains("Not checked against the source"));
         assert!(brief.contains("cannot be sent or verified yet"));
         assert!(brief.contains("only the owner can Send, Verify or mark Done"));
         assert!(brief.contains("Any suggestion can be Started or dismissed"));
