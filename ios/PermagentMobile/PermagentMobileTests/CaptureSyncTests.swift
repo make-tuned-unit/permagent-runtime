@@ -234,15 +234,47 @@ final class CaptureSyncStoreTests: XCTestCase {
     }
 }
 
+final class GateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    func wait() async {
+        await withCheckedContinuation { c in
+            let go = lock.withLock { () -> Bool in
+                if released { return true }
+                continuation = c
+                return false
+            }
+            if go { c.resume() }
+        }
+    }
+    func release() {
+        let c = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            let c = continuation; continuation = nil; return c
+        }
+        c?.resume()
+    }
+}
+
 // ── The engine, with a fake network ──────────────────────────────────────────
 
 final class FakeTransport: CaptureTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var _sent: [CaptureRecord] = []
+    /// When set, the FIRST send waits here until released (a slow pass).
+    var firstSendGate: GateBox?
+    private var gated = false
     var results: [CaptureSendResult] = []      // consumed in order; default accepted
     var sent: [CaptureRecord] { lock.withLock { _sent } }
     func send(_ record: CaptureRecord, to config: HubConfig) async -> CaptureSendResult {
-        lock.withLock {
+        let wait: GateBox? = lock.withLock {
+            if let gate = firstSendGate, !gated { gated = true; return gate }
+            return nil
+        }
+        if let wait { _ = lock.withLock { _sent.append(record) }; await wait.wait()
+            return lock.withLock { results.isEmpty ? .accepted(serverId: "srv-gated") : results.removeFirst() } }
+        return lock.withLock {
             _sent.append(record)
             return results.isEmpty ? .accepted(serverId: "srv-\(_sent.count)") : results.removeFirst()
         }
@@ -532,6 +564,36 @@ final class CaptureDrainEngineTests: XCTestCase {
         try sync.setPromptedFor("host:mac-a.ts.net")
         sync.migrateTarget(from: "host:mac-a.ts.net", to: "hub:hub-A")
         XCTAssertEqual(sync.promptedFor(), "hub:hub-A")
+    }
+
+    // ── A Send tapped while a pass is running is not left waiting (review S4) ──
+
+    func testASendTappedMidPassIsDeliveredByTheQueuedSecondPass() async throws {
+        let mine = try save("mine", binding: "hub-A")       // eligible: the first pass sends it
+        let held = try save("held", binding: nil)           // waits for the owner's Send
+        let gate = GateBox()
+        transport.firstSendGate = gate
+        let e = engine()
+        let firstPass = Task { await e.drain() }
+        for _ in 0..<200 where transport.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(transport.sent.map(\.idempotencyKey), [mine.idempotencyKey], "the first pass is mid-send")
+
+        await e.send([held.idempotencyKey])                 // the owner taps Send while it runs
+        gate.release()
+        _ = await firstPass.value
+        for _ in 0..<300 where !sync.read(held.idempotencyKey).isSynced { try await Task.sleep(for: .milliseconds(10)) }
+
+        XCTAssertTrue(sync.read(mine.idempotencyKey).isSynced)
+        XCTAssertTrue(sync.read(held.idempotencyKey).isSynced, "the approval was not left for the next foreground")
+        XCTAssertEqual(Set(transport.sent.map(\.idempotencyKey)), [mine.idempotencyKey, held.idempotencyKey])
+    }
+
+    func testARequestWhileIdleStillJustRunsOnceAndDoesNotLoop() async throws {
+        _ = try save("mine", binding: "hub-A")
+        let e = engine()
+        _ = await e.drain()
+        _ = await e.drain()
+        XCTAssertEqual(transport.sent.count, 1)
     }
 
 }

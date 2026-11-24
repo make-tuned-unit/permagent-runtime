@@ -89,6 +89,10 @@ final class CaptureDrain: ObservableObject {
     private let transport: CaptureTransport
     private let clock: @Sendable () -> Date
     private var retryTask: Task<Void, Never>?
+    /// A drain was asked for while one was running (an approval, a foreground): run once
+    /// more when the current pass ends, so an approval is never left waiting for the
+    /// next foreground.
+    private var rerunRequested = false
 
     init(transport: CaptureTransport,
          store: @escaping @Sendable () -> CaptureStore? = { CaptureStore.appGroup() },
@@ -152,10 +156,15 @@ final class CaptureDrain: ObservableObject {
     @discardableResult
     func drain() async -> CaptureDrainReport {
         var report = CaptureDrainReport()
-        guard !isDraining else { report.busy = true; return report }
+        guard !isDraining else { rerunRequested = true; report.busy = true; return report }
         isDraining = true
         defer { isDraining = false }
-        guard let snap = await snapshot() else { report.noPairing = true; await refresh(); return report }
+        guard let snap = await snapshot() else {
+            rerunRequested = false
+            report.noPairing = true
+            await refresh()
+            return report
+        }
 
         let sync = CaptureSyncStore(root: snap.store.root)
         let current = CurrentHub(config: snap.config)
@@ -194,7 +203,15 @@ final class CaptureDrain: ObservableObject {
         }
         revision += 1
         await refresh()
-        scheduleRetry(states: states, plan: plan, now: clock())
+        // Asked for again while this pass ran (a Send tapped mid-pass): go once more.
+        // The new pass starts after this one returns, so `isDraining` is false by then.
+        if rerunRequested, !report.authRefused {
+            rerunRequested = false
+            requestDrain()
+        } else {
+            rerunRequested = false
+            scheduleRetry(states: states, plan: plan, now: clock())
+        }
         return report
     }
 
