@@ -778,6 +778,122 @@ mod tests {
         );
     }
 
+    /// A config as `ProviderEntry::normalize_model_config` builds it: canonical
+    /// limits, then a finite materialized output default.
+    fn normalized(provider: &str, model: &str) -> ModelConfig {
+        ModelConfig {
+            model_name: model.to_string(),
+            ..ModelConfig::default()
+        }
+        .with_canonical_limits(provider)
+        .with_explicit_output_default()
+    }
+
+    /// 2026-11-06, QA flow-tests Area 1 (F5): a one-word "hi" on
+    /// `anthropic/claude-haiku-5-5` was refused ("requested bound $8.18,
+    /// ceiling $6.00"). Ported to the app line's published upper bound.
+    #[test]
+    fn default_haiku_5_5_can_reserve_a_hi_turn() {
+        let cfg = normalized("anthropic", "claude-haiku-5-5");
+        assert!(cfg.context_limit.is_some() && cfg.max_tokens.is_some(), "{cfg:?}");
+        let (pricing, provenance) = resolve_pricing("anthropic", "claude-haiku-5-5").unwrap();
+        assert_eq!(provenance, PricingProvenance::PublishedUpperBound);
+        assert_eq!((pricing.input, pricing.output), (Some(0.50), Some(2.50)));
+        let bound = plan_reservation_bound_for_prompt(
+            "anthropic",
+            "claude-haiku-5-5",
+            CostTier::PaidApi,
+            &cfg,
+            DEFAULT_RESERVED_ATTEMPTS,
+            Some(55_310),
+        )
+        .unwrap()
+        .expect("a paid model needs a hold");
+        assert!(bound.amount_usd < 1.0, "a 'hi' turn must reserve well under the cap: {bound:?}");
+    }
+
+    /// B1: the owner's live default spelling. `custom_anthropic_haiku55`
+    /// (`engine: anthropic`, `api.anthropic.com`) used to fall to the
+    /// registry-wide worst case ($71.97 for this prompt) and "hi" was refused
+    /// against the $6 task cap.
+    #[test]
+    fn hi_on_the_custom_anthropic_wrapper_reserves_under_the_task_cap() {
+        const TASK_CAP: f64 = 6.0;
+        let live = crate::providers::canonical::published_prices::wrapper_json(
+            "anthropic",
+            "https://api.anthropic.com",
+            Some("anthropic"),
+        );
+        crate::providers::canonical::published_prices::with_custom_provider_file(
+            "custom_anthropic_haiku55",
+            &live,
+            || {
+                let (_, provenance) =
+                    resolve_pricing("custom_anthropic_haiku55", "claude-haiku-5-5").unwrap();
+                assert_eq!(provenance, PricingProvenance::PublishedUpperBound);
+                // The review's shape: 1M window, reasoning, 32,768 output cap.
+                for cfg in [
+                    ModelConfig {
+                        model_name: "claude-haiku-5-5".to_string(),
+                        context_limit: Some(1_000_000),
+                        max_tokens: Some(32_768),
+                        reasoning: Some(true),
+                        ..ModelConfig::default()
+                    },
+                    normalized("custom_anthropic_haiku55", "claude-haiku-5-5"),
+                ] {
+                    let bound = plan_reservation_bound_for_prompt(
+                        "custom_anthropic_haiku55",
+                        "claude-haiku-5-5",
+                        CostTier::PaidApi,
+                        &cfg,
+                        DEFAULT_RESERVED_ATTEMPTS,
+                        Some(55_310),
+                    )
+                    .unwrap()
+                    .expect("a paid model needs a hold");
+                    assert_eq!(bound.pricing_provenance, PricingProvenance::PublishedUpperBound);
+                    assert!(bound.amount_usd < TASK_CAP, "{bound:?}");
+                }
+            },
+        );
+        // An undeclared wrapper still fails closed at the worst case.
+        let (_, provenance) = resolve_pricing("custom_never_declared", "claude-haiku-5-5").unwrap();
+        assert_eq!(provenance, PricingProvenance::WorstCase);
+    }
+
+    /// 2026-11-06, QA flow-tests Area 4 (F5): `custom_deepseek` /
+    /// `deepseek-v4-{flash,pro}` failed every turn with "maximum output tokens
+    /// are required for a paid reservation". Ported to the app line's numbers.
+    #[test]
+    fn custom_deepseek_reserves_without_goose_max_tokens() {
+        for (model, input, output) in [
+            ("deepseek-v4-flash", 0.30, 1.20),
+            ("deepseek-v4-pro", 1.32, 3.96),
+        ] {
+            let cfg = normalized("custom_deepseek", model);
+            assert!(cfg.context_limit.is_some() && cfg.max_tokens.is_some(), "{model}: {cfg:?}");
+            let (pricing, provenance) = resolve_pricing("custom_deepseek", model).unwrap();
+            assert_eq!(provenance, PricingProvenance::CanonicalExact, "{model}");
+            assert_eq!((pricing.input, pricing.output), (Some(input), Some(output)), "{model}");
+            let bound = plan_reservation_bound_for_prompt(
+                "custom_deepseek",
+                model,
+                CostTier::PaidApi,
+                &cfg,
+                DEFAULT_RESERVED_ATTEMPTS,
+                Some(31_000),
+            )
+            .unwrap()
+            .expect("a paid model needs a hold");
+            // Both are reasoning models: the materialized finite default is
+            // what the hold reserves, not an unbounded vendor maximum.
+            assert!(bound.output_tokens > 0, "{model}: {bound:?}");
+            assert!(bound.output_tokens as i32 <= cfg.max_tokens.unwrap(), "{model}: {bound:?}");
+            assert!(bound.amount_usd < 1.0, "{model}: {bound:?}");
+        }
+    }
+
     #[test]
     fn known_canonical_pricing_is_exact_and_uses_context_capacity() {
         let cfg = config(Some(1_000_000), Some(100_000));
