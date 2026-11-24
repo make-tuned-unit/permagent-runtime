@@ -2739,7 +2739,7 @@ mod tests {
     /// - **Code Mode** varies by disclosure mode; `all_possible_tools()` is the
     ///   union of every mode's `tools_for_disclosure`, so a tool added to any
     ///   branch lands here automatically.
-    fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
+    pub(super) fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
         use crate::agents::platform_extensions::{
             analyze, app_conductor, app_perception, apps, browser, chatrecall, configure_app,
             council, dashboard, desktop, developer, ext_manager, file_to_project, finance,

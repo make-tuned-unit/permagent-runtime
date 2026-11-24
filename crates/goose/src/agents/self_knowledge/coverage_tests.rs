@@ -207,22 +207,111 @@ fn descriptor_prose_names_only_settings_panes_that_exist() {
     );
 }
 
-/// The pane list above is the UI's, not a second opinion: every pane must be a
-/// `label` in `SettingsView.tsx`. Skipped when the UI source is not checked out.
-#[test]
-fn settings_pane_list_matches_the_settings_view() {
+/// The labels of the panes in `SettingsView.tsx`'s `CATEGORIES` block.
+fn settings_view_pane_labels() -> Vec<String> {
     let view =
         manifest_dir().join("../../ui/command-center/src/components/settings/SettingsView.tsx");
-    let Ok(source) = std::fs::read_to_string(&view) else {
-        return;
+    let source = std::fs::read_to_string(&view)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", view.display()));
+    let start = source
+        .find("const CATEGORIES = [")
+        .expect("SettingsView.tsx no longer has a CATEGORIES block; update this test");
+    let block = &source[start..];
+    let end = block.find("\n];").expect("CATEGORIES block is not closed");
+    block[..end]
+        .split("label: '")
+        .skip(1)
+        .filter_map(|rest| rest.split('\'').next().map(String::from))
+        .collect()
+}
+
+/// The pane list above is the UI's, not a second opinion: the two sets must be
+/// equal, so a pane added to or removed from the UI fails here, and a stray
+/// `label:` elsewhere in the file cannot keep a removed pane passing.
+#[test]
+fn settings_pane_list_matches_the_settings_view() {
+    let mut ui = settings_view_pane_labels();
+    ui.sort();
+    let mut ours: Vec<String> = SETTINGS_PANES.iter().map(|p| p.to_string()).collect();
+    ours.sort();
+    assert_eq!(
+        ours, ui,
+        "SETTINGS_PANES differs from the panes in SettingsView.tsx CATEGORIES; a pane was \
+         added, renamed or removed, so descriptors naming panes may be stale"
+    );
+}
+
+/// Pane names that were retired, in any phrasing ("Features row", "the Spend
+/// section"). None may appear in prose the agent reads.
+const RETIRED_PANE_PHRASES: &[&str] = &[
+    "Settings → Features",
+    "Features row",
+    "Features section",
+    "Sovereignty section",
+    "Spend section",
+    "Autonomy section",
+    "Models section",
+    "Search & tools",
+    "Settings → Data sources",
+    "Settings → Watcher",
+    "Settings → Librarian",
+    "Settings → Dev roots",
+    "Settings → Voice",
+    "Settings → Chat",
+    "Settings → Spend",
+    "Settings → Sovereignty",
+    "Settings → Sessions",
+    "Settings → Activity",
+    "Settings → Identity",
+];
+
+/// Files whose text reaches the agent as guidance: tool output, tool
+/// descriptions, lessons, skills and the navigation catalog.
+const AGENT_FACING_SOURCES: &[&str] = &[
+    "src/agents/platform_extensions/configure_app.rs",
+    "src/agents/platform_extensions/council.rs",
+    "src/agents/platform_extensions/finance.rs",
+    "src/agents/platform_extensions/public_apis.rs",
+    "src/agents/platform_extensions/mod.rs",
+    "src/council/mod.rs",
+    "src/council/grow.rs",
+    "src/public_apis.rs",
+    "src/polybot.rs",
+    "src/tool_monitor.rs",
+    "src/concierge.rs",
+    "src/agents/builtin_skills/skills/tour.md",
+    "src/agents/builtin_skills/skills/web_search_setup.md",
+    "../goose-server/src/app_catalog/catalog.yaml",
+    "../goose-server/src/concierge.rs",
+];
+
+#[test]
+fn no_retired_pane_name_reaches_the_agent_in_any_phrasing() {
+    let mut hits = Vec::new();
+    let mut check = |owner: &str, text: &str| {
+        for phrase in RETIRED_PANE_PHRASES {
+            if text.contains(phrase) {
+                hits.push(format!("{owner}: {phrase:?}"));
+            }
+        }
     };
-    for pane in SETTINGS_PANES {
-        assert!(
-            source.contains(&format!("label: '{pane}'")),
-            "SETTINGS_PANES lists {pane:?} but SettingsView.tsx has no pane labelled that; \
-             a pane was renamed or removed, so every descriptor naming it is stale"
-        );
+    for (owner, text) in all_self_knowledge_prose() {
+        check(&owner, &text);
     }
+    for key in crate::agents::platform_extensions::configure_app::WRITABLE_KEYS {
+        check(key.key, key.surface);
+    }
+    for file in AGENT_FACING_SOURCES {
+        let path = manifest_dir().join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        check(file, &text);
+    }
+    assert!(
+        hits.is_empty(),
+        "retired Settings pane names still reach the agent:\n{}",
+        hits.join("\n")
+    );
 }
 
 #[test]
@@ -397,17 +486,33 @@ fn every_daemon_route_module_maps_to_a_descriptor_or_a_reason() {
     }
 }
 
-/// The undescribed routes are a visible backlog, not an exemption: the count
-/// may only go down. Describe one, then lower the number.
+/// The undescribed routes are a visible backlog, not an exemption. The SET is
+/// pinned, so describing one and adding another cannot cancel out, and a new
+/// route cannot hide behind a "plumbing" reason: only the stems listed here may
+/// carry a GAP reason, and every GAP must be listed.
+const KNOWN_ROUTE_GAPS: &[&str] = &[
+    "incidents",
+    "job_health",
+    "model_review",
+    "owner",
+    "tunnel",
+    "workspaces",
+];
+
 #[test]
-fn the_known_undescribed_route_backlog_only_shrinks() {
-    let gaps = ROUTE_COVERAGE
+fn the_known_undescribed_route_gaps_are_exactly_the_pinned_set() {
+    let mut gaps: Vec<&str> = ROUTE_COVERAGE
         .iter()
         .filter(|(_, t)| matches!(t, Err(reason) if reason.starts_with("GAP")))
-        .count();
-    assert!(
-        gaps <= 6,
-        "{gaps} route modules are marked GAP; the audit left 6. Describe one rather than add one"
+        .map(|(stem, _)| *stem)
+        .collect();
+    gaps.sort_unstable();
+    let mut pinned = KNOWN_ROUTE_GAPS.to_vec();
+    pinned.sort_unstable();
+    assert_eq!(
+        gaps, pinned,
+        "the GAP routes changed. Describing one: delete it from KNOWN_ROUTE_GAPS and map it to \
+         a descriptor. A new route needs a descriptor or a plumbing reason, never a new GAP"
     );
 }
 
@@ -418,53 +523,64 @@ fn the_known_undescribed_route_backlog_only_shrinks() {
 const PENDING_CAPABILITIES: &[(&str, &str, &[&str])] = &[(
     "capture",
     "iOS share extension (phone-only so far); its agent tool comes in a later gate",
-    &["capture", "capture_item", "capture_to_project"],
+    &["capture_item", "capture_to_project", "capture_share", "list_captures"],
 )];
 
 #[test]
 fn pending_capabilities_have_neither_a_descriptor_nor_a_tool_yet() {
-    // Every callable tool is named in its extension's description (the naming
-    // guard enforces it), so the descriptions are the tool list.
-    let named: std::collections::HashSet<String> = PLATFORM_EXTENSIONS
-        .values()
-        .flat_map(|d| {
-            d.description
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .filter(|t| !t.is_empty())
-                .map(str::to_ascii_lowercase)
-                .collect::<Vec<_>>()
-        })
+    // Real tool names, from the same constructors the naming guard uses; plus
+    // the tools the Extension Manager and Summon expose.
+    let tools: std::collections::HashSet<String> = super::tests::extension_tool_inventories()
+        .into_iter()
+        .flat_map(|(_, tools)| tools.into_iter().map(|t| t.name.to_string()))
         .collect();
+    assert!(tools.len() > 100, "the tool inventory looks empty");
     for (name, why, markers) in PENDING_CAPABILITIES {
         assert!(!why.is_empty());
+        // The planned tool name is not fixed yet, so any tool named for the
+        // capability counts, not only the guesses in `markers`.
+        assert!(
+            !tools.iter().any(|t| t.starts_with(name)),
+            "{name}: a tool named for it now exists; describe it and remove the pending entry"
+        );
         for marker in *markers {
             assert!(
                 find_descriptor(marker).is_none(),
                 "{name}: descriptor {marker:?} now exists; remove the pending entry"
             );
             assert!(
-                !named.contains(*marker),
-                "{name}: an extension now names tool {marker:?}; describe it and remove the \
-                 pending entry"
+                !tools.iter().any(|t| t == marker),
+                "{name}: tool {marker:?} now exists; describe it and remove the pending entry"
             );
         }
     }
 }
 
-/// The compact brief goes to every desktop chat turn. An earlier QA found
-/// 28-42k-token prompts; a descriptor change that grows the always-on brief
-/// past this budget has to be a deliberate edit of this number.
-#[test]
-fn the_compact_brief_stays_inside_its_budget() {
-    let (stable, _) = SelfKnowledgeBuilder {
+fn all_flags_builder() -> SelfKnowledgeBuilder {
+    SelfKnowledgeBuilder {
         agent_display_name: "Aria".to_string(),
         scheduled_job_count: None,
-        flags: FeatureFlags::default(),
+        flags: FeatureFlags {
+            playbook_enabled: true,
+            concierge_enabled: true,
+            strix_enabled: true,
+            initiative_enabled: true,
+            steward_scan_enabled: true,
+            council_enabled: true,
+        },
         dispatchable_workers: Vec::new(),
         agent_briefings: None,
         declared_extensions: None,
     }
-    .build_parts_with(InventoryStyle::Compact);
+}
+
+/// The compact brief goes to every desktop chat turn. An earlier QA found
+/// 28-42k-token prompts; a descriptor change that grows the always-on brief
+/// past this budget has to be a deliberate edit of this number. Same flags as
+/// the `brief_size_report` reference (every gated worker visible).
+#[test]
+fn the_compact_brief_stays_inside_its_budget() {
+    let (stable, _) = all_flags_builder().build_parts_with(InventoryStyle::Compact);
     assert!(
         stable.len() <= COMPACT_STABLE_BRIEF_MAX_BYTES,
         "the compact brief is {} bytes, over its {COMPACT_STABLE_BRIEF_MAX_BYTES}-byte budget",
@@ -472,5 +588,33 @@ fn the_compact_brief_stays_inside_its_budget() {
     );
 }
 
-/// Measured on 2026-11-23 after the audit, rounded up; see the audit document.
-const COMPACT_STABLE_BRIEF_MAX_BYTES: usize = 27_000;
+/// ESTIMATE, not a measurement: the 25,528-byte all-flags compact brief at
+/// `3812e78f0` plus about 130 bytes (the permission guard, a Backups line, minus
+/// the trimmed app map), rounded up. Replace with the measured size plus a little
+/// slack when `brief_size_report` is next run.
+const COMPACT_STABLE_BRIEF_MAX_BYTES: usize = 26_000;
+
+/// The desktop chat reads only the first sentence (110 characters at most) of
+/// each tool, worker and surface. The facts that must not depend on a
+/// `describe_capability` call have to survive that cut, untruncated.
+#[test]
+fn the_compact_brief_carries_the_facts_that_must_always_be_present() {
+    let (stable, _) = all_flags_builder().build_parts_with(InventoryStyle::Compact);
+    for needed in [
+        // Meetings: opening the control never starts a recording.
+        "opening it never starts anything",
+        // Devices: who may pair.
+        "only the hub's own app can pair or manage them",
+        // iOS: the Watch is part of the companion.
+        "iPhone and Apple Watch pocket client of the hub",
+        // Grow: the owner alone sends, verifies and marks done.
+        "only the owner can Send, Verify or mark Done a copy-test suggestion",
+        // Guard: the permission mode is rendered in full, not summarised.
+        "Never allow holds even in Automatic",
+    ] {
+        assert!(
+            stable.contains(needed),
+            "the compact brief lost {needed:?}: it moved past the first sentence or was truncated"
+        );
+    }
+}
