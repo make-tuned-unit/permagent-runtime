@@ -417,7 +417,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
   };
 
   return (
-    <div ref={workspaceRef} className="flex flex-col h-full" style={{ backgroundColor: colors.bg, color: colors.text }}>
+    <div ref={workspaceRef} className="flex flex-col h-full" style={{ color: colors.text }}>
       <div
         className="flex items-center justify-between px-4 py-2.5"
         style={{ borderBottom: `1px solid ${colors.border}` }}

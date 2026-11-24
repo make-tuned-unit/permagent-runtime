@@ -21,15 +21,15 @@ export function VersionSkewBanner({ skew }: { skew: VersionSkew | null }) {
   if (!state || dismissed) return null;
 
   const major = state.severity === 'major';
-  const bg = major ? 'rgba(180,32,42,0.16)' : 'rgba(196,138,32,0.14)';
-  const fg = major ? '#f3a3a3' : '#e7c46a';
-  const border = major ? 'rgba(180,32,42,0.45)' : 'rgba(196,138,32,0.4)';
+  const tone = major ? colors.danger : colors.warning;
+  const fg = major ? colors.danger : colors.warningText;
+  const border = tone;
 
   return (
     <div
       role="status"
       className="flex items-center justify-between gap-3 px-3 py-1.5 text-xs font-mono"
-      style={{ flexShrink: 0, background: bg, color: fg, borderBottom: `1px solid ${border}` }}
+      style={{ flexShrink: 0, background: colors.surface, boxShadow: `inset 3px 0 0 ${tone}`, color: fg, borderBottom: `1px solid ${border}` }}
     >
       <span className="truncate">{state.message}</span>
       <Button size="legacy"

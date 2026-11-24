@@ -12,6 +12,7 @@ import { Tooltip } from '../common/Tooltip';
 import { listenOutsideClick } from '../../lib/outsideClick';
 import { Expand } from '../common/Expand';
 import { Presence } from '../common/Presence';
+import { useGlass } from '../common/Glass';
 const PERSONAL_ID = '00000000-0000-0000-0000-000000000001';
 
 interface Props {
@@ -21,6 +22,7 @@ interface Props {
 
 export function ProjectChip({ onLaunch, onVisitSite }: Props) {
   const { colors } = useTheme();
+  const panelGlass = useGlass('panel');
   const { projects, loading, error, retry, touch } = useProjects();
   const [open, setOpen] = useState(false);
   const [sortMode, setSortMode] = useState<'recent' | 'az'>('recent');
@@ -114,8 +116,8 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
           // across the header, not off toward the browser pane.
           position: 'absolute', top: '100%', left: 0, marginTop: space.xs,
           minWidth: 280, maxHeight: 360, overflowY: 'auto',
-          background: colors.surface, border: `1px solid ${colors.border}`,
-          borderRadius: radius.md, boxShadow: colors.elevationOverlay,
+          ...panelGlass, border: `1px solid ${colors.border}`,
+          borderRadius: radius.md,
           zIndex: 50, padding: '4px 0',
         }}>
           {loading && (

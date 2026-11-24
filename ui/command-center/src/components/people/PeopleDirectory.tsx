@@ -29,6 +29,8 @@ import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { GlassView } from '../common/GlassView';
+import { SolidPlane } from '../common/SolidPlane';
 import { contactLabel, isFollowUpDue, isQuiet } from './contactAge';
 import { isOrganisation, isSelf, noInteractionsRecorded } from './peopleKind';
 import type { DirectoryPerson } from '../projects/types';
@@ -62,6 +64,12 @@ type Status = 'loading' | 'error' | 'ready';
  * surface where duplicates become obvious and it must not look broken when
  * they appear.
  */
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  return ((parts[0][0] ?? '') + (parts.length > 1 ? parts[parts.length - 1][0] : parts[0][1] ?? '')).toUpperCase();
+}
+
 function duplicateIds(people: DirectoryPerson[]): Set<string> {
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
   const flagged = new Set<string>();
@@ -81,8 +89,8 @@ function duplicateIds(people: DirectoryPerson[]): Set<string> {
 }
 
 export function PeopleDirectory() {
-  const { colors, theme } = useTheme();
-  const rowVeil = theme === 'silver' ? 'rgba(30,37,48,0.03)' : 'rgba(255,255,255,0.02)';
+  const { colors } = useTheme();
+  const rowVeil = colors.fillSubtle;
   /** The surface's three text affordances (+ Add person / Add / Retry). They
    *  are ink on nothing, so hover brightens the ink rather than painting a box
    *  the label never had. */
@@ -240,7 +248,7 @@ export function PeopleDirectory() {
   };
 
   return (
-    <div style={{ padding: `${space.xxxl}px ${space.huge}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <GlassView style={{ padding: `${space.xxxl}px ${space.huge}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.xl }}>
         <TextField
           value={query}
@@ -373,6 +381,7 @@ export function PeopleDirectory() {
           {visible.length === 0 ? (
             <StateBlock tone="empty" title="No one matches this filter." compact />
           ) : (
+          <SolidPlane tone="surface" radius={radius.lg} padding={space.sm}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
             {visible.map(p => (
               // Rows are usually a single Button (the row IS the button). The
@@ -412,11 +421,12 @@ export function PeopleDirectory() {
                     teaches — round is a person, square is an organisation —
                     reused here so "what kind of row is this" reads the same
                     way on both surfaces (one concept, one visual language). */}
-                <span aria-hidden style={{
-                  width: 8, height: 8, flexShrink: 0,
-                  borderRadius: isOrganisation(p) ? 2 : radius.pill,
-                  background: isOrganisation(p) ? colors.warning : colors.cyan,
-                }} />
+                <span aria-hidden data-testid="people-row-initials" style={{
+                  width: 24, height: 24, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  borderRadius: isOrganisation(p) ? radius.sm : radius.pill,
+                  background: colors.fillHover, color: isOrganisation(p) ? colors.warningText : colors.textMuted,
+                  fontSize: textSize.micro, fontWeight: 700, fontFamily: font.body,
+                }}>{isSelf(p) ? 'Y' : initialsOf(p.display_name)}</span>
                 {/* The name never wraps and keeps its own width; the role and
                     company give way first (one clipped line, full text on
                     hover), so a docked panel cannot stack a name over two
@@ -454,7 +464,8 @@ export function PeopleDirectory() {
                     interaction — repeating "never" on every one of N rows
                     added nothing, so it is only drawn once something has one. */}
                 {!noInteractions && (
-                  <span style={{ fontSize: textSize.micro, color: isQuiet(p.last_contact_at) ? colors.textDim : colors.textMuted, fontFamily: font.mono }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm, fontSize: textSize.micro, color: isFollowUpDue(p.next_follow_up_at) ? colors.warningText : isQuiet(p.last_contact_at) ? colors.stale : colors.successText, fontFamily: font.mono }}>
+                    <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: isFollowUpDue(p.next_follow_up_at) ? colors.warning : isQuiet(p.last_contact_at) ? colors.stale : colors.success }} />
                     {contactLabel(p.last_contact_at)}
                   </span>
                 )}
@@ -467,7 +478,7 @@ export function PeopleDirectory() {
                     {p.projects.map(pr => (
                       // A label on a row that is itself the button — the chip
                       // does not navigate, the row does.
-                      <Chip key={pr.project_id} kind="static" tone="accent">
+                      <Chip key={pr.project_id} kind="static">
                         {pr.project_name}
                       </Chip>
                     ))}
@@ -497,9 +508,10 @@ export function PeopleDirectory() {
               </div>
             ))}
           </div>
+          </SolidPlane>
           )}
         </>
       )}
-    </div>
+    </GlassView>
   );
 }

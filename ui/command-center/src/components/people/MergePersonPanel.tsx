@@ -434,7 +434,7 @@ function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colo
 
 function rowBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
-    '--pa-btn-bg': 'rgba(255,255,255,0.02)',
+    '--pa-btn-bg': colors.fillSubtle,
     '--pa-btn-fg': colors.text,
     '--pa-btn-border': colors.border,
     '--pa-btn-bg-hover': colors.surfaceHi,

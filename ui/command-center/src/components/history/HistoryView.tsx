@@ -37,6 +37,9 @@ import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentDirection, segmentedTab
 import { runViewTransition } from '../../lib/viewTransition';
 import { Tooltip } from '../common/Tooltip';
 import { H1 } from '../common/H1';
+import { GlassView } from '../common/GlassView';
+import { Card } from '../common/Card';
+import { SolidPlane } from '../common/SolidPlane';
 import { SessionsList } from '../sessions/SessionsList';
 import { InboxPanel } from '../inbox/InboxPanel';
 import { ExecutionTrace } from '../trace/ExecutionTrace';
@@ -105,11 +108,7 @@ function IncidentsStrip() {
 
   if (!incidents || incidents.length === 0) return null;
   return (
-    <div style={{
-      marginBottom: space.xl, border: `1px solid ${colors.border}`,
-      borderRadius: radius.lg, padding: `${space.lg}px ${space.xxl}px`,
-      background: colors.surface,
-    }}>
+    <Card padding={space.lg} style={{ marginBottom: space.xl }}>
       {/* `stale` rather than `warning`: an open incident is a thing whose AGE
           is the point — it keeps feeding worker plans until someone closes it
           — not an alarm competing with a real fault. */}
@@ -139,21 +138,17 @@ function IncidentsStrip() {
           </Button>
         </div>
       ))}
-    </div>
+    </Card>
   );
 }
 
-/** A framed, scrolling host for one of the embedded record panels. */
+/** A framed, scrolling host for one of the embedded record panels: a long list
+ *  or log, so it is a solid reading plane inside the glass view. */
 function Frame({ children }: { children: React.ReactNode }) {
-  const { colors } = useTheme();
   return (
-    <div style={{
-      flex: 1, minHeight: 320,
-      border: `1px solid ${colors.border}`, borderRadius: radius.lg,
-      background: colors.surface, overflow: 'hidden',
-    }}>
+    <SolidPlane tone="surface" radius={radius.lg} style={{ flex: 1, minHeight: 320 }}>
       {children}
-    </div>
+    </SolidPlane>
   );
 }
 
@@ -187,7 +182,7 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
     // workspace area (App.tsx), with no ViewHeader or scroll body around it,
     // so its title, segments and list sat flush against the rail. Same inset
     // as Grow's body and ViewHeader's horizontal padding.
-    <div data-testid="history-view" style={{
+    <GlassView data-testid="history-view" style={{
       height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
       padding: HISTORY_PAGE_PADDING,
     }}>
@@ -259,6 +254,6 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
           <SpendPanel />
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }
