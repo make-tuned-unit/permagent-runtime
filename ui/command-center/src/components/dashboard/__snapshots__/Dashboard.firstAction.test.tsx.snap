@@ -178,7 +178,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
             >
               Good afternoon
             </h2>
@@ -644,7 +644,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
             >
               Good afternoon
             </h2>
@@ -1110,7 +1110,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
             >
               Good afternoon
             </h2>
@@ -1576,7 +1576,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
             >
               Good afternoon
             </h2>
@@ -2042,7 +2042,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
             >
               Good afternoon
             </h2>
@@ -2508,7 +2508,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
             >
               Good afternoon
             </h2>
@@ -2974,7 +2974,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
             >
               Good afternoon
             </h2>
@@ -3440,7 +3440,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             style="flex: 1 1 320px; min-width: 0;"
           >
             <h2
-              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
             >
               Good afternoon
             </h2>

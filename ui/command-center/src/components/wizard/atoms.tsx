@@ -370,8 +370,8 @@ export function ChoiceCard({ name, value, checked, onSelect, title, detail, auto
   const reducedMotion = useForumReducedMotion();
   return (
     <label data-choice-selected={checked} data-choice-focus={focus && keyboard} onPointerDown={() => setKeyboard(false)}
-      // An unchosen option is a glass card (the choice is on the field);
-      // the chosen one wears the single accent fill.
+      /* An unchosen option is a glass card (the choice is on the field);
+         the chosen one wears the single accent fill. */
       {...(checked ? {} : cardAttrs)} style={{
       display: 'flex', gap: space.lg, alignItems: 'flex-start', cursor: disabled ? 'not-allowed' : 'pointer',
       padding: `${space.xl}px ${space.xl}px`, borderRadius: radius.lg,

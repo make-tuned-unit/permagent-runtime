@@ -98,7 +98,7 @@ function StatPlate({ value, label }: { value: number; label: string }) {
   return (
     <div style={{ minWidth: 88, padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.lg, background: colors.fillSubtle }}>
       <div style={{
-        fontFamily: font.display, fontSize: 28, fontWeight: 600, lineHeight: 1.05,
+        fontFamily: font.display, fontSize: textSize.display, fontWeight: 600, lineHeight: 1.05,
         letterSpacing: '-0.02em', color: colors.text, ...tabularNums,
       }}>{value}</div>
       <div style={{ marginTop: space.xs, fontFamily: font.body, ...type.caption, color: colors.textMuted, whiteSpace: 'nowrap' }}>{label}</div>
@@ -159,7 +159,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
       }}>
         <div style={{ flex: '1 1 320px', minWidth: 0 }}>
           <h2 style={{
-            margin: 0, fontFamily: font.display, fontSize: 28, fontWeight: 600,
+            margin: 0, fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
             letterSpacing: '-0.02em', lineHeight: 1.15, color: colors.text,
           }}>
             {greetingFor(hour)}{name ? `, ${name}` : ''}
@@ -191,7 +191,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
             {copy ? (
               <>
                 <div data-testid="home-briefing-headline" style={{
-                  fontFamily: font.display, fontSize: 24, fontWeight: 600, lineHeight: 1.25,
+                  fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, lineHeight: 1.25,
                   letterSpacing: '-0.015em', color: colors.text, overflowWrap: 'anywhere',
                 }}>{copy.headline}</div>
                 {copy.detail && (
@@ -202,7 +202,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
                 )}
               </>
             ) : (
-              <div style={{ fontFamily: font.display, fontSize: 24, fontWeight: 600, color: colors.text }}>
+              <div style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, color: colors.text }}>
                 {facts.newMemories === 1 ? 'One new memory' : `${facts.newMemories} new memories`}
               </div>
             )}
@@ -290,7 +290,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
             <div style={{ display: 'flex', alignItems: 'center', gap: space.md, color: colors.textMuted, marginBottom: space.md }}>
               <FiMessageCircle size={16} aria-hidden />
             </div>
-            <div style={{ fontFamily: font.display, fontSize: 22, fontWeight: 600, letterSpacing: '-0.015em', color: colors.text }}>
+            <div style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, letterSpacing: '-0.015em', color: colors.text }}>
               {agentName} will report here
             </div>
             <p style={{ margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.textMuted, maxWidth: 520 }}>
