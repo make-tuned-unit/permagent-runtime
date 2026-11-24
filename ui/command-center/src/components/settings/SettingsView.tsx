@@ -38,6 +38,7 @@ import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
 import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
+import { resolvePairingBase } from './pairingBase';
 import { AgentsPanel } from './agents/AgentsPanel';
 import { timeAgo } from './format';
 import { useDecisions } from '../dashboard/decisions/useDecisions';
@@ -2100,12 +2101,10 @@ export function DevicesPanel() {
     }
     return ''; // No reachable hub was established; do not invent a production endpoint.
   })();
-  const usingFallbackBase = !access?.serve_url && !typedHost;
-  const hubPort = (() => {
-    try { return hubFallbackBase ? new URL(hubFallbackBase).port : ''; }
-    catch { return ''; }
-  })();
-  const remoteBase = access?.serve_url ?? (typedHost ? `http://${typedHost}${hubPort ? `:${hubPort}` : ''}` : hubFallbackBase);
+  // Never a loopback base: a link opened on the phone must point at the Mac,
+  // not at the phone itself. null = no tailnet address known yet.
+  const remoteBase = resolvePairingBase({ serveUrl: access?.serve_url, typedHost, fallbackBase: hubFallbackBase });
+  const usingFallbackBase = !remoteBase;
   const pairingUrl = claim && remoteBase ? `${remoteBase}/ui/#claim=${claim.code}` : null;
   const isHub = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const [detail, setDetail] = useState(0); // progressive disclosure depth
@@ -2344,7 +2343,7 @@ export function DevicesPanel() {
           hint={access?.serve_url
             ? 'Using the detected tailnet address — the pairing URL is built from it, so there is nothing to type here.'
             : usingFallbackBase
-              ? `No tailnet detected — links use ${hubFallbackBase}, which only works on this machine or network. Enter a MagicDNS name for other devices.`
+              ? 'No tailnet address yet — turn on Remote access above, or enter this Mac\'s MagicDNS name.'
               : "Your machine's Tailscale MagicDNS name (auto-filled when the tailnet is detected)."}
         >
           {/* With tailnet access on, remoteBase prefers access.serve_url and
@@ -2379,7 +2378,11 @@ export function DevicesPanel() {
         <Row label="Pairing URL" hint={claim
           ? `Open this on the new device's browser. One-time: it goes inert after first use, and expires ${new Date(claim.expiresAt).toLocaleTimeString()}.`
           : 'Name the device and create a link — the URL carries a one-time claim code, not a token.'}>
-          {pairingUrl ? (
+          {!remoteBase ? (
+            <span data-testid="pairing-needs-remote" style={{ fontSize: textSize.caption, color: colors.textDim }}>
+              Turn on Remote access so your phone can reach this Mac. The QR code appears here once it has a tailnet address.
+            </span>
+          ) : pairingUrl ? (
             // Scanning is the point: pairing a phone by retyping a MagicDNS
             // hostname and a 16-character claim code is miserable. The QR was
             // originally squeezed in beside the URL at 112px, which read as a
