@@ -191,7 +191,7 @@ mod tests {
             ("Quit Safari", SYSTEM),
             ("Shut Down…", SYSTEM),
             ("Restart…", SYSTEM),
-            ("Log Out Jesse…", SYSTEM),
+            ("Log Out Alex…", SYSTEM),
             ("Force Quit", SYSTEM),
         ] {
             assert_eq!(classify_label(label), Some(class), "{label}");
