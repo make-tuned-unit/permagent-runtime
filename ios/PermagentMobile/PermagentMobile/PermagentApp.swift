@@ -315,7 +315,15 @@ final class HubSession: ObservableObject {
         // Decide from a FRESH read, with no suspension point between the read and
         // the write, so a stale snapshot can never rewrite the marker.
         let load = KeychainStore.loadResult()
-        if case .found(let config) = load { WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId) }
+        if case .found(let config) = load {
+            WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId)
+            // Idempotent: a crash between saving the hub id and the migration above would
+            // strand approvals on the old key for good, so every reconcile finishes it.
+            if config.hubId != nil, let store {
+                let sync = CaptureSyncStore(root: store.root)
+                for old in config.earlierPairingKeys { sync.migrateTarget(from: old, to: config.pairingKey) }
+            }
+        }
         PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: store?.currentPairing()), store: store)
     }
 

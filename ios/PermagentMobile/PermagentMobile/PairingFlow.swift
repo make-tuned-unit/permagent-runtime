@@ -44,6 +44,16 @@ struct HubConfig: Codable, Equatable, Sendable {
         if let deviceId, !deviceId.isEmpty { return "dev:\(deviceId)" }
         return "host:\(HubAddress.displayHost(for: baseURL) ?? baseURL.absoluteString)"
     }
+
+    /// The keys this same pairing had before its hub id was learned (`dev:` and `host:`).
+    /// Used to move approvals and the shown-prompt record to `hub:` even if the app was
+    /// killed between saving the id and migrating.
+    var earlierPairingKeys: [String] {
+        var keys: [String] = []
+        if let deviceId, !deviceId.isEmpty { keys.append("dev:\(deviceId)") }
+        keys.append("host:\(HubAddress.displayHost(for: baseURL) ?? baseURL.absoluteString)")
+        return keys
+    }
 }
 
 /// Routes used to ask the hub a question about a TOKEN. `/status` is public and

@@ -78,6 +78,14 @@ final class CaptureDrainPlannerTests: XCTestCase {
         }
     }
 
+    func testAPairingKnowsItsEarlierKeysSoAnInterruptedMigrationCanFinish() {
+        let url = URL(string: "http://Mac-A.ts.net:3001")!
+        let c = HubConfig(baseURL: url, token: "t", deviceId: "dev-1", hubId: "hub-A")
+        XCTAssertEqual(c.pairingKey, "hub:hub-A")
+        XCTAssertEqual(c.earlierPairingKeys, ["dev:dev-1", "host:mac-a.ts.net"])
+        XCTAssertEqual(HubConfig(baseURL: url, token: "t").earlierPairingKeys, ["host:mac-a.ts.net"])
+    }
+
     func testSyncedAndRejectedCapturesAreNeverSentAgain() {
         let synced = makeCapture(binding: "hub-A"), rejected = makeCapture(binding: "hub-A")
         var a = CaptureSyncState(); a.syncedAt = now
