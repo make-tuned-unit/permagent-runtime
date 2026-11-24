@@ -97,8 +97,8 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
 /// The standalone Governance surface was retired (2026-08 ruling) and its
 /// panels folded into Settings: Spend (per-session/per-project cost and the
 /// budget ceilings), Sovereignty (the data-boundary toggle and the egress
-/// audit log), Models (the worker roster and primary-model readout), and
-/// Autonomy (the pending-approvals strip). Co-located with the sovereignty
+/// audit log), Models (the primary-model readout; the worker roster moved to
+/// Agents), and Autonomy (the pending-approvals strip). Co-located with the sovereignty
 /// spine because the egress-audit "pull-the-cable" viewer is the headline
 /// control. Enforced locally on the user's own machine — not by any cloud
 /// admin.
@@ -113,9 +113,7 @@ pub const GOVERNANCE_SURFACE_FEATURE: crate::agents::self_knowledge::FeatureDesc
              the cost ledger, a running total, and the optional session and per-task budget \
              ceilings that gate through the Decision Inbox), Settings → Privacy & data (the \
              on/off data-boundary 'pull the cable' control plus the append-only egress audit \
-             log — every cloud INFERENCE call that was allowed or blocked, when, and of what \
-             kind; the Guard's code scanner and analytics egress are not in it, so a quiet log \
-             is not proof nothing left), Settings → \
+             log of cloud inference calls; a quiet log is not proof nothing left), Settings → \
              Models (the active primary model and which model each role dispatches to), \
              Settings → Agents (the worker roster and the Guard's security-sweep toggle), and \
              Settings → Autonomy & guardrails (the \
@@ -132,7 +130,7 @@ pub const GOVERNANCE_SURFACE_FEATURE: crate::agents::self_knowledge::FeatureDesc
             title: "Open the sovereign controls",
             body: "Show the user the sovereign controls in Settings → Privacy & data — the \
                    data boundary and egress audit log, with Spend under History and the worker roster \
-                   under Models — and point out that everything here is enforced \
+                   under Agents — and point out that everything here is enforced \
                    locally on their machine, not by any cloud admin.",
             open_surface: Some(crate::agents::self_knowledge::SurfaceRef {
                 tab: "Settings",

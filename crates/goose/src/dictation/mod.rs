@@ -26,13 +26,11 @@ pub const MEETING_DICTATION_FEATURE: crate::agents::self_knowledge::FeatureDescr
         display_name: "Meeting notes",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "The sidebar Meetings control starts a meeting for a project, shows the live panel \
-             and opens All meetings (the library); opening it never starts anything. Before pressing Start the user chooses what to record: their microphone, \
+            "The sidebar Meetings control starts a meeting for a project; opening it never starts \
+             anything. It also shows the live panel and opens All meetings (the library). Before pressing Start the user chooses what to record: their microphone, \
              the other side (everything this Mac plays), or both, kept as separate tracks only \
              when both were recorded (a microphone-only recording holds only the user's voice). \
-             The other side needs the helper and macOS permission. Audio is transcribed on this \
-             Mac; neither source activity nor a saved meeting proves every spoken word was \
-             captured. The audio kept on this Mac is lossless (Apple Lossless at the source's own \
+             Audio is transcribed on this Mac. The audio kept on this Mac is lossless (Apple Lossless at the source's own \
              rate). When a call starts Permagent may OFFER to take notes: it only notices that an \
              in-app browser tab is using the microphone or camera and which calendar event is \
              starting now, it never records, and nothing starts until the user presses Start; \
