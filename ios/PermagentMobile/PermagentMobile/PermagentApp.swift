@@ -92,7 +92,10 @@ private struct RootView: View {
         // Captures the Share Extension saved while the app was away: send the ones
         // that belong to this Mac. (Held ones wait for the owner.)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && session.isPaired && !isDesignPreview { CaptureDrain.shared.requestDrain() }
+            if phase == .active && session.isPaired && !isDesignPreview {
+                Task { await HubSession.reconcileIfHubIdUnknown() }
+                CaptureDrain.shared.requestDrain()
+            }
         }
         .fullScreenCover(isPresented: $route.showVoice) {
             VoiceView()
@@ -306,14 +309,32 @@ final class HubSession: ObservableObject {
         // inside APIClient), never written over a newer pairing.
         if case .found(let original) = KeychainStore.loadResult(), original.hubId == nil,
            let learned = await fetchHubId(config: original),
-           await APIClient.shared.setHubId(learned, ifPairingIs: original) != nil {
-            // saved: the same pairing, now carrying the hub id
+           let saved = await APIClient.shared.setHubId(learned, ifPairingIs: original) {
+            migrateCaptureTargets(from: original, to: saved, store: store)
         }
         // Decide from a FRESH read, with no suspension point between the read and
         // the write, so a stale snapshot can never rewrite the marker.
         let load = KeychainStore.loadResult()
         if case .found(let config) = load { WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId) }
         PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: store?.currentPairing()), store: store)
+    }
+
+    /// Learning the hub id changes the pairing KEY (`host:` -> `hub:`) of the same
+    /// pairing and token. What was keyed on the old key (the prompt already shown,
+    /// the owner's Send approvals) moves to the new key, so an upgrade never asks
+    /// twice or loses an approval.
+    static func migrateCaptureTargets(from old: HubConfig, to new: HubConfig, store: CaptureStore?) {
+        guard let store, old.pairingKey != new.pairingKey else { return }
+        CaptureSyncStore(root: store.root).migrateTarget(from: old.pairingKey, to: new.pairingKey)
+    }
+
+    /// Foreground: a pairing that still has no hub id (the Mac was not updated yet, or
+    /// was unreachable at launch) asks again, so captures saved meanwhile are not left
+    /// unbound for days.
+    static func reconcileIfHubIdUnknown() async {
+        if case .found(let config) = KeychainStore.loadResult(), config.hubId == nil {
+            await reconcileCaptureMarker()
+        }
     }
 
     /// `GET /api/hub/identity` with the pairing's own bearer: the hub's install id,

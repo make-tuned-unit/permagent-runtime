@@ -463,4 +463,75 @@ final class CaptureDrainEngineTests: XCTestCase {
         XCTAssertEqual(e.heldCount, 0)
         XCTAssertFalse(e.promptPending)
     }
+
+    // ── Upgrading: the pairing key changes when the hub id is learned (review S3) ──
+
+    private func migrate(_ old: HubConfig, _ new: HubConfig) {
+        CaptureSyncStore(root: root).migrateTarget(from: old.pairingKey, to: new.pairingKey)
+    }
+
+    func testPhoneUpdatedBeforeTheMacApprovalAndPromptSurviveTheHubIdArriving() async throws {
+        // TestFlight first: the pairing predates the hub id, so its key is host:...
+        let before = HubConfig(baseURL: URL(string: "http://mac-a.ts.net")!, token: "t", deviceId: "dev-1")
+        load = .found(before)
+        let held = try save("earlier", binding: "old-stop-gap-stamp")
+        let e = engine()
+        await e.refresh()
+        XCTAssertTrue(e.promptPending)
+        await e.markPrompted()
+        await e.send([held.idempotencyKey])               // Send tapped; the old hub answers 404s
+        XCTAssertEqual(sync.read(held.idempotencyKey).approvedTarget, before.pairingKey)
+        XCTAssertTrue(before.pairingKey.hasPrefix("dev:") || before.pairingKey.hasPrefix("host:"))
+
+        // Later the Mac is updated; a launch learns its install id and migrates the keys.
+        var after = before; after.hubId = "hub-A"
+        migrate(before, after)
+        load = .found(after)
+        let e2 = engine()
+        await e2.refresh()
+        XCTAssertFalse(e2.promptPending, "the owner is not asked a second time")
+        XCTAssertEqual(sync.read(held.idempotencyKey).approvedTarget, after.pairingKey, "the approval followed the pairing")
+        XCTAssertEqual(e2.heldCount, 0, "approved captures do not fall back to held")
+        _ = await e2.drain()
+        XCTAssertEqual(transport.sent.map(\.idempotencyKey), [held.idempotencyKey])
+    }
+
+    func testMacUpdatedFirstTheKeyNeverChangesSoNothingNeedsMigrating() async throws {
+        let paired = HubConfig(baseURL: URL(string: "http://mac-a.ts.net")!, token: "t", deviceId: "dev-1", hubId: "hub-A")
+        load = .found(paired)
+        let held = try save("earlier", binding: "old-stop-gap-stamp")
+        let e = engine()
+        await e.refresh()
+        XCTAssertTrue(e.promptPending)
+        await e.markPrompted()
+        await e.send([held.idempotencyKey])
+        migrate(paired, paired)                           // same key: a no-op
+        let e2 = engine()
+        await e2.refresh()
+        XCTAssertFalse(e2.promptPending)
+        XCTAssertEqual(sync.read(held.idempotencyKey).approvedTarget, paired.pairingKey)
+        // `send` already asked the first engine for a pass; let it deliver.
+        for _ in 0..<300 where !sync.read(held.idempotencyKey).isSynced { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(sync.read(held.idempotencyKey).isSynced)
+        XCTAssertEqual(transport.sent.count, 1)
+        _ = e2
+    }
+
+    func testMigrationMovesOnlyWhatWasKeyedOnTheOldTarget() throws {
+        let a = UUID(), b = UUID(), c = UUID()
+        var forOld = CaptureSyncState(); forOld.approvedTarget = "host:mac-a.ts.net"
+        var forOther = CaptureSyncState(); forOther.approvedTarget = "hub:someone-else"
+        var kept = CaptureSyncState(); kept.localOnly = true
+        for (k, s) in [(a, forOld), (b, forOther), (c, kept)] { try sync.write(s, for: k) }
+        try sync.setPromptedFor("hub:someone-else")
+        sync.migrateTarget(from: "host:mac-a.ts.net", to: "hub:hub-A")
+        XCTAssertEqual(sync.read(a).approvedTarget, "hub:hub-A")
+        XCTAssertEqual(sync.read(b).approvedTarget, "hub:someone-else")
+        XCTAssertTrue(sync.read(c).localOnly)
+        XCTAssertEqual(sync.promptedFor(), "hub:someone-else", "a prompt record for another pairing is untouched")
+        try sync.setPromptedFor("host:mac-a.ts.net")
+        sync.migrateTarget(from: "host:mac-a.ts.net", to: "hub:hub-A")
+        XCTAssertEqual(sync.promptedFor(), "hub:hub-A")
+    }
+
 }

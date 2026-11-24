@@ -96,6 +96,17 @@ struct CaptureSyncStore: Sendable {
         for key in keys { try? FileManager.default.removeItem(at: url(key)) }
     }
 
+    /// Same pairing, new key (the hub id was learned): move the prompt record and every
+    /// approval from `old` to `new`. Other targets are left exactly as they are.
+    func migrateTarget(from old: String, to new: String) {
+        guard old != new else { return }
+        if promptedFor() == old { try? setPromptedFor(new) }
+        for (key, var state) in all() where state.approvedTarget == old {
+            state.approvedTarget = new
+            try? write(state, for: key)
+        }
+    }
+
     // ── The re-pair prompt is shown once per pairing change ──────────────────
 
     private struct PromptRecord: Codable { var promptedFor: String
