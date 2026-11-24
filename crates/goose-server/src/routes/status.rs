@@ -330,7 +330,8 @@ fn proxy_targets_hub(target: &str, hub_port: u16) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]") && port.parse() == Ok(hub_port)
 }
 
-/// Pure core of Serve detection. `Web` keys are `host:port`; each maps to
+/// Pure core of Serve detection (only the `/` handler counts: the pairing link
+/// needs `/ui/` and `/pair/claim` at the root). `Web` keys are `host:port`; each maps to
 /// `Handlers` of `{"/": {"Proxy": "http://127.0.0.1:3001"}}`. Only a mapping
 /// whose proxy target is this hub's loopback port counts. Port 80 -> `http://host`,
 /// 443 -> `https://host`, otherwise `http://host:port`; https is preferred when
@@ -346,7 +347,7 @@ fn serve_url_from_json(parsed: &serde_json::Value, hub_port: u16) -> Option<Stri
             .get("Handlers")
             .and_then(|h| h.as_object())
             .is_some_and(|handlers| {
-                handlers.values().any(|h| {
+                handlers.get("/").into_iter().any(|h| {
                     h.get("Proxy")
                         .and_then(|p| p.as_str())
                         .is_some_and(|p| proxy_targets_hub(p, hub_port))
@@ -355,10 +356,16 @@ fn serve_url_from_json(parsed: &serde_json::Value, hub_port: u16) -> Option<Stri
         if !ours {
             continue;
         }
-        urls.push(match port {
-            "443" => format!("https://{host}"),
-            "80" => format!("http://{host}"),
-            _ => format!("http://{host}:{port}"),
+        // The scheme comes from Serve's own TCP map; 443 defaults to https.
+        let https = parsed
+            .pointer(&format!("/TCP/{port}/HTTPS"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(port == "443");
+        urls.push(match (https, port) {
+            (true, "443") => format!("https://{host}"),
+            (true, _) => format!("https://{host}:{port}"),
+            (false, "80") => format!("http://{host}"),
+            (false, _) => format!("http://{host}:{port}"),
         });
     }
     urls.sort_by_key(|u| !u.starts_with("https://"));
@@ -464,15 +471,43 @@ mod tailnet_tests {
     }
 
     #[test]
+    fn only_the_root_handler_counts() {
+        let sub = serde_json::json!({
+            "Web": {"h.ts.net:80": {"Handlers": {"/app": {"Proxy": "http://127.0.0.1:3001"}}}}
+        });
+        assert_eq!(serve_url_from_json(&sub, 3001), None);
+        let both = serde_json::json!({
+            "Web": {"h.ts.net:80": {"Handlers": {
+                "/app": {"Proxy": "http://127.0.0.1:9"},
+                "/": {"Proxy": "http://127.0.0.1:3001"}
+            }}}
+        });
+        assert_eq!(
+            serve_url_from_json(&both, 3001).as_deref(),
+            Some("http://h.ts.net")
+        );
+    }
+
+    #[test]
     fn serve_url_port_forms() {
         let j = |key: &str| serde_json::json!({"Web": {key: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3001"}}}}});
         assert_eq!(
             serve_url_from_json(&j("h.ts.net:443"), 3001).as_deref(),
             Some("https://h.ts.net")
         );
+        // No TCP entry for a non-default port: plain http.
         assert_eq!(
             serve_url_from_json(&j("h.ts.net:8443"), 3001).as_deref(),
             Some("http://h.ts.net:8443")
+        );
+        // Serve's TCP map says that port speaks TLS.
+        let tls = serde_json::json!({
+            "TCP": {"8443": {"HTTPS": true}},
+            "Web": {"h.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3001"}}}}
+        });
+        assert_eq!(
+            serve_url_from_json(&tls, 3001).as_deref(),
+            Some("https://h.ts.net:8443")
         );
         assert_eq!(
             serve_url_from_json(&j("h.ts.net:80"), 3001).as_deref(),
