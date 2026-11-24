@@ -13,7 +13,9 @@
 //!    An owner who seeds a class at a lower tier has allowed that class.
 //!    Owner decision 2026-11-24 ("Always ask"): blind Peekaboo input and
 //!    GUI-scripting scripts (`desktop_opaque_input`) ask every time, even in
-//!    Automatic mode.
+//!    Automatic mode. That includes `osascript` / `cliclick` / Peekaboo run
+//!    through the developer `shell` ([`classify_shell`]); obfuscated shell is
+//!    the general shell problem and out of reach.
 //! 2. Per-tool rules keep their meaning: `NeverAllow` still denies (the deny
 //!    wins over this inspector's approval request), `AlwaysAllow` does NOT
 //!    bypass a consequential classification.
@@ -310,6 +312,282 @@ pub fn classify_script(script: &str) -> Option<&'static str> {
         .then_some(consequence::OPAQUE_INPUT)
 }
 
+// ── shell GUI scripting (owner decision 3, 2026-11-24) ──────────────────────
+//
+// The developer `shell` can drive the GUI exactly like the tools above
+// (`osascript` / `cliclick` / Peekaboo), and under the Accessibility grant it
+// skips the consequence gate, the deny-list and the focus guard. So a shell
+// command that RUNS one of those programs asks, always (`desktop_opaque_input`).
+//
+// Matching is by COMMAND POSITION, not by substring: `git commit -m "tell
+// application"` and `grep -r osascript src/` are data, `echo hi | osascript` and
+// `bash -c "osascript -e ..."` are not. The scan is quote-aware and splits on
+// `|`, `||`, `&`, `&&`, `;`, newlines, parentheses and backticks; it recurses
+// into `$(...)`, backticks and `sh -c "..."`/`eval`. After a wrapper word
+// (`sudo`, `env`, `xargs`, `timeout`, ...) ANY later word that is a GUI program
+// counts, and an inline script given to an interpreter (`python -c`, `node -e`,
+// `perl -e`, ...) that names one counts too. Where parsing is unreliable (nesting
+// deeper than MAX_DEPTH, unbalanced quotes) it errs toward asking.
+//
+// Out of reach by design: obfuscated shell (base64, `$(printf osa)script`,
+// Python Quartz built up at runtime, a script file written then run). That is
+// the general shell problem, not something this gate can close.
+
+const GUI_PROGRAMS: &[&str] = &["osascript", "cliclick", "peekaboo"];
+const SHELL_WRAPPERS: &[&str] = &[
+    "sudo", "env", "exec", "command", "nohup", "time", "nice", "xargs", "timeout", "caffeinate",
+    "arch", "builtin", "doas", "stdbuf", "setsid", "script", "watch", "-exec", "-execdir", "-ok",
+    "then", "do", "else", "elif", "if", "while", "until", "!", "{", "find",
+];
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval"];
+const INTERPRETERS: &[&str] = &[
+    "python", "python3", "node", "deno", "bun", "ruby", "perl", "php", "swift", "lua", "osacompile",
+    "jxa",
+];
+const MAX_SHELL_DEPTH: usize = 4;
+
+fn command_basename(w: &str) -> String {
+    w.rsplit('/').next().unwrap_or(w).to_lowercase()
+}
+
+/// Split a shell string into command segments, each a list of unquoted words.
+/// Command substitutions found on the way are pushed to `subs` for recursion.
+/// `Err(())` means the scan could not be trusted (unbalanced quote).
+fn shell_segments(s: &str, subs: &mut Vec<String>) -> Result<Vec<Vec<String>>, ()> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut segs: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut i = 0;
+    let end_word = |words: &mut Vec<String>, cur: &mut String, in_word: &mut bool| {
+        if *in_word {
+            words.push(std::mem::take(cur));
+            *in_word = false;
+        }
+    };
+    // Grab the text of a `$(` ... `)` starting after the `(` at `from`.
+    let grab_paren = |from: usize| -> Option<(String, usize)> {
+        let mut depth = 1;
+        let mut j = from;
+        while j < chars.len() {
+            match chars[j] {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((chars[from..j].iter().collect(), j + 1));
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        None
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                in_word = true;
+                if let Some(n) = chars.get(i + 1) {
+                    cur.push(*n);
+                }
+                i += 2;
+            }
+            '\'' => {
+                in_word = true;
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None => return Err(()),
+                        Some('\'') => {
+                            i += 1;
+                            break;
+                        }
+                        Some(ch) => {
+                            cur.push(*ch);
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None => return Err(()),
+                        Some('"') => {
+                            i += 1;
+                            break;
+                        }
+                        Some('\\') => {
+                            if let Some(n) = chars.get(i + 1) {
+                                cur.push(*n);
+                            }
+                            i += 2;
+                        }
+                        Some('$') if chars.get(i + 1) == Some(&'(') => {
+                            let (inner, next) = grab_paren(i + 2).ok_or(())?;
+                            subs.push(inner);
+                            i = next;
+                        }
+                        Some('`') => {
+                            let close = chars[i + 1..].iter().position(|c| *c == '`').ok_or(())?;
+                            subs.push(chars[i + 1..i + 1 + close].iter().collect());
+                            i += close + 2;
+                        }
+                        Some(ch) => {
+                            cur.push(*ch);
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            '$' if chars.get(i + 1) == Some(&'(') => {
+                let (inner, next) = grab_paren(i + 2).ok_or(())?;
+                subs.push(inner);
+                i = next;
+            }
+            '`' => {
+                let close = chars[i + 1..].iter().position(|c| *c == '`').ok_or(())?;
+                subs.push(chars[i + 1..i + 1 + close].iter().collect());
+                i += close + 2;
+            }
+            '|' | '&' | ';' | '\n' | '(' | ')' => {
+                end_word(&mut words, &mut cur, &mut in_word);
+                if !words.is_empty() {
+                    segs.push(std::mem::take(&mut words));
+                }
+                i += 1;
+            }
+            c if c.is_whitespace() => {
+                end_word(&mut words, &mut cur, &mut in_word);
+                i += 1;
+            }
+            c => {
+                in_word = true;
+                cur.push(c);
+                i += 1;
+            }
+        }
+    }
+    end_word(&mut words, &mut cur, &mut in_word);
+    if !words.is_empty() {
+        segs.push(words);
+    }
+    Ok(segs)
+}
+
+fn is_assignment(w: &str) -> bool {
+    match w.split_once('=') {
+        Some((k, _)) => {
+            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        None => false,
+    }
+}
+
+fn names_gui_marker(text: &str) -> bool {
+    let l = text.to_lowercase();
+    [
+        "osascript", "cliclick", "peekaboo", "system events", "tell application", "tell app ",
+        "cgevent",
+    ]
+    .iter()
+    .any(|m| l.contains(m))
+}
+
+fn shell_hits_gui(command: &str, depth: usize) -> bool {
+    if depth > MAX_SHELL_DEPTH {
+        return true; // too deep to trust: ask
+    }
+    let mut subs = Vec::new();
+    let Ok(segments) = shell_segments(command, &mut subs) else {
+        // Unbalanced quoting: fall back to "does it mention a GUI program".
+        return names_gui_marker(command);
+    };
+    if subs.iter().any(|inner| shell_hits_gui(inner, depth + 1)) {
+        return true;
+    }
+    for words in segments {
+        // Skip leading VAR=value assignments.
+        let rest: Vec<&String> = words.iter().skip_while(|w| is_assignment(w)).collect();
+        let Some(first) = rest.first() else { continue };
+        let cmd = command_basename(first);
+        if GUI_PROGRAMS.contains(&cmd.as_str()) {
+            // `peekaboo` reads (`see`, `list ...`) stay reads, like computer_control.
+            if cmd == "peekaboo" {
+                let args = rest[1..].iter().map(|w| w.to_string()).collect::<Vec<_>>();
+                if is_exact_read(&args) {
+                    continue;
+                }
+            }
+            return true;
+        }
+        if SHELL_WRAPPERS.contains(&cmd.as_str()) {
+            // Any later word that is a GUI program counts (flags and their
+            // values sit in between: `sudo -u bob osascript`).
+            if rest[1..]
+                .iter()
+                .any(|w| GUI_PROGRAMS.contains(&command_basename(w).as_str()))
+            {
+                return true;
+            }
+            // `env sh -c "osascript ..."`, `sudo bash -c ...`
+            if let Some(pos) = rest[1..]
+                .iter()
+                .position(|w| SHELLS.contains(&command_basename(w).as_str()))
+            {
+                if shell_c_arg_hits(&rest[1 + pos..], depth) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if SHELLS.contains(&cmd.as_str()) && shell_c_arg_hits(&rest, depth) {
+            return true;
+        }
+        if INTERPRETERS.iter().any(|i| cmd.starts_with(i)) {
+            // Inline code: `python3 -c "..."`, `node -e "..."`, `perl -e ...`.
+            let mut it = rest.iter().skip(1);
+            while let Some(w) = it.next() {
+                if matches!(w.as_str(), "-c" | "-e" | "-p" | "-pe" | "-E" | "--eval" | "-r") {
+                    if it.next().is_some_and(|code| names_gui_marker(code)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `sh -c "script"` / `eval script...`: judge the script argument(s).
+fn shell_c_arg_hits(rest: &[&String], depth: usize) -> bool {
+    let cmd = command_basename(rest[0]);
+    if cmd == "eval" {
+        let joined = rest[1..].iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" ");
+        return shell_hits_gui(&joined, depth + 1);
+    }
+    let mut it = rest.iter().skip(1);
+    while let Some(w) = it.next() {
+        // `-c`, or a bundle such as `-lc` / `-ec`.
+        if w.starts_with('-') && !w.starts_with("--") && w.contains('c') {
+            return it.next().is_some_and(|script| shell_hits_gui(script, depth + 1));
+        }
+    }
+    false
+}
+
+/// Classify a `shell` command: `Some(OPAQUE_INPUT)` when it runs a GUI-scripting
+/// program (see the section comment above), else `None`. Consequence words in
+/// the arguments never ask: `git apply`, `curl -X POST`, `npm publish` are normal.
+pub fn classify_shell(command: &str) -> Option<&'static str> {
+    shell_hits_gui(command, 0).then_some(consequence::OPAQUE_INPUT)
+}
+
 /// Judge one tool call. Records a "judged" ticket for desktop element actions.
 /// `None` = not consequential (or not a computer-use tool).
 pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Option<Consequence> {
@@ -332,6 +610,14 @@ pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Op
             Some(Consequence {
                 class,
                 summary: format!("computer_control `{}`", truncate(command, 120)),
+            })
+        }
+        "shell" => {
+            let command = arg("command")?;
+            let class = classify_shell(command)?;
+            Some(Consequence {
+                class,
+                summary: format!("shell `{}`", truncate(command, 120)),
             })
         }
         "automation_script" => {
@@ -745,6 +1031,107 @@ mod tests {
     }
 
     #[test]
+    fn shell_gui_scripting_asks() {
+        for cmd in [
+            "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+            "osascript -e 'tell application \"Mail\" to send front message'",
+            "/usr/bin/osascript -e 'beep'",
+            "cliclick c:500,300",
+            "echo hi | osascript",
+            "cat s.scpt | osascript -",
+            "cd /tmp && osascript s.scpt",
+            "ls; cliclick m:1,1",
+            "false || osascript s.scpt",
+            "bash -c \"osascript -e 'beep'\"",
+            "sh -c 'echo a; cliclick c:1,1'",
+            "zsh -lc \"osascript -e 'beep'\"",
+            "sudo osascript -e beep",
+            "sudo -u bob osascript -e beep",
+            "env FOO=1 osascript -e beep",
+            "FOO=1 osascript -e beep",
+            "xargs osascript < list",
+            "find . -exec osascript {} \\;",
+            "timeout 5 cliclick c:1,1",
+            "echo $(osascript -e 'beep')",
+            "echo \"$(osascript -e 'beep')\"",
+            "echo `cliclick p`",
+            "eval \"osascript -e beep\"",
+            "if true; then osascript -e beep; fi",
+            "python3 -c \"import os; os.system('osascript -e beep')\"",
+            "node -e \"require('child_process').exec('cliclick c:1,1')\"",
+            "peekaboo click --on B3",
+            "peekaboo type \"hi\" --return",
+            "osascript <<'EOF'\ntell application \"System Events\"\nkeystroke \"a\"\nend tell\nEOF",
+            // Unparseable: errs toward asking.
+            "echo \"unterminated | osascript -e beep",
+        ] {
+            assert_eq!(classify_shell(cmd), Some(consequence::OPAQUE_INPUT), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn ordinary_shell_commands_do_not_ask() {
+        for cmd in [
+            "ls",
+            "ls -la /tmp | grep foo",
+            "git commit -m \"tell application\"",
+            "git commit -m 'System Events and osascript docs'",
+            "grep -r osascript src/",
+            "grep -r keystroke src/",
+            "rg 'tell application' docs",
+            "echo osascript",
+            "cat docs/cliclick.md",
+            "git apply fix.patch",
+            "curl -X POST https://example.com/send",
+            "npm publish",
+            "rm -rf build && cargo build",
+            "git push origin main",
+            "echo \"Send\" && ls",
+            "cd osascript-notes && ls",
+            "python3 script.py",
+            "python3 -c \"print(1)\"",
+            "bash -c \"ls -la\"",
+            "sudo ls",
+            "peekaboo list apps",
+            "peekaboo see --app Safari",
+            "ls $(pwd)",
+            "FOO=osascript make",
+        ] {
+            assert_eq!(classify_shell(cmd), None, "{cmd}");
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_gui_scripting_asks_in_automatic_mode_and_ls_does_not() {
+        let session = "gate-shell";
+        for cmd in [
+            "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+            "bash -c \"osascript -e beep\"",
+        ] {
+            for tool in ["shell", "developer__shell"] {
+                let (approved, asks, denied) = mixed(
+                    None,
+                    GooseMode::Auto,
+                    all_unseeded(),
+                    session,
+                    request("r1", tool, json!({"command": cmd})),
+                )
+                .await;
+                assert!(asks && !approved && !denied, "{tool} {cmd}");
+            }
+        }
+        let (approved, asks, _) = mixed(
+            None,
+            GooseMode::Auto,
+            all_unseeded(),
+            session,
+            request("r1", "shell", json!({"command": "ls"})),
+        )
+        .await;
+        assert!(approved && !asks, "ls must stay frictionless in Auto");
+    }
+
+    #[test]
     fn script_classification() {
         assert_eq!(classify_script("sort file.txt | uniq"), None);
         assert_eq!(classify_script("awk -F ',' '{ print $2 }' file.csv"), None);
@@ -782,7 +1169,17 @@ mod tests {
                 "{name}"
             );
         }
+        // The shell is judged on GUI-scripting markers only (B3), never on
+        // consequence words in its arguments.
         assert!(judge_call(s, "shell", Some(&json!({"command": "Send"}))).is_none());
+        for name in ["shell", "developer__shell", "ext__developer__shell"] {
+            let c = judge_call(
+                s,
+                name,
+                Some(&json!({"command": "osascript -e 'tell application \"System Events\" to keystroke \"x\"'"})),
+            );
+            assert_eq!(c.map(|c| c.class), Some(consequence::OPAQUE_INPUT), "{name}");
+        }
     }
 
     // ── mixed decisions (what the agent loop actually enforces) ─────────
