@@ -85,6 +85,14 @@ enum CaptureDrainPlanner {
         return state.approvedTarget == current.target
     }
 
+    /// "Try again" on a rejected capture is a send. It goes without asking only when the
+    /// capture is eligible for the CURRENT pairing; otherwise (saved for another Mac, or
+    /// before this iPhone was paired, and never approved for this pairing) the owner is
+    /// asked first, exactly as for a held capture.
+    static func retryNeedsConfirmation(record: CaptureRecord, state: CaptureSyncState, current: CurrentHub) -> Bool {
+        !isEligible(record: record, state: state, current: current)
+    }
+
     /// Whether to show the one-time prompt now: something is held and the owner
     /// has not yet been asked about THIS pairing. After the prompt is shown (even
     /// if dismissed) the held captures are surfaced by the inbox banner instead.

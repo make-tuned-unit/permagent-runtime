@@ -302,8 +302,16 @@ struct CaptureDetailView: View {
                     }
                     // A rejection is not forever: the Mac may have been fixed (a limit it
                     // miscounted, an older build). Send clears it and asks the Mac again.
-                    if case .rejected = status {
-                        Button { Task { await drain.send([record.idempotencyKey]); await load() } } label: {
+                    // Only when paired: with no Mac there is nothing to ask. If the capture is not
+                    // eligible for the current pairing it asks first, like a held capture.
+                    if case .rejected = status, !localOnly, let current {
+                        Button {
+                            if CaptureDrainPlanner.retryNeedsConfirmation(record: record, state: state, current: current) {
+                                confirmSend = true
+                            } else {
+                                Task { await drain.send([record.idempotencyKey]); await load() }
+                            }
+                        } label: {
                             Text("Try again").font(.body.weight(.semibold))
                                 .frame(minHeight: DesignPolicy.controlSize, alignment: .leading)
                         }
@@ -321,7 +329,7 @@ struct CaptureDetailView: View {
             Button("Send") { Task { await drain.send([record.idempotencyKey]); await load() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("It was kept on this iPhone. Sending it copies it to your Mac; it stays here too.")
+            Text("Sending copies this capture to the Mac this iPhone is paired with now; it stays on this iPhone too.")
         }
     }
 

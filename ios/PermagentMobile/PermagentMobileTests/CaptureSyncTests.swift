@@ -88,6 +88,23 @@ final class CaptureDrainPlannerTests: XCTestCase {
         XCTAssertTrue(plan.waiting.isEmpty)
     }
 
+    func testTryAgainOnARejectedCaptureAsksUnlessItIsEligibleForThisPairing() {
+        // Rejected by Mac A, then the phone was re-paired to Mac B: Try again must ask first.
+        let fromA = makeCapture(binding: "hub-A")
+        var rejected = CaptureSyncState(); rejected.rejected = true
+        XCTAssertTrue(CaptureDrainPlanner.retryNeedsConfirmation(record: fromA, state: rejected, current: macB))
+        // Saved before pairing (no binding) and never approved: asks too.
+        XCTAssertTrue(CaptureDrainPlanner.retryNeedsConfirmation(record: makeCapture(binding: nil), state: rejected, current: macA))
+        // Saved under this Mac: goes without asking.
+        XCTAssertFalse(CaptureDrainPlanner.retryNeedsConfirmation(record: fromA, state: rejected, current: macA))
+        // Approved for this very pairing earlier: goes without asking.
+        var approved = rejected; approved.approvedTarget = macB.target
+        XCTAssertFalse(CaptureDrainPlanner.retryNeedsConfirmation(record: fromA, state: approved, current: macB))
+        // Approved for a DIFFERENT pairing: still asks.
+        var other = rejected; other.approvedTarget = macA.target
+        XCTAssertTrue(CaptureDrainPlanner.retryNeedsConfirmation(record: makeCapture(binding: nil), state: other, current: macB))
+    }
+
     func testBackoffHoldsACaptureUntilItsTimeAndSendsOldestFirst() {
         let old = makeCapture("old", binding: "hub-A", at: 0), young = makeCapture("young", binding: "hub-A", at: 100)
         var backingOff = CaptureSyncState(); backingOff.attempts = 2; backingOff.nextAttemptAt = now.addingTimeInterval(60)
