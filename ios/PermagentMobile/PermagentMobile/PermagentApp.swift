@@ -40,6 +40,7 @@ struct PermagentApp: App {
 private struct RootView: View {
     @ObservedObject var session: HubSession
     @ObservedObject private var route = AppRoute.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var splashDone = false
 
     var body: some View {
@@ -88,6 +89,11 @@ private struct RootView: View {
         // A light / dark flip lands on one frame (rule 7).
         .themeInstant()
         .task { if !isDesignPreview { await session.bootstrap() } }
+        // Captures the Share Extension saved while the app was away: send the ones
+        // that belong to this Mac. (Held ones wait for the owner.)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && session.isPaired && !isDesignPreview { CaptureDrain.shared.requestDrain() }
+        }
         .fullScreenCover(isPresented: $route.showVoice) {
             VoiceView()
         }
@@ -115,6 +121,8 @@ private struct DesignPreviewRoot: View {
             case "repair": PairingView(repairing: true, onCancel: {}, onPaired: {})
             case "captures": NavigationStack { CaptureInboxView() }
             case "captures-unpaired": NavigationStack { CaptureInboxView(localOnly: true) }
+            case "capture-states": CaptureStatesDesignPreview()
+            case "capture-held": CaptureHeldDesignPreview()
             case "capture-share": CaptureShareDesignPreview(state: DesignPreview.captureState)
             default: ChatView()
             }
@@ -322,7 +330,7 @@ final class HubSession: ObservableObject {
     /// Turn a URLSession failure into a short, specific phrase. The URLError
     /// code is what disambiguates the four ways pairing "can't connect": name
     /// resolution, a refused connection, no network at all, or a TLS problem.
-    static func describeConnectionError(_ error: Error) -> String {
+    nonisolated static func describeConnectionError(_ error: Error) -> String {
         guard let urlError = error as? URLError else {
             return error.localizedDescription
         }
@@ -435,6 +443,9 @@ struct MainTabs: View {
     /// and completes without recording again.
     @AppStorage("voiceIdentitySetupCompletedV2") private var voiceSetupCompleted = false
     @State private var showVoiceSetup = false
+    /// The one-time "Send N earlier captures to this Mac?" prompt (once per pairing change).
+    @ObservedObject private var captureDrain = CaptureDrain.shared
+    @State private var showHeldCaptures = false
     var body: some View {
         TabView(selection: $tab) {
             HomeView(tab: $tab).tabItem { Label("Home", systemImage: "circle.hexagongrid.fill") }
@@ -459,6 +470,15 @@ struct MainTabs: View {
         .onAppear {
             if !voiceSetupCompleted { showVoiceSetup = true }
         }
+        .task(id: session.pairingEpoch) {
+            // After a pairing change: learn what is held, ask once, and send what
+            // belongs to this Mac.
+            await captureDrain.refresh()
+            if captureDrain.promptPending { showHeldCaptures = true }
+            captureDrain.requestDrain()
+        }
+        .onChange(of: captureDrain.promptPending) { _, pending in if pending { showHeldCaptures = true } }
+        .sheet(isPresented: $showHeldCaptures) { CaptureHeldSheet(drain: captureDrain) }
         .fullScreenCover(isPresented: $showVoiceSetup) {
             VoiceIdentityView(onboarding: true) {
                 voiceSetupCompleted = true

@@ -126,6 +126,9 @@ final class CaptureStore: @unchecked Sendable {
     /// crash reappears the next time the app is foregrounded instead of an hour
     /// later (the recovery runs on every inbox load and foreground).
     static let strandedAfter: TimeInterval = 120
+    /// App-owned per-capture sync bookkeeping lives here (`Capture/Sync`); the
+    /// extension never reads or writes it. Delete removes it with the capture.
+    static let stateDirectoryName = "state"
     static let maxRecords = 2_000
     static let maxRecordBytes = 256 * 1_024
 
@@ -356,7 +359,8 @@ final class CaptureStore: @unchecked Sendable {
     /// confirms; the extension may still save new captures afterwards.
     func deleteAll() -> DeleteReport {
         var report = DeleteReport()
-        for (dir, kind) in [(capturesDir, 0), (quarantineDir, 1), (tmpDir, 2)] {
+        let stateDir = root.appendingPathComponent(Self.stateDirectoryName, isDirectory: true)
+        for (dir, kind) in [(capturesDir, 0), (quarantineDir, 1), (tmpDir, 2), (stateDir, 3)] {
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
             for name in names {
                 do {
@@ -369,6 +373,20 @@ final class CaptureStore: @unchecked Sendable {
             try? syncDirectory(dir)
         }
         return report
+    }
+
+    /// Delete exactly these captures (one group the owner chose), and nothing else.
+    /// Returns how many capture files were removed. Their sync state is removed by
+    /// the caller (`CaptureSyncStore.remove`).
+    @discardableResult
+    func delete(keys: [UUID]) -> Int {
+        var removed = 0
+        for key in keys {
+            let url = capturesDir.appendingPathComponent(key.uuidString + ".json")
+            if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+        }
+        try? syncDirectory(capturesDir)
+        return removed
     }
 
     // ── Internals ────────────────────────────────────────────────────────────

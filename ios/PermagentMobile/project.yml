@@ -26,6 +26,8 @@ targets:
       # (DEBUG design preview only) and the extension.
       - path: Capture/Core
       - path: Capture/UI
+      # Sync to the Mac (drain, per-capture state, planner): app only, never the extension.
+      - path: Capture/Sync
     entitlements:
       path: Capture/Entitlements/Permagent.entitlements
       properties:
@@ -387,6 +389,7 @@ targets:
       # sheet's state machine. Foundation/SwiftUI only, so no app, no extension.
       - path: Capture/Core
       - path: Capture/UI/CaptureShareModel.swift
+      - path: Capture/Sync
       # The shared motion kit (tokens, rubber band, shake offsets). SwiftUI only,
       # no Theme.swift dependency, so the test bundle can compile it directly.
       - path: Shared/Motion.swift

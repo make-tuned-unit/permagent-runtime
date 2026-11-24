@@ -1,0 +1,117 @@
+// What the APP knows about each capture after the Share Extension saved it:
+// whether it reached the Mac, whether the owner chose to keep it on the phone,
+// and how the last attempt went.
+//
+// The capture file itself stays immutable (the extension wrote it once). This
+// bookkeeping lives beside it in `<root>/state/<key>.json` and is written ONLY by
+// the app, atomically, so the extension never does a read-modify-write and a
+// crash can lose a retry counter but never a capture.
+//
+// Compiled into the app and the logic tests, never into the Share Extension.
+
+import Foundation
+
+struct CaptureSyncState: Codable, Equatable, Sendable {
+    /// Set when the hub acknowledged the capture. A synced capture is never sent
+    /// again and is NEVER deleted because it synced (only the owner deletes).
+    var syncedAt: Date?
+    /// The pairing key / hub id it was sent to.
+    var syncedToHub: String?
+    /// The hub's own id for the row.
+    var serverId: String?
+    /// "Keep on phone": sticky. Never sent, never asked about again, not even after
+    /// a later re-pair. The only way back is the owner's manual "Send to this Mac".
+    var localOnly = false
+    /// The pairing (`HubConfig.pairingKey`) the owner approved sending this capture
+    /// to. Eligible for the drain only while that pairing is current.
+    var approvedTarget: String?
+    var attempts = 0
+    var lastError: String?
+    var nextAttemptAt: Date?
+    /// The hub refused this capture for good (invalid or a key collision): no retry.
+    var rejected = false
+
+    var isSynced: Bool { syncedAt != nil }
+
+    enum CodingKeys: String, CodingKey {
+        case syncedAt = "synced_at", syncedToHub = "synced_to_hub", serverId = "server_id"
+        case localOnly = "local_only", approvedTarget = "approved_target"
+        case attempts, lastError = "last_error", nextAttemptAt = "next_attempt_at", rejected
+    }
+
+    init() {}
+
+    /// Tolerant: every field is optional on disk, so a file from another build, or
+    /// with a wrong type in one field, still yields a usable state.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        syncedAt = (try? c.decodeIfPresent(Date.self, forKey: .syncedAt)) ?? nil
+        syncedToHub = (try? c.decodeIfPresent(String.self, forKey: .syncedToHub)) ?? nil
+        serverId = (try? c.decodeIfPresent(String.self, forKey: .serverId)) ?? nil
+        localOnly = (try? c.decodeIfPresent(Bool.self, forKey: .localOnly)) ?? false
+        approvedTarget = (try? c.decodeIfPresent(String.self, forKey: .approvedTarget)) ?? nil
+        attempts = (try? c.decodeIfPresent(Int.self, forKey: .attempts)) ?? 0
+        lastError = (try? c.decodeIfPresent(String.self, forKey: .lastError)) ?? nil
+        nextAttemptAt = (try? c.decodeIfPresent(Date.self, forKey: .nextAttemptAt)) ?? nil
+        rejected = (try? c.decodeIfPresent(Bool.self, forKey: .rejected)) ?? false
+    }
+}
+
+/// Reads and writes `state/<key>.json` and the one-line prompt record.
+struct CaptureSyncStore: Sendable {
+    let root: URL
+    private var stateDir: URL { root.appendingPathComponent(CaptureStore.stateDirectoryName, isDirectory: true) }
+    private var promptURL: URL { stateDir.appendingPathComponent("_prompt.json") }
+
+    init(root: URL) { self.root = root }
+
+    private func url(_ key: UUID) -> URL { stateDir.appendingPathComponent(key.uuidString + ".json") }
+
+    /// A missing or unreadable file is a fresh state: "never tried".
+    func read(_ key: UUID) -> CaptureSyncState {
+        guard let data = try? Data(contentsOf: url(key)),
+              let state = try? CaptureStore.decoder.decode(CaptureSyncState.self, from: data) else { return CaptureSyncState() }
+        return state
+    }
+
+    func write(_ state: CaptureSyncState, for key: UUID) throws {
+        try FileManager.default.createDirectory(
+            at: stateDir, withIntermediateDirectories: true,
+            attributes: [.protectionKey: CaptureStore.directoryProtection])
+        let data = try CaptureStore.encoder.encode(state)
+        try data.write(to: url(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func all() -> [UUID: CaptureSyncState] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return [:] }
+        var out: [UUID: CaptureSyncState] = [:]
+        for name in names where name.hasSuffix(".json") {
+            guard let key = UUID(uuidString: String(name.dropLast(5))) else { continue }
+            out[key] = read(key)
+        }
+        return out
+    }
+
+    func remove(_ keys: [UUID]) {
+        for key in keys { try? FileManager.default.removeItem(at: url(key)) }
+    }
+
+    // ── The re-pair prompt is shown once per pairing change ──────────────────
+
+    private struct PromptRecord: Codable { var promptedFor: String
+        enum CodingKeys: String, CodingKey { case promptedFor = "prompted_for" } }
+
+    /// The pairing the owner was last asked about, if any.
+    func promptedFor() -> String? {
+        guard let data = try? Data(contentsOf: promptURL) else { return nil }
+        return (try? JSONDecoder().decode(PromptRecord.self, from: data))?.promptedFor
+    }
+
+    func setPromptedFor(_ target: String) throws {
+        try FileManager.default.createDirectory(
+            at: stateDir, withIntermediateDirectories: true,
+            attributes: [.protectionKey: CaptureStore.directoryProtection])
+        let data = try JSONEncoder().encode(PromptRecord(promptedFor: target))
+        try data.write(to: promptURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}

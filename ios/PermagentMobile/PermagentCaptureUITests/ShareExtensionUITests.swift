@@ -210,4 +210,28 @@ final class ShareExtensionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Nothing captured yet."].waitForExistence(timeout: 10))
         shot("unpaired-inbox-after-delete-all")
     }
+
+    // ── Sync to the Mac: states and the one-time prompt (fabricated sample data) ──
+
+    func test7_syncStatesAndTheHeldPromptInPreviewHost() {
+        let states = preview("capture-states")
+        for label in ["On your Mac", "Sending to your Mac", "Couldn't reach your Mac, will retry",
+                      "Waiting for your choice", "On this iPhone only", "Your Mac couldn't accept this", "Saved on this iPhone"] {
+            let row = states.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "no row says \(label)")
+        }
+        shot("preview-sync-states")
+        states.terminate()
+
+        let held = preview("capture-held")
+        XCTAssertTrue(anyLabel(held, "label == 'Send 3 earlier captures to this Mac?'").waitForExistence(timeout: 10))
+        XCTAssertTrue(anyLabel(held, "label CONTAINS 'SAVED FOR A DIFFERENT MAC'").exists)
+        XCTAssertTrue(anyLabel(held, "label CONTAINS 'SAVED BEFORE THIS IPHONE WAS PAIRED'").exists)
+        // Each group offers all three choices, nothing is sent until one is chosen.
+        for choice in ["Send", "Keep on phone", "Delete"] {
+            XCTAssertGreaterThanOrEqual(held.buttons.matching(NSPredicate(format: "label == %@", choice)).count, 2, choice)
+        }
+        shot("preview-held-prompt")
+        held.terminate()
+    }
 }
