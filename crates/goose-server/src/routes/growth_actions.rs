@@ -1759,13 +1759,13 @@ async fn board_action(
     let evidence = match held_evidence {
         Some(e) if admitted => e,
         Some(e) if from_review => format!(
-            "Not yet checked against the source; review it before acting. {e}"
+            "Not checked against the source; review it before acting. {e}"
         ),
         Some(e) => format!(
             "Unverified legacy evidence; review the cited source before acting. {e}"
         ),
         None if from_review => {
-            "Not yet checked against the source; its evidence was not retained.".to_string()
+            "Not checked against the source; its evidence was not retained.".to_string()
         }
         None => "Unverified legacy action; its evidence was not retained.".to_string(),
     };
@@ -2733,6 +2733,9 @@ struct ReviewNotes {
     analysis: Vec<recommendation::DiagnosisNote>,
     validation: Option<ValidationView>,
     council: Option<ConsultOutcome>,
+    /// Why no copy test was attempted this time (cap, no price, provider
+    /// error), so the review says so instead of only logging it.
+    copy_skipped: Option<String>,
 }
 
 /// Review = a fresh reassessment
@@ -2914,6 +2917,10 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, sea
                     .to_string(),
             );
         }
+    }
+
+    if reason.is_none() {
+        reason = notes.copy_skipped.clone();
     }
 
     // Newly persisted suggestions can themselves already be in the tree — the
@@ -3212,6 +3219,7 @@ async fn admit_copy_hypothesis(
         Ok(hold) => hold,
         Err(why) => {
             tracing::warn!(target: "permagentd::growth", "copy test skipped: {why}");
+            notes.copy_skipped = Some(format!("No copy test this time: {why}."));
             return Vec::new();
         }
     };
@@ -3227,6 +3235,7 @@ async fn admit_copy_hypothesis(
         Err(why) => {
             meter.fail(hold);
             tracing::warn!(target: "permagentd::growth", "copy test call failed: {why}");
+            notes.copy_skipped = Some(format!("No copy test this time: the call failed ({why})."));
             return Vec::new();
         }
     };
@@ -3412,7 +3421,11 @@ fn has_current_implementation_admission(
             return false;
         }
         let receipt = prose.admission_receipt.as_deref();
+        // The receipt alone is not enough: the row must also be the text
+        // change the receipt is minted for, so the gate does not rest on
+        // fingerprint uniqueness (a same-fingerprint analyst row, say).
         receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
+            && action.artifact_kind.as_deref() == Some("source_text_change")
     })
 }
 
@@ -6362,6 +6375,7 @@ mod tests {
     fn only_currently_admitted_suggestions_can_start_measurement() {
         let mut action = row(Some(("sessions", "down")), None);
         action.fingerprint = "current-fingerprint".into();
+        action.artifact_kind = Some("source_text_change".into());
         action.verified_at = None;
         let legacy = ActionsCache {
             prose: vec![CachedProse {
@@ -6403,6 +6417,17 @@ mod tests {
             ..Default::default()
         };
         assert!(can_start_measurement(&action, &copy_hypothesis));
+
+        // The receipt is not enough on its own: a row that is not the text
+        // change it is minted for (same fingerprint, other kind) is refused.
+        for kind in [Some("prompt"), Some("none"), None] {
+            let mut other = action.clone();
+            other.artifact_kind = kind.map(str::to_string);
+            assert!(
+                !can_start_measurement(&other, &copy_hypothesis),
+                "a copy receipt must not admit a {kind:?} row"
+            );
+        }
 
         action.verified_at = Some("2026-08-11T14:00:00Z".into());
         assert!(can_start_measurement(&action, &ActionsCache::default()));
@@ -7597,14 +7622,14 @@ mod tests {
             assert_eq!(Some(&window.start), last.window_start.as_ref());
             assert_eq!(window.data_through, last.data_through);
             assert!(!identity.created_at.is_empty());
-            // The fresh evidence travels with it, labelled as not yet checked:
+            // The fresh evidence travels with it, labelled as not checked:
             // an analyst card has no admission receipt (a53fa9eac, fail closed
             // on unsupported evidence claims) until the analyst-action evidence
             // gate lands. It is NOT a legacy row, and must not read as one.
             assert_eq!(fresh.evidence_status, "unverified");
             assert_eq!(
                 fresh.evidence,
-                "Not yet checked against the source; review it before acting. 1200 pageviews"
+                "Not checked against the source; review it before acting. 1200 pageviews"
             );
             assert!(!fresh.evidence.contains("legacy"));
         }

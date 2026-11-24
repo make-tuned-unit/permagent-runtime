@@ -747,7 +747,7 @@ export function ActionCard({
       )}
       {lane === 'actions' && action.evidenceStatus !== 'verified' && (
         <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
-          Not yet checked against the source. Review its source and repository before acting; Grow has disabled its coding prompt.
+          Grow does not offer a coding prompt for suggestions it has not checked against the source.
         </div>
       )}
       {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode !== 'implementation' && action.actionMode !== 'review_only' && (

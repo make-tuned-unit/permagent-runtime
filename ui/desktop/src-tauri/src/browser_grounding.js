@@ -157,6 +157,57 @@ function __permagentName(el) {
   return '';
 }
 
+// Secret-holding fields. A real `<input type=password>` is the easy case; the
+// hard ones are a plain text input dressed up as a password box, card/CVC/OTP
+// boxes (autocomplete tokens) and fields NAMED like a secret. The agent must
+// never type into these (the user enters secrets themselves) and their value is
+// never echoed back. Mirrors `desktop/tree.rs::sensitive_label_kind`.
+var __PERMAGENT_SENSITIVE_AUTOCOMPLETE = [
+  'current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc',
+  'cc-exp', 'cc-exp-month', 'cc-exp-year', 'cc-name', 'cc-type',
+];
+var __PERMAGENT_SENSITIVE_PHRASES = [
+  ['password'], ['passwd'], ['passcode'], ['passphrase'], ['pin'], ['cvv'], ['cvc'],
+  ['security', 'code'], ['card', 'number'], ['credit', 'card'], ['debit', 'card'],
+  ['ssn'], ['social', 'security'], ['secret'], ['api', 'key'], ['private', 'key'],
+  ['recovery', 'code'], ['verification', 'code'], ['one', 'time', 'code'], ['otp'],
+];
+
+function __permagentLabelIsSensitive(label) {
+  var toks = ('' + label).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  for (var p = 0; p < __PERMAGENT_SENSITIVE_PHRASES.length; p++) {
+    var phrase = __PERMAGENT_SENSITIVE_PHRASES[p];
+    for (var i = 0; i + phrase.length <= toks.length; i++) {
+      var ok = true;
+      for (var j = 0; j < phrase.length; j++) if (toks[i + j] !== phrase[j]) { ok = false; break; }
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+function __permagentIsSensitive(el) {
+  var tag = el.tagName.toLowerCase();
+  if (tag !== 'input' && tag !== 'textarea') return false;
+  var type = ((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase();
+  if (type === 'password') return true;
+  var ac = ((el.getAttribute && el.getAttribute('autocomplete')) || '').toLowerCase().split(/\s+/);
+  for (var i = 0; i < ac.length; i++) {
+    if (__PERMAGENT_SENSITIVE_AUTOCOMPLETE.indexOf(ac[i]) !== -1) return true;
+  }
+  var labels = [
+    __permagentName(el),
+    el.getAttribute && el.getAttribute('name'),
+    el.getAttribute && el.getAttribute('id'),
+    el.getAttribute && el.getAttribute('aria-label'),
+    el.getAttribute && el.getAttribute('placeholder'),
+  ];
+  for (var k = 0; k < labels.length; k++) {
+    if (labels[k] && __permagentLabelIsSensitive(labels[k])) return true;
+  }
+  return false;
+}
+
 // Current value/state for form controls, so the agent can read what's filled in.
 // Passwords are masked; non-form elements return undefined (field omitted).
 function __permagentValue(el) {
@@ -164,7 +215,7 @@ function __permagentValue(el) {
   if (tag === 'input') {
     var type = (el.getAttribute('type') || 'text').toLowerCase();
     if (type === 'checkbox' || type === 'radio') return el.checked ? 'checked' : 'unchecked';
-    if (type === 'password') return el.value ? '••••' : '';
+    if (__permagentIsSensitive(el)) return el.value ? '••••' : '';
     return el.value != null ? String(el.value) : '';
   }
   if (tag === 'textarea' || tag === 'select') {
@@ -429,6 +480,14 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
     if (action === 'click') {
       __permagentClick(el);
     } else if (action === 'type') {
+      if (__permagentIsSensitive(el)) {
+        return {
+          ok: false,
+          error:
+            'refused: this looks like a password, card or other secret field — the user must enter secrets themselves',
+          snapshot: __permagentSnapshot(maxEls, nextGen),
+        };
+      }
       // Check the result, exactly as `select` does below. `__permagentType`
       // returns false for an element with no `value` property (a div, a
       // contenteditable, the wrong ref) and the text goes nowhere — but this
@@ -444,6 +503,14 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
         };
       }
     } else if (action === 'select') {
+      if (__permagentIsSensitive(el)) {
+        return {
+          ok: false,
+          error:
+            'refused: this looks like a password, card or other secret field — the user must enter secrets themselves',
+          snapshot: __permagentSnapshot(maxEls, nextGen),
+        };
+      }
       var selected = __permagentSelect(el, value == null ? '' : String(value));
       if (!selected.ok) {
         var quotedValue = JSON.stringify(String(value == null ? '' : value).slice(0, 120));

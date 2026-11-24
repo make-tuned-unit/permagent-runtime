@@ -344,8 +344,8 @@ export function ActionVerify({
               data-testid="unverified-measurement-guard"
               style={{ fontSize: textSize.micro, color: colors.textDim }}
             >
-              This suggestion has not been checked against the source. Review the source in a
-              fresh Grow review before starting measurement. You can dismiss this suggestion.
+              Grow can measure only copy tests for now. Act on this suggestion yourself, or
+              dismiss it.
             </span>
           ) : action.actionMode !== 'implementation' ? (
             <span role="status" data-testid="review-only-measurement-guard"

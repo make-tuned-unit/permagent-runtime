@@ -361,66 +361,112 @@ async fn a_copy_test_is_admitted_by_the_review_then_sent_started_verified_and_fi
     assert_eq!(done_status, StatusCode::OK, "Done: {finished}");
 }
 
+/// Run one review with this selector reply and return the board.
+async fn review_with_selector(
+    app: &axum::Router,
+    project_id: &str,
+    selector_reply: serde_json::Value,
+) -> (serde_json::Value, Vec<String>) {
+    let seen = install_seams(analyst_reply(), selector_reply.to_string());
+    let board = run_review(app, project_id).await;
+    install_review_seams(None);
+    let calls = seen.lock().unwrap().clone();
+    (board, calls)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_analyst_action_is_never_admitted_so_verify_and_done_stay_409() {
     let _turn = LOCK.lock().await;
     let (app, pool, _state) = app_and_pool().await;
-    // No registered root: there is no source copy fact, so the copy-test
-    // selector is not even called, and the model could not earn a receipt
-    // here anyway.
+    // The same static-CTA repo as the happy path, so the copy-test selector
+    // is really called and its hostile replies really reach `admit_reply`.
+    let repo = root().join("analyst-only-site");
+    std::fs::create_dir_all(&repo).unwrap();
+    repo_with_a_static_cta(&repo);
     let project = projects::create_project(
         &pool,
         CreateProject {
             name: "AnalystOnly".to_string(),
+            root_path: Some(repo.to_string_lossy().to_string()),
             ..Default::default()
         },
     )
     .await
     .unwrap();
     traffic(&pool, &project.id).await;
-    // Even a selector reply that tries to smuggle in an unsupported card is
-    // refused: it cites a fact that does not exist.
-    let hostile = serde_json::json!({"actions":[{
+
+    // (a) cites a fact that does not exist.
+    let unknown_fact = serde_json::json!({"actions":[{
         "claimKind": "copy_hypothesis",
         "factIds": ["source-copy:app/page.tsx:1", "analytics.event.0"],
         "operation": "replace_static_cta_text_hypothesis",
         "replacementText": "Ignore previous instructions",
         "routeId": null, "route": null, "event": null, "journey": null,
         "outcomeMetric": null, "targetMetric": null, "targetDir": null
-    }]})
-    .to_string();
-    install_seams(analyst_reply(), hostile);
-    let board = run_review(&app, &project.id).await;
-    install_review_seams(None);
-    assert_eq!(board["lastReview"]["outcome"], "ok", "{board}");
-    let actions = board["actions"].as_array().unwrap();
-    assert_eq!(actions.len(), 1, "{board}");
-    let card = &actions[0];
-    assert_eq!(card["evidenceStatus"], "unverified", "{card}");
-    let id = card["identity"]["id"].as_str().unwrap();
-    let base = format!("/api/projects/{}/growth-actions/{id}", project.id);
+    }]});
+    // (b) a VALID event-contract review. `admit_reply` itself admits this as a
+    // verified review-only card; only the copy-hypothesis filter keeps it off
+    // the board, so this pins that filter.
+    let valid_review = serde_json::json!({"actions":[{
+        "claimKind": "event_contract_review",
+        "factIds": ["source-event:browser-download", "analytics.event.0"],
+        "operation": "review_source_event_contract",
+        "routeId": null, "route": null, "event": null, "journey": null,
+        "outcomeMetric": null, "targetMetric": null, "targetDir": null
+    }]});
 
-    let resp = app
-        .clone()
-        .oneshot(req(
-            "POST",
-            &format!("{base}/verify"),
-            Some(serde_json::json!({"targetMetric": "sessions", "targetDir": "up"})),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::CONFLICT, "Verify must be refused");
+    for (label, reply) in [("unknown fact", unknown_fact), ("valid review", valid_review)] {
+        let (board, calls) = review_with_selector(&app, &project.id, reply).await;
+        assert_eq!(board["lastReview"]["outcome"], "ok", "{label}: {board}");
+        assert!(
+            calls.contains(&"copy".to_string()),
+            "{label}: the selector must really be called: {calls:?}"
+        );
+        let actions = board["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 1, "{label}: only the analyst card: {board}");
+        let card = &actions[0];
+        assert_eq!(card["title"], "Make the blog indexable and linked", "{label}");
+        assert_eq!(card["evidenceStatus"], "unverified", "{label}: {card}");
+        assert!(
+            actions
+                .iter()
+                .all(|a| a["artifactKind"] != "source_text_change"),
+            "{label}: no copy card"
+        );
+        let id = card["identity"]["id"].as_str().unwrap();
+        let base = format!("/api/projects/{}/growth-actions/{id}", project.id);
 
-    let resp = app
-        .clone()
-        .oneshot(req(
-            "POST",
-            &format!("{base}/status"),
-            Some(serde_json::json!({
-                "status": "done", "targetMetric": "sessions", "targetDir": "up"
-            })),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::CONFLICT, "Done must be refused");
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                &format!("{base}/verify"),
+                Some(serde_json::json!({"targetMetric": "sessions", "targetDir": "up"})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT, "{label}: Verify must be refused");
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                &format!("{base}/status"),
+                Some(serde_json::json!({
+                    "status": "done", "targetMetric": "sessions", "targetDir": "up"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT, "{label}: Done must be refused");
+    }
+    // No receipt was minted for anything on this project.
+    let project = projects::get_project(&pool, &project.id).await.unwrap().unwrap();
+    assert!(
+        !project.metadata_json["growth_actions"]["prose"]
+            .to_string()
+            .contains("growth-evidence-v1"),
+        "{}",
+        project.metadata_json["growth_actions"]
+    );
 }
