@@ -232,7 +232,7 @@ async fn captures_over_http() {
     // ── Limits and shape ──
     let bad_key = || uuid::Uuid::new_v4().to_string();
     let mut long_note = capture(&bad_key(), "x");
-    long_note["user_note"] = "n".repeat(2_001).into();
+    long_note["user_note"] = "n".repeat(2_201).into(); // past the 5% grapheme slack
     assert_eq!(
         send(req(
             "POST",
