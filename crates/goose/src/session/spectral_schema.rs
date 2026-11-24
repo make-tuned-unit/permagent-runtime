@@ -8805,7 +8805,13 @@ mod captures_schema_tests {
         };
         assert!(insert("k1", "save", "url").await.is_ok());
         assert!(insert("k1", "save", "url").await.is_err(), "duplicate key");
-        assert!(insert("k2", "run_shell", "url").await.is_err(), "unknown intent");
-        assert!(insert("k3", "save", "image").await.is_err(), "unknown content kind");
+        assert!(
+            insert("k2", "run_shell", "url").await.is_err(),
+            "unknown intent"
+        );
+        assert!(
+            insert("k3", "save", "image").await.is_err(),
+            "unknown content kind"
+        );
     }
 }
