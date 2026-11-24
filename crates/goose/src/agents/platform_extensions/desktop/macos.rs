@@ -616,6 +616,34 @@ fn observe_focus() -> Result<Observed, String> {
     })
 }
 
+/// The frontmost application's localized name and bundle id, for the gate's
+/// deny-list check of Peekaboo screen reads.
+pub(super) fn frontmost_app() -> Result<(String, Option<String>), String> {
+    objc2::rc::autoreleasepool(|_pool| unsafe {
+        let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if ws.is_null() {
+            return Err("NSWorkspace unavailable".to_string());
+        }
+        let app: *mut AnyObject = msg_send![ws, frontmostApplication];
+        if app.is_null() {
+            return Err("no frontmost application".to_string());
+        }
+        let name_ns: *mut NSString = msg_send![app, localizedName];
+        let bid_ns: *mut NSString = msg_send![app, bundleIdentifier];
+        let name = if name_ns.is_null() {
+            String::new()
+        } else {
+            (*name_ns).to_string()
+        };
+        let bundle = if bid_ns.is_null() {
+            None
+        } else {
+            Some((*bid_ns).to_string())
+        };
+        Ok((name, bundle))
+    })
+}
+
 /// The deny-list + focus guard, run immediately before the AX event inside
 /// the same `guarded` closure (no gap for a window switch between check and
 /// send beyond the AX call itself).

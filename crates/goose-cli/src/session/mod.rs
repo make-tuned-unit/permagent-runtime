@@ -2487,10 +2487,7 @@ impl CliSession {
                                         ));
                                         break;
                                     }
-                                    tracing::warn!(
-                                        "Tool confirmation required in non-interactive mode, auto-allowing"
-                                    );
-                                    Permission::AllowOnce
+                                    non_interactive_permission(&tool_name, &security_prompt)
                                 };
 
                                 if permission == Permission::Cancel {
@@ -3275,6 +3272,25 @@ fn emit_stream_event(event: &StreamEvent) {
 }
 
 /// Prompt user for tool call confirmation, returns the Permission selected
+/// What a run with no terminal answers to a tool confirmation (Automatic mode;
+/// Approve/SmartApprove are refused before this point). A prompt that carries
+/// an inspector finding (`desktop_gate`, `security`, `write_jail`, ...) is a
+/// safety question that nobody is present to answer, so it is DENIED, matching
+/// the daemon's headless behaviour. Only a permission-only prompt (no finding
+/// text) is auto-allowed, as before.
+fn non_interactive_permission(tool_name: &str, security_prompt: &Option<String>) -> Permission {
+    if security_prompt.is_some() {
+        tracing::warn!(
+            tool = %tool_name,
+            "Tool confirmation raised by an inspector finding in non-interactive mode, denying"
+        );
+        Permission::DenyOnce
+    } else {
+        tracing::warn!("Tool confirmation required in non-interactive mode, auto-allowing");
+        Permission::AllowOnce
+    }
+}
+
 fn prompt_tool_confirmation(security_prompt: &Option<String>) -> Result<Permission> {
     output::hide_thinking();
 
@@ -3817,6 +3833,29 @@ fn format_elapsed_time(duration: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_interactive_runs_deny_inspector_prompts_and_allow_plain_ones() {
+        // Findings from the desktop gate, the security inspector and the write
+        // jail carry message text: nobody is there to answer, so they are denied.
+        for msg in [
+            "Consequential desktop action (desktop_send): desktop_click on \"Send\". Approve only if this is what you asked for.",
+            "Consequential desktop action (desktop_opaque_input): computer_control `click --on B3`",
+            "Security: this command looks like a prompt injection",
+            "Write jail: path is outside the working directory",
+        ] {
+            assert_eq!(
+                non_interactive_permission("computer_control", &Some(msg.to_string())),
+                Permission::DenyOnce,
+                "{msg}"
+            );
+        }
+        // A permission-only prompt (no inspector finding) keeps auto-allowing.
+        assert_eq!(
+            non_interactive_permission("developer__shell", &None),
+            Permission::AllowOnce
+        );
+    }
 
     #[tokio::test]
     async fn cancellable_returns_none_when_the_turn_is_cancelled_mid_await() {
