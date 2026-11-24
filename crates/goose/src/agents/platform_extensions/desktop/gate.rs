@@ -48,6 +48,7 @@ use crate::tool_inspection::{InspectionAction, InspectionResult, ToolInspector};
 
 pub const INSPECTOR_NAME: &str = "desktop_gate";
 pub const FINDING_ID: &str = "desktop_consequential_action";
+pub const DENY_FINDING_ID: &str = "desktop_target_denied";
 
 // ── per-session snapshot store ──────────────────────────────────────────────
 
@@ -588,6 +589,83 @@ pub fn classify_shell(command: &str) -> Option<&'static str> {
     shell_hits_gui(command, 0).then_some(consequence::OPAQUE_INPUT)
 }
 
+// ── Peekaboo deny-list (S5) ─────────────────────────────────────────────────
+
+/// The outcome of checking a `computer_control` call against the deny-list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetVerdict {
+    /// The call targets a denied app: refused, never asked.
+    Deny(String),
+    /// The target could not be verified (the frontmost probe failed): ask.
+    Ask(String),
+}
+
+/// Flags whose value names the target application.
+const APP_FLAGS: &[&str] = &["--app", "--bundle-id", "--bundle", "--application", "-a"];
+
+fn app_flag_values(words: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < words.len() {
+        let w = &words[i];
+        if let Some((flag, value)) = w.split_once('=') {
+            if APP_FLAGS.contains(&flag.to_lowercase().as_str()) {
+                out.push(value.to_string());
+            }
+        } else if APP_FLAGS.contains(&w.to_lowercase().as_str()) {
+            if let Some(v) = words.get(i + 1) {
+                out.push(v.clone());
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Apply the deny-list to a Peekaboo command. The apps named by `--app` /
+/// `--bundle-id` are checked directly; a read that names no app (`see`,
+/// `image`, which capture the frontmost window or the screen) and any call with
+/// `capture_screenshot` are checked against the FRONTMOST app via `frontmost`.
+/// Pure apart from the `frontmost` probe, which is injected.
+pub fn check_computer_control_target(
+    command: &str,
+    capture_screenshot: bool,
+    policy: &DenyPolicy,
+    frontmost: impl FnOnce() -> Result<(String, Option<String>), String>,
+) -> Option<TargetVerdict> {
+    let words = split_words(command);
+    let targets = app_flag_values(&words);
+    for t in &targets {
+        if let Some(why) = policy.check_app(t, Some(t)) {
+            return Some(TargetVerdict::Deny(denied_error(&why)));
+        }
+    }
+    let verb = words.first().map(|w| w.to_lowercase()).unwrap_or_default();
+    let captures_screen = matches!(verb.as_str(), "see" | "image") && targets.is_empty();
+    if !(captures_screen || capture_screenshot) {
+        return None;
+    }
+    match frontmost() {
+        Ok((name, bundle)) => policy
+            .check_app(&name, bundle.as_deref())
+            .map(|why| TargetVerdict::Deny(denied_error(&why))),
+        Err(e) => Some(TargetVerdict::Ask(format!(
+            "cannot confirm the frontmost app is not on the deny-list ({e}); this call would \
+             capture the screen"
+        ))),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn real_frontmost() -> Result<(String, Option<String>), String> {
+    super::macos::frontmost_app()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn real_frontmost() -> Result<(String, Option<String>), String> {
+    Err("frontmost app probe is macOS only".to_string())
+}
+
 /// Judge one tool call. Records a "judged" ticket for desktop element actions.
 /// `None` = not consequential (or not a computer-use tool).
 pub fn judge_call(session_id: &str, tool_name: &str, args: Option<&Value>) -> Option<Consequence> {
@@ -774,6 +852,50 @@ impl ToolInspector for DesktopGateInspector {
                 continue;
             };
             let args = call.arguments.as_ref().map(|m| Value::Object(m.clone()));
+            if base_name(&call.name) == "computer_control" {
+                let command = args
+                    .as_ref()
+                    .and_then(|a| a.get("command").or_else(|| a.get("script")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let capture = args
+                    .as_ref()
+                    .and_then(|a| a.get("capture_screenshot"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match check_computer_control_target(
+                    command,
+                    capture,
+                    &DenyPolicy::from_config(),
+                    real_frontmost,
+                ) {
+                    Some(TargetVerdict::Deny(why)) => {
+                        results.push(InspectionResult {
+                            tool_request_id: request.id.clone(),
+                            action: InspectionAction::Deny,
+                            reason: why,
+                            confidence: 1.0,
+                            inspector_name: INSPECTOR_NAME.to_string(),
+                            finding_id: Some(DENY_FINDING_ID.to_string()),
+                        });
+                        continue;
+                    }
+                    Some(TargetVerdict::Ask(why)) => {
+                        results.push(InspectionResult {
+                            tool_request_id: request.id.clone(),
+                            action: InspectionAction::RequireApproval(Some(format!(
+                                "Desktop target unverified: {why}. Approve only if this is what you asked for."
+                            ))),
+                            reason: why,
+                            confidence: 1.0,
+                            inspector_name: INSPECTOR_NAME.to_string(),
+                            finding_id: Some(FINDING_ID.to_string()),
+                        });
+                        continue;
+                    }
+                    None => {}
+                }
+            }
             let Some(c) = judge_call(session_id, &call.name, args.as_ref()) else {
                 continue;
             };
@@ -1129,6 +1251,106 @@ mod tests {
         )
         .await;
         assert!(approved && !asks, "ls must stay frictionless in Auto");
+    }
+
+    // ── S5: Peekaboo reads obey the deny-list ───────────────────────────
+
+    fn no_probe() -> Result<(String, Option<String>), String> {
+        panic!("the frontmost probe must not run here")
+    }
+
+    #[test]
+    fn peekaboo_reads_of_denied_apps_are_refused() {
+        let p = DenyPolicy::default();
+        for cmd in [
+            "see --app 1Password --annotate",
+            "see --app=1Password",
+            "image --app \"Keychain Access\"",
+            "image --bundle-id com.agilebits.onepassword7",
+            "see --app Bitwarden",
+            "click --on B3 --app 1Password",
+        ] {
+            assert!(
+                matches!(
+                    check_computer_control_target(cmd, false, &p, no_probe),
+                    Some(TargetVerdict::Deny(_))
+                ),
+                "{cmd}"
+            );
+        }
+        // An ordinary app is not touched, and needs no frontmost probe.
+        assert_eq!(
+            check_computer_control_target("see --app Safari", false, &p, no_probe),
+            None
+        );
+        // The owner's extra deny-list applies too.
+        let extra = DenyPolicy::new(vec!["Slack".into()], vec![]);
+        assert!(matches!(
+            check_computer_control_target("see --app Slack", false, &extra, no_probe),
+            Some(TargetVerdict::Deny(_))
+        ));
+    }
+
+    #[test]
+    fn screen_captures_check_the_frontmost_app() {
+        let p = DenyPolicy::default();
+        let front = |name: &str, bundle: &str| {
+            let (n, b) = (name.to_string(), bundle.to_string());
+            move || Ok((n, Some(b)))
+        };
+        // `see` / `image` with no app target capture the frontmost window.
+        for cmd in ["see", "image --mode frontmost", "see --annotate"] {
+            assert!(
+                matches!(
+                    check_computer_control_target(cmd, false, &p, front("1Password", "com.1password.1password")),
+                    Some(TargetVerdict::Deny(_))
+                ),
+                "{cmd}"
+            );
+            assert_eq!(
+                check_computer_control_target(cmd, false, &p, front("Safari", "com.apple.Safari")),
+                None,
+                "{cmd}"
+            );
+        }
+        // `capture_screenshot` on any command does the same.
+        assert!(matches!(
+            check_computer_control_target(
+                "click --coords 1,1",
+                true,
+                &p,
+                front("Keychain Access", "com.apple.keychainaccess")
+            ),
+            Some(TargetVerdict::Deny(_))
+        ));
+        assert_eq!(
+            check_computer_control_target("click --coords 1,1", false, &p, no_probe),
+            None
+        );
+        // A failed probe cannot verify: ask, never silently allow.
+        assert!(matches!(
+            check_computer_control_target("see", false, &p, || Err("boom".into())),
+            Some(TargetVerdict::Ask(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn denied_peekaboo_read_is_denied_not_asked_in_every_mode() {
+        for mode in [GooseMode::Auto, GooseMode::Approve, GooseMode::SmartApprove] {
+            let (approved, asks, denied) = mixed(
+                None,
+                mode,
+                all_unseeded(),
+                "gate-s5",
+                request(
+                    "r1",
+                    "computer_control",
+                    json!({"command": "see --app 1Password --annotate"}),
+                ),
+            )
+            .await;
+            assert!(denied && !approved && !asks, "{mode:?}");
+        }
     }
 
     #[test]
