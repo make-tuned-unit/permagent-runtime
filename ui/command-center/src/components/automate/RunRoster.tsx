@@ -11,6 +11,7 @@
  * The point: long-running and parallel agent work used to be invisible. This
  * makes it legible at a glance and stoppable in one click.
  */
+import { slabAttrs } from '../common/Slab';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { FiSquare } from 'react-icons/fi';
@@ -138,6 +139,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
 
   return (
     <div
+      {...slabAttrs}
       style={{
         background: colors.surface,
         border: `1px solid ${colors.border}`,
@@ -217,7 +219,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
               style={{
                 display: 'flex', alignItems: 'center', gap: space.lg, padding: `${space.sm}px ${space.lg}px`,
                 borderRadius: radius.md,
-                '--pa-row-bg': colors.bgDeeper,
+                '--pa-row-bg': colors.fillSubtle,
                 '--pa-row-hover': colors.fillHover,
                 '--pa-row-active': colors.fillActive,
                 border: `1px solid ${colors.border}`,

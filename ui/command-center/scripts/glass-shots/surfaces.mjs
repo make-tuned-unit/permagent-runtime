@@ -31,7 +31,35 @@ const openHarbor = async (p) => {
   await clickName(p, /^Open project Harbor/); await p.waitForTimeout(1000);
 };
 
+
+// Lane C (local, not committed): Finance with fixture data, stubbing /api/finance.
+const FIN_BOARD = () => {
+  const d = (n) => { const x = new Date(Date.now() - n * 864e5); return x.toISOString().slice(0, 10); };
+  const spend = [42, 18, 96, 12, 130, 55, 23, 210, 38, 64, 17, 88, 45, 120, 31, 27, 73, 56];
+  const cats = ['groceries', 'dining', 'transport', 'utilities', 'subscriptions', 'health'];
+  return {
+    polybot: { found: false, paused: false, stale: false }, polybotEnabled: false,
+    holdings: { source: 'ledger', openCount: 3, netUnrealized: 1840.5, netRealized: 420, netPnl: 2260.5,
+      trend: [0, 120, 90, 260, 410, 380, 720, 1010, 960, 1400, 1720, 2260.5],
+      rows: [
+        { id: 'a', symbol: 'ACME', companyName: 'Acme Corp', entryDate: d(80), entryPrice: 41.2, shares: 20, source: 'ledger', last: 58.1, unrealized: 338, unrealizedPct: 41, realized: 0, rsi: 61 },
+        { id: 'b', symbol: 'GLOBX', companyName: 'Globex', entryDate: d(60), entryPrice: 112.4, shares: 8, source: 'ledger', last: 140.2, unrealized: 222.4, unrealizedPct: 24.7, realized: 0, rsi: 72 },
+        { id: 'c', symbol: 'INIT', companyName: 'Initech', entryDate: d(120), entryPrice: 12, shares: 100, exitDate: d(30), exitPrice: 16.2, source: 'ledger', realized: 420 },
+      ] },
+    watchlist: [{ id: 'w1', symbol: 'HOOLI', label: 'Hooli', quote: { symbol: 'HOOLI', price: 88.4, change: 1.2, changePercent: 1.4, currency: 'USD', marketClosed: false } }],
+    notes: [], positions: [], picker: { reachable: false, baseUrl: 'http://127.0.0.1:8080', scanInProgress: false, paused: false, stale: false },
+    pickerEnabled: false, pickerUniverse: [], picks: [], sellSignals: [], rsiThreshold: 74, dailyPick: null,
+    household: { recent: spend.map((v, i) => ({ id: 't' + i, date: d(spend.length - i), amount: -v, payee: ['Grocer', 'Cafe', 'Transit', 'Power Co', 'Streamly'][i % 5], category: cats[i % 6], createdAt: d(0) })),
+      forecast: { daysUsed: 62, spend90d: 3120, runRate30d: 1480, runRate90d: 1040, byCategory: cats.map((c, i) => ({ category: c, amount: 900 - i * 120 })), recurring: [], method: 'fixture' } },
+  };
+};
+const finStub = (tab) => ({ id: `finance-${tab}-data`, group: 'Workspaces', how: `Finance "${tab}" with fixture board`, run: async (p) => {
+  await p.route('**/api/finance', (r) => r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(FIN_BOARD()) }) : r.continue());
+  await go(p, 'Finance'); await clickName(p, /^Refresh/); await p.waitForTimeout(900); await clickText(p, tab); await p.waitForTimeout(1500);
+} });
+
 export const SURFACES = [
+  finStub('Household'), finStub('Holdings'),
   // Boot / first run
   { id: 'boot-unpaired', group: 'Boot', how: 'Open /ui/ in a browser with no stored token (phone / remote pairing page)', mode: 'unpaired', run: async () => {} },
   { id: 'wizard-welcome', group: 'Boot', how: 'First run: /config/startup lacks wizard_complete (harness stubs the response)', mode: 'wizard', run: async () => {} },

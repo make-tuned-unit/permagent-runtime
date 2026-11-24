@@ -1,10 +1,11 @@
 import { Children, Fragment, isValidElement } from 'react';
-import type { CSSProperties } from 'react';
+import type { ComponentProps, CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { slabAttrs } from '../common/Slab';
 import { TextArea, TextField } from '../common/Field';
+import { ListRow as CommonListRow } from '../common/ListRow';
 import { ToggleLabelContext } from '../common/Toggle';
 
 /**
@@ -408,4 +409,10 @@ export function Details({ summary, children }: { summary: string; children: Reac
 /** The grouped-list row — promoted to `common/ListRow` in Liquid Glass
  *  phase 2 (B6), where it gained hover, press, selected, disabled and focus
  *  states. Re-exported so Settings' imports stay put. */
-export { ListRow } from '../common/ListRow';
+/** The grouped-list row on a settings slab: the inset row rests on a plain
+ *  `fillSubtle` plate (no glass on glass; the primitive's deeper fill read as a
+ *  black hole on the glass slab). */
+export function ListRow({ style, ...props }: ComponentProps<typeof CommonListRow>) {
+  const { colors } = useTheme();
+  return <CommonListRow {...props} style={{ '--pa-row-bg': colors.fillSubtle, ...style } as CSSProperties} />;
+}
