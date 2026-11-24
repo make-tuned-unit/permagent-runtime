@@ -465,7 +465,7 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         display_name: "Grow tab",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does: "Per-project go-to-market workspace; only the owner can Send, Verify or mark Done a \
-             copy-test suggestion. You cannot do any of the three. Its strategy pillars (audience, value \
+             copy-test suggestion. Its strategy pillars (audience, value \
              proposition, positioning, channels, content) you think through with the user; \
              set_project_brand for THIS project's voice, origin, and palette; a content \
              calendar of drafted posts you run as a loop — social_content_brief, card_create \
