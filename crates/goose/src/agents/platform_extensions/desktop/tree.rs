@@ -29,6 +29,13 @@ pub const RAW_NODE_CAP: usize = 5000;
 /// rendered, or typed into.
 pub const SECURE_TEXT_ROLE: &str = "AXSecureTextField";
 
+/// AX *subrole* macOS actually reports for password fields. `AXSecureTextField`
+/// is NOT an `AXRole` in the real API: an `NSSecureTextField` (and a web
+/// `<input type=password>` in Safari) is role `AXTextField` with subrole
+/// `AXSecureTextField`. Checking the role alone misses every real password
+/// field, so both are consulted via [`is_secure`].
+pub const SECURE_TEXT_SUBROLE: &str = "AXSecureTextField";
+
 /// Roles the interactive-only filter keeps (plus anything pressable/focused).
 const INTERACTIVE_ROLES: &[&str] = &[
     "AXButton",
@@ -78,6 +85,8 @@ pub struct Frame {
 #[derive(Debug, Clone, Default)]
 pub struct RawElement {
     pub role: String,
+    /// `AXSubrole` (e.g. `AXSecureTextField`, `AXCloseButton`), when present.
+    pub subrole: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub value: Option<String>,
@@ -100,6 +109,9 @@ pub struct Locator {
     pub role: String,
     pub title: Option<String>,
     pub secure: bool,
+    /// Set when a plain text field is named like a secret (see
+    /// [`sensitive_field_kind`]): refused for typing, value redacted.
+    pub sensitive: Option<&'static str>,
     pub pressable: bool,
     pub text_input: bool,
 }
@@ -125,6 +137,74 @@ impl Default for SnapshotOptions {
             max_elements: DEFAULT_MAX_ELEMENTS,
         }
     }
+}
+
+/// True when this element is a shielded (password) field, by role OR subrole.
+pub fn is_secure(role: &str, subrole: Option<&str>) -> bool {
+    role == SECURE_TEXT_ROLE || subrole == Some(SECURE_TEXT_SUBROLE)
+}
+
+/// Phrases (as lowercase token sequences) that mark a text field as holding a
+/// secret even when the OS does not shield it: a "fake" password field (a plain
+/// text field styled with dots), a card-number box, an SSN box, an OTP box.
+const SENSITIVE_PHRASES: &[(&[&str], &str)] = &[
+    (&["password"], "password"),
+    (&["passwd"], "password"),
+    (&["passcode"], "passcode"),
+    (&["passphrase"], "passphrase"),
+    (&["pin"], "PIN"),
+    (&["cvv"], "card security code"),
+    (&["cvc"], "card security code"),
+    (&["security", "code"], "security code"),
+    (&["card", "number"], "card number"),
+    (&["credit", "card"], "card number"),
+    (&["debit", "card"], "card number"),
+    (&["ssn"], "social security number"),
+    (&["social", "security"], "social security number"),
+    (&["secret"], "secret"),
+    (&["api", "key"], "API key"),
+    (&["private", "key"], "private key"),
+    (&["recovery", "code"], "recovery code"),
+    (&["verification", "code"], "verification code"),
+    (&["one", "time", "code"], "one-time code"),
+    (&["otp"], "one-time code"),
+];
+
+fn tokens(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Name-based sensitivity check over any label text. `Some(kind)` when the
+/// label names a secret. Token-sequence matching, so "Spinning" never matches
+/// "pin" and "Pinterest" never matches either.
+pub fn sensitive_label_kind(label: &str) -> Option<&'static str> {
+    let toks = tokens(label);
+    for (phrase, kind) in SENSITIVE_PHRASES {
+        if toks
+            .windows(phrase.len())
+            .any(|w| w.iter().zip(phrase.iter()).all(|(a, b)| a == b))
+        {
+            return Some(kind);
+        }
+    }
+    None
+}
+
+/// Sensitivity of a text-input element by its own title/description. Only
+/// text-input roles qualify (a button labelled "Forgot password?" is not a
+/// secret holder). Secure fields are handled separately by [`is_secure`].
+pub fn sensitive_field_kind(el: &RawElement) -> Option<&'static str> {
+    if !TEXT_INPUT_ROLES.contains(&el.role.as_str()) {
+        return None;
+    }
+    [el.title.as_deref(), el.description.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(sensitive_label_kind)
 }
 
 fn is_interactive(el: &RawElement) -> bool {
@@ -164,7 +244,7 @@ fn truncate_value(v: &str) -> String {
     }
 }
 
-fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool) -> String {
+fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool, sensitive: bool) -> String {
     let mut line = format!("{}{} {}", "  ".repeat(depth), id, el.role);
     if let Some(t) = el.title.as_deref().filter(|t| !t.trim().is_empty()) {
         line.push_str(&format!(" {:?}", t));
@@ -174,7 +254,7 @@ fn render_line(el: &RawElement, id: &str, depth: usize, secure: bool) -> String 
             line.push_str(&format!(" desc={:?}", d));
         }
     }
-    if secure {
+    if secure || sensitive {
         line.push_str(" value=(redacted: secure field)");
     } else if let Some(v) = el.value.as_deref().filter(|v| !v.trim().is_empty()) {
         line.push_str(&format!(" value={:?}", truncate_value(v)));
@@ -226,8 +306,14 @@ impl BuildState {
         let id = format!("e{}", self.next_id);
         self.next_id += 1;
         self.rendered += 1;
-        let secure = el.role == SECURE_TEXT_ROLE;
-        self.lines.push(render_line(el, &id, depth, secure));
+        let secure = is_secure(&el.role, el.subrole.as_deref());
+        let sensitive = if secure {
+            None
+        } else {
+            sensitive_field_kind(el)
+        };
+        self.lines
+            .push(render_line(el, &id, depth, secure, sensitive.is_some()));
         self.locators.insert(
             id,
             Locator {
@@ -235,6 +321,7 @@ impl BuildState {
                 role: el.role.clone(),
                 title: el.title.clone(),
                 secure,
+                sensitive,
                 pressable: el.actions.iter().any(|a| a == "AXPress"),
                 text_input: TEXT_INPUT_ROLES.contains(&el.role.as_str()) && !secure,
             },
@@ -505,5 +592,87 @@ mod tests {
             .contains("ambiguous"));
         assert!(resolve_app_selector("999", &apps).is_err());
         assert!(resolve_app_selector("Safari", &apps).is_err());
+    }
+
+    #[test]
+    fn real_password_fields_are_textfield_role_with_secure_subrole() {
+        // Shape macOS actually reports (AXRoleConstants.h defines only
+        // kAXSecureTextFieldSubrole; there is no secure-text ROLE).
+        let mut pw = el("AXTextField", Some("Password"));
+        pw.subrole = Some("AXSecureTextField".to_string());
+        pw.value = Some("\u{2022}\u{2022}\u{2022}".to_string());
+        let (snap, text) = build_snapshot(
+            1,
+            "App",
+            &[window("Login", vec![pw])],
+            SnapshotOptions::default(),
+        );
+        assert!(snap.locators["e1"].secure);
+        assert!(
+            !snap.locators["e1"].text_input,
+            "secure fields must not be typeable"
+        );
+        assert!(text.contains("value=(redacted: secure field)"));
+        assert!(!text.contains('\u{2022}'));
+    }
+
+    #[test]
+    fn is_secure_checks_role_or_subrole() {
+        assert!(is_secure("AXSecureTextField", None));
+        assert!(is_secure("AXTextField", Some("AXSecureTextField")));
+        assert!(!is_secure("AXTextField", Some("AXSearchField")));
+        assert!(!is_secure("AXTextField", None));
+    }
+    #[test]
+    fn secret_named_plain_fields_are_marked_sensitive_and_redacted() {
+        let mut card = el("AXTextField", Some("Card number"));
+        card.value = Some("4242 4242 4242 4242".to_string());
+        let email = el("AXTextField", Some("Email"));
+        let forgot = el("AXLink", Some("Forgot password?"));
+        let (snap, text) = build_snapshot(
+            1,
+            "App",
+            &[window("Pay", vec![card, email, forgot])],
+            SnapshotOptions::default(),
+        );
+        let by = |t: &str| {
+            snap.locators
+                .values()
+                .find(|l| l.title.as_deref() == Some(t))
+                .unwrap()
+        };
+        assert_eq!(by("Card number").sensitive, Some("card number"));
+        assert!(by("Email").sensitive.is_none());
+        assert!(
+            by("Forgot password?").sensitive.is_none(),
+            "links are not secret holders"
+        );
+        assert!(!text.contains("4242"));
+    }
+
+    #[test]
+    fn sensitive_label_matching_is_token_based() {
+        for (label, hit) in [
+            ("Password", true),
+            ("Confirm password", true),
+            ("PIN", true),
+            ("Enter your PIN code", true),
+            ("CVV", true),
+            ("Security Code", true),
+            ("Credit-card number", true),
+            ("SSN", true),
+            ("API key", true),
+            ("One time code", true),
+            ("Spinning", false),
+            ("Pinterest", false),
+            ("Opinion", false),
+            ("Passage", false),
+            ("Email", false),
+            ("Name", false),
+            ("Search", false),
+            ("Keyboard", false),
+        ] {
+            assert_eq!(sensitive_label_kind(label).is_some(), hit, "{label}");
+        }
     }
 }

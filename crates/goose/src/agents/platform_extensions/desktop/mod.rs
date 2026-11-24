@@ -192,6 +192,33 @@ struct TypeParams {
     text: String,
 }
 
+/// Why `desktop_type` must refuse this element, if it must. Pure so the
+/// refusal matrix (secure, secret-named, non-editable) is testable offline.
+fn type_refusal(element_id: &str, locator: &tree::Locator) -> Option<String> {
+    if locator.secure {
+        return Some(
+            "Refusing to type into a secure (password) field — the user must enter \
+             secrets themselves."
+                .to_string(),
+        );
+    }
+    if let Some(kind) = locator.sensitive {
+        return Some(format!(
+            "Refusing to type into {element_id} ({:?}) — it looks like a {kind} field; the \
+             user must enter secrets themselves.",
+            locator.title.as_deref().unwrap_or("")
+        ));
+    }
+    if !locator.text_input {
+        return Some(format!(
+            "Element {element_id} ({} {:?}) is not an editable text field.",
+            locator.role,
+            locator.title.as_deref().unwrap_or("")
+        ));
+    }
+    None
+}
+
 pub struct DesktopClient {
     info: InitializeResult,
     _context: PlatformExtensionContext,
@@ -475,20 +502,8 @@ impl DesktopClient {
     ) -> std::result::Result<String, String> {
         let params: TypeParams = Self::parse(arguments)?;
         let (pid, app_name, locator) = self.locator_for(session_id, &params.element_id)?;
-        if locator.secure {
-            return Err(
-                "Refusing to type into a secure (password) field — the user must enter \
-                 secrets themselves."
-                    .to_string(),
-            );
-        }
-        if !locator.text_input {
-            return Err(format!(
-                "Element {} ({} {:?}) is not an editable text field.",
-                params.element_id,
-                locator.role,
-                locator.title.as_deref().unwrap_or("")
-            ));
+        if let Some(refusal) = type_refusal(&params.element_id, &locator) {
+            return Err(refusal);
         }
         let text = params.text.clone();
         tokio::task::spawn_blocking(move || platform::set_element_value(pid, &locator, &text))
@@ -634,5 +649,35 @@ mod tests {
     fn disabled_message_names_the_flag() {
         assert!(disabled_message().contains(FLAG_KEY));
         assert!(disabled_message().contains("desktop_status"));
+    }
+
+    fn loc(role: &str, secure: bool, text_input: bool) -> tree::Locator {
+        tree::Locator {
+            path: vec![0],
+            role: role.to_string(),
+            title: Some("Field".to_string()),
+            secure,
+            sensitive: None,
+            pressable: false,
+            text_input,
+        }
+    }
+
+    #[test]
+    fn type_refusal_covers_secure_and_non_editable() {
+        assert!(type_refusal("e1", &loc("AXTextField", true, false))
+            .unwrap()
+            .contains("secure (password)"));
+        assert!(type_refusal("e2", &loc("AXButton", false, false))
+            .unwrap()
+            .contains("not an editable"));
+        assert!(type_refusal("e3", &loc("AXTextField", false, true)).is_none());
+    }
+    #[test]
+    fn type_refusal_covers_secret_named_fields() {
+        let mut l = loc("AXTextField", false, true);
+        l.sensitive = Some("card number");
+        let r = type_refusal("e4", &l).unwrap();
+        assert!(r.contains("Refusing to type") && r.contains("card number"));
     }
 }
