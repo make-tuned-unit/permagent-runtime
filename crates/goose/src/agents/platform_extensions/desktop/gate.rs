@@ -1007,11 +1007,11 @@ mod tests {
 
     #[test]
     fn denied_app_is_refused_before_anything_else() {
-        let mut t = target_for(Some("com.apple.mail"), Some("Inbox"));
-        t.app_name = "Mail".into();
+        let mut t = target_for(Some("com.1password.1password"), Some("Vaults"));
+        t.app_name = "1Password".into();
         let e = pre_event_check(
             &t,
-            Ok(seen(42, Some("com.apple.mail"), Some("Inbox"))),
+            Ok(seen(42, Some("com.1password.1password"), Some("Vaults"))),
             &DenyPolicy::default(),
         )
         .unwrap_err();

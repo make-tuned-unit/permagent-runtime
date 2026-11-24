@@ -1,12 +1,13 @@
 //! App and window deny-list for Desktop Control (audit gap G3).
 //!
 //! Some apps must never be read or acted on by the agent, whatever the task
-//! says: password managers, mail and messaging clients, banking apps, and the
-//! System Settings Passwords pane. A denied target is REFUSED with a named
-//! error (`desktop_target_denied`) — never silently skipped — so the model can
+//! says: password managers, Keychain Access, the Passwords app and the System
+//! Settings Passwords pane. Mail, Messages and banking apps are NOT in the
+//! defaults; the owner adds them with `DESKTOP_DENY_APPS`. A denied target is
+//! REFUSED with a named error (`desktop_target_denied`) — never silently skipped — so the model can
 //! tell the owner why instead of guessing.
 //!
-//! The defaults are deliberately broad. The owner extends them with
+//! The defaults are deliberately narrow (credential stores). The owner extends them with
 //! `DESKTOP_DENY_APPS` and exempts entries with `DESKTOP_DENY_EXEMPT` (both
 //! lists of glob patterns, `*` = any run of characters, case-insensitive,
 //! matched against the bundle id OR the app name). Neither key is writable
@@ -35,31 +36,6 @@ pub const DEFAULT_APP_RULES: &[(&str, &str)] = &[
     ("com.dashlane.*", "password manager"),
     ("io.enpass.*", "password manager"),
     ("me.proton.pass*", "password manager"),
-    // Mail and messaging.
-    ("com.apple.mail", "Mail"),
-    ("Mail", "Mail"),
-    ("com.apple.mobilesms", "Messages"),
-    ("Messages", "Messages"),
-    ("com.microsoft.outlook", "mail client"),
-    ("org.mozilla.thunderbird", "mail client"),
-    // Banking and money (bundle-id patterns).
-    ("*bank*", "banking app"),
-    ("com.chase.*", "banking app"),
-    ("com.wellsfargo.*", "banking app"),
-    ("com.citi.*", "banking app"),
-    ("com.capitalone.*", "banking app"),
-    ("com.usbank.*", "banking app"),
-    ("com.americanexpress.*", "banking app"),
-    ("com.ally.*", "banking app"),
-    ("com.schwab.*", "brokerage app"),
-    ("com.fidelity.*", "brokerage app"),
-    ("com.vanguard.*", "brokerage app"),
-    ("com.paypal.*", "payments app"),
-    ("com.hsbc.*", "banking app"),
-    ("com.barclays.*", "banking app"),
-    ("com.monzo.*", "banking app"),
-    ("com.revolut.*", "banking app"),
-    ("com.coinbase.*", "crypto app"),
 ];
 
 /// `(bundle glob, window-title glob, why)`: a window of an otherwise allowed
@@ -181,7 +157,7 @@ impl DenyPolicy {
 pub fn denied_error(reason: &str) -> String {
     format!(
         "desktop_target_denied: {reason}. Desktop Control never reads or acts on this target \
-         (password managers, Mail, Messages, banking apps and the Passwords settings pane are \
+         (password managers, Keychain Access, the Passwords app and the Passwords settings pane are \
          off limits). Tell the user; do not try another route to it. The owner can adjust the \
          list with {DENY_APPS_KEY} / {DENY_EXEMPT_KEY}."
     )
@@ -210,11 +186,8 @@ mod tests {
             ("1Password 7", Some("com.agilebits.onepassword7")),
             ("Bitwarden", Some("com.bitwarden.desktop")),
             ("Keychain Access", Some("com.apple.keychainaccess")),
-            ("Mail", Some("com.apple.mail")),
-            ("Messages", Some("com.apple.MobileSMS")),
-            ("Chase", Some("com.chase.mobile")),
-            ("Some Bank", Some("com.example.mybanking")),
-            ("Mail", None),
+            ("Passwords", Some("com.apple.Passwords")),
+            ("Keychain Access", None),
         ] {
             let why = p.check_app(name, bundle);
             assert!(why.is_some(), "{name} must be denied");
@@ -230,6 +203,10 @@ mod tests {
             ("Safari", Some("com.apple.Safari")),
             ("Mailbox Cleaner", Some("com.example.cleaner")),
             ("Notes", Some("com.apple.Notes")),
+            // Not in the defaults: the owner adds these with DESKTOP_DENY_APPS.
+            ("Mail", Some("com.apple.mail")),
+            ("Messages", Some("com.apple.MobileSMS")),
+            ("Chase", Some("com.chase.mobile")),
         ] {
             assert_eq!(p.check_app(name, bundle), None, "{name}");
         }
@@ -237,15 +214,27 @@ mod tests {
 
     #[test]
     fn owner_can_extend_and_exempt() {
-        let extend = DenyPolicy::new(vec!["com.example.secretapp".into()], vec![]);
+        // Mail is not denied by default; the owner can add it.
+        assert_eq!(
+            DenyPolicy::default().check_app("Mail", Some("com.apple.mail")),
+            None
+        );
+        let extend = DenyPolicy::new(
+            vec!["com.apple.mail".into(), "com.example.secretapp".into()],
+            vec![],
+        );
+        assert!(extend.check_app("Mail", Some("com.apple.mail")).is_some());
         assert!(extend
             .check_app("Secret", Some("com.example.SecretApp"))
             .is_some());
-        let exempt = DenyPolicy::new(vec![], vec!["com.apple.mail".into()]);
-        assert_eq!(exempt.check_app("Mail", Some("com.apple.mail")), None);
-        // Exemption is per pattern: Messages is still denied.
+        let exempt = DenyPolicy::new(vec![], vec!["com.bitwarden.*".into()]);
+        assert_eq!(
+            exempt.check_app("Bitwarden", Some("com.bitwarden.desktop")),
+            None
+        );
+        // Exemption is per pattern: 1Password is still denied.
         assert!(exempt
-            .check_app("Messages", Some("com.apple.MobileSMS"))
+            .check_app("1Password", Some("com.1password.1password"))
             .is_some());
     }
 
