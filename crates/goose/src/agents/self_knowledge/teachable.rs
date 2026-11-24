@@ -199,7 +199,7 @@ pub static TEACHABLE: &[TeachableFeature] = &[
         // The Council. Same discoverability contract as the Guard: the
         // worker descriptor is hidden from the brief while council_enabled
         // is off, so without a teachable entry nothing could ever offer it.
-        // The lesson walks them to Settings → Features (the enable toggle
+        // The lesson walks them to Settings → Agents (the enable toggle
         // and seat checkboxes) and teaches the cheap live query
         // (council_status / council_report) before the expensive convene.
         id: "council",

@@ -1,4 +1,4 @@
-//! Public data sources catalog (Settings → Data sources).
+//! Public data sources catalog (Settings → Services).
 //!
 //! Browse by category, toggle a source on, store a key when needed. Enabling
 //! a source makes it callable immediately via `public_api_call`.

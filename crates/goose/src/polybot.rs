@@ -351,7 +351,7 @@ fn credentials_at(root: &Path) -> CredentialProbe {
             ready: false,
             path: Some(path.display().to_string()),
             detail: format!(
-                "credentials at {} are missing {}. Prefer Settings → Search & tools (keychain).",
+                "credentials at {} are missing {}. Prefer Settings → Services (keychain).",
                 path.display(),
                 missing_keys(&merged).join(", ")
             ),
@@ -362,7 +362,7 @@ fn credentials_at(root: &Path) -> CredentialProbe {
         path: None,
         detail: format!(
             "Polymarket keys are not in the keychain. Add them on the Finance tab or in \
-             Settings → Search & tools. Missing {}.",
+             Settings → Services. Missing {}.",
             missing_keys(&present).join(", ")
         ),
     }

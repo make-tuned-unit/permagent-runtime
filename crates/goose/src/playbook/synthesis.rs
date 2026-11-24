@@ -11,7 +11,7 @@
 //!
 //! GATING — [`super::is_enabled`] (`playbook_enabled`, default OFF). The loop
 //! ALWAYS spawns and re-reads the flag every tick (the Strix shape), so flipping
-//! it in Settings → Features takes effect at the next tick with no daemon
+//! it in Settings → Agents takes effect at the next tick with no daemon
 //! restart; while off, a tick does exactly nothing — no Brain lookup, no DB
 //! read, no distiller call.
 //!
@@ -81,7 +81,7 @@ const DISTILL_SYSTEM: &str = "You distill a user's past product and engineering 
 
 /// Spawn the synthesis worker. Called once at daemon startup with the app DB
 /// pool. The loop always spawns and re-reads [`super::is_enabled`] every tick,
-/// so a Settings → Features flip takes effect at the next tick — no restart.
+/// so a Settings → Agents flip takes effect at the next tick — no restart.
 /// Never silent: logs the on/off state either way (the #360 "never silent"
 /// contract).
 pub fn spawn(pool: Pool<Sqlite>) {
@@ -98,7 +98,7 @@ pub fn spawn(pool: Pool<Sqlite>) {
     } else {
         tracing::info!(
             target: "playbook",
-            "playbook synthesis worker OFF ({}=false) — loop idle until enabled in Settings → Features",
+            "playbook synthesis worker OFF ({}=false) — loop idle until enabled in Settings → Agents",
             super::PLAYBOOK_ENABLED_KEY
         );
     }

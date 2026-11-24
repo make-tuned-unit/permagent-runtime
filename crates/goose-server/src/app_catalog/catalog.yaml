@@ -188,7 +188,7 @@ tabs:
     section: inbox
     reads: inbox_files
     description: >-
-      The Downloads inbox (a Settings page) lists files that landed in
+      The Downloads inbox (the Downloads segment of the History tab) lists files that landed in
       Permagent's intake folder (~/.permagent/inbox) via the in-app browser
       download flow — filename, source, size, and when each arrived.
     affords:
@@ -223,7 +223,7 @@ tabs:
     section: sessions
     reads: session_files
     description: >-
-      The Sessions history (a Settings page) lists the user's past
+      The Sessions history (the Sessions segment of the History tab) lists the user's past
       conversations — each with its title and when it was last active — so they
       can reopen an earlier chat and pick up where they left off, or rename and
       delete old ones.
@@ -242,7 +242,7 @@ tabs:
     section: activity
     reads: activity_journal
     description: >-
-      The Execution trace (the Activity page in Settings) shows the runtime's
+      The Execution trace (the Activity segment of the History tab) shows the runtime's
       most recent events live from the running system's event streams —
       timestamped tool calls, worker activity, navigations, and lifecycle
       signals as they happen.

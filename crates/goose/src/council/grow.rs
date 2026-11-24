@@ -100,7 +100,7 @@ pub fn plan_seats(
 ) -> Result<SeatPlan, String> {
     if !roster.enabled {
         return Err(
-            "the Council is off (turn on council_enabled under Settings → Features)".to_string(),
+            "the Council is off (turn on council_enabled under Settings → Agents)".to_string(),
         );
     }
     if roster.members.is_empty() {

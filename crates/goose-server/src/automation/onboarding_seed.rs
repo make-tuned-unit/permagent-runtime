@@ -55,7 +55,7 @@ const SEED_MEMORIES: &[SeedMemory] = &[
                   approve or reject. Projects holds your codebases, Brain is what I remember, \
                   People is who we know, Automate is scheduled work. Optional workers (The Guard, \
                   The Council, Concierge, Initiative) stay off until you flip them under \
-                  Settings → Features. I will offer to walk you through unused features over time.",
+                  Settings → Agents. I will offer to walk you through unused features over time.",
     },
 ];
 
@@ -69,7 +69,7 @@ const HOW_TO_USE_MEMORIES: &[SeedMemory] = &[SeedMemory {
                   The Council's weekly report lands there once that worker is on. Projects are \
                   your codebases; Brain is durable memory; People is the CRM; Build is the coding \
                   workspace; Automate is scheduled recipes; Grow and Finance are go-to-market and \
-                  the Financier ledger. Settings → Features is where optional workers live \
+                  the Financier ledger. Settings → Agents is where optional workers live \
                   (Initiative, Playbook, Concierge, Steward git-health, The Guard, The Council) — \
                   they spend API credits and stay off until you flip them. After the first tour I \
                   offer unused features one at a time; say yes and I open the real surface. For \
@@ -173,6 +173,6 @@ mod tests {
         assert!(how.content.contains("Decision Inbox"));
         assert!(how.content.contains("The Council"));
         assert!(how.content.contains("council_status"));
-        assert!(how.content.contains("Settings → Features"));
+        assert!(how.content.contains("Settings → Agents"));
     }
 }

@@ -728,7 +728,7 @@ fn budget_block_message(verdict: crate::cost_router::budget::BudgetVerdict) -> S
     let mut msg = format!(
         "BLOCKED by the spend ceiling: this {} has spent ${:.2}, which crossed the \
          ${:.2} ceiling. No further tools will run and all work so far is preserved. \
-         Raise the ceiling in Settings → Spend to continue.",
+         Raise the ceiling in History → Spend to continue.",
         verdict.scope.word(),
         verdict.spent,
         verdict.crossed,
@@ -3628,7 +3628,7 @@ diff --git a/tests/a.rs b/tests/a.rs
         assert!(
             budget_msg.contains("$5.00")
                 && budget_msg.contains("ceiling")
-                && budget_msg.contains("Settings → Spend"),
+                && budget_msg.contains("History → Spend"),
             "budget deny must name the dollar figure, ceiling, and Settings, got: {budget_msg}"
         );
         assert!(

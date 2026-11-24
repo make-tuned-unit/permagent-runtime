@@ -11499,7 +11499,7 @@ pub(crate) async fn dispatch_goal_fn(
                 worker_cfg.and_then(|worker| worker.extension_grants.as_deref()),
                 dispatch_scope.as_deref(),
             );
-            // A Settings → Data sources toggle must flow to the suggested
+            // A Settings → Services toggle must flow to the suggested
             // agent without a restart. Restore `public_apis` from the parent
             // when this worker is a consumer, unless the goal itself scoped
             // tools (that filter is per-goal and stays absolute) — or R48c's
