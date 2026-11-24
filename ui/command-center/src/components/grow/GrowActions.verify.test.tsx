@@ -439,7 +439,7 @@ describe('Verify change', () => {
       routeTo(data);
       await render(<GrowActions project={project} colors={colors} />);
 
-      expect(container.textContent).toContain('legacy suggestion is unverified');
+      expect(container.textContent).toContain('Not yet checked against the source');
       expect(container.textContent).not.toContain('I expect this to move');
       expect(container.textContent).not.toContain('I did this — start measuring');
       expect(container.querySelector('[data-testid="action-impact-confidence"]')).toBeNull();

@@ -71,7 +71,7 @@ export function codingAgentDirective(args: {
   if (action.evidenceStatus !== 'verified') {
     return [
       `Unverified Grow action for "${projectName}".`,
-      'This legacy suggestion has no structured evidence receipt and must not be implemented automatically.',
+      'This suggestion has not been checked against the source (no structured evidence receipt) and must not be implemented automatically.',
       'Review its source data and current repository before acting.',
     ].join('\n') + '\n';
   }

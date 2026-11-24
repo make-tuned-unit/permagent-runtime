@@ -1752,11 +1752,21 @@ async fn board_action(
     // present cached model labels or targets as current claims.
     let has_durable_claim = admitted || row.verified_at.is_some();
     let held_evidence = prose_evidence.clone().or_else(|| doc_str("evidence"));
+    // A row a review wrote is a fresh analyst card, not a legacy one: it has
+    // simply not been through the source evidence check. Only rows no review
+    // stamped (written before reviews were recorded) are genuinely legacy.
+    let from_review = row.review_id.is_some();
     let evidence = match held_evidence {
         Some(e) if admitted => e,
+        Some(e) if from_review => format!(
+            "Not yet checked against the source; review it before acting. {e}"
+        ),
         Some(e) => format!(
             "Unverified legacy evidence; review the cited source before acting. {e}"
         ),
+        None if from_review => {
+            "Not yet checked against the source; its evidence was not retained.".to_string()
+        }
         None => "Unverified legacy action; its evidence was not retained.".to_string(),
     };
     GrowthAction {
@@ -7587,15 +7597,16 @@ mod tests {
             assert_eq!(Some(&window.start), last.window_start.as_ref());
             assert_eq!(window.data_through, last.data_through);
             assert!(!identity.created_at.is_empty());
-            // The fresh evidence travels with it, labelled as unverified: an
-            // analyst card has no admission receipt (a53fa9eac, fail closed on
-            // unsupported evidence claims), so the board shows it with the
-            // prefix until the analyst-action evidence gate lands.
+            // The fresh evidence travels with it, labelled as not yet checked:
+            // an analyst card has no admission receipt (a53fa9eac, fail closed
+            // on unsupported evidence claims) until the analyst-action evidence
+            // gate lands. It is NOT a legacy row, and must not read as one.
             assert_eq!(fresh.evidence_status, "unverified");
             assert_eq!(
                 fresh.evidence,
-                "Unverified legacy evidence; review the cited source before acting. 1200 pageviews"
+                "Not yet checked against the source; review it before acting. 1200 pageviews"
             );
+            assert!(!fresh.evidence.contains("legacy"));
         }
 
         /// The defect behind "the actions seem stale": the open board was fed
