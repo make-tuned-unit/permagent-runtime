@@ -588,11 +588,9 @@ fn the_compact_brief_stays_inside_its_budget() {
     );
 }
 
-/// ESTIMATE, not a measurement: the 25,528-byte all-flags compact brief at
-/// `3812e78f0` plus about 130 bytes (the permission guard, a Backups line, minus
-/// the trimmed app map), rounded up. Replace with the measured size plus a little
-/// slack when `brief_size_report` is next run.
-const COMPACT_STABLE_BRIEF_MAX_BYTES: usize = 26_000;
+/// Measured 2026-11-24 with `brief_size_report` (all flags on): 25,329 bytes,
+/// 5,370 o200k tokens, against 25,528 / 5,385 at `3812e78f0`. Set about 1% above.
+const COMPACT_STABLE_BRIEF_MAX_BYTES: usize = 25_600;
 
 /// The desktop chat reads only the first sentence (110 characters at most) of
 /// each tool, worker and surface. The facts that must not depend on a

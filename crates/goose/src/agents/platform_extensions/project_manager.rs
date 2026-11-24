@@ -482,7 +482,7 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              first-party collector, or from a provider the user already has (Plausible or \
              GoatCounter) — with any post or outreach you draft written in a crisp human voice, \
              never chatbot boilerplate. Grow also ranks suggestions as cards that move through \
-             suggested, in_progress, done, verified, measuring, judged. Any suggestion can be \
+             suggested, started (shown as in progress), done, verified, measuring, judged. Any suggestion can be \
              Started or dismissed; only a copy-test suggestion (a wording change checked against \
              the project's source) can be Sent as one coding goal, marked Done or Verified as \
              shipped, all by the owner, and Send lands only after their Approve and an \

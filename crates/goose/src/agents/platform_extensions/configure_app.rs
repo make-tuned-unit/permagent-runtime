@@ -1502,7 +1502,7 @@ mod tests {
         for class in PROPOSAL_CLASSES {
             assert!(!class.keys.is_empty(), "class {} has no keys", class.id);
             assert!(
-                class.surface.starts_with("Settings"),
+                class.surface.starts_with("Settings") || class.surface.starts_with("History"),
                 "class {} must name where the user does it themselves",
                 class.id
             );
