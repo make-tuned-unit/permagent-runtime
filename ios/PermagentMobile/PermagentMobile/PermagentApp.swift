@@ -312,17 +312,21 @@ final class HubSession: ObservableObject {
            let saved = await APIClient.shared.setHubId(learned, ifPairingIs: original) {
             migrateCaptureTargets(from: original, to: saved, store: store)
         }
+        // Idempotent: a crash between saving the hub id and the migration above would
+        // strand approvals on the `dev:` key for good, so every reconcile finishes it.
+        // Only `dev:` moves here (the hub mints that id fresh per pairing). A `host:` key
+        // may belong to an EARLIER pairing with another Mac, so it moves only in the
+        // compare-and-swap above, where the token proves it is the same Mac.
+        // File reads run off the main thread, before the fresh read below.
+        if case .found(let config) = KeychainStore.loadResult(), let store {
+            let root = store.root
+            await Task.detached(priority: .utility) { config.migrateDeviceKey(in: CaptureSyncStore(root: root)) }.value
+        }
         // Decide from a FRESH read, with no suspension point between the read and
         // the write, so a stale snapshot can never rewrite the marker.
         let load = KeychainStore.loadResult()
         if case .found(let config) = load {
             WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId)
-            // Idempotent: a crash between saving the hub id and the migration above would
-            // strand approvals on the old key for good, so every reconcile finishes it.
-            if config.hubId != nil, let store {
-                let sync = CaptureSyncStore(root: store.root)
-                for old in config.earlierPairingKeys { sync.migrateTarget(from: old, to: config.pairingKey) }
-            }
         }
         PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: store?.currentPairing()), store: store)
     }

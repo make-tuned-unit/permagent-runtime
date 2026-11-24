@@ -45,14 +45,13 @@ struct HubConfig: Codable, Equatable, Sendable {
         return "host:\(HubAddress.displayHost(for: baseURL) ?? baseURL.absoluteString)"
     }
 
-    /// The keys this same pairing had before its hub id was learned (`dev:` and `host:`).
-    /// Used to move approvals and the shown-prompt record to `hub:` even if the app was
-    /// killed between saving the id and migrating.
-    var earlierPairingKeys: [String] {
-        var keys: [String] = []
-        if let deviceId, !deviceId.isEmpty { keys.append("dev:\(deviceId)") }
-        keys.append("host:\(HubAddress.displayHost(for: baseURL) ?? baseURL.absoluteString)")
-        return keys
+    /// Finish a crashed migration: with a hub id AND a device id, move `dev:<deviceId>`
+    /// to `hub:<hubId>` (the hub mints the device id fresh per pairing, so that key is
+    /// this pairing's alone). Anything else moves nothing, and a `host:` key never moves
+    /// here: it may belong to an earlier pairing with another Mac.
+    func migrateDeviceKey(in store: CaptureSyncStore) {
+        guard let hubId, !hubId.isEmpty, let deviceId, !deviceId.isEmpty else { return }
+        store.migrateTarget(from: "dev:\(deviceId)", to: "hub:\(hubId)")
     }
 }
 

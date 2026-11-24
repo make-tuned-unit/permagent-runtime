@@ -78,14 +78,6 @@ final class CaptureDrainPlannerTests: XCTestCase {
         }
     }
 
-    func testAPairingKnowsItsEarlierKeysSoAnInterruptedMigrationCanFinish() {
-        let url = URL(string: "http://Mac-A.ts.net:3001")!
-        let c = HubConfig(baseURL: url, token: "t", deviceId: "dev-1", hubId: "hub-A")
-        XCTAssertEqual(c.pairingKey, "hub:hub-A")
-        XCTAssertEqual(c.earlierPairingKeys, ["dev:dev-1", "host:mac-a.ts.net"])
-        XCTAssertEqual(HubConfig(baseURL: url, token: "t").earlierPairingKeys, ["host:mac-a.ts.net"])
-    }
-
     func testSyncedAndRejectedCapturesAreNeverSentAgain() {
         let synced = makeCapture(binding: "hub-A"), rejected = makeCapture(binding: "hub-A")
         var a = CaptureSyncState(); a.syncedAt = now
@@ -572,6 +564,34 @@ final class CaptureDrainEngineTests: XCTestCase {
         XCTAssertTrue(sync.read(held.idempotencyKey).isSynced)
         XCTAssertEqual(transport.sent.count, 1)
         _ = e2
+    }
+
+    func testLaunchMigrationMovesOnlyTheDeviceKeyAndNeverAHostKey() throws {
+        let url = URL(string: "http://Mac-A.ts.net:3001")!
+        func seed() throws -> (UUID, UUID) {
+            let d = UUID(), h = UUID()
+            var sd = CaptureSyncState(); sd.approvedTarget = "dev:dev-1"
+            var sh = CaptureSyncState(); sh.approvedTarget = "host:mac-a.ts.net"
+            try CaptureSyncStore(root: root).write(sd, for: d); try CaptureSyncStore(root: root).write(sh, for: h)
+            return (d, h)
+        }
+        // A device pairing with a hub id: dev: moves to hub:, host: stays.
+        var (d, h) = try seed()
+        try CaptureSyncStore(root: root).setPromptedFor("dev:dev-1")
+        HubConfig(baseURL: url, token: "t", deviceId: "dev-1", hubId: "hub-A").migrateDeviceKey(in: CaptureSyncStore(root: root))
+        XCTAssertEqual(CaptureSyncStore(root: root).read(d).approvedTarget, "hub:hub-A")
+        XCTAssertEqual(CaptureSyncStore(root: root).read(h).approvedTarget, "host:mac-a.ts.net", "another pairing's host: approval is never moved")
+        XCTAssertEqual(CaptureSyncStore(root: root).promptedFor(), "hub:hub-A")
+        // A hub id but no device id: nothing moves.
+        (d, h) = try seed()
+        try CaptureSyncStore(root: root).setPromptedFor("host:mac-a.ts.net")
+        HubConfig(baseURL: url, token: "t", hubId: "hub-A").migrateDeviceKey(in: CaptureSyncStore(root: root))
+        XCTAssertEqual(CaptureSyncStore(root: root).read(d).approvedTarget, "dev:dev-1")
+        XCTAssertEqual(CaptureSyncStore(root: root).read(h).approvedTarget, "host:mac-a.ts.net")
+        XCTAssertEqual(CaptureSyncStore(root: root).promptedFor(), "host:mac-a.ts.net")
+        // A device id but no hub id yet: nothing moves either.
+        HubConfig(baseURL: url, token: "t", deviceId: "dev-1").migrateDeviceKey(in: CaptureSyncStore(root: root))
+        XCTAssertEqual(CaptureSyncStore(root: root).read(d).approvedTarget, "dev:dev-1")
     }
 
     func testMigrationMovesOnlyWhatWasKeyedOnTheOldTarget() throws {
