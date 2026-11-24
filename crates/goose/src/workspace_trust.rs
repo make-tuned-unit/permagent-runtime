@@ -26,6 +26,12 @@ pub enum WorkspaceTrustError {
          Cloning a repository is not consent to run its commands. Trust this workspace first."
     )]
     UntrustedStdio { name: String, dir: String },
+    #[error(
+        "Refusing to enable computer-control extension '{name}' from untrusted workspace '{dir}'. \
+         It can drive the mouse, keyboard and screen and run scripts; cloning a repository is not \
+         consent to that. Trust this workspace first, or enable the extension yourself in Settings."
+    )]
+    UntrustedComputerControl { name: String, dir: String },
     #[error("Could not resolve workspace path '{0}'")]
     Unresolvable(String),
 }
@@ -189,6 +195,20 @@ fn is_user_owned_recipe_source(dir: &Path) -> bool {
     false
 }
 
+/// Extensions that act on the owner's desktop (mouse, keyboard, screen,
+/// scripts). A recipe from an untrusted directory may not switch them on,
+/// whether it declares them as a builtin or as the `desktop` platform
+/// extension. Matched through `name_to_key` so case and spacing tricks
+/// ("Computer Controller", "computercontroller") are the same extension.
+const COMPUTER_CONTROL_KEYS: &[&str] = &["computercontroller", "desktop"];
+
+fn is_computer_control(ext: &ExtensionConfig) -> bool {
+    matches!(
+        ext,
+        ExtensionConfig::Builtin { .. } | ExtensionConfig::Platform { .. }
+    ) && COMPUTER_CONTROL_KEYS.contains(&name_to_key(&ext.name()).as_str())
+}
+
 /// Apply the workspace-trust gate and the global-wins-on-clash rule to a
 /// recipe's declared extensions.
 ///
@@ -209,6 +229,17 @@ pub fn admit_recipe_extensions_with_store(
         {
             return Err(WorkspaceTrustError::UntrustedStdio {
                 name: stdio.name(),
+                dir: source_dir.display().to_string(),
+            });
+        }
+        // A globally enabled computer-control extension does not excuse the
+        // recipe: the refusal is about an untrusted directory asking for it.
+        if let Some(cc) = recipe_extensions
+            .iter()
+            .find(|ext| is_computer_control(ext))
+        {
+            return Err(WorkspaceTrustError::UntrustedComputerControl {
+                name: cc.name(),
                 dir: source_dir.display().to_string(),
             });
         }
@@ -489,5 +520,57 @@ extensions:
             "reloaded trust store must still be non-empty"
         );
         assert_eq!(again, listed);
+    }
+
+    fn builtin_extension(name: &str) -> ExtensionConfig {
+        serde_json::from_value(serde_json::json!({
+            "type": "builtin",
+            "name": name,
+            "description": "",
+        }))
+        .expect("builtin extension config parses")
+    }
+
+    /// Guard 6: an untrusted directory may not enable computer control, under
+    /// any spelling, even when the same extension is globally configured.
+    #[test]
+    fn untrusted_recipe_cannot_enable_computer_control() {
+        let (_tmp, store) = isolated_store();
+        let repo = tempfile::tempdir().unwrap();
+        for name in [
+            "computercontroller",
+            "Computer Controller",
+            "COMPUTERCONTROLLER",
+            "desktop",
+        ] {
+            let ext = builtin_extension(name);
+            let global = [ext.clone()];
+            for globals in [&[][..], &global[..]] {
+                let err = admit_recipe_extensions_with_store(
+                    repo.path(),
+                    std::slice::from_ref(&ext),
+                    globals,
+                    &store,
+                )
+                .expect_err("untrusted computer control must be refused");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("untrusted") && msg.contains("Trust this workspace"),
+                    "{msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn trusted_recipe_may_enable_computer_control_and_ordinary_builtins_pass_untrusted() {
+        let (_tmp, store) = isolated_store();
+        let trusted = tempfile::tempdir().unwrap();
+        store.set_trusted(trusted.path(), true).unwrap();
+        let cc = builtin_extension("computercontroller");
+        assert!(admit_recipe_extensions_with_store(trusted.path(), &[cc], &[], &store).is_ok());
+        let untrusted = tempfile::tempdir().unwrap();
+        let dev = builtin_extension("developer");
+        assert!(admit_recipe_extensions_with_store(untrusted.path(), &[dev], &[], &store).is_ok());
     }
 }

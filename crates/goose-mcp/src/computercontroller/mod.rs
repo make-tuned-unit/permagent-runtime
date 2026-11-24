@@ -701,6 +701,11 @@ impl ComputerControllerServer {
     #[cfg(target_os = "windows")]
     #[tool(
         name = "automation_script",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "
             Create and run small PowerShell or Batch scripts for automation tasks.
             PowerShell is recommended for most tasks.
@@ -723,6 +728,11 @@ impl ComputerControllerServer {
     #[cfg(target_os = "macos")]
     #[tool(
         name = "automation_script",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "
             Create and run Shell, Ruby, or AppleScript (via osascript) scripts.
             Use shell (bash) for most tasks. AppleScript for app scripting and system settings.
@@ -743,6 +753,11 @@ impl ComputerControllerServer {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     #[tool(
         name = "automation_script",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "
             Create and run Shell scripts for automation tasks.
             Consider using shell script (bash) for most simple tasks first.
@@ -916,6 +931,11 @@ impl ComputerControllerServer {
     #[cfg(target_os = "windows")]
     #[tool(
         name = "computer_control",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "
             Control the computer using Windows system automation.
 
@@ -936,10 +956,15 @@ impl ComputerControllerServer {
     }
 
     /// Control the computer using Peekaboo CLI for macOS GUI automation.
-    /// Auto-installs via Homebrew on first use.
+    /// Never auto-installs: the owner installs or explicitly approves Peekaboo.
     #[cfg(target_os = "macos")]
     #[tool(
         name = "computer_control",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "
             macOS UI automation via Peekaboo CLI. Pass a subcommand string as `command`.
 
@@ -968,6 +993,11 @@ impl ComputerControllerServer {
     #[cfg(target_os = "linux")]
     #[tool(
         name = "computer_control",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "
             Control the computer using Linux system automation.
 
@@ -994,6 +1024,11 @@ impl ComputerControllerServer {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     #[tool(
         name = "computer_control",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = true
+        ),
         description = "Control the computer using system automation. Features available depend on your operating system. Can be combined with screenshot tool for visual task assistance."
     )]
     pub async fn computer_control(
@@ -1049,7 +1084,26 @@ impl ComputerControllerServer {
             self.peekaboo_installed.store(true, Ordering::Relaxed);
             return Ok(());
         }
-        tracing::info!("Peekaboo not found, attempting auto-install via brew");
+        // Peekaboo comes from a third-party Homebrew tap. Installing it runs
+        // that tap's code on the owner's machine, so it never happens as a side
+        // effect of the agent calling a tool: the owner installs it themselves
+        // or explicitly approves the install (see `install_approved`).
+        if !crate::peekaboo::install_approved() {
+            return Err(ErrorData::new(
+                ErrorCode::INTERNAL_ERROR,
+                format!(
+                    "Peekaboo is not installed, and Permagent will not install a third-party \
+                     Homebrew tap on its own. Ask the user to run: brew install {} — or to \
+                     approve the install by setting {}=1 for the app, then retry. \
+                     Peekaboo requires macOS 15+ (Sequoia) with Screen Recording and \
+                     Accessibility permissions.",
+                    crate::peekaboo::BREW_FORMULA,
+                    crate::peekaboo::INSTALL_APPROVAL_ENV
+                ),
+                None,
+            ));
+        }
+        tracing::info!("Peekaboo not found; owner approved install via {}", crate::peekaboo::INSTALL_APPROVAL_ENV);
         match crate::peekaboo::auto_install_peekaboo() {
             Ok(()) => {
                 self.peekaboo_installed.store(true, Ordering::Relaxed);
