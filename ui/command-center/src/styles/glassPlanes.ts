@@ -177,8 +177,16 @@ export const FIELD_BOLD: Record<PlaneThemeId, BoldFieldSpec> = {
  *  opacity layer is involved): `feTurbulence` rendered once into a data URI. */
 function grainUri(rgb: Rgb, alpha: number): string {
   const [r, g, b] = rgb.map(v => (v / 255).toFixed(3));
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n' x='0' y='0' width='100%' height='100%'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 ${r} 0 0 0 0 ${g} 0 0 0 0 ${b} 0 0 0 ${alpha} 0'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>`;
-  return `url("data:image/svg+xml,${svg.replace(/</g, '%3C').replace(/>/g, '%3E').replace(/#/g, '%23').replace(/%2323n/g, '%23n')}")`;
+  // Written already percent-encoded (no literal angle brackets), as a data URI.
+  const q = (v: string) => v.replace(/ /g, '%20');
+  const svg = [
+    `%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E`,
+    `%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E`,
+    `%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E`,
+    `%3CfeColorMatrix values='0 0 0 0 ${r} 0 0 0 0 ${g} 0 0 0 0 ${b} 0 0 0 ${alpha} 0'/%3E`,
+    `%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E`,
+  ].join('');
+  return `url("data:image/svg+xml,${q(svg)}")`;
 }
 const pct = (v: number) => `${+(v * 100).toFixed(1)}%`;
 export function fieldBoldCss(t: PlaneThemeId): string {

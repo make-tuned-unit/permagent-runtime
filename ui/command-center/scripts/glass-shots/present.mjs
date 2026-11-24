@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Presentation set for the owner: node present.mjs <phase-dir> <before-dir> <out-dir>
 // Each panel is a 1280x800 shot (downscaled from the 2x capture) with a small
-// label; pairs are 2560x800, the three-way is 3840x800. Fake fixture data only.
+// label; N-up sheets are N x 1280 wide, 800 high. Fake fixture data only.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -20,17 +20,15 @@ async function sheet(name, panels) {
     .composite(bufs.map((input, i) => ({ input, left: i * 1280, top: 0 }))).png().toFile(path.join(out, name));
   console.log('wrote', name);
 }
-const F = (b, t, id) => [shot(path.join(phase, 'faithful'), b, t, id), 'Direction 1: faithful'];
-const U = (b, t, id) => [shot(path.join(phase, 'full'), b, t, id), 'Direction 2: full glass'];
+const dirs = { faithful: 'Direction 1: faithful', full: 'Direction 2: full glass', bold: 'Direction 3: bold glass' };
+const P = (d, b, t, id) => [shot(path.join(phase, d), b, t, id), dirs[d]];
 const B = (b, t, id) => [shot(before, b, t, id), 'Before'];
-await sheet('01-home-dark-faithful-vs-full.png', [F('dark', 'dark', 'home'), U('dark', 'dark', 'home')]);
-await sheet('02-home-silver-faithful-vs-full.png', [F('bright', 'silver', 'home'), U('bright', 'silver', 'home')]);
-await sheet('03-settings-dark-faithful-vs-full.png', [F('dark', 'dark', 'settings-preferences'), U('dark', 'dark', 'settings-preferences')]);
-await sheet('04-settings-silver-faithful-vs-full.png', [F('bright', 'silver', 'settings-preferences'), U('bright', 'silver', 'settings-preferences')]);
-await sheet('05-home-aurora-faithful-vs-full.png', [F('dark', 'aurora', 'home'), U('dark', 'aurora', 'home')]);
-await sheet('06-home-dark-before-faithful-full.png', [B('dark', 'dark', 'home'), F('dark', 'dark', 'home'), U('dark', 'dark', 'home')]);
-await sheet('07-home-dark-on-bright-wallpaper-faithful-vs-full.png', [F('bright', 'dark', 'home'), U('bright', 'dark', 'home')]);
-await sheet('08-full-reduce-transparency-vs-increase-contrast.png', [
-  [shot(path.join(phase, 'full-reduce-transparency'), 'dark', 'dark', 'home'), 'Full glass + Reduce Transparency'],
-  [shot(path.join(phase, 'full-increase-contrast'), 'dark', 'dark', 'home'), 'Full glass + Increase Contrast'],
+await sheet('01-home-dark-before-faithful-full-bold.png', [B('dark', 'dark', 'home'), P('faithful', 'dark', 'dark', 'home'), P('full', 'dark', 'dark', 'home'), P('bold', 'dark', 'dark', 'home')]);
+await sheet('02-home-silver-before-faithful-full-bold.png', [B('bright', 'silver', 'home'), P('faithful', 'bright', 'silver', 'home'), P('full', 'bright', 'silver', 'home'), P('bold', 'bright', 'silver', 'home')]);
+await sheet('03-settings-dark-faithful-full-bold.png', ['faithful', 'full', 'bold'].map(d => P(d, 'dark', 'dark', 'settings-preferences')));
+await sheet('04-settings-silver-faithful-full-bold.png', ['faithful', 'full', 'bold'].map(d => P(d, 'bright', 'silver', 'settings-preferences')));
+await sheet('05-home-aurora-bold.png', [P('bold', 'dark', 'aurora', 'home')]);
+await sheet('06-bold-reduce-transparency-vs-increase-contrast.png', [
+  [shot(path.join(phase, 'bold-reduce-transparency'), 'dark', 'dark', 'home'), 'Bold + Reduce Transparency'],
+  [shot(path.join(phase, 'bold-increase-contrast'), 'dark', 'dark', 'home'), 'Bold + Increase Contrast'],
 ]);
