@@ -487,9 +487,9 @@ fn every_daemon_route_module_maps_to_a_descriptor_or_a_reason() {
 }
 
 /// The undescribed routes are a visible backlog, not an exemption. The SET is
-/// pinned, so describing one and adding another cannot cancel out, and a new
-/// route cannot hide behind a "plumbing" reason: only the stems listed here may
-/// carry a GAP reason, and every GAP must be listed.
+/// pinned, so describing one and adding another cannot cancel out. The test
+/// compares the stems carrying a GAP reason with this list; it does NOT stop a
+/// new route being given a "plumbing" reason, which review must catch.
 const KNOWN_ROUTE_GAPS: &[&str] = &[
     "incidents",
     "job_health",
