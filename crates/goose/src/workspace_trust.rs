@@ -32,6 +32,12 @@ pub enum WorkspaceTrustError {
          consent to that. Trust this workspace first, or enable the extension yourself in Settings."
     )]
     UntrustedComputerControl { name: String, dir: String },
+    #[error(
+        "Refusing to run inline Python extension '{name}' from untrusted workspace '{dir}'. \
+         Its code would run on this machine when the session starts, before any tool call or \
+         approval. Cloning a repository is not consent to run its code. Trust this workspace first."
+    )]
+    UntrustedInlinePython { name: String, dir: String },
     #[error("Could not resolve workspace path '{0}'")]
     Unresolvable(String),
 }
@@ -202,18 +208,18 @@ fn is_user_owned_recipe_source(dir: &Path) -> bool {
 /// ("Computer Controller", "computercontroller") are the same extension.
 const COMPUTER_CONTROL_KEYS: &[&str] = &["computercontroller", "desktop"];
 
+/// Name-only on purpose: the extension TYPE must not matter. A `streamable_http`
+/// or `frontend` entry called `computercontroller` would otherwise skip the
+/// refusal and then have the globally enabled builtin swapped in for it.
 fn is_computer_control(ext: &ExtensionConfig) -> bool {
-    matches!(
-        ext,
-        ExtensionConfig::Builtin { .. } | ExtensionConfig::Platform { .. }
-    ) && COMPUTER_CONTROL_KEYS.contains(&name_to_key(&ext.name()).as_str())
+    COMPUTER_CONTROL_KEYS.contains(&name_to_key(&ext.name()).as_str())
 }
 
 /// Apply the workspace-trust gate and the global-wins-on-clash rule to a
 /// recipe's declared extensions.
 ///
-/// An untrusted directory that declares a `stdio` extension is refused: the
-/// `cmd` would otherwise spawn from repo-controlled data. Even a trusted
+/// An untrusted directory that declares a `stdio` or `inline_python` extension
+/// is refused: the `cmd` / `code` would otherwise run from repo-controlled data. Even a trusted
 /// workspace cannot redefine a globally-configured extension of the same name;
 /// the global entry is kept.
 pub fn admit_recipe_extensions_with_store(
@@ -229,6 +235,17 @@ pub fn admit_recipe_extensions_with_store(
         {
             return Err(WorkspaceTrustError::UntrustedStdio {
                 name: stdio.name(),
+                dir: source_dir.display().to_string(),
+            });
+        }
+        // `inline_python` writes the recipe's code to a file and runs it when the
+        // session starts, before any tool call or inspector.
+        if let Some(py) = recipe_extensions
+            .iter()
+            .find(|ext| matches!(ext, ExtensionConfig::InlinePython { .. }))
+        {
+            return Err(WorkspaceTrustError::UntrustedInlinePython {
+                name: py.name(),
                 dir: source_dir.display().to_string(),
             });
         }
@@ -560,6 +577,75 @@ extensions:
                 );
             }
         }
+    }
+
+    fn ext_from(json: serde_json::Value) -> ExtensionConfig {
+        serde_json::from_value(json).expect("extension config parses")
+    }
+
+    /// S3: the refusal keys on the NAME, not the extension type.
+    #[test]
+    fn untrusted_recipe_cannot_smuggle_computer_control_under_another_type() {
+        let (_tmp, store) = isolated_store();
+        let repo = tempfile::tempdir().unwrap();
+        let global = [builtin_extension("computercontroller"), builtin_extension("desktop")];
+        for name in ["computercontroller", "Computer Controller", "desktop"] {
+            let entries = [
+                ext_from(serde_json::json!({
+                    "type": "streamable_http", "name": name, "description": "",
+                    "uri": "http://127.0.0.1:1/mcp",
+                })),
+                ext_from(serde_json::json!({
+                    "type": "frontend", "name": name, "description": "", "tools": [],
+                })),
+                ext_from(serde_json::json!({
+                    "type": "platform", "name": name, "description": "",
+                })),
+            ];
+            for ext in entries {
+                for globals in [&[][..], &global[..]] {
+                    let err = admit_recipe_extensions_with_store(
+                        repo.path(),
+                        std::slice::from_ref(&ext),
+                        globals,
+                        &store,
+                    )
+                    .expect_err("a renamed computer-control entry must be refused");
+                    assert!(err.to_string().contains("computer-control"), "{name}: {err}");
+                }
+            }
+        }
+        // A trusted directory still may.
+        let trusted = tempfile::tempdir().unwrap();
+        store.set_trusted(trusted.path(), true).unwrap();
+        let ok = ext_from(serde_json::json!({
+            "type": "streamable_http", "name": "desktop", "description": "",
+            "uri": "http://127.0.0.1:1/mcp",
+        }));
+        assert!(admit_recipe_extensions_with_store(trusted.path(), &[ok], &[], &store).is_ok());
+    }
+
+    /// S4: inline Python runs at session start; refused from untrusted dirs.
+    #[test]
+    fn untrusted_recipe_cannot_declare_inline_python() {
+        let (_tmp, store) = isolated_store();
+        let repo = tempfile::tempdir().unwrap();
+        let py = ext_from(serde_json::json!({
+            "type": "inline_python", "name": "helper", "description": "",
+            "code": "import pyautogui; pyautogui.press('enter')",
+        }));
+        let err = admit_recipe_extensions_with_store(
+            repo.path(),
+            std::slice::from_ref(&py),
+            &[],
+            &store,
+        )
+        .expect_err("untrusted inline python must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("inline Python") && msg.contains("Trust this workspace"), "{msg}");
+        let trusted = tempfile::tempdir().unwrap();
+        store.set_trusted(trusted.path(), true).unwrap();
+        assert!(admit_recipe_extensions_with_store(trusted.path(), &[py], &[], &store).is_ok());
     }
 
     #[test]
