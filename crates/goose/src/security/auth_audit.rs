@@ -179,6 +179,11 @@ pub fn classify(method: &str, path: &str) -> RouteClass {
     if path.starts_with("/api/meetings/") && path.ends_with("/regenerate") {
         return RouteClass::Spend;
     }
+    // Minting a watch credential hands out credential material, whoever asks
+    // (a phone for its own watch, or the master). Audit it as such.
+    if path.ends_with("/watch-credential") {
+        return RouteClass::Secrets;
+    }
     if path.ends_with("/secrets") || path.ends_with("/grants") {
         return RouteClass::Secrets;
     }
@@ -375,6 +380,15 @@ pub async fn recent_auth_events(limit: i64) -> anyhow::Result<Vec<AuthEventEntry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minting_a_watch_credential_is_audited_as_secrets() {
+        // A device mints for its own watch; admitted Secrets-class requests are
+        // recorded with the minting principal.
+        let class = classify("POST", "/api/devices/phone-1/watch-credential");
+        assert_eq!(class, RouteClass::Secrets);
+        assert!(class.is_audited_on_success());
+    }
 
     #[test]
     fn code_execution_routes_are_execute() {

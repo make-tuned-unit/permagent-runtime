@@ -32,8 +32,11 @@
 //! [`require_bridge_credential`] also refuses anything carrying proxy headers
 //! (`X-Forwarded-For`, `Tailscale-*`, `X-Secret-Key`, ...) or a non-loopback
 //! `Host`, so a tailnet peer or tunnel client is refused even if it somehow
-//! held a credential. The routes stack both: loopback peer + credential, then
-//! no proxy headers + loopback Host + credential. The credential is the bridge
+//! held a credential. The routes stack both: loopback peer + credential
+//! (outermost, so it answers first), then no proxy headers + loopback Host +
+//! credential. Status codes through the stack: no or wrong credential is 401
+//! (also when no credential is installed at all); a proxied, tailnet-Host or
+//! Host-less request WITH a credential is 403; a non-loopback peer is 403. The credential is the bridge
 //! token OR the master daemon token, never a device token.
 
 use std::net::SocketAddr;
@@ -139,8 +142,9 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Bridge or master credential, without the peer check. Pure, so it is
 /// testable without an `AppState`. Both compares always run. When this install
-/// has neither credential at all the answer is a 503 (a broken install refuses
-/// and names the problem) rather than a 401.
+/// has neither credential at all the answer is a 503 here. Through the routes'
+/// real stack that branch is unreachable: the outer [`require_loopback`] runs
+/// first and answers 401 for the same install, so production returns 401.
 fn check_credential(headers: &HeaderMap, auth: &BridgeAuth) -> Result<(), StatusCode> {
     let none_installed = auth.bridge_token.as_deref().is_none_or(str::is_empty)
         && auth.master_token.as_deref().is_none_or(str::is_empty);
@@ -400,6 +404,10 @@ mod tests {
             .layer(axum::middleware::from_fn_with_state(auth, require_loopback))
     }
 
+    /// Status for a request from a loopback peer through the routes' real
+    /// two-layer stack (`require_loopback` outermost, then
+    /// `require_bridge_credential`), as `browser_content`, `browser_act` and
+    /// `desktop_control` mount it. Only the peer is fixed; headers vary.
     async fn bridge_status(auth_installed: bool, headers: &[(&str, &str)]) -> StatusCode {
         let auth = if auth_installed {
             BridgeAuth::new(Some(BRIDGE), Some(MASTER))
@@ -409,10 +417,13 @@ mod tests {
         let app = Router::new()
             .route("/api/browser/act", get(|| async { "acted" }))
             .layer(axum::middleware::from_fn_with_state(
-                auth,
+                auth.clone(),
                 require_bridge_credential,
-            ));
-        let mut builder = HttpRequest::builder().uri("/api/browser/act");
+            ))
+            .layer(axum::middleware::from_fn_with_state(auth, require_loopback));
+        let mut builder = HttpRequest::builder()
+            .uri("/api/browser/act")
+            .extension(ConnectInfo(SocketAddr::new(LO4, 40000)));
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
@@ -445,25 +456,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_or_wrong_credential_is_refused_by_the_second_layer() {
+    async fn a_missing_or_wrong_credential_is_refused_with_401() {
         let host = ("host", "127.0.0.1:3001");
         assert_eq!(bridge_status(true, &[host]).await, StatusCode::UNAUTHORIZED);
         assert_eq!(
             bridge_status(true, &[host, ("authorization", "Bearer device-token")]).await,
             StatusCode::UNAUTHORIZED
         );
-        // An install with no credential at all refuses rather than opening up.
+        assert_eq!(
+            bridge_status(true, &[host, (bridge_credential::HEADER, "wrong")]).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // A daemon with no credential installed refuses with 401, never 503:
+        // the outer `require_loopback` answers first, so the inner guard's 503
+        // (see `an_install_with_no_credential_is_a_503_at_the_inner_guard`) is
+        // not reachable through the routes. Fail closed either way.
         let bearer = format!("Bearer {MASTER}");
         assert_eq!(
             bridge_status(false, &[host, ("authorization", bearer.as_str())]).await,
-            StatusCode::SERVICE_UNAVAILABLE
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            bridge_status(false, &[host, (bridge_credential::HEADER, BRIDGE)]).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// The inner guard alone, which is all the 503 branch lives in.
+    #[test]
+    fn an_install_with_no_credential_is_a_503_at_the_inner_guard() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {MASTER}").parse().unwrap());
+        assert_eq!(
+            check_credential(&headers, &BridgeAuth::default()),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
         );
     }
 
     #[tokio::test]
-    async fn a_proxied_request_is_refused_even_with_a_credential() {
+    async fn a_proxied_request_is_refused_through_the_real_stack() {
         let bearer = format!("Bearer {MASTER}");
         let auth = ("authorization", bearer.as_str());
+        let bridge = (bridge_credential::HEADER, BRIDGE);
         let host = ("host", "127.0.0.1:3001");
         for proxy_header in [
             ("x-forwarded-for", "100.101.102.103"),
@@ -472,28 +506,55 @@ mod tests {
             ("via", "1.1 proxy"),
             ("x-secret-key", "tunnel-secret"),
         ] {
+            // With a credential the outer layer lets it through and the inner
+            // guard refuses the proxy: 403.
             assert_eq!(
                 bridge_status(true, &[host, auth, proxy_header]).await,
                 StatusCode::FORBIDDEN,
                 "{proxy_header:?}"
             );
-            let bridge = (bridge_credential::HEADER, BRIDGE);
             assert_eq!(
                 bridge_status(true, &[host, bridge, proxy_header]).await,
                 StatusCode::FORBIDDEN,
                 "{proxy_header:?} with bridge token"
             );
+            // Without one the outer layer refuses first: 401, not 403.
+            assert_eq!(
+                bridge_status(true, &[host, proxy_header]).await,
+                StatusCode::UNAUTHORIZED,
+                "{proxy_header:?} with no credential"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn a_tailnet_or_missing_host_is_refused_through_the_real_stack() {
+        let bearer = format!("Bearer {MASTER}");
+        let auth = ("authorization", bearer.as_str());
+        let bridge = (bridge_credential::HEADER, BRIDGE);
         // `tailscale serve` keeps the tailnet name as the Host.
-        assert_eq!(
-            bridge_status(true, &[("host", "mac.tail1234.ts.net"), auth]).await,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            bridge_status(true, &[auth]).await,
-            StatusCode::FORBIDDEN,
-            "no Host at all fails closed"
-        );
+        for cred in [auth, bridge] {
+            assert_eq!(
+                bridge_status(true, &[("host", "mac.tail1234.ts.net"), cred]).await,
+                StatusCode::FORBIDDEN,
+                "tailnet Host with {cred:?}"
+            );
+            assert_eq!(
+                bridge_status(true, &[cred]).await,
+                StatusCode::FORBIDDEN,
+                "no Host at all fails closed with {cred:?}"
+            );
+        }
+        // And a non-loopback peer never reaches the inner guard.
+        let app = bridge_layer_app();
+        let req = HttpRequest::builder()
+            .uri("/api/browser/act")
+            .extension(ConnectInfo(SocketAddr::new("100.64.0.9".parse().unwrap(), 40000)))
+            .header("host", "127.0.0.1:3001")
+            .header(bridge_credential::HEADER, BRIDGE)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

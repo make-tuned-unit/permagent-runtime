@@ -1098,8 +1098,11 @@ pub async fn undo_merge(
     // 3. Meetings and project links go back by id, so a meeting the survivor
     //    logged *after* the merge is left alone.
     let mut meetings_restored = 0usize;
+    // Moved-id restores alone: `meetings_missed` below compares against
+    // `moved_meeting_ids`, which excludes the same-meeting rows of step 3b.
+    let mut moved_restored = 0usize;
     for id in &snapshot.moved_meeting_ids {
-        meetings_restored += sqlx::query(
+        moved_restored += sqlx::query(
             "UPDATE person_meetings SET entity_uuid = ? WHERE id = ? AND entity_uuid = ?",
         )
         .bind(&dup.entity_uuid)
@@ -1110,6 +1113,7 @@ pub async fn undo_merge(
         .map_err(|e| e.to_string())?
         .rows_affected() as usize;
     }
+    meetings_restored += moved_restored;
 
     // 3b. The duplicate's same-meeting rows go back, and a follow-up the merge
     //     copied onto the survivor's row comes off again unless the owner has
@@ -1319,7 +1323,7 @@ pub async fn undo_merge(
     let meetings_missed = snapshot
         .moved_meeting_ids
         .len()
-        .saturating_sub(meetings_restored);
+        .saturating_sub(moved_restored);
     if meetings_missed > 0 {
         not_reverted.push(format!(
             "{meetings_missed} meeting(s) were no longer on the survivor (deleted or moved \
@@ -2106,6 +2110,44 @@ mod tests {
             .unwrap();
         let undo = undo_merge(&pool, None, &report.merge_id).await.unwrap();
         assert_eq!(undo.meetings_restored, 0);
+        assert!(
+            undo.not_reverted.iter().any(|s| s.contains("1 meeting(s)")),
+            "{:?}",
+            undo.not_reverted
+        );
+    }
+
+    // A restored same-meeting row must not hide a moved meeting that did not
+    // come back: the two id sets are disjoint.
+    #[tokio::test]
+    async fn undo_reports_a_moved_meeting_even_when_a_same_meeting_row_was_restored() {
+        let pool = test_pool().await;
+        let keep = a_person(&pool, "keep", "Keep Person", PersonAttrs::default()).await;
+        let dup = a_person(&pool, "dupe", "Dupe Person", PersonAttrs::default()).await;
+        // Both attended calendar meeting `shared`: the duplicate's row is dropped on merge.
+        for (id, owner) in [("s1", &keep.entity_uuid), ("d1", &dup.entity_uuid)] {
+            sqlx::query(
+                "INSERT INTO person_meetings \
+                   (id, entity_uuid, title, starts_at, notes, follow_up_done, meeting_id) \
+                 VALUES (?, ?, 'Sync', '2026-08-01T10:00:00Z', '', 0, 'shared')",
+            )
+            .bind(id)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        a_meeting(&pool, &dup.entity_uuid, "m1", None).await;
+        let report = merge_people(&pool, None, &keep.entity_uuid, &dup.entity_uuid)
+            .await
+            .unwrap();
+        assert_eq!(report.meetings_moved, 1, "only m1 moves; d1 is dropped");
+        sqlx::query("DELETE FROM person_meetings WHERE id = 'm1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let undo = undo_merge(&pool, None, &report.merge_id).await.unwrap();
+        assert_eq!(undo.meetings_restored, 1, "d1 came back, m1 did not");
         assert!(
             undo.not_reverted.iter().any(|s| s.contains("1 meeting(s)")),
             "{:?}",

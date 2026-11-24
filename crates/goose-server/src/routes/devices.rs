@@ -10,7 +10,8 @@
 //!   persisted immediately
 //! - `POST /api/devices/{id}/watch-credential` — a paired phone (or the master
 //!   token) mints a `voice_only` credential for ITS OWN watch: a separate
-//!   device identity named "<phone name> Watch", 30-day expiry, revocable
+//!   device identity named "<phone name> Watch", 30-day expiry (a phone's
+//!   mint is capped at 30 days; the master may choose 1 to 365), revocable
 //!   like any device, accepted ONLY by the `/voice` socket. Returns the raw
 //!   token once, plus the LAN gateway URL and certificate pin. Re-minting
 //!   rotates (revokes the previous watch credential).
@@ -118,6 +119,20 @@ pub(crate) fn watch_mint_allowed(principal: &AuthPrincipal, target: &str) -> boo
     }
 }
 
+/// Longest watch credential a paired phone may mint for its own watch. The
+/// master may still choose 1 to 365 days (`credential_ttl_days`).
+pub(crate) const DEVICE_MINTED_WATCH_MAX_TTL_DAYS: i64 = 30;
+
+/// The TTL, in days, for a watch credential minted by `principal`. A device
+/// holds a weaker credential than the hub, so what it mints lives at most
+/// [`DEVICE_MINTED_WATCH_MAX_TTL_DAYS`]; the master keeps the 1 to 365 clamp.
+pub(crate) fn watch_credential_ttl_days(principal: &AuthPrincipal, configured: i64) -> i64 {
+    match principal {
+        AuthPrincipal::Master => configured.clamp(1, 365),
+        AuthPrincipal::Device(_) => configured.clamp(1, DEVICE_MINTED_WATCH_MAX_TTL_DAYS),
+    }
+}
+
 async fn mint_watch_credential(
     State(state): State<Arc<AppState>>,
     Extension(principal): Extension<AuthPrincipal>,
@@ -145,7 +160,8 @@ async fn mint_watch_credential(
         crate::voice_gateway::provisioning(&settings, &crate::voice_gateway::default_cert_dir())
             // Gateway off / no LAN host: nothing reachable to hand the watch.
             .map_err(|_| StatusCode::CONFLICT)?;
-    let ttl = chrono::Duration::days(settings.credential_ttl_days.clamp(1, 365));
+    let ttl_days = watch_credential_ttl_days(&principal, settings.credential_ttl_days);
+    let ttl = chrono::Duration::days(ttl_days);
     let (voice_token, device) = state
         .device_registry
         .mint_voice_credential(&id, conversation_id.as_deref(), ttl, chrono::Utc::now())
@@ -155,6 +171,11 @@ async fn mint_watch_credential(
         event = "watch_credential_minted",
         phone = id.as_str(),
         watch = device.id.as_str(),
+        minted_by = match &principal {
+            AuthPrincipal::Master => "master",
+            AuthPrincipal::Device(_) => "device",
+        },
+        ttl_days,
         "watch credential minted (token not logged)"
     );
     Ok(Json(WatchCredentialResponse {
@@ -271,6 +292,28 @@ mod tests {
         assert!(watch_mint_allowed(&phone, "phone-1"));
         assert!(!watch_mint_allowed(&phone, "phone-2"));
         assert!(watch_mint_allowed(&AuthPrincipal::Master, "phone-2"));
+    }
+
+    #[test]
+    fn device_minted_watch_credentials_are_capped_at_30_days() {
+        let phone = AuthPrincipal::Device("phone-1".into());
+        for (configured, device, master) in [
+            (-5, 1, 1),
+            (0, 1, 1),
+            (7, 7, 7),
+            (30, 30, 30),
+            (31, 30, 31),
+            (90, 30, 90),
+            (365, 30, 365),
+            (10_000, 30, 365),
+        ] {
+            assert_eq!(watch_credential_ttl_days(&phone, configured), device, "device {configured}");
+            assert_eq!(
+                watch_credential_ttl_days(&AuthPrincipal::Master, configured),
+                master,
+                "master {configured}"
+            );
+        }
     }
 
     #[test]

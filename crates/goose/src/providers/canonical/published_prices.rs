@@ -46,6 +46,7 @@
 //! fire early, which is the safe direction.
 
 use super::model::Pricing;
+use crate::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
 
 /// DeepSeek Flash at the PEAK rate, <https://api-docs.deepseek.com/quick_start/pricing>,
 /// read 2026-10-02 (`deepseek-flash`: $0.30 in, $1.20 out, $0.006 cache hit;
@@ -352,6 +353,73 @@ const DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY: Pricing = Pricing {
     cache_write: None,
 };
 
+/// The vendor a configured provider id is billed as.
+///
+/// A custom provider that wraps a first-party engine (`custom_anthropic_haiku55`
+/// declaring `engine: anthropic` against `https://api.anthropic.com`) is billed
+/// by that vendor under its own published rates, so it prices as `anthropic` /
+/// `openai`. The only signal is the endpoint: https on the vendor's exact host.
+/// A catalog id is a model-catalog label, not a billing relationship, so it is
+/// never enough. Anything else, an unknown wrapper, a different endpoint, a
+/// missing or unreadable file, keeps its own id and stays unpriced, which the
+/// reservation refuses (fail closed).
+///
+/// Only ids the registry loads as custom providers (`custom_*`) consult a file;
+/// a built-in id such as `openrouter` never does, even if a stray
+/// `custom_providers/openrouter.json` exists. Results are cached per resolved
+/// file path and cleared by [`clear_pricing_identity_cache`], which every
+/// custom-provider write, removal and refresh calls.
+pub fn pricing_provider_identity(provider: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !provider.starts_with("custom_") || provider.contains(['/', '\\', '.', ':', '\0']) {
+        return Cow::Borrowed(provider);
+    }
+    let path = crate::config::declarative_providers::custom_providers_dir()
+        .join(format!("{provider}.json"));
+    let cache = identity_cache();
+    if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&path).copied()) {
+        return Cow::Borrowed(hit.unwrap_or(provider));
+    }
+    let config = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<DeclarativeProviderConfig>(&raw).ok());
+    let identity = config.as_ref().and_then(first_party_identity);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(path, identity);
+    }
+    Cow::Borrowed(identity.unwrap_or(provider))
+}
+
+type IdentityCache =
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Option<&'static str>>>;
+
+fn identity_cache() -> &'static IdentityCache {
+    static CACHE: std::sync::OnceLock<IdentityCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Forget every cached [`pricing_provider_identity`] result. Called whenever a
+/// custom provider file is written or removed and on `refresh_custom_providers`.
+pub fn clear_pricing_identity_cache() {
+    if let Ok(mut c) = identity_cache().lock() {
+        c.clear();
+    }
+}
+
+/// Pure half of [`pricing_provider_identity`]: the first-party vendor this
+/// declarative config is wired to, if any.
+pub fn first_party_identity(config: &DeclarativeProviderConfig) -> Option<&'static str> {
+    let (vendor, host) = match config.engine {
+        ProviderEngine::Anthropic => ("anthropic", "api.anthropic.com"),
+        ProviderEngine::OpenAI => ("openai", "api.openai.com"),
+        ProviderEngine::Ollama => return None,
+    };
+    let host_matches = url::Url::parse(config.base_url.trim())
+        .ok()
+        .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some(host));
+    host_matches.then_some(vendor)
+}
+
 /// Conservative published envelope, not an exact billing rate. Never insert
 /// this into `maybe_get_pricing`: callers must retain estimated provenance.
 ///
@@ -366,9 +434,8 @@ const DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY: Pricing = Pricing {
 /// Match only the direct Anthropic provider and official API / internal
 /// canonical spellings; do not infer an unrelated endpoint's price by name.
 pub fn published_pricing_upper_bound(provider: &str, model: &str) -> Option<Pricing> {
-    if provider != "anthropic"
-        || !matches!(model, "claude-haiku-5-5" | "claude-haiku-5.5")
-    {
+    let identity = pricing_provider_identity(provider);
+    if identity != "anthropic" || !matches!(model, "claude-haiku-5-5" | "claude-haiku-5.5") {
         return None;
     }
     Some(Pricing {
@@ -575,9 +642,187 @@ pub fn offpeak_factor_for(schedule: &PeakSchedule, at: chrono::DateTime<chrono::
     }
 }
 
+/// Test support: run `f` with `PERMAGENT_PATH_ROOT` pointing at a temp root
+/// holding `custom_providers/<name>.json`.
+#[cfg(test)]
+pub(crate) fn with_custom_provider_file<R>(name: &str, json: &str, f: impl FnOnce() -> R) -> R {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("custom_providers");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.json")), json).unwrap();
+    let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.path().to_str().unwrap()))]);
+    clear_pricing_identity_cache();
+    let out = f();
+    clear_pricing_identity_cache();
+    out
+}
+
+/// The shape of the live `custom_anthropic_haiku55` provider file.
+#[cfg(test)]
+pub(crate) fn wrapper_json(engine: &str, base_url: &str, catalog: Option<&str>) -> String {
+    serde_json::json!({
+        "name": "custom_wrapper", "engine": engine, "display_name": "Wrapper",
+        "api_key_env": "ANTHROPIC_API_KEY", "base_url": base_url,
+        "models": [{"name": "claude-haiku-5-5", "context_limit": 128000}],
+        "catalog_provider_id": catalog, "skip_canonical_filtering": true
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_wrapper_of_a_first_party_engine_prices_as_that_vendor() {
+        let live = wrapper_json("anthropic", "https://api.anthropic.com", Some("anthropic"));
+        with_custom_provider_file("custom_wrapper", &live, || {
+            assert_eq!(pricing_provider_identity("custom_wrapper"), "anthropic");
+            for model in ["claude-haiku-5-5", "claude-haiku-5.5"] {
+                assert_eq!(
+                    published_pricing_upper_bound("custom_wrapper", model),
+                    published_pricing_upper_bound("anthropic", model),
+                    "{model}"
+                );
+                assert!(published_pricing_upper_bound("custom_wrapper", model).is_some());
+                // Exactly like `anthropic`: the envelope never becomes an exact price.
+                assert!(super::super::maybe_get_pricing("custom_wrapper", model).is_none());
+            }
+        });
+        // The vendor's exact https host is enough, with or without a catalog id.
+        for json in [
+            wrapper_json("anthropic", "https://api.anthropic.com/v1", None),
+            wrapper_json("anthropic", "https://api.anthropic.com", Some("other")),
+        ] {
+            with_custom_provider_file("custom_wrapper", &json, || {
+                assert_eq!(
+                    pricing_provider_identity("custom_wrapper"),
+                    "anthropic",
+                    "{json}"
+                );
+            });
+        }
+    }
+
+    /// Gap (a): a catalog id is a label, not a billing relationship. A gateway
+    /// that claims `catalog_provider_id: anthropic` at its own host prices as
+    /// itself (unpriced, fail closed).
+    #[test]
+    fn catalog_id_alone_never_prices_as_the_vendor() {
+        for json in [
+            wrapper_json("anthropic", "https://gateway.example", Some("anthropic")),
+            wrapper_json("anthropic", "https://gateway.example", Some("Anthropic")),
+            wrapper_json("openai", "https://gateway.example", Some("openai")),
+        ] {
+            with_custom_provider_file("custom_wrapper", &json, || {
+                assert_eq!(
+                    pricing_provider_identity("custom_wrapper"),
+                    "custom_wrapper",
+                    "{json}"
+                );
+                assert!(
+                    published_pricing_upper_bound("custom_wrapper", "claude-haiku-5-5").is_none()
+                );
+            });
+        }
+    }
+
+    /// Gap (b): built-in ids never consult a custom-provider file, even when a
+    /// stray one exists, and drive-relative names are refused.
+    #[test]
+    fn only_custom_ids_consult_a_provider_file() {
+        let live = wrapper_json("anthropic", "https://api.anthropic.com", Some("anthropic"));
+        for name in [
+            "openrouter",
+            "groq",
+            "ollama",
+            "bedrock",
+            "C:x",
+            "custom_C:x",
+        ] {
+            with_custom_provider_file(name, &live, || {
+                assert_eq!(pricing_provider_identity(name), name, "{name}");
+                assert!(
+                    published_pricing_upper_bound(name, "claude-haiku-5-5").is_none(),
+                    "{name}"
+                );
+            });
+        }
+        // The same file under a custom_ id is honoured.
+        with_custom_provider_file("custom_ok", &live, || {
+            assert_eq!(pricing_provider_identity("custom_ok"), "anthropic");
+        });
+    }
+
+    /// The identity is cached per file and cleared on refresh.
+    #[test]
+    fn identity_is_cached_until_the_cache_is_cleared() {
+        let live = wrapper_json("anthropic", "https://api.anthropic.com", None);
+        let other = wrapper_json("anthropic", "https://gateway.example", None);
+        with_custom_provider_file("custom_wrapper", &live, || {
+            assert_eq!(pricing_provider_identity("custom_wrapper"), "anthropic");
+            let path = crate::config::declarative_providers::custom_providers_dir()
+                .join("custom_wrapper.json");
+            std::fs::write(&path, &other).unwrap();
+            // Still the cached answer: no re-read.
+            assert_eq!(pricing_provider_identity("custom_wrapper"), "anthropic");
+            clear_pricing_identity_cache();
+            assert_eq!(
+                pricing_provider_identity("custom_wrapper"),
+                "custom_wrapper"
+            );
+            // Negative results are cached too.
+            std::fs::write(&path, &live).unwrap();
+            assert_eq!(
+                pricing_provider_identity("custom_wrapper"),
+                "custom_wrapper"
+            );
+            clear_pricing_identity_cache();
+            assert_eq!(pricing_provider_identity("custom_wrapper"), "anthropic");
+        });
+    }
+
+    /// An unknown or unproven wrapper keeps its own id: unpriced, so the
+    /// reservation refuses it (fail closed).
+    #[test]
+    fn unproven_custom_wrappers_keep_their_own_identity() {
+        for json in [
+            // Different endpoint, no catalog id.
+            wrapper_json("anthropic", "https://proxy.example.com", None),
+            wrapper_json("anthropic", "https://proxy.example.com", Some("anthropic")),
+            // A lookalike host must not match.
+            wrapper_json("anthropic", "https://api.anthropic.com.evil.test", None),
+            // Plain http is not the first-party endpoint.
+            wrapper_json("anthropic", "http://api.anthropic.com", None),
+            // Engine must agree with the vendor.
+            wrapper_json("openai", "https://api.anthropic.com", Some("anthropic")),
+            wrapper_json("ollama", "https://api.anthropic.com", Some("anthropic")),
+            wrapper_json("anthropic", "https://api.anthropic.com@evil.test", None),
+            "{not json".to_string(),
+        ] {
+            with_custom_provider_file("custom_wrapper", &json, || {
+                assert_eq!(
+                    pricing_provider_identity("custom_wrapper"),
+                    "custom_wrapper",
+                    "{json}"
+                );
+                assert!(
+                    published_pricing_upper_bound("custom_wrapper", "claude-haiku-5-5").is_none()
+                );
+            });
+        }
+        // No file at all, and path-shaped names, never resolve.
+        assert_eq!(
+            pricing_provider_identity("never_declared"),
+            "never_declared"
+        );
+        assert_eq!(
+            pricing_provider_identity("../custom_wrapper"),
+            "../custom_wrapper"
+        );
+        assert_eq!(pricing_provider_identity("custom_a:b"), "custom_a:b");
+        assert_eq!(pricing_provider_identity(""), "");
+    }
 
     fn at(y: i32, m: u32, d: u32, h: u32) -> chrono::DateTime<chrono::Utc> {
         use chrono::TimeZone;
@@ -803,6 +1048,59 @@ mod tests {
                 "{}/{}: output exceeds context",
                 p.provider,
                 p.model
+            );
+        }
+    }
+
+    /// 2026-11-06, QA flow-tests Area 1 (F5), ported to the app line's design
+    /// (batch 2 priced the Haiku pair exactly at $0.10/$0.50; the app line
+    /// deliberately uses the upper-bound envelope instead). The QA run's
+    /// configured pairs must each resolve a price source AND bounded limits.
+    #[test]
+    fn canonical_model_info_pairs_from_the_qa_run_are_priced() {
+        let live = wrapper_json("anthropic", "https://api.anthropic.com", Some("anthropic"));
+        with_custom_provider_file("custom_anthropic_haiku55", &live, || {
+            // Haiku: the envelope, for the direct provider and the wrapper alike.
+            for provider in ["anthropic", "custom_anthropic_haiku55"] {
+                let upper = published_pricing_upper_bound(provider, "claude-haiku-5-5")
+                    .unwrap_or_else(|| panic!("{provider} must price at the envelope"));
+                assert_eq!((upper.input, upper.output), (Some(0.50), Some(2.50)), "{provider}");
+                let row = super::super::maybe_get_canonical_model(provider, "claude-haiku-5-5")
+                    .unwrap_or_else(|| panic!("{provider} must resolve limits"));
+                assert!(row.limit.context > 0 && row.limit.output.is_some(), "{provider}");
+            }
+        });
+        for (provider, model, input, output) in [
+            ("custom_deepseek", "deepseek-v4-flash", 0.30, 1.20),
+            ("custom_deepseek", "deepseek-v4-pro", 1.32, 3.96),
+        ] {
+            let p = super::super::maybe_get_pricing(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must price"));
+            assert_eq!((p.input, p.output), (Some(input), Some(output)), "{provider}/{model}");
+            let row = super::super::maybe_get_canonical_model(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must resolve limits"));
+            assert!(row.limit.context > 0 && row.limit.output.is_some(), "{provider}/{model}");
+        }
+        // Never an unbounded synthesized row for an unpriced model.
+        assert!(super::super::maybe_get_canonical_model("deepseek", "deepseek-v9-imaginary").is_none());
+    }
+
+    /// Batch 2's `every_published_limit_has_a_price_and_fits_its_window`, on
+    /// the app line's single `PUBLISHED` table.
+    #[test]
+    fn every_published_row_has_a_price_and_fits_its_window() {
+        for row in PUBLISHED {
+            assert!(
+                published_pricing(row.provider, row.model).is_some(),
+                "{}/{} has limits but no price",
+                row.provider,
+                row.model
+            );
+            assert!(
+                row.output > 0 && row.output <= row.context,
+                "{}/{}",
+                row.provider,
+                row.model
             );
         }
     }

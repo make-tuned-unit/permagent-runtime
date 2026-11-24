@@ -70,20 +70,35 @@ async fn bridge_post(
     client: &reqwest::Client,
     path: &str,
 ) -> Result<reqwest::RequestBuilder, String> {
-    // F1: also present the per-start bridge credential when this process can
-    // find one (the daemon holds it in memory; a CLI session reads it from
+    // F1: present the per-start bridge credential when this process can find
+    // one (the daemon holds it in memory; a CLI session reads it from
     // secrets/bridge_token). The daemon accepts either it or the master token,
-    // so a readable credential is enough even if the token file is not.
+    // so a readable bridge credential is enough and the master token stays off
+    // the wire. Only without one does the master token go out.
     let builder = client.post(control_plane_url(path));
-    match crate::security::bridge_credential::for_client() {
-        Some(credential) if !credential.is_empty() => {
-            let builder = builder.header(crate::security::bridge_credential::HEADER, credential);
-            Ok(match bridge_token().await {
-                Some(token) => builder.bearer_auth(token),
-                None => builder,
-            })
+    let credential = crate::security::bridge_credential::for_client().filter(|c| !c.is_empty());
+    // Skip reading the master token at all when the bridge credential suffices.
+    let master = if credential.is_some() {
+        None
+    } else {
+        bridge_token().await
+    };
+    authenticate_bridge_request(builder, credential, master)
+}
+
+/// Pure choice of credential for a bridge POST: the bridge token alone when
+/// there is one; the master bearer only when there is none; the named error
+/// when there is neither.
+fn authenticate_bridge_request(
+    builder: reqwest::RequestBuilder,
+    bridge_credential: Option<String>,
+    master_token: Option<String>,
+) -> Result<reqwest::RequestBuilder, String> {
+    match bridge_credential {
+        Some(credential) => {
+            Ok(builder.header(crate::security::bridge_credential::HEADER, credential))
         }
-        _ => with_bridge_token(builder, bridge_token().await),
+        None => with_bridge_token(builder, master_token),
     }
 }
 const READ_BYTE_CAP: usize = 2 * 1024 * 1024;
@@ -1518,8 +1533,39 @@ mod annotation_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bridge_post_sends_only_the_bridge_token_when_one_is_available() {
+        let client = reqwest::Client::new();
+        let build = |bridge: Option<&str>, master: Option<&str>| {
+            authenticate_bridge_request(
+                client.post("http://127.0.0.1:3001/api/browser/act"),
+                bridge.map(str::to_string),
+                master.map(str::to_string),
+            )
+            .map(|b| b.build().unwrap())
+        };
+        let header = crate::security::bridge_credential::HEADER;
+
+        // Both readable: the bridge token goes alone, the master bearer stays off the wire.
+        let req = build(Some("bridge-1"), Some("master-1")).unwrap();
+        assert_eq!(req.headers().get(header).unwrap(), "bridge-1");
+        assert!(req.headers().get("authorization").is_none());
+
+        // No bridge token: fall back to the master bearer.
+        let req = build(None, Some("master-1")).unwrap();
+        assert_eq!(req.headers().get("authorization").unwrap(), "Bearer master-1");
+        assert!(req.headers().get(header).is_none());
+
+        // Bridge token alone is enough.
+        let req = build(Some("bridge-1"), None).unwrap();
+        assert_eq!(req.headers().get(header).unwrap(), "bridge-1");
+
+        // Neither: the named error, not a silent unauthenticated call.
+        assert_eq!(build(None, None).unwrap_err(), NO_DAEMON_TOKEN);
+    }
+
     use super::{
-        act_result_error, act_snapshot_identity, append_capped, begin_snapshot_request,
+        authenticate_bridge_request, NO_DAEMON_TOKEN, act_result_error, act_snapshot_identity, append_capped, begin_snapshot_request,
         browser_page_content_result, bridge_http_error, complete_snapshot_request,
         consume_snapshot_identity, format_act_failure, format_act_success, format_snapshot, guard_fetch_host,
         guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
