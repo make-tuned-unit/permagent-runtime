@@ -225,7 +225,7 @@ final class ShareExtensionUITests: XCTestCase {
 
         let held = preview("capture-held")
         XCTAssertTrue(anyLabel(held, "label == 'Send 3 earlier captures to this Mac?'").waitForExistence(timeout: 10))
-        XCTAssertTrue(anyLabel(held, "label CONTAINS 'SAVED FOR A DIFFERENT MAC'").exists)
+        XCTAssertTrue(anyLabel(held, "label CONTAINS 'SAVED UNDER AN EARLIER PAIRING'").exists)
         XCTAssertTrue(anyLabel(held, "label CONTAINS 'SAVED BEFORE THIS IPHONE WAS PAIRED'").exists)
         // Each group offers all three choices, nothing is sent until one is chosen.
         for choice in ["Send", "Keep on phone", "Delete"] {

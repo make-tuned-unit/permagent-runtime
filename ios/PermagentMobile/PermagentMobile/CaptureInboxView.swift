@@ -501,7 +501,7 @@ struct CaptureHeldDesignPreview: View {
                                  intent: .save, hubBinding: binding)
         }
         for r in [make("a", binding: "hub-OLD"), make("b", binding: "hub-OLD"), make("c", binding: nil)] { try? store.save(r) }
-        let config = HubConfig(baseURL: URL(string: "http://jesses-mac-mini-1.tail4429f1.ts.net")!, token: "preview",
+        let config = HubConfig(baseURL: URL(string: "http://my-mac.tail1234.ts.net")!, token: "preview",
                                deviceId: "dev", hubId: "hub-NEW")
         self.root = root
         _drain = StateObject(wrappedValue: CaptureDrain(transport: NoNetwork(), store: { store },

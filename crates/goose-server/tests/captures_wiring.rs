@@ -78,7 +78,7 @@ async fn captures_over_http() {
     };
 
     // Pair a phone: a device token and its id.
-    let (device_token, device) = state.device_registry.pair("Jesse's iPhone");
+    let (device_token, device) = state.device_registry.pair("Test iPhone");
     let device_id = device.id.clone();
 
     // ── No token: refused on both verbs ──

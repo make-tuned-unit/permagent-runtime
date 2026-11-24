@@ -61,7 +61,9 @@ struct CaptureHeldSheet: View {
     private func groupCard(_ group: HeldGroup) -> some View {
         let n = group.keys.count
         return RaisedCard {
-            Text(group.isUnbound ? "SAVED BEFORE THIS IPHONE WAS PAIRED" : "SAVED FOR A DIFFERENT MAC")
+            // "Under an earlier pairing", not "for a different Mac": after an upgrade every
+            // existing capture carries the stop-gap id of the SAME Mac's earlier pairing.
+            Text(group.isUnbound ? "SAVED BEFORE THIS IPHONE WAS PAIRED" : "SAVED UNDER AN EARLIER PAIRING")
                 .font(.brandLabel).tracking(0.88).foregroundStyle(ChatSurface.dim)
             Text("\(n) capture\(n == 1 ? "" : "s")")
                 .font(.brandHeadline).foregroundStyle(ChatSurface.text)
