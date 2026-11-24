@@ -362,7 +362,7 @@ mod tailnet_tests {
     const REAL_SERVE_JSON: &str = r#"{
       "TCP": {"80": {"HTTP": true}},
       "Web": {
-        "jesses-mac-mini-1.tail4429f1.ts.net:80": {
+        "my-mac.tail1234.ts.net:80": {
           "Handlers": {"/": {"Proxy": "http://127.0.0.1:3001"}}
         }
       }
@@ -417,10 +417,10 @@ mod tailnet_tests {
     #[test]
     fn status_parses_running_node() {
         let v = parse_tailnet_status(
-            br#"{"BackendState":"Running","Self":{"DNSName":"jesses-mac-mini-1.tail4429f1.ts.net.","TailscaleIPs":["100.1.2.3"]}}"#,
+            br#"{"BackendState":"Running","Self":{"DNSName":"my-mac.tail1234.ts.net.","TailscaleIPs":["100.1.2.3"]}}"#,
         );
         assert_eq!(v["running"], true);
-        assert_eq!(v["magic_dns_name"], "jesses-mac-mini-1.tail4429f1.ts.net");
+        assert_eq!(v["magic_dns_name"], "my-mac.tail1234.ts.net");
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tailnet_tests {
         let parsed: serde_json::Value = serde_json::from_str(REAL_SERVE_JSON).unwrap();
         assert_eq!(
             serve_url_from_json(&parsed, 3001).as_deref(),
-            Some("http://jesses-mac-mini-1.tail4429f1.ts.net")
+            Some("http://my-mac.tail1234.ts.net")
         );
     }
 
