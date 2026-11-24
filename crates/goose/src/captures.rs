@@ -594,13 +594,15 @@ mod tests {
         assert!(validate(i).is_err(), "past the slack");
 
         // The note and the pasted comment get the same treatment.
-        let note = "\r\n".repeat(MAX_NOTE_LEN);
+        // "a\r\n" x 1,000 is 2,000 Characters (CRLF is one) but 3,000 scalars, past the 5%
+        // slack by scalars alone, so only grapheme counting accepts it. (A note of bare
+        // CRLFs would be trimmed to nothing and never reach the length check.)
+        let note = "a\r\n".repeat(MAX_NOTE_LEN / 2);
+        assert!(note.chars().count() > MAX_NOTE_LEN + MAX_NOTE_LEN / 20);
         let mut i = incoming();
         i.user_note = Some(note);
-        assert!(
-            validate(i).is_ok(),
-            "2,000 CRLFs are 2,000 Characters on the phone"
-        );
+        let n = validate(i).expect("2,000 Characters with CRLFs are within the limit");
+        assert!(n.user_note.is_some(), "the note is kept, not trimmed away");
     }
 
     #[test]
