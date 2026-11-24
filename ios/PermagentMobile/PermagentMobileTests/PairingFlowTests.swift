@@ -52,9 +52,21 @@ final class HubRoutesTests: XCTestCase {
 
     func testVerdictFromStatusCode() {
         XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 401), .rejected)
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 403), .rejected)
         XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 200), .accepted)
-        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 404), .accepted)
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 204), .accepted)
         XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 503), .unreachable)
+    }
+
+    func testOnlyA2xxIsAcceptedAndOnlyA401Or403IsRejected() {
+        // A 404 is "no Permagent hub at this address" (the route has existed on every hub
+        // since 2026-05-13), not proof that a token is valid.
+        for code in [100, 301, 302, 304, 400, 404, 405, 410, 418, 429, 500, 502, 503, 504] {
+            XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: code), .unreachable, "\(code)")
+        }
+        for code in 200...299 { XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: code), .accepted, "\(code)") }
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 401), .rejected)
+        XCTAssertEqual(HubRoutes.tokenVerdict(statusCode: 403), .rejected)
     }
 }
 

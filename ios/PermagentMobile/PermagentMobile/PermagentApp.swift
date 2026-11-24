@@ -278,7 +278,7 @@ final class HubSession: ObservableObject {
             let (_, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse else { return .failure(.unexpectedResponse(statusCode: nil)) }
             switch HubRoutes.tokenVerdict(statusCode: http.statusCode) {
-            case .rejected: return .failure(.claimRejected(statusCode: 401))
+            case .rejected: return .failure(.claimRejected(statusCode: http.statusCode))
             case .accepted: return .success(())
             case .unreachable: return .failure(.unexpectedResponse(statusCode: http.statusCode))
             }
