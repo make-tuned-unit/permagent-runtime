@@ -227,6 +227,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.watchkitapp
+        SKIP_INSTALL: YES
         SWIFT_VERSION: "6.0"
         DEVELOPMENT_TEAM: Z58XSBM78S
         MARKETING_VERSION: "1.31.0"
@@ -299,6 +300,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.permagent.ios.share
         PRODUCT_NAME: PermagentShare
+        # Embedded in the app; must not install itself or the archive turns
+        # into a "Generic Xcode Archive" that Organizer cannot upload.
+        SKIP_INSTALL: YES
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         APPLICATION_EXTENSION_API_ONLY: YES

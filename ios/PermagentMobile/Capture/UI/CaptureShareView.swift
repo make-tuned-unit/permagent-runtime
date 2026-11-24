@@ -283,7 +283,7 @@ struct CaptureShareView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
-                .transition(.opacity)
+                .transition(.enterScaleFade)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Error. \(message)")
             }

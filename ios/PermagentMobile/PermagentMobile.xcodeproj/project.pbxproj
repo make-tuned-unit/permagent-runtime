@@ -78,6 +78,7 @@
 		42A1D64914A2EEC2AC65F0DC /* FeaturesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A05A9CB2151AAE411F5FA801 /* FeaturesView.swift */; };
 		451DE3696D4B75F567076F2A /* CaptureShareView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A3C7EA0BB44EE149E8A7D0A /* CaptureShareView.swift */; };
 		4573A853A1EE0B6BD043BBE6 /* Inter-Regular.otf in Resources */ = {isa = PBXBuildFile; fileRef = 42D96E2A0E90E608750ABFB2 /* Inter-Regular.otf */; };
+		46A2F129A3867D5C3F78EDE8 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6BBBD24887C85F9D58352858 /* PrivacyInfo.xcprivacy */; };
 		47E629C4A7618203D07E41BB /* VoiceIdleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3912E993F9E11DE9579D5DA2 /* VoiceIdleTests.swift */; };
 		47EE497B4C59B6D0E07A9A78 /* Manrope-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = C5EE1883E26DB1BBB2207242 /* Manrope-ExtraBold.ttf */; };
 		48309068ADD469D36F4A11F6 /* WatchRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7EF886D29687F28A5C42F89 /* WatchRelay.swift */; };
@@ -153,6 +154,7 @@
 		7FC83DD563DEBE91355B839C /* mobius_39.webp in Resources */ = {isa = PBXBuildFile; fileRef = D438F8D1C32B74538EF4F0AF /* mobius_39.webp */; };
 		801487591ADCB3D63F3864A1 /* mobius_35.webp in Resources */ = {isa = PBXBuildFile; fileRef = 952108923C1510E5569EDF9A /* mobius_35.webp */; };
 		80B15C16D322544301287066 /* MobiusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42505E2B61F537431E47F2D /* MobiusView.swift */; };
+		812B11D88CFA179907F2B5F8 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 83D3484F2F63643E6DAC624A /* PrivacyInfo.xcprivacy */; };
 		81AB469427FB932DE034ECF3 /* CaptureInboxContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EDD57880479092847A9028E /* CaptureInboxContext.swift */; };
 		831E82FFAA0BC3E001164146 /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8694CAB5B48EE233EE1B6617 /* APIClient.swift */; };
 		838BFE5C475130AF1DC78876 /* VoiceOrbDrive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1155CC652ABB7AE0FF3AE807 /* VoiceOrbDrive.swift */; };
@@ -248,6 +250,7 @@
 		C1D0150FF6452917AF3E7BB0 /* WatchVoiceCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72E7F9C0440D2986DE879C31 /* WatchVoiceCredential.swift */; };
 		C2368CCD1EFFF6542A477C7B /* mobius_23.webp in Resources */ = {isa = PBXBuildFile; fileRef = 032DBBA07506A4CB030698CA /* mobius_23.webp */; };
 		C338F7F7A94CC26220AFFC51 /* VoiceVAD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EEE1C8D68C52C00634826E5 /* VoiceVAD.swift */; };
+		C3CC5E6D8899739FD3A976BC /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F076B675B89D5A285CA081A7 /* PrivacyInfo.xcprivacy */; };
 		C443E4C76B83445AB7AA24AA /* PermagentWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F6D4BD4322DC4ED7E202147 /* PermagentWatchApp.swift */; };
 		C46E1E536B8A654CDAD551DA /* DesignPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1934B9F05B210FC760E9604 /* DesignPolicy.swift */; };
 		C4A12D427D646F289E42FCFB /* WatchVoiceCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72E7F9C0440D2986DE879C31 /* WatchVoiceCredential.swift */; };
@@ -425,6 +428,7 @@
 		62C3A4C5A4A0A00406133931 /* MeetingCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingCapture.swift; sourceTree = "<group>"; };
 		66F5167580C5CEA1594823BA /* VoiceIdle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceIdle.swift; sourceTree = "<group>"; };
 		6BA8E11A706A9BB0AA4D27D7 /* mobius_65.webp */ = {isa = PBXFileReference; path = mobius_65.webp; sourceTree = "<group>"; };
+		6BBBD24887C85F9D58352858 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		6E7272C87F066B416D0CC2AF /* ModelSwitchFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelSwitchFeedback.swift; sourceTree = "<group>"; };
 		6F04A0A4A5E3D5490ADCF447 /* SchedulesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulesView.swift; sourceTree = "<group>"; };
 		6FEED3E5A9B281991FABC481 /* VoiceOrbView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceOrbView.swift; sourceTree = "<group>"; };
@@ -440,6 +444,7 @@
 		820E69821F1CA3B0E87C82F3 /* mobius_67.webp */ = {isa = PBXFileReference; path = mobius_67.webp; sourceTree = "<group>"; };
 		8337DEEEC0798C78F1189E7B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		8371B38D78B810EDE35E0120 /* mobius_46.webp */ = {isa = PBXFileReference; path = mobius_46.webp; sourceTree = "<group>"; };
+		83D3484F2F63643E6DAC624A /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		8694CAB5B48EE233EE1B6617 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		87D915FC199267FC631F862F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		8CA478C76258E34D3553C906 /* ModelSwitchFeedbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelSwitchFeedbackTests.swift; sourceTree = "<group>"; };
@@ -518,6 +523,7 @@
 		E9E7E684F0381A55C80FDCF7 /* mobius_27.webp */ = {isa = PBXFileReference; path = mobius_27.webp; sourceTree = "<group>"; };
 		EDD0EC686BC293BA0C44B42B /* mobius_44.webp */ = {isa = PBXFileReference; path = mobius_44.webp; sourceTree = "<group>"; };
 		EE1056C318BBC7C0F5755D94 /* mobius_43.webp */ = {isa = PBXFileReference; path = mobius_43.webp; sourceTree = "<group>"; };
+		F076B675B89D5A285CA081A7 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F1934B9F05B210FC760E9604 /* DesignPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignPolicy.swift; sourceTree = "<group>"; };
 		F2500EEA5FF92FB9A6C15CAB /* SplashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplashView.swift; sourceTree = "<group>"; };
 		F29247F9621E9DE2137A0C10 /* mobius_57.webp */ = {isa = PBXFileReference; path = mobius_57.webp; sourceTree = "<group>"; };
@@ -705,6 +711,7 @@
 				8F97923677E193EC119FAB68 /* NotesView.swift */,
 				27F090C554069B3A53A77509 /* Permagent.icon */,
 				C775F55DDB9DE14F8D4323E6 /* PermagentApp.swift */,
+				83D3484F2F63643E6DAC624A /* PrivacyInfo.xcprivacy */,
 				48AC5758BF4F9C436CF69C65 /* PronunciationView.swift */,
 				6F04A0A4A5E3D5490ADCF447 /* SchedulesView.swift */,
 				F2500EEA5FF92FB9A6C15CAB /* SplashView.swift */,
@@ -730,6 +737,7 @@
 		63FCDD5AAA4488A62D20CE99 /* Extension */ = {
 			isa = PBXGroup;
 			children = (
+				F076B675B89D5A285CA081A7 /* PrivacyInfo.xcprivacy */,
 				5770D4858D63D965168E26F7 /* ShareViewController.swift */,
 			);
 			path = Extension;
@@ -750,6 +758,7 @@
 				5C5D3CA6758746FEBE0E7816 /* Assets.xcassets */,
 				8337DEEEC0798C78F1189E7B /* Info.plist */,
 				1F6D4BD4322DC4ED7E202147 /* PermagentWatchApp.swift */,
+				6BBBD24887C85F9D58352858 /* PrivacyInfo.xcprivacy */,
 				204239DAF319855936001BD3 /* WatchHomeView.swift */,
 				CC9B6164EBAB50D9736F3C32 /* WatchRecorder.swift */,
 				E7EF886D29687F28A5C42F89 /* WatchRelay.swift */,
@@ -979,6 +988,7 @@
 				47EE497B4C59B6D0E07A9A78 /* Manrope-ExtraBold.ttf in Resources */,
 				0115CE345E7BC1D1BE254B6A /* Manrope-OFL.txt in Resources */,
 				E15D5242DDB54AC1E9A45592 /* Manrope-SemiBold.ttf in Resources */,
+				C3CC5E6D8899739FD3A976BC /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1000,6 +1010,7 @@
 				02D708E5094E8C1D707E7631 /* Manrope-OFL.txt in Resources */,
 				7B96C8AA6BD6E14310D4DFDC /* Manrope-SemiBold.ttf in Resources */,
 				8784ED0174977F55A6EB0237 /* Permagent.icon in Resources */,
+				812B11D88CFA179907F2B5F8 /* PrivacyInfo.xcprivacy in Resources */,
 				CEF87751516CE567C7C8A055 /* mobius_00.webp in Resources */,
 				14C7F957DA55FF5F851FBB01 /* mobius_01.webp in Resources */,
 				8AB762D308537BE266F6D5B0 /* mobius_02.webp in Resources */,
@@ -1096,6 +1107,7 @@
 				B0570476C958B90117299FA2 /* Manrope-ExtraBold.ttf in Resources */,
 				9AFF749DEF89138D39B2C603 /* Manrope-OFL.txt in Resources */,
 				4AC8C66307C9BBD27CAB0AA9 /* Manrope-SemiBold.ttf in Resources */,
+				46A2F129A3867D5C3F78EDE8 /* PrivacyInfo.xcprivacy in Resources */,
 				2CBDB66E53197F4B0AD207F1 /* mobius_00.webp in Resources */,
 				4ADCE5FD59818C0963A13BDD /* mobius_01.webp in Resources */,
 				57BEF27AD071B08631B6B9A1 /* mobius_02.webp in Resources */,
@@ -1386,6 +1398,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = ai.permagent.ios.share;
 				PRODUCT_NAME = PermagentShare;
 				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CAPTURE_EXTENSION";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1607,6 +1620,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = ai.permagent.ios.share;
 				PRODUCT_NAME = PermagentShare;
 				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CAPTURE_EXTENSION";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
