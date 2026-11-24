@@ -144,6 +144,20 @@ fn default_env_filter() -> EnvFilter {
         // below the WARN floor (the #580 trap) and the answer would still be
         // missing next time.
         .add_directive("storage_cleanup=info".parse().unwrap())
+        // The #580 trap, found by the guard test below: each of these logs at
+        // INFO (or warns on a failure worth keeping) under its own target and
+        // would otherwise vanish below the WARN floor.
+        // Acceptance: the touched-file run store failure.
+        .add_directive("acceptance=info".parse().unwrap())
+        // Featured local-model seeding failures.
+        .add_directive("local_inference=info".parse().unwrap())
+        // Per-provider model refresh reports.
+        .add_directive("model_discovery=info".parse().unwrap())
+        // Audit receipt, one per nested tool call (dotted, so the `permagent`
+        // crate-root directive does not satisfy the guard on its own).
+        .add_directive("permagent.nested_tool_receipt=info".parse().unwrap())
+        // Price-catalog refresh status, refreshes and staleness.
+        .add_directive("pricing_refresh=info".parse().unwrap())
         .add_directive(LevelFilter::WARN.into())
 }
 
@@ -269,7 +283,20 @@ mod tests {
             let Ok(text) = std::fs::read_to_string(file) else {
                 continue;
             };
-            for chunk in text.split("target: \"").skip(1) {
+            let parts: Vec<&str> = text.split("target: \"").collect();
+            for (i, chunk) in parts.iter().enumerate().skip(1) {
+                // Only a target given to a tracing macro counts. A struct
+                // field with the same spelling (a test fixture's
+                // `target: "remote".into()`) is not a log target.
+                let before = parts[i - 1].trim_end();
+                let in_tracing_macro = [
+                    "trace!(", "debug!(", "info!(", "warn!(", "error!(", "event!(", "span!(",
+                ]
+                .iter()
+                .any(|m| before.ends_with(m));
+                if !in_tracing_macro {
+                    continue;
+                }
                 if let Some(target) = chunk.split('"').next() {
                     let root = target.split("::").next().unwrap_or(target);
                     target_roots.insert(root.to_string());
