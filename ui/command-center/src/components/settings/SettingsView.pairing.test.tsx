@@ -114,4 +114,12 @@ describe('Devices pairing base', () => {
     expect(input).not.toBeNull();
     expect(input!.value).toBe('');
   });
+
+  it('says it is checking while the access state is still loading', async () => {
+    vi.mocked(apiFetch).mockReset().mockReturnValue(new Promise(() => {}) as never);
+    await render();
+    expect(container.querySelector('[data-testid="pairing-needs-remote"]')?.textContent)
+      .toContain('Checking remote access');
+    expect(container.textContent).not.toContain('Turn on Remote access so your phone');
+  });
 });

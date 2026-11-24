@@ -2379,7 +2379,9 @@ export function DevicesPanel() {
           : 'Name the device and create a link — the URL carries a one-time claim code, not a token.'}>
           {!remoteBase ? (
             <span data-testid="pairing-needs-remote" style={{ fontSize: textSize.caption, color: colors.textDim }}>
-              Turn on Remote access so your phone can reach this Mac. The QR code appears here once it has a tailnet address.
+              {access === null
+                ? 'Checking remote access…'
+                : 'Turn on Remote access so your phone can reach this Mac. The QR code appears here once it has a tailnet address.'}
             </span>
           ) : pairingUrl ? (
             // Scanning is the point: pairing a phone by retyping a MagicDNS
