@@ -379,6 +379,10 @@ const ROUTE_COVERAGE: &[(&str, Result<&str, &str>)] = &[
         "incidents",
         Err("GAP: incident triage has no descriptor; workers file them, the user resolves them"),
     ),
+    (
+        "captures",
+        Err("sync endpoints for the phone's Share Extension; the agent's read tool and its descriptor come with the tool"),
+    ),
     ("integrations", Ok("concierge")),
     (
         "job_health",

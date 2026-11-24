@@ -3686,6 +3686,10 @@ impl SessionStorage {
                     if version < 62 {
                         spectral_schema::migrate_v61_to_v62(&self.pool).await?;
                     }
+                    // v63: captures (iOS Share Extension sync). New table only.
+                    if version < 63 {
+                        spectral_schema::migrate_v62_to_v63(&self.pool).await?;
+                    }
                     // Version-independent safety net for recognition columns.
                     // The always-on v23 above can stamp schema_version past the
                     // cfg-gated `version < 22` migration, leaving a feature-off DB

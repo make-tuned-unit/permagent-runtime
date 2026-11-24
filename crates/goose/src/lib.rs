@@ -65,6 +65,7 @@ pub mod harness_lease;
 pub mod harness_runs;
 pub mod hints;
 pub mod identity;
+pub mod captures;
 pub mod inbox;
 pub mod incidents;
 pub mod initiative;
