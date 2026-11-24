@@ -340,8 +340,15 @@ final class OldPairingRevocationTests: XCTestCase {
         HubConfig(baseURL: base, token: token, deviceId: device, hubId: hub)
     }
 
-    func testTheSameMacRevokesTheOldEntryWithTheOldTokenAndItsOwnId() {
+    func testADifferentHostGetsTheRevokeAtTheOldAddressNotTheNewOne() {
+        // The hub id is only what the new host says about itself: the old token must not go there.
         let r = OldPairingRevocation.request(old: old(), new: new())
+        XCTAssertEqual(r, OldPairingRevocation.Request(baseURL: URL(string: "http://old-address.ts.net")!, deviceId: "dev-OLD", oldToken: "tok-OLD"))
+    }
+
+    func testTheSameHostOnANewAddressGetsTheRevokeAtTheNewAddress() {
+        let moved = HubConfig(baseURL: URL(string: "http://MY-MAC.tail1234.ts.net:3001")!, token: "tok-OLD", deviceId: "dev-OLD", hubId: "hub-A")
+        let r = OldPairingRevocation.request(old: moved, new: new())
         XCTAssertEqual(r, OldPairingRevocation.Request(baseURL: base, deviceId: "dev-OLD", oldToken: "tok-OLD"))
     }
 
@@ -406,7 +413,7 @@ final class PairingFlowRevokesOldDeviceTests: XCTestCase {
             .run(url: "http://my-mac.tail1234.ts.net/ui/#claim=good")
         guard case .success(let hub) = result else { return XCTFail("\(result)") }
         XCTAssertEqual(revokes.order, ["commit", "revoke"], "the old token is used only after the new pairing is saved")
-        XCTAssertEqual(revokes.requests, [OldPairingRevocation.Request(baseURL: hub.config.baseURL, deviceId: "dev-OLD", oldToken: "tok-OLD")])
+        XCTAssertEqual(revokes.requests, [OldPairingRevocation.Request(baseURL: URL(string: "http://old.ts.net")!, deviceId: "dev-OLD", oldToken: "tok-OLD")])
         XCTAssertEqual(stored.config, hub.config)
         XCTAssertEqual(hub.config.token, "tok-NEW", "the new token is the one that is kept")
     }

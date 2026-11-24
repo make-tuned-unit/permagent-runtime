@@ -211,7 +211,8 @@ struct PairingFlow: Sendable {
 /// pairing with no device id, or the same token all mean: do nothing.
 enum OldPairingRevocation {
     struct Request: Equatable, Sendable {
-        /// The hub to ask: the one just paired with (it is the same Mac by install id).
+        /// Where to send it: the new address when it is the same host as the old pairing,
+        /// otherwise the OLD address (the old token never goes to a host that never issued it).
         let baseURL: URL
         /// The old device entry's id: always the caller's OWN id on the old token.
         let deviceId: String
@@ -227,7 +228,12 @@ enum OldPairingRevocation {
               let newDevice = new.deviceId, newDevice != oldDevice,
               !old.token.isEmpty, old.token != new.token
         else { return nil }
-        return Request(baseURL: new.baseURL, deviceId: oldDevice, oldToken: old.token)
+        // The old token is a live credential for the Mac that issued it. Send it to the NEW
+        // address only when that is the same host (the address moved, e.g. a port change or
+        // the Serve URL). Anywhere else the hub id is just what the new host says about
+        // itself, so the token goes only back to the OLD address, which already holds it.
+        let sameHost = HubAddress.displayHost(for: old.baseURL) == HubAddress.displayHost(for: new.baseURL)
+        return Request(baseURL: sameHost ? new.baseURL : old.baseURL, deviceId: oldDevice, oldToken: old.token)
     }
 
     /// What the hub's answer means. None of it is shown to the owner.
