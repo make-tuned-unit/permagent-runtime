@@ -173,6 +173,25 @@ describe('snapshot walker', () => {
     expect(val('pw')).toBe('••••'); // never the real password
   });
 
+  it('masks a sensitive textarea and keeps ordinary fields readable (S2, S3, L1)', () => {
+    document.body.innerHTML = `
+      <textarea aria-label="Secret value">sk-live-abc</textarea>
+      <textarea aria-label="Notes">buy milk</textarea>
+      <input type="text" name="newPassword" value="p4ss" />
+      <input type="text" name="pincode" autocomplete="postal-code" value="560001" />
+      <input type="text" name="secret_name" value="DEPLOY_KEY" />
+    `;
+    const snap = grounding.snapshot();
+    const val = (pick: (e: { name?: string }) => boolean) => snap.elements.find(pick)!.value;
+    expect(val((e) => e.name === 'Secret value')).toBe('••••');
+    expect(val((e) => e.name === 'Notes')).toBe('buy milk');
+    expect(snap.elements.filter((e) => e.tag === 'input').map((e) => e.value)).toEqual([
+      '••••',
+      '560001',
+      'DEPLOY_KEY',
+    ]);
+  });
+
   it('snapshots bounded native select labels, values, selected and disabled state', () => {
     document.body.innerHTML = `
       <label for="location">Location</label>
