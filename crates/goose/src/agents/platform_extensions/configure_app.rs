@@ -163,19 +163,19 @@ pub const WRITABLE_KEYS: &[WritableKey] = &[
     WritableKey {
         key: crate::initiative::driver::INITIATIVE_ENABLED_KEY,
         shape: Shape::Bool,
-        surface: "Settings → Features",
+        surface: "Settings → Agents",
         what: "whether you start work on your own initiative",
     },
     WritableKey {
         key: crate::playbook::PLAYBOOK_ENABLED_KEY,
         shape: Shape::Bool,
-        surface: "Settings → Features",
+        surface: "Settings → Agents",
         what: "whether the Playbook worker runs",
     },
     WritableKey {
         key: crate::concierge::CONCIERGE_ENABLED_KEY,
         shape: Shape::Bool,
-        surface: "Settings → Features",
+        surface: "Settings → Agents",
         what: "whether the Concierge worker runs",
     },
     WritableKey {
@@ -187,37 +187,37 @@ pub const WRITABLE_KEYS: &[WritableKey] = &[
     WritableKey {
         key: crate::strix::STRIX_ENABLED_KEY,
         shape: Shape::Bool,
-        surface: "Settings → Models",
+        surface: "Settings → Agents",
         what: "whether the Guard reviews work",
     },
     WritableKey {
         key: crate::council::ENABLED_KEY,
         shape: Shape::Bool,
-        surface: "Settings → Features",
+        surface: "Settings → Agents",
         what: "whether the weekly Council debate runs",
     },
     WritableKey {
         key: crate::config::dev_roots::DEV_ROOTS_KEY,
         shape: Shape::StringList,
-        surface: "Settings → Dev roots",
+        surface: "Settings → Preferences",
         what: "the directories treated as code roots",
     },
     WritableKey {
         key: WATCHER_TOPICS_KEY,
         shape: Shape::StringList,
-        surface: "Settings → Watcher",
+        surface: "Settings → Agents",
         what: "the topics the Watcher brings you news about",
     },
     WritableKey {
         key: WATCHER_MUTED_SUBJECTS_KEY,
         shape: Shape::StringList,
-        surface: "Settings → Watcher",
+        surface: "Settings → Agents",
         what: "the subjects the Watcher stays quiet about",
     },
     WritableKey {
         key: LIBRARIAN_SCHEDULE_KEY,
         shape: Shape::Fields,
-        surface: "Settings → Librarian",
+        surface: "Settings → Agents",
         what: "the nightly Librarian window (enabled, start_time, duration_minutes, \
                model, run_if_launched_in_window, pruning_enabled)",
     },
@@ -253,7 +253,7 @@ pub const PROPOSAL_CLASSES: &[ProposalClass] = &[
         }],
         why_gated: "GOOSE_MODE is your own leash — how much you may do without asking. \
                     Loosening it is exactly the decision you must never make for yourself.",
-        surface: "Settings → Chat",
+        surface: "Settings → Autonomy & guardrails",
     },
     ProposalClass {
         id: "sovereignty",
@@ -274,7 +274,7 @@ pub const PROPOSAL_CLASSES: &[ProposalClass] = &[
         why_gated: "these decide whether anything may leave this machine, and what the \
                     egress audit records. Turning sovereign mode off is a data-boundary \
                     decision that belongs to the user.",
-        surface: "Settings → Sovereignty",
+        surface: "Settings → Privacy & data",
     },
     ProposalClass {
         id: "budget",
@@ -316,7 +316,7 @@ pub const PROPOSAL_CLASSES: &[ProposalClass] = &[
         ],
         why_gated: "these are the ceilings that stop you spending the user's money. \
                     Raising your own cap is not a decision you get to make.",
-        surface: "Settings → Spend",
+        surface: "History → Spend",
     },
     ProposalClass {
         id: "provider_or_model",
@@ -402,23 +402,25 @@ pub fn classify(key: &str) -> KeyClass {
 pub fn nearest_surface(key: &str) -> &'static str {
     let k = key.to_ascii_lowercase();
     if k.contains("sovereign") {
-        "Settings → Sovereignty"
+        "Settings → Privacy & data"
     } else if k.contains("budget") || k.contains("spend") || k.contains("cost") {
-        "Settings → Spend"
-    } else if k.contains("model") || k.contains("provider") || k.contains("goose_mode") {
+        "History → Spend"
+    } else if k.contains("goose_mode") {
+        "Settings → Autonomy & guardrails"
+    } else if k.contains("model") || k.contains("provider") {
         "Settings → Models"
     } else if k.contains("voice") || k.contains("tts") || k.contains("speech") {
-        "Settings → Voice"
+        "Settings → Persona"
     } else if k.contains("watcher") || k.contains("news") {
-        "Settings → Watcher"
+        "Settings → Agents"
     } else if k.contains("librarian") || k.contains("brain") || k.contains("memory") {
-        "Settings → Librarian"
+        "Settings → Agents"
     } else if k.contains("extension") || k.contains("mcp") {
-        "Settings → Search & tools"
+        "Settings → Tools"
     } else if k.contains("persona") || k.contains("identity") || k.contains("name") {
         "Settings → Persona"
     } else if k.ends_with("_enabled") || k.contains("feature") {
-        "Settings → Features"
+        "Settings → Agents"
     } else {
         "Settings"
     }
@@ -672,7 +674,7 @@ async fn set_librarian_schedule(value: &Value, reason: &str) -> Result<String, S
         .unwrap_or_else(|| "<unreadable>".to_string());
     Ok(format!(
         "Saved: the Librarian schedule is now {stored} (reason: {reason}). This went through the \
-         same route Settings → Librarian writes."
+         same route Settings → Agents writes."
     ))
 }
 
@@ -1205,7 +1207,7 @@ mod tests {
     }
 
     /// The six feature keys in the allowlist must be BYTE-IDENTICAL to the
-    /// `worker_gate` keys — the same strings Settings → Features and the
+    /// `worker_gate` keys — the same strings Settings → Agents and the
     /// self-knowledge brief switch on. A near-miss ("strix_enable") would write
     /// a key nothing reads and report success, which is the silent-no-op defect
     /// wearing a different hat.
@@ -1397,7 +1399,7 @@ mod tests {
         assert!(err.starts_with("NOT CHANGED"), "got: {err}");
         assert!(err.contains(KEY), "the refusal must name the key: {err}");
         assert!(
-            err.contains("Settings → Features"),
+            err.contains("Settings → Agents"),
             "the refusal must name the nearest surface: {err}"
         );
         // The lie this guards against is an AFFIRMATIVE claim, not the word
@@ -1469,7 +1471,7 @@ mod tests {
     fn read_answers_an_unmanaged_key_with_the_pane_it_lives_on() {
         let out = configure_read_impl(Some(&["sovereign_something_else".to_string()]));
         assert!(out.contains("NOT a setting I manage"), "got: {out}");
-        assert!(out.contains("Settings → Sovereignty"), "got: {out}");
+        assert!(out.contains("Settings → Privacy & data"), "got: {out}");
     }
 
     #[test]
@@ -1500,7 +1502,7 @@ mod tests {
         for class in PROPOSAL_CLASSES {
             assert!(!class.keys.is_empty(), "class {} has no keys", class.id);
             assert!(
-                class.surface.starts_with("Settings"),
+                class.surface.starts_with("Settings") || class.surface.starts_with("History"),
                 "class {} must name where the user does it themselves",
                 class.id
             );

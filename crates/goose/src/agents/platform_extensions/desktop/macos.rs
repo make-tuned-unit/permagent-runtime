@@ -12,7 +12,7 @@
 //! at snapshot time and verified by role/title — a mismatch means the UI
 //! changed and the action is refused as stale rather than mis-aimed.
 
-use super::tree::{AppInfo, Frame, Locator, RawElement, SECURE_TEXT_ROLE};
+use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
@@ -432,8 +432,10 @@ fn build_element(
     budget: &mut usize,
 ) -> RawElement {
     let role = attr_string(element, "AXRole").unwrap_or_else(|| "AXUnknown".to_string());
-    let secure = role == SECURE_TEXT_ROLE;
+    let subrole = attr_string(element, "AXSubrole");
+    let secure = is_secure(&role, subrole.as_deref());
     let mut el = RawElement {
+        subrole,
         title: attr_string(element, "AXTitle"),
         description: attr_string(element, "AXDescription"),
         // A secure field's value is never read — redacted at the source.
@@ -581,7 +583,8 @@ pub(super) fn set_element_value(pid: i32, locator: &Locator, text: &str) -> Resu
         // Re-verify against the LIVE role — never type into a secure field,
         // even if the snapshot raced a field switching to secure entry.
         let role_now = attr_string(element.get(), "AXRole").unwrap_or_default();
-        if role_now == SECURE_TEXT_ROLE {
+        let subrole_now = attr_string(element.get(), "AXSubrole");
+        if is_secure(&role_now, subrole_now.as_deref()) {
             return Err("refusing to type into a secure (password) field".to_string());
         }
         let value = cfstr(text);

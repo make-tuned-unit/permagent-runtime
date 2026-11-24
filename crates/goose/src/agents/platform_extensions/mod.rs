@@ -401,7 +401,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 required_secrets: &[],
                 teaching: &[crate::agents::self_knowledge::TeachingStep {
                     title: "Teach me your words",
-                    body: "Point the user at Settings → Voice, where words the voice had \
+                    body: "Point the user at Settings → Persona, where words the voice had \
                            to guess at are listed for review. When they type how one is \
                            said, save it with save_pronunciation and read it back.",
                     open_surface: None,
@@ -587,7 +587,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 unprefixed_tools: true,
                 hidden: false,
                 why_it_matters:
-                    "Act on the user's other desktop apps by real UI element, entirely on-device — the local-first alternative to cloud screenshot computer use. Double-gated by design: default-off behind DESKTOP_CONTROL_ENABLED plus the macOS Accessibility permission (desktop_status explains both), every action re-checks the flag, and clicking and typing are approval-gated like shell.",
+                    "Act on the user's other desktop apps by real UI element, entirely on-device — the local-first alternative to cloud screenshot computer use. Double-gated by design: default-off behind DESKTOP_CONTROL_ENABLED plus the macOS Accessibility permission (desktop_status explains both), every action re-checks the flag, and clicking and typing ask for approval like shell in Approve modes (Auto mode runs them unless the user set a per-tool rule).",
                 required_secrets: &[],
                 teaching: &[],
                 client_factory: |ctx| Box::new(desktop::DesktopClient::new(ctx).unwrap()),
@@ -851,7 +851,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                     RequiredSecretDef {
                         key: "POLYMARKET_API_KEY",
                         impact: SecretImpact::Degraded,
-                        unlocks: "Lets the user's Polybot authenticate to Polymarket. Entered on the Finance tab or Settings → Search & tools; stored in the keychain.",
+                        unlocks: "Lets the user's Polybot authenticate to Polymarket. Entered on the Finance tab or Settings → Services; stored in the keychain.",
                     },
                     RequiredSecretDef {
                         key: "POLYMARKET_API_SECRET",
@@ -903,7 +903,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: council::EXTENSION_NAME,
                 display_name: "Deliberate",
                 description:
-                    "Brief every connected chat-completion provider on the current state of the work, run a two-round debate, and chair a weekly report (council_convene); live-query on/off, seats, last headline and open inbox actions (council_status); read the latest or a named report including per-model dissent (council_report). Spends every seated provider. Actions land as Decision Inbox proposals — approve files a board card, reject dismisses. Off until council_enabled is on under Settings → Features. council_status and council_report work while the flag is off; council_convene refuses until it is on",
+                    "Brief every connected chat-completion provider on the current state of the work, run a two-round debate, and chair a weekly report (council_convene); live-query on/off, seats, last headline and open inbox actions (council_status); read the latest or a named report including per-model dissent (council_report). Spends every seated provider. Actions land as Decision Inbox proposals — approve files a board card, reject dismisses. Off until council_enabled is on under Settings → Agents. council_status and council_report work while the flag is off; council_convene refuses until it is on",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,
@@ -979,7 +979,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: public_apis::EXTENSION_NAME,
                 display_name: "Data sources",
                 description:
-                    "Public APIs the user enabled under Settings → Data sources. public_api_list shows enabled sources (or, with catalog=true, one category at a time, with suggested agents). public_api_call GETs an enabled source. Enabling a source makes it callable immediately — suggested agents pick it up, and the Orchestrator can call every enabled source. Nothing is fetched until the user turns a source on",
+                    "Public APIs the user enabled under Settings → Services. public_api_list shows enabled sources (or, with catalog=true, one category at a time, with suggested agents). public_api_call GETs an enabled source. Enabling a source makes it callable immediately — suggested agents pick it up, and the Orchestrator can call every enabled source. Nothing is fetched until the user turns a source on",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,

@@ -1,4 +1,4 @@
-//! Public data sources the user enabled under Settings → Data sources.
+//! Public data sources the user enabled under Settings → Services.
 //!
 //! Tools are live as soon as a source is toggled on. The Orchestrator may
 //! call every enabled source; suggested specialist agents are named on each
@@ -59,7 +59,7 @@ impl PublicApisClient {
                 Implementation::new(EXTENSION_NAME, "1.0.0").with_title("Data sources"),
             )
             .with_instructions(
-                "Public data sources the user enabled under Settings → Data sources.\n\n\
+                "Public data sources the user enabled under Settings → Services.\n\n\
                  public_api_list shows enabled sources (and, with catalog=true, a category \
                  to browse). public_api_call GETs an enabled source. Enabling a source \
                  makes it callable on the next turn — the live enabled list is injected \
@@ -76,7 +76,7 @@ impl PublicApisClient {
             Tool::new(
                 "public_api_list".to_string(),
                 "List public data sources. Default: the sources the user has enabled \
-                 under Settings → Data sources, with suggested agents. Pass a category \
+                 under Settings → Services, with suggested agents. Pass a category \
                  (Finance, Weather, …) and catalog=true to browse that category a few \
                  at a time. A source the user just turned on is in this list immediately. \
                  The Orchestrator can call any enabled source via public_api_call."
@@ -87,7 +87,7 @@ impl PublicApisClient {
                 "public_api_call".to_string(),
                 "GET an enabled public data source by slug. Optional url must be https \
                  on the same host as the catalog listing. Only sources the user turned \
-                 on under Settings → Data sources work. The Orchestrator may call any \
+                 on under Settings → Services work. The Orchestrator may call any \
                  enabled source; suggested specialist agents receive the ones in their \
                  category as soon as they are toggled on. OAuth sources refuse. A missing \
                  apiKey is an answer, not a crash."

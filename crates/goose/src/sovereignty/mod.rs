@@ -75,13 +75,13 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         display_name: "Sovereignty guard",
         category: crate::agents::self_knowledge::FeatureCategory::Guard,
         what_it_does:
-            "A fail-closed data boundary at the provider layer. When sovereign mode is on — the \
-             Sovereignty section in Settings, or SOVEREIGN_MODE=true in config — every cloud \
+            "A fail-closed data boundary at the provider layer. When sovereign mode is on — Settings → \
+             Privacy & data, or SOVEREIGN_MODE=true in config — every cloud \
              inference call is refused before any data leaves this machine, and only local models \
              (the built-in local-inference provider, or Ollama on localhost) may run; the mesh \
              side-path is refused the same way. Independently of the toggle, every cloud \
              inference call — blocked or allowed — is recorded in an append-only local egress \
-             audit log the user can read in Settings, and a strict-audit option \
+             audit log the user can read in Settings → Privacy & data, and a strict-audit option \
              (SOVEREIGN_STRICT_AUDIT) refuses an allowed cloud call whose audit write failed \
              rather than let egress go unlogged. Provider inference is all that audit covers \
              today: the Guard's own code scanner, which sends the user's source to a cloud model, \
@@ -97,8 +97,8 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
 /// The standalone Governance surface was retired (2026-08 ruling) and its
 /// panels folded into Settings: Spend (per-session/per-project cost and the
 /// budget ceilings), Sovereignty (the data-boundary toggle and the egress
-/// audit log), Models (the worker roster and primary-model readout), and
-/// Autonomy (the pending-approvals strip). Co-located with the sovereignty
+/// audit log), Models (the primary-model readout; the worker roster moved to
+/// Agents), and Autonomy (the pending-approvals strip). Co-located with the sovereignty
 /// spine because the egress-audit "pull-the-cable" viewer is the headline
 /// control. Enforced locally on the user's own machine — not by any cloud
 /// admin.
@@ -108,30 +108,29 @@ pub const GOVERNANCE_SURFACE_FEATURE: crate::agents::self_knowledge::FeatureDesc
         display_name: "Sovereign controls (Settings)",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "The controls the user governs about their own machine, all inside Settings: the \
-             Spend section (per-session and per-project token and dollar consumption drawn from \
+            "The controls the user governs about their own machine: the \
+             Spend segment of the History tab (per-session and per-project token and dollar consumption drawn from \
              the cost ledger, a running total, and the optional session and per-task budget \
-             ceilings that gate through the Decision Inbox), the Sovereignty section (the \
+             ceilings that gate through the Decision Inbox), Settings → Privacy & data (the \
              on/off data-boundary 'pull the cable' control plus the append-only egress audit \
-             log — every cloud INFERENCE call that was allowed or blocked, when, and of what \
-             kind; the Guard's code scanner and analytics egress are not in it, so a quiet log \
-             is not proof nothing left), the \
-             Models section (the active primary model, the worker roster each role can dispatch \
-             to, and the Guard's security-sweep toggle), and the Autonomy section (the \
+             log of cloud inference calls; a quiet log is not proof nothing left), Settings → \
+             Models (the active primary model and which model each role dispatches to), \
+             Settings → Agents (the worker roster and the Guard's security-sweep toggle), and \
+             Settings → Autonomy & guardrails (the \
              pending-approvals strip and the tool-approval trust level itself)",
         why_it_matters:
             "This is where the user answers 'what is this costing me, what has left my machine, \
              what am I running, and what needs my sign-off' — on their own terms. When they ask \
              about spend, want a budget cap, worry about what data left the machine, or ask \
-             which model a role uses, bring them to the matching Settings section (Spend, \
-             Sovereignty, Models, or Autonomy). These are controls the user owns and enforces \
+             which model a role uses, bring them to the matching place (History → Spend, \
+             Settings → Privacy & data, Models, Agents, or Autonomy & guardrails). These are controls the user owns and enforces \
              locally; they are not org administration and not a place other people manage",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[crate::agents::self_knowledge::TeachingStep {
             title: "Open the sovereign controls",
-            body: "Show the user the sovereign controls in Settings — the Sovereignty section's \
-                   data boundary and egress audit log, with Spend and the worker roster on \
-                   their neighboring sections — and point out that everything here is enforced \
+            body: "Show the user the sovereign controls in Settings → Privacy & data — the \
+                   data boundary and egress audit log, with Spend under History and the worker roster \
+                   under Agents — and point out that everything here is enforced \
                    locally on their machine, not by any cloud admin.",
             open_surface: Some(crate::agents::self_knowledge::SurfaceRef {
                 tab: "Settings",

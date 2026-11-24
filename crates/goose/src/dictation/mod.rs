@@ -4,14 +4,16 @@ pub mod whisper;
 #[cfg(feature = "local-inference")]
 mod whisper_segments;
 
-/// Self-knowledge descriptor for the meeting-notes surface: the sidebar Record
-/// button that captures a meeting (the user's microphone, the other side, or
+/// Self-knowledge descriptor for the meeting-notes surface: the sidebar
+/// Meetings control that captures a meeting (the user's microphone, the other side, or
 /// both, transcribed on this Mac), the people who can be attached, the notes
 /// written after End meeting (a write-up, to-dos on the board, per-person notes
 /// and follow-ups on each linked person's page), and what the agent itself can
 /// do with a recorded meeting (read it, read follow-ups, mark one done, link an
 /// attendee the user names) and cannot (start a recording, write notes again,
-/// edit, delete, send). Static: a UI surface with no cheaply queryable state.
+/// edit, delete, send). Also names call detection (an OFFER from in-app browser
+/// tabs and the calendar, never a recording), the lossless kept audio and the
+/// phone as a recorder. Static: a UI surface with no cheaply queryable state.
 ///
 /// This descriptor is the ONLY place the agent learns what the feature can do,
 /// so it must keep pace with the surface. It was stale once already: it said
@@ -24,13 +26,18 @@ pub const MEETING_DICTATION_FEATURE: crate::agents::self_knowledge::FeatureDescr
         display_name: "Meeting notes",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "The sidebar Record button starts a meeting for a project; opening it never starts \
-             anything. Before pressing Start the user chooses what to record: their microphone, \
+            "The sidebar Meetings control starts a meeting for a project; opening it never starts \
+             anything. It also shows the live panel and opens All meetings (the library). Before pressing Start the user chooses what to record: their microphone, \
              the other side (everything this Mac plays), or both, kept as separate tracks only \
              when both were recorded (a microphone-only recording holds only the user's voice). \
-             The other side needs the helper and macOS permission. Audio is transcribed on this \
-             Mac; neither source activity nor a saved meeting proves every spoken word was \
-             captured. People in the call can be attached: a person is linked only when the user \
+             Audio is transcribed on this Mac. The audio kept on this Mac is lossless (Apple Lossless at the source's own \
+             rate). When a call starts Permagent may OFFER to take notes: it only notices that an \
+             in-app browser tab is using the microphone or camera and which calendar event is \
+             starting now, it never records, and nothing starts until the user presses Start; \
+             the user can say Never for a site, and Settings → Preferences → Meetings turns \
+             offers off. Calls in other apps are not detected yet. The iPhone's Notes tab can \
+             also record a meeting and send it to the hub, which transcribes it on this Mac. \
+             People in the call can be attached: a person is linked only when the user \
              picks them or an email matches exactly one person in the directory, and a name \
              alone is only a suggestion. End meeting saves the transcript and the notepad, then \
              the notes are written: a write-up, to-dos on the project's board with an owner and \
@@ -57,7 +64,7 @@ pub const MEETING_DICTATION_FEATURE: crate::agents::self_knowledge::FeatureDescr
         teaching: &[
             crate::agents::self_knowledge::TeachingStep {
                 title: "Record the call",
-                body: "Show them the Record button in the sidebar. They choose the project and \
+                body: "Show them the Meetings control in the sidebar. They choose the project and \
                        what to record first: their microphone, the other side, or both. Nothing \
                        is captured until Start, and macOS may ask for permission the first time. \
                        Adding the people in the call lets their notes land on each person's \

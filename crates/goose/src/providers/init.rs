@@ -216,6 +216,7 @@ fn custom_registry_fingerprint(
 }
 
 pub async fn refresh_custom_providers() -> Result<()> {
+    crate::providers::canonical::published_prices::clear_pricing_identity_cache();
     let registry = get_registry().await;
     let (changed, result) = {
         let mut guard = registry.write().unwrap();

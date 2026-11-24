@@ -118,7 +118,7 @@ impl CouncilClient {
     ) -> std::result::Result<CallToolResult, String> {
         if !council::is_enabled() {
             return Ok(CallToolResult::error(vec![Content::text(
-                "The Council is off. Turn on council_enabled under Settings → Features, then try again."
+                "The Council is off. Turn on council_enabled under Settings → Agents, then try again."
                     .to_string(),
             )]));
         }

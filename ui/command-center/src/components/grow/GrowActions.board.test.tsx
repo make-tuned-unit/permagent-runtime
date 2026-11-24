@@ -1247,7 +1247,7 @@ describe('the coding-agent prompt', () => {
     await render(<GrowActions project={{ ...project, rootPath: '/tmp/project' }} colors={colors} />);
 
     await act(async () => { button('SEO (1)').click(); });
-    expect(container.textContent).toContain('Grow has disabled its coding prompt');
+    expect(container.textContent).toContain('does not offer a coding prompt');
     expect(container.textContent).not.toContain('Prompt for your coding agent');
     expect(container.textContent).not.toContain('Edit /api/checkout');
     expect(maybeButton('Send')).toBeUndefined();

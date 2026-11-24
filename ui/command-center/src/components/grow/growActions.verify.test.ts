@@ -85,7 +85,7 @@ describe('the verify control', () => {
     const verify = fn('ActionVerify');
     expect(verify).toContain("action.evidenceStatus !== 'verified' ? (");
     expect(verify).toContain('unverified-measurement-guard');
-    expect(verify).toContain('before starting measurement');
+    expect(verify).toContain('Grow can measure only copy tests for now');
     expect(verify).toContain("{!result.verified && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (");
     expect(verify).toContain('review-only-measurement-guard');
     const card = fn('ActionCard');

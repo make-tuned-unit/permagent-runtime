@@ -464,7 +464,8 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         id: "grow",
         display_name: "Grow tab",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "A per-project go-to-market workspace: strategy pillars (audience, value \
+        what_it_does: "Per-project go-to-market workspace; only the owner can Send, Verify or mark Done a \
+             copy-test suggestion. Its strategy pillars (audience, value \
              proposition, positioning, channels, content) you think through with the user; \
              set_project_brand for THIS project's voice, origin, and palette; a content \
              calendar of drafted posts you run as a loop — social_content_brief, card_create \
@@ -480,7 +481,13 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              shows the project's real visitor and traffic numbers — from the daemon's own \
              first-party collector, or from a provider the user already has (Plausible or \
              GoatCounter) — with any post or outreach you draft written in a crisp human voice, \
-             never chatbot boilerplate",
+             never chatbot boilerplate. Grow also ranks suggestions as cards that move through \
+             suggested, started (shown as in progress), done, verified, measuring, judged. Any suggestion can be \
+             Started or dismissed; only a copy-test suggestion (a wording change checked against \
+             the project's source) can be Sent as one coding goal, marked Done or Verified as \
+             shipped, all by the owner, and Send lands only after their Approve and an \
+             independent review. Analyst cards read Not checked against the source and cannot \
+             be sent or verified yet. Read them with observe_app surface grow (project scope)",
         why_it_matters:
             "It is where the user takes a project to market with you. When they want to reach an \
              audience, plan a launch, or draft a post, bring them here, draft in their voice, \
@@ -567,15 +574,18 @@ pub const DEVICES_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         display_name: "Devices",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "Settings → Devices pairs the user's other devices to this machine (the hub): it \
-             names the device and mints a pairing URL carrying a one-time claim code (single \
+            "Settings → Devices pairs other devices to the hub; only the hub's own app can pair or \
+             manage them. It names the device and mints a pairing URL carrying a one-time claim code (single \
              use, ten-minute expiry) that the device exchanges for its own bearer token, \
              auto-fills the hub's Tailscale MagicDNS name when a tailnet is detected, and any \
              browser on the tailnet that opens the URL becomes a full Permagent client with a \
              token of its own. Paired devices are listed by name \
              with a last-seen time, and each one is revocable — the user can name a device, see \
-             when it last connected, and revoke its access from this surface. One Brain on the \
-             hub — other devices connect to it, nothing syncs",
+             when it last connected, and revoke its access from this surface. A paired \
+             device (not the hub's master token) can rename or revoke only itself. A paired phone can mint a \
+             voice-only credential for its own Apple Watch (named \"<phone> Watch\", 30 days, \
+             revocable, accepted only by the voice connection). One Brain on the hub — other \
+             devices connect to it, nothing syncs",
         why_it_matters:
             "For another device, read Settings → Devices status (`/api/tailnet/status`) for \
              installed, running and MagicDNS: installed does not mean connected. Explain any \
@@ -615,19 +625,25 @@ pub const IOS_COMPANION_FEATURE: crate::agents::self_knowledge::FeatureDescripto
         display_name: "iOS companion",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "A native iPhone app that is a pocket client of the hub — paired by pasting the \
-             Settings → Devices URL. From it the user chats with you live (the phone and the \
+            "iPhone and Apple Watch pocket client of the hub; the phone pairs by the \
+             Settings → Devices URL. It provisions the Watch's credential. From the phone the user chats with you live (the phone and the \
              desktop are the same sessions on the same daemon), sees decisions pending and goals \
-             in flight, and dictates a note that the hub transcribes with its own local Whisper \
-             (no cloud speech-to-text) and files as a project note. Everything you do from the \
+             in flight, dictates a note that the hub transcribes with its own local Whisper \
+             (no cloud speech-to-text) and files as a project note, records a whole meeting \
+             (Notes tab) for the hub to transcribe, talks to you by voice, and manages agents, \
+             automations and the model from Control. The Watch app (chat orb, note \
+             dictation) talks to the hub directly with a voice-only credential, through the phone \
+             when that fails; notes go through the phone. Everything you do from the \
              phone acts on the hub and every connected screen renders it live; the phone keeps \
-             only its pairing token in the Keychain and holds no user data",
+             its pairing token in the Keychain and holds no user data except \
+             a recording not yet sent to the hub, which it keeps until the hub has returned its \
+             transcript",
         why_it_matters:
             "It is how the user reaches you away from the desk: an ask from the phone runs on \
              the Mac, so a request to open a site steers the desktop browser and a dispatched \
              goal moves the desktop board. Because it is remote hands rather than a second \
              brain, nothing syncs and a lost phone leaks one individually revocable device \
-             token, zero data",
+             token and any recording not yet sent, no other data",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };

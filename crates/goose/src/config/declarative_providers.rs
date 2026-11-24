@@ -71,6 +71,7 @@ fn write_custom_provider_file(path: &Path, contents: &str) -> Result<bool> {
         Err(error) => return Err(error.into()),
     }
     std::fs::write(path, contents)?;
+    crate::providers::canonical::published_prices::clear_pricing_identity_cache();
     crate::cost_router::invalidate_derived_role_map();
     Ok(true)
 }
@@ -79,6 +80,7 @@ fn write_custom_provider_file(path: &Path, contents: &str) -> Result<bool> {
 fn remove_custom_provider_file(path: &Path) -> Result<bool> {
     match std::fs::remove_file(path) {
         Ok(()) => {
+            crate::providers::canonical::published_prices::clear_pricing_identity_cache();
             crate::cost_router::invalidate_derived_role_map();
             Ok(true)
         }
