@@ -40,10 +40,10 @@ export { SEGMENT_STRIP_RADIUS, SEGMENT_STRIP_PAD, segmentedTab } from '../common
 
 /** The small filled control the action cards and the verify rail both use. */
 export const growSmall = (colors: ThemeColors): CSSProperties => ({
-  '--pa-btn-bg': colors.surface,
+  '--pa-btn-bg': colors.fillSubtle,
   '--pa-btn-fg': colors.text,
   '--pa-btn-border': colors.border,
-  '--pa-btn-bg-hover': colors.surfaceHi,
+  '--pa-btn-bg-hover': colors.fillHover,
   '--pa-btn-border-hover': colors.borderHi,
   fontFamily: font.body,
 } as CSSProperties);

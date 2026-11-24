@@ -6,6 +6,7 @@
  * file; the view now names the lens and passes it a project.
  */
 
+import { cardAttrs } from '../common/Card';
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { font, space, textSize } from '../../styles/tokens';
@@ -157,7 +158,7 @@ function PillarCard({
 
   if (editing) {
     return (
-      <div style={shell}>
+      <div {...cardAttrs} style={shell}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>{label}</div>
         {/* C6: the Field primitive's TextArea (rim, hover rim, the ring hard
             on its edge — its own ring was suppressed inline); the corner stays
@@ -189,7 +190,7 @@ function PillarCard({
   const PillarIcon = PILLAR_ICONS[pillarKey] ?? PILLAR_ICONS.value;
 
   return (
-    <div style={shell}>
+    <div {...cardAttrs} style={shell}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
         <PillarIcon size={15} style={{ flexShrink: 0 }} color={saved ? colors.cyan : colors.textMuted} />
         <span style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text, flex: 1 }}>{label}</span>
@@ -285,7 +286,7 @@ function BrandCard({
   const field: CSSProperties = { width: '100%', borderRadius: CARD_INNER_R };
   if (editing) {
     return (
-      <div style={shell}>
+      <div {...cardAttrs} style={shell}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>Brand</div>
         <TextArea value={draft.voice} onChange={(e) => setDraft({ ...draft, voice: e.target.value })} placeholder="Voice" aria-label="Brand voice" rows={3} style={field} />
         <TextArea value={draft.origin} onChange={(e) => setDraft({ ...draft, origin: e.target.value })} placeholder="Why this was built" aria-label="Why this was built" rows={3} style={field} />
@@ -323,7 +324,7 @@ function BrandCard({
     );
   }
   return (
-    <div style={shell}>
+    <div {...cardAttrs} style={shell}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>Brand</div>
         <div style={{ flex: 1 }} />
