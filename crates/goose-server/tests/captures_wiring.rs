@@ -176,6 +176,8 @@ async fn captures_over_http() {
     sneaky["status"] = "archived".into();
     sneaky["device_id"] = "someone-else".into();
     sneaky["received_at"] = "1999-01-01T00:00:00Z".into();
+    // A TASK capture: the strongest intent, so "nothing starts" is checked against it too.
+    sneaky["intent"] = "task".into();
     let resp = send(req(
         "POST",
         "/api/captures",
@@ -199,24 +201,25 @@ async fn captures_over_http() {
     // ── A task or research capture creates and starts NOTHING (owner decision 2026-11-24) ──
     // Captures land in the Capture inbox; only the owner, or the agent at the owner's request,
     // turns one into work. The hub neither files a decision nor opens a goal for it.
-    let goals =
-        body_json(send(req("GET", "/api/goals/active", Some(&device_token), None)).await).await;
-    assert!(
-        goals["goals"]
+    for (path, field, what) in [
+        ("/api/goals/active", "goals", "start a goal"),
+        ("/api/decisions", "items", "file a decision"),
+    ] {
+        let resp = send(req("GET", path, Some(&device_token), None)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "{path} must answer, or this check proves nothing"
+        );
+        let body = body_json(resp).await;
+        let list = body[field]
             .as_array()
-            .map(|g| g.is_empty())
-            .unwrap_or(true),
-        "a research capture must not start a goal: {goals}"
-    );
-    let decisions =
-        body_json(send(req("GET", "/api/decisions", Some(&device_token), None)).await).await;
-    assert!(
-        decisions["items"]
-            .as_array()
-            .map(|d| d.is_empty())
-            .unwrap_or(true),
-        "a research capture must not file a decision: {decisions}"
-    );
+            .unwrap_or_else(|| panic!("{path} has no `{field}` array: {body}"));
+        assert!(
+            list.is_empty(),
+            "a research or task capture must not {what}: {body}"
+        );
+    }
 
     // ── The master token works too, recorded as `master` ──
     let key3 = uuid::Uuid::new_v4().to_string();
