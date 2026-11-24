@@ -86,7 +86,7 @@ enum HubPairingError: Error, Sendable {
 /// How a hub address is shown to the owner: the host only, no scheme, port,
 /// path, claim code or token.
 enum HubAddress {
-    /// `http://Jesses-Mac.tail4429f1.ts.net:3001/ui/#claim=abc` -> `jesses-mac.tail4429f1.ts.net`.
+    /// `http://My-Mac.tail1234.ts.net:3001/ui/#claim=abc` -> `my-mac.tail1234.ts.net`.
     static func displayHost(for url: URL) -> String? {
         guard let host = url.host?.lowercased(), !host.isEmpty else { return nil }
         return host

@@ -6,8 +6,8 @@ import XCTest
 
 final class HubAddressTests: XCTestCase {
     func testStripsSchemeAndPort() {
-        XCTAssertEqual(HubAddress.displayHost(for: URL(string: "http://jesses-mac-mini-1.tail4429f1.ts.net")!),
-                       "jesses-mac-mini-1.tail4429f1.ts.net")
+        XCTAssertEqual(HubAddress.displayHost(for: URL(string: "http://my-mac.tail1234.ts.net")!),
+                       "my-mac.tail1234.ts.net")
         XCTAssertEqual(HubAddress.displayHost(for: URL(string: "https://Mac.Tail1.ts.net:3001")!), "mac.tail1.ts.net")
         XCTAssertEqual(HubAddress.displayHost(for: URL(string: "http://192.168.1.20:8080")!), "192.168.1.20")
     }

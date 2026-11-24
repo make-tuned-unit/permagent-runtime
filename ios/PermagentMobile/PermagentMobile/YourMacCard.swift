@@ -87,7 +87,7 @@ struct YourMacCard: View {
         }
     }
 
-    /// First DNS label ("jesses-mac-mini-1"); the full host is on the line below.
+    /// First DNS label ("my-mac"); the full host is on the line below.
     private var shortName: String? {
         link.host.flatMap { $0.split(separator: ".").first.map(String.init) }
     }

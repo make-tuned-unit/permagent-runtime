@@ -46,7 +46,7 @@ enum DesignPreview {
         guard enabled else { return nil }
         let value = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--hub-state=") }
             .map { String($0.dropFirst("--hub-state=".count)) } ?? "connected"
-        return ("jesses-mac-mini-1.tail4429f1.ts.net", value != "unreachable")
+        return ("my-mac.tail1234.ts.net", value != "unreachable")
     }
     /// `--capture-state=ready|note|error|unsupported` picks the share-sheet
     /// preview variant (the real extension is exercised separately).
