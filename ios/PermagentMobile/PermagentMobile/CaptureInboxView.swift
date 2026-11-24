@@ -16,7 +16,6 @@ struct CaptureInboxView: View {
     /// the list says so.
     var localOnly = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var listing = CaptureListing(records: [], quarantined: 0)
     @State private var setAside = 0
     @State private var storeUnavailable = false
@@ -58,8 +57,8 @@ struct CaptureInboxView: View {
                 }
                 ForEach(listing.records) { record in
                     NavigationLink { CaptureDetailView(record: record) } label: { CaptureRow(record: record) }
-                        .buttonStyle(CapturePressStyle())
-                        .transition(CaptureMotion.enterTransition(reduceMotion: reduceMotion))
+                        .buttonStyle(.pressable)
+                        .transition(.enterScaleFade)
                 }
             }
             .padding()
@@ -95,7 +94,7 @@ struct CaptureInboxView: View {
         .task { await reload() }
         // The extension may have saved while the app was in the background.
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy, value: listing.records.map(\.id))
+        .motion(Motion.expand, value: listing.records.map(\.id))
     }
 
     private func notice(_ text: String) -> some View {
@@ -268,7 +267,7 @@ struct CapturesCard: View {
                 }
             }
         }
-        .buttonStyle(CapturePressStyle())
+        .buttonStyle(.pressable)
         .task { await reload() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await reload() } } }
     }
@@ -302,7 +301,7 @@ struct UnpairedCapturesEntry: View {
             .foregroundStyle(ChatSurface.muted)
             .frame(maxWidth: .infinity, minHeight: DesignPolicy.controlSize)
         }
-        .buttonStyle(CapturePressStyle())
+        .buttonStyle(.pressable)
         .accessibilityHint("Opens what you saved from other apps. It is on this iPhone only.")
         .padding(.bottom, 4)
         .sheet(isPresented: $open) {

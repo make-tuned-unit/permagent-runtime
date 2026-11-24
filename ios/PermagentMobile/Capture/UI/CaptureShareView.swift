@@ -7,45 +7,10 @@
 // Motion follows docs/design/MOTION_RULES_2026-11-18.md: press feedback on the
 // press (scale 0.97), enter from 0.97 never from 0, one shake on a failed
 // submit paired with text and colour, Reduce Motion replaces movement with a
-// 150 ms fade. Those tokens live in `CaptureMotion` below because the shared
-// Motion kit is not on this branch yet; swap to `Motion.*` after integration.
+// 150 ms fade. Every token and helper comes from the shared Motion kit
+// (Shared/Motion.swift), which this target compiles directly.
 
 import SwiftUI
-
-enum CaptureMotion {
-    static let press = Animation.snappy(duration: 0.15)
-    static let enter = Animation.snappy
-    static let reducedFade = Animation.easeOut(duration: 0.15)
-    static let pressScale: CGFloat = 0.97
-    static let enterScale: CGFloat = 0.97
-    /// Enter from 0.97 with opacity (rule 1); under Reduce Motion, opacity only.
-    static func enterTransition(reduceMotion: Bool) -> AnyTransition {
-        reduceMotion ? .opacity : .scale(scale: enterScale).combined(with: .opacity)
-    }
-    static func resolved(_ a: Animation, reduceMotion: Bool) -> Animation { reduceMotion ? reducedFade : a }
-}
-
-/// Offsets horizontally by sin(x * pi * 4) * 6; x is an integer at rest, so the
-/// view always settles at zero.
-struct CaptureShake: GeometryEffect {
-    var travel: CGFloat = 6
-    var animatableData: CGFloat
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: travel * sin(animatableData * .pi * 4), y: 0))
-    }
-}
-
-/// Press feedback on the press (rule 2). Also used by the app's inbox rows, so
-/// nothing here depends on `PressableCard`, which the motion line deletes.
-struct CapturePressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? CaptureMotion.pressScale : 1)
-            .opacity(configuration.isPressed ? 0.92 : 1)
-            .animation(CaptureMotion.resolved(CaptureMotion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
-    }
-}
 
 struct CaptureShareView: View {
     @ObservedObject var model: CaptureShareModel
@@ -62,12 +27,12 @@ struct CaptureShareView: View {
             ChatSurface.bg.ignoresSafeArea()
             if model.phase == .saved {
                 savedState
-                    .transition(CaptureMotion.enterTransition(reduceMotion: reduceMotion))
+                    .transition(.enterScaleFade)
             } else {
                 form.transition(.opacity)
             }
         }
-        .animation(CaptureMotion.resolved(CaptureMotion.enter, reduceMotion: reduceMotion), value: model.phase == .saved)
+        .motion(Motion.enter, value: model.phase == .saved)
         .tint(ChatSurface.spark)
     }
 
@@ -134,8 +99,8 @@ struct CaptureShareView: View {
     }
 
     private func jump(_ proxy: ScrollViewProxy, to target: ScrollTarget, anchor: UnitPoint, animated: Bool) {
-        if animated && !reduceMotion {
-            withAnimation(CaptureMotion.enter) { proxy.scrollTo(target, anchor: anchor) }
+        if animated {
+            Motion.animate(Motion.enter, reduceMotion: reduceMotion) { proxy.scrollTo(target, anchor: anchor) }
         } else {
             proxy.scrollTo(target, anchor: anchor)
         }
@@ -146,7 +111,7 @@ struct CaptureShareView: View {
             Button("Cancel") { model.cancel() }
                 .font(.brandBody).foregroundStyle(ChatSurface.muted)
                 .frame(minWidth: DesignPolicy.controlSize, minHeight: DesignPolicy.controlSize, alignment: .leading)
-                .buttonStyle(CapturePressStyle())
+                .buttonStyle(.pressable)
                 .accessibilityHint("Closes without saving")
             Spacer()
             HStack(spacing: 6) {
@@ -251,7 +216,7 @@ struct CaptureShareView: View {
                 .frame(minHeight: DesignPolicy.controlSize, alignment: .leading)
         }
         .tint(ChatSurface.muted)
-        .animation(CaptureMotion.resolved(CaptureMotion.enter, reduceMotion: reduceMotion), value: quotedOpen)
+        .motion(Motion.enter, value: quotedOpen)
         .onAppear { if !model.quotedText.isEmpty { quotedOpen = true } }
         .accessibilityHint("Shows a field to paste a comment")
     }
@@ -283,7 +248,7 @@ struct CaptureShareView: View {
                         .background(selected ? AnyShapeStyle(ChatSurface.spark) : AnyShapeStyle(ChatSurface.control),
                                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .buttonStyle(CapturePressStyle())
+                    .buttonStyle(.pressable)
                     .accessibilityLabel(intent.spokenLabel)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
@@ -300,7 +265,7 @@ struct CaptureShareView: View {
                 .accessibilityHidden(true)
             Text(message).font(.brandBody).foregroundStyle(ChatSurface.text).multilineTextAlignment(.center)
             Button("Close") { model.cancel() }
-                .font(.body.weight(.semibold)).buttonStyle(CapturePressStyle())
+                .font(.body.weight(.semibold)).buttonStyle(.pressable)
                 .frame(minHeight: DesignPolicy.controlSize)
         }
         .frame(maxWidth: .infinity).padding(.top, 48)
@@ -334,7 +299,7 @@ struct CaptureShareView: View {
                 .background(ChatSurface.ribbon.opacity(model.canSave ? 1 : 0.35),
                             in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-            .buttonStyle(CapturePressStyle())
+            .buttonStyle(.pressableUndimmed)   // Save draws its own disabled look
             .disabled(!model.canSave)
             .accessibilityLabel(model.phase == .saving ? "Saving" : "Save to Permagent")
         }
@@ -342,8 +307,7 @@ struct CaptureShareView: View {
         // failed -> saving -> failed, so every new failure has an old value to
         // animate from. It always comes with the error text and colour above;
         // under Reduce Motion the shake is dropped and only those remain.
-        .modifier(CaptureShake(animatableData: reduceMotion ? 0 : CGFloat(model.failureCount)))
-        .animation(reduceMotion ? nil : .linear(duration: 0.35), value: model.failureCount)
+        .shake(trigger: model.failureCount)
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 12)
         .background(ChatSurface.bg)
     }
