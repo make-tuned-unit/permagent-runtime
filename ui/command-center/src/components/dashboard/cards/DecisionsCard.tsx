@@ -9,7 +9,7 @@ import { useCommandCenter } from '../../../lib/store';
 import { Button } from '../../common/Button';
 import { CardScrollBody, EmptyNote, SectionTitle } from '../atoms';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 interface Props { activeCount?: number }
 
 export function DecisionsCard({ activeCount }: Props = {}) {
@@ -28,7 +28,7 @@ export function DecisionsCard({ activeCount }: Props = {}) {
 
   return (
     <>
-      <section data-testid="decisions-card" aria-label="Decisions" style={{
+      <section data-testid="decisions-card" aria-label="Decisions" {...cardAttrs} style={{
         height: '100%', minHeight: 0, boxSizing: 'border-box',
         ...cardSurface(colors),
         padding: space.xxl, display: 'flex', flexDirection: 'column', overflow: 'hidden',

@@ -158,7 +158,9 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
             {handledLinkLabel(handled)} ›
           </Button>
         ) : undefined}
-        bodyStyle={{ padding: `${space.huge}px ${REVIEW_PAD_X}px` }}
+        // The body is a reading plane: solid, so the page behind the panel
+        // glass never shows through the text (recipe: reading goes on solid).
+        bodyStyle={{ padding: `${space.huge}px ${REVIEW_PAD_X}px`, background: colors.surface }}
         footer={showBar ? <ReviewActionBar state={review} /> : undefined}
         footerStyle={{ padding: `${space.xl}px ${REVIEW_PAD_X}px` }}
       >

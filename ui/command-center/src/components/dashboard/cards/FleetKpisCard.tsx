@@ -8,14 +8,14 @@ import { useTheme } from '../../../styles/useTheme';
 import { EmptyNote } from '../atoms';
 import { useDashboardInsights } from './useDashboardInsights';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 export function FleetKpisCard() {
   const { colors } = useTheme();
   const { data, loading, error } = useDashboardInsights();
   const kpis = data?.fleetKpis;
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: `${space.lg}px ${space.xxl}px`,

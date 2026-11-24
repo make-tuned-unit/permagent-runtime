@@ -10,6 +10,7 @@
 
 import { type CSSProperties, type ReactNode } from 'react';
 import { font, space, textSize, shape } from '../../styles/tokens';
+import { cardAttrs } from '../common/Card';
 import { useTheme } from '../../styles/useTheme';
 import { IconButton } from '../common/IconButton';
 
@@ -39,6 +40,7 @@ export function HomeBanner({
   const { colors } = useTheme();
   return (
     <div
+      {...cardAttrs}
       role="note"
       aria-label={ariaLabel}
       data-testid={testId}

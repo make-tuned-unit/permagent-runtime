@@ -14,7 +14,7 @@ import { Button } from '../../common/Button';
 import { TextField } from '../../common/Field';
 
 import { Tooltip } from '../../common/Tooltip';
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 /**
  * How long a fetch-once card's reading stays plain before its age becomes part
  * of what it says. Five minutes: long enough that opening the dashboard and
@@ -169,7 +169,7 @@ export function ManifestCard({ manifest }: Props) {
   const polls = (manifest.refreshSeconds ?? 0) > 0;
 
   const shell = (children: React.ReactNode) => (
-    <div style={{
+    <div {...cardAttrs} style={{
       padding: isCompact ? space.xxl : space.huge,
       ...cardSurface(colors),
       // auto_height cards (a one-line status strip) size to their content

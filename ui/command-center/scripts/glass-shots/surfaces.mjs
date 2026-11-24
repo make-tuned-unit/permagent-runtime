@@ -42,6 +42,16 @@ export const SURFACES = [
   { id: 'home-layouts', group: 'Home overlays', how: 'Home header, "Layouts" popover', run: async (p) => { await clickName(p, /^Layouts/); } },
   { id: 'home-overflow-menu', group: 'Home overlays', how: 'Home header, the three-dot overflow menu', run: async (p) => { await p.locator('[aria-label*="More"], [aria-label*="more"], [aria-haspopup="menu"]').first().click(); await p.waitForTimeout(600); } },
   { id: 'home-customize', group: 'Home overlays', how: 'Home header, "Customize" (edit mode + add-card picker)', run: async (p) => { await clickName(p, /^Customize/); } },
+  { id: 'home-empty', group: 'Home states', url: '?glass=home-empty', how: 'Home on a brand-new install (the harness answers /api/dashboard, insights and decisions as empty)', run: async (p) => {
+      const json = (j) => (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(j) });
+      await p.route('**/api/dashboard', json({ agent: { name: 'Aria', state: 'idle', active_count: 0, summary: '' }, stats: { sessions_today: 0, sessions_total: 0, memory_count: 0, memory_delta_today: 0 }, in_flight: [], recent: [] }));
+      await p.route('**/api/dashboard/insights', json({ todayFocus: { top: null, runnersUp: [] }, overnightDigest: { finished: [], stalledNew: [], newDecisions: [], newMemories: 0, quiet: true }, fleetKpis: { projectCount: 0, activeGoalCount: 0, stalledGoalCount: 0, pendingDecisionCount: 0, sessionsToday: 0 }, stalledPatterns: [], projectHealthGrid: [] }));
+      await p.route('**/api/decisions*', json({ decisions: [], total_pending: 0, handled_count: 0, goals_needing_attention: 0, goals_in_flight: 0, oldest_pending_at: null, attention_goals: [] }));
+      await p.route('**/api/goals/active', json({ count: 0, goals: [] }));
+      await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForTimeout(4500);
+    } },
+  { id: 'home-decision-inbox', group: 'Home overlays', how: 'Home, "Review all" on Waiting for you (decision inbox)', run: async (p) => { await clickName(p, /Open the decision inbox/); await p.waitForTimeout(900); } },
+  { id: 'goal-detail-modal', group: 'Modals', how: 'Home, open an active goal (GoalDetailModal)', run: async (p) => { await p.getByText('Ship the offline mode for Harbor Notes').first().click(); await p.waitForTimeout(1200); } },
   { id: 'projects', group: 'Workspaces', how: 'Sidebar Projects', run: async (p) => { await go(p, 'Projects'); const back = p.getByRole('button', { name: /All Projects/ }).first(); if (await back.isVisible().catch(() => false)) { await back.click(); await p.waitForTimeout(600); } } },
   { id: 'project-overview', group: 'Workspaces', how: 'Projects, open a project card (Overview tab)', run: async (p) => { await openHarbor(p); } },
   { id: 'project-details', group: 'Workspaces', how: 'Project, "Details" tab', run: async (p) => { await openHarbor(p); await clickText(p, 'Details'); await p.waitForTimeout(800); } },
@@ -83,8 +93,6 @@ export const SURFACES = [
 
 export const KNOWN_UNCAPTURED = [
   'Toast stack and the activePanel=skills overlay: only reachable through the zustand store / agent events, which the bundle does not expose to the page.',
-  'Goal detail modal (GoalDetailModalHost): needs a goal card in Review; no fixture seeded.',
-  'Decision inbox / review (dashboard/decisions): needs pending decisions; seed more via sqlite to capture.',
   'Terminal and Browser panes (terminal/, browser/): native Tauri webviews / PTY, not renderable in a browser.',
   'Call-offer rail and meeting recorder popovers (voice/): need native call detection / microphone.',
   'Provider modals (ConfigureProviderModal, AddCustomProviderModal): reachable from Settings > Models with provider rows; not scripted.',

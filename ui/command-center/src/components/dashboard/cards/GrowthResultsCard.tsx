@@ -12,7 +12,7 @@ import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
 import { ListRow } from '../../common/ListRow';
 import { ShapeInsetContext } from '../../common/Glass';
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 /**
  * Home-dashboard view of growth actions taken — fleet trend, then each project.
  *
@@ -64,7 +64,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
 
   return (
     <div
-      style={{
+      {...cardAttrs} style={{
         height: '100%', boxSizing: 'border-box',
         ...cardSurface(colors),
         padding: space.xxl,

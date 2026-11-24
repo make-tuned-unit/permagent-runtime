@@ -106,6 +106,17 @@ for (const theme of THEMES) for (const backdrop of backdropsFor(theme)) {
   const newCtx = async (tok) => {
     const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, colorScheme: theme === 'silver' ? 'light' : 'dark', ...(A11Y === 'increase-contrast' ? { contrast: 'more' } : {}) });
     await ctx.addInitScript(([t, th, tok, a11y]) => { try { if (tok) localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', th); if (a11y === 'reduce-transparency') localStorage.setItem('permagent-reduce-transparency', 'true'); } catch {} }, [token, theme, tok, A11Y]);
+    // Chat turns cannot really be running on an isolated fixture hub, so the
+    // dashboard read gets two in-flight sessions merged in (shape per dashboard.rs).
+    if (!process.env.GLASS_NO_RUNNING) await ctx.route('**/api/dashboard', async (route) => {
+      try {
+        const res = await route.fetch(); const j = await res.json();
+        const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+        j.in_flight = [{ id: 'fx-run-1', title: 'Research three cafe POS systems', started_at: ago(7), state: 'thinking', progress: 0.5 }, { id: 'fx-run-2', title: 'Fix the export formatting bug', started_at: ago(23), state: 'thinking', progress: 0.9 }];
+        j.agent = { ...j.agent, state: 'thinking', active_count: 2 };
+        await route.fulfill({ response: res, json: j });
+      } catch { await route.continue(); }
+    });
     return ctx;
   };
   const shoot = async (page, s) => {

@@ -46,7 +46,7 @@ import {
 import { EventPopover } from './calendar/EventPopover';
 import { useCardPresentation } from '../homeFocus';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 /** Below this card width the calendar is "Next up" + today's list. */
 export const COMPACT_BELOW_PX = 420;
 /** Day view puts its list beside the timeline from this width up. */
@@ -269,7 +269,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       data-view={view}
       data-source={(compact ? ahead : main).source}
       onKeyDown={onKeyDown}
-      style={{
+      {...cardAttrs} style={{
         // A tab stop (arrow keys page the calendar): it shows the ring, drawn
         // INSIDE its edge because the Home cell clips at the card's bounds.
         height: '100%', boxSizing: 'border-box', outlineOffset: -focusRing.width,

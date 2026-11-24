@@ -165,6 +165,26 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -183,6 +203,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -224,6 +245,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -259,6 +281,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -300,6 +323,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -335,6 +359,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -363,6 +388,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -605,6 +631,26 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -623,6 +669,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -664,6 +711,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -699,6 +747,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -740,6 +789,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -775,6 +825,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -803,6 +854,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -1045,6 +1097,26 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -1063,6 +1135,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1104,6 +1177,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1139,6 +1213,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1180,6 +1255,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1215,6 +1291,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1243,6 +1320,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -1485,6 +1563,26 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -1503,6 +1601,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1544,6 +1643,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1579,6 +1679,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1620,6 +1721,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1655,6 +1757,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1683,6 +1786,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -1925,6 +2029,26 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -1943,6 +2067,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -1984,6 +2109,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2019,6 +2145,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2060,6 +2187,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2095,6 +2223,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2123,6 +2252,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -2365,6 +2495,26 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(255, 255, 255);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -2383,6 +2533,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2424,6 +2575,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2459,6 +2611,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2500,6 +2653,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2535,6 +2689,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2563,6 +2718,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -2805,6 +2961,26 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -2823,6 +2999,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2864,6 +3041,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2899,6 +3077,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2940,6 +3119,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -2975,6 +3155,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -3003,6 +3184,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -3245,6 +3427,26 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
     <div
       style="flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 24px;"
     >
+      <section
+        aria-label="Today"
+        data-testid="home-agent-top"
+        style="margin-bottom: 20px;"
+      >
+        <div
+          data-testid="home-greeting"
+          style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 0px;"
+        >
+          <div
+            style="flex: 1 1 320px; min-width: 0;"
+          >
+            <h2
+              style="margin: 0px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; color: rgb(30, 37, 48);"
+            >
+              Good afternoon
+            </h2>
+          </div>
+        </div>
+      </section>
       <div
         class="pa-home-overview"
         data-testid="home-grid"
@@ -3263,6 +3465,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-decisions"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -3304,6 +3507,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-calendar"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -3339,6 +3543,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-todos"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -3380,6 +3585,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-in_flight"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -3415,6 +3621,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             style="display: contents;"
           >
             <div
+              data-pa-card=""
               data-status="ready"
               data-testid="missing-card-recent"
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
@@ -3443,6 +3650,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
       >
         <div
           aria-label="Learn next: Brain"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -3687,6 +3895,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -3741,6 +3950,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -3954,6 +4164,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -4008,6 +4219,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -4221,6 +4433,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -4275,6 +4488,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -4488,6 +4702,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -4542,6 +4757,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -4755,6 +4971,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -4809,6 +5026,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -5022,6 +5240,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -5076,6 +5295,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(0, 213, 255, 0.18); box-shadow: 0 1px 2px rgba(0,0,0,0.24); overflow: hidden;"
@@ -5289,6 +5509,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -5343,6 +5564,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"
@@ -5556,6 +5778,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
     >
       <section
         aria-label="Get started"
+        data-pa-slab=""
         style="padding: 24px; margin-bottom: 20px; border-radius: 12px; border: 1px solid rgba(167, 176, 190, 0.35); background: rgb(255, 255, 255); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
       >
         <h2
@@ -5610,6 +5833,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
       >
         <div
           aria-label="Learn next: getting started"
+          data-pa-card=""
           data-testid="home-banner-learn-next"
           role="note"
           style="display: flex; align-items: center; gap: 18px; margin-bottom: 20px; padding: 14px 16px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(0, 191, 239, 0.4); box-shadow: 0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04); overflow: hidden;"

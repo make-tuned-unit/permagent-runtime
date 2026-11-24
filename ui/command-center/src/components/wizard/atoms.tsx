@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useId, type CSSProperties, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { FiArrowLeft, FiChevronDown, FiCheck } from 'react-icons/fi';
 import { font, ease, duration, radius, shape, space, textSize, type } from '../../styles/tokens';
+import { cardAttrs, cardSurface } from '../common/Card';
 import { useTheme } from '../../styles/useTheme';
 import { Button, sizeVars } from '../common/Button';
 import { TextArea as FieldTextArea, TextField } from '../common/Field';
@@ -368,10 +369,13 @@ export function ChoiceCard({ name, value, checked, onSelect, title, detail, auto
   const [keyboard, setKeyboard] = useState(false);
   const reducedMotion = useForumReducedMotion();
   return (
-    <label data-choice-selected={checked} data-choice-focus={focus && keyboard} onPointerDown={() => setKeyboard(false)} style={{
+    <label data-choice-selected={checked} data-choice-focus={focus && keyboard} onPointerDown={() => setKeyboard(false)}
+      // An unchosen option is a glass card (the choice is on the field);
+      // the chosen one wears the single accent fill.
+      {...(checked ? {} : cardAttrs)} style={{
       display: 'flex', gap: space.lg, alignItems: 'flex-start', cursor: disabled ? 'not-allowed' : 'pointer',
       padding: `${space.xl}px ${space.xl}px`, borderRadius: radius.lg,
-      background: checked ? colors.cyanSoft : colors.inputBg,
+      ...(checked ? { background: colors.cyanSoft } : cardSurface(colors)),
       border: `1px solid ${checked ? colors.cyan : colors.border}`,
       // A neutral offset ring means keyboard focus; accent fill + the checked
       // radio mean selection. Moving focus alone never paints a selected card.
