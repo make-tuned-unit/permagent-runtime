@@ -11,6 +11,9 @@
 //!    `decisions::tier_for_action_class`. The classes are deliberately
 //!    UNSEEDED, so they fail closed to Tier 2 = ask, EVEN IN Automatic mode.
 //!    An owner who seeds a class at a lower tier has allowed that class.
+//!    Owner decision 2026-11-24 ("Always ask"): blind Peekaboo input and
+//!    GUI-scripting scripts (`desktop_opaque_input`) ask every time, even in
+//!    Automatic mode.
 //! 2. Per-tool rules keep their meaning: `NeverAllow` still denies (the deny
 //!    wins over this inspector's approval request), `AlwaysAllow` does NOT
 //!    bypass a consequential classification.
@@ -558,7 +561,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pm = Arc::new(PermissionManager::new(dir.path().to_path_buf()));
         if let Some(level) = rule {
-            pm.update_user_permission(base_name(&req.tool_call.as_ref().unwrap().name), level.clone());
+            pm.update_user_permission(
+                base_name(&req.tool_call.as_ref().unwrap().name),
+                level.clone(),
+            );
             pm.update_user_permission(&req.tool_call.as_ref().unwrap().name, level);
         }
         let mut mgr = ToolInspectionManager::new();
