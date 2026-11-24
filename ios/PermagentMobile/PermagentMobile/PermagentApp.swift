@@ -210,9 +210,11 @@ final class HubSession: ObservableObject {
             await AgentIdentity.shared.refresh()
         }
         isPaired = paired
-        // The Capture pairing marker is written when the pairing CHANGES (see
-        // `pair(from:)`), never here: a failed Keychain read at launch must not
-        // clear it, and `paired_at` must not move on every launch.
+        // The Keychain pairing is the one source of truth; make the Capture marker
+        // agree with it (rewritten only when they differ, never cleared because a
+        // Keychain read failed) and learn the hub's install id if this pairing
+        // predates it. Off the launch path: it can wait on a short network call.
+        Task { await Self.reconcileCaptureMarker() }
         if paired {
             HubWatchRelay.shared.pushStatus()
             await listen()
@@ -277,15 +279,44 @@ final class HubSession: ObservableObject {
         }
     }
 
-    /// Tell the Share Extension which pairing this phone is on, so it can stamp
-    /// new captures: the hub-minted per-pairing device id (non-secret; NEVER the
-    /// token) plus the hub's host as a display label. A legacy `#token=` pairing
-    /// has no such id, so the marker is cleared and captures are stamped null
-    /// until the owner pairs with a claim link. Called only when the pairing
-    /// changes. Runs off the main actor: it is a small file write.
-    static func publishCaptureBinding(deviceId: String?, baseURL: URL,
+    /// Tell the Share Extension which Mac this phone is on, from the pairing just
+    /// saved to the Keychain: the hub's install id (non-secret; NEVER the token)
+    /// plus the hub's host as a display label. Called when the pairing changes
+    /// and at launch (reconcile); see `PairingMarker`.
+    static func publishCaptureBinding(config: HubConfig,
                                       store: CaptureStore? = CaptureStore.appGroup()) async {
-        await PairingMarker.publish(deviceId: deviceId, baseURL: baseURL, store: store)
+        await PairingMarker.publish(hubId: config.hubId, baseURL: config.baseURL, store: store)
+    }
+
+    /// Make `pairing.json` agree with the Keychain (the one source of truth) and
+    /// learn the hub's install id for a pairing made before the hub returned one.
+    /// Never clears the marker because a Keychain read failed.
+    static func reconcileCaptureMarker(store: CaptureStore? = CaptureStore.appGroup()) async {
+        var load = KeychainStore.loadResult()
+        // A pairing without an install id asks the hub (one short request). The
+        // pairing itself is untouched except for the extra id, saved atomically.
+        if case .found(var config) = load, config.hubId == nil,
+           let learned = await fetchHubId(config: config) {
+            config.hubId = learned
+            if await APIClient.shared.pair(config) { load = .found(config) }
+        }
+        if case .found(let config) = load { WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId) }
+        let marker = await Task.detached(priority: .utility) { store?.currentPairing() }.value
+        PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: marker), store: store)
+    }
+
+    /// `GET /api/hub/identity` with the pairing's own bearer: the hub's install id,
+    /// or nil if it cannot or will not say (older hub, unreachable, rejected).
+    static func fetchHubId(config: HubConfig, timeout: TimeInterval = 8) async -> String? {
+        var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/hub/identity"))
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        struct Identity: Decodable { let hub_id: String }
+        guard let id = (try? JSONDecoder().decode(Identity.self, from: data))?.hub_id, !id.isEmpty else { return nil }
+        return id
     }
 
     /// Turn a URLSession failure into a short, specific phrase. The URLError
@@ -322,6 +353,8 @@ final class HubSession: ObservableObject {
             struct Device: Decodable { let id: String }
             let token: String
             let device: Device?
+            /// The hub's install id (absent from an older hub).
+            let hub_id: String?
         }
         var req = URLRequest(url: base.appendingPathComponent("/pair/claim"))
         req.httpMethod = "POST"
@@ -350,7 +383,8 @@ final class HubSession: ObservableObject {
             return .failure(.unexpectedResponse(statusCode: http.statusCode))
         }
         WatchVoiceProvisioner.rememberPairedDevice(claimResponse: data)
-        return .success(PairingClaim(token: decoded.token, deviceId: decoded.device?.id))
+        return .success(PairingClaim(token: decoded.token, deviceId: decoded.device?.id,
+                                     hubId: decoded.hub_id.flatMap { $0.isEmpty ? nil : $0 }))
     }
 
     private var listenTask: Task<Void, Never>?
@@ -375,7 +409,8 @@ extension PairingFlow {
         exchangeClaim: { code, base in await HubSession.exchangeClaim(code: code, base: base) },
         verifyToken: { config in await HubSession.verifyToken(config) },
         commit: { config in await APIClient.shared.pair(config) },
-        publishBinding: { deviceId, base in await HubSession.publishCaptureBinding(deviceId: deviceId, baseURL: base) }
+        publishBinding: { config in await HubSession.publishCaptureBinding(config: config) },
+        fetchHubId: { config in await HubSession.fetchHubId(config: config) }
     ) }
 }
 

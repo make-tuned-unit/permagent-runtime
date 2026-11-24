@@ -49,6 +49,16 @@ final class WatchVoiceProvisioner {
         UserDefaults.standard.removeObject(forKey: lastMintKey)
     }
 
+    /// The Keychain pairing is the source of truth for the device id; the
+    /// UserDefaults copy is a cache of it. Launch refreshes the cache from the
+    /// Keychain when they differ. Never removes it: a pairing with no device id
+    /// (legacy link) leaves whatever was cached, exactly as before.
+    nonisolated static func cachePairedDevice(id: String?) {
+        guard let id, !id.isEmpty, UserDefaults.standard.string(forKey: deviceIdKey) != id else { return }
+        UserDefaults.standard.set(id, forKey: deviceIdKey)
+        UserDefaults.standard.removeObject(forKey: lastMintKey)
+    }
+
     /// Called whenever the phone pushes watch status (pairing, activation,
     /// watch state change). Cheap when nothing is due.
     /// The suite's current chat moved: the watch credential is bound to a

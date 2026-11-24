@@ -73,13 +73,15 @@ final class PairingFlowTests: XCTestCase {
     private func flow(claim: Result<PairingClaim, HubPairingError>,
                       verify: Result<Void, HubPairingError> = .success(()),
                       saves: Bool = true,
+                      learnedHubId: String? = nil,
                       stored: Box) -> PairingFlow {
         let marker = StoreBox(store)
         return PairingFlow(
             exchangeClaim: { _, _ in claim },
             verifyToken: { _ in verify },
             commit: { if saves { stored.config = $0 }; return saves },
-            publishBinding: { id, base in await PairingMarker.publish(deviceId: id, baseURL: base, store: marker.store) }
+            publishBinding: { config in await PairingMarker.publish(hubId: config.hubId, baseURL: config.baseURL, store: marker.store) },
+            fetchHubId: { _ in learnedHubId }
         )
     }
     final class StoreBox: @unchecked Sendable { let store: CaptureStore; init(_ s: CaptureStore) { store = s } }
@@ -116,12 +118,14 @@ final class PairingFlowTests: XCTestCase {
     func testSuccessfulClaimSwapsPairingAndRewritesMarker() async throws {
         try store.setCurrentHubBinding("old-device", label: "old-mac.ts.net")
         let stored = Box(oldConfig)
-        let result = await flow(claim: .success(PairingClaim(token: "new-token", deviceId: "new-device")), stored: stored)
+        let result = await flow(claim: .success(PairingClaim(token: "new-token", deviceId: "new-device", hubId: "new-hub")), stored: stored)
             .run(url: "http://New-Mac.ts.net/ui/#claim=good")
         guard case .success(let hub) = result else { return XCTFail("expected success, got \(result)") }
-        XCTAssertEqual(hub.config, HubConfig(baseURL: URL(string: "http://New-Mac.ts.net")!, token: "new-token"))
+        XCTAssertEqual(hub.config, HubConfig(baseURL: URL(string: "http://New-Mac.ts.net")!, token: "new-token",
+                                             deviceId: "new-device", hubId: "new-hub"),
+                       "the device id and the hub install id live INSIDE the Keychain pairing")
         XCTAssertEqual(stored.config, hub.config)
-        XCTAssertEqual(store.currentPairing()?.hubBinding, "new-device")
+        XCTAssertEqual(store.currentPairing()?.hubBinding, "new-hub", "the marker carries the hub's install id, not the device id")
         XCTAssertEqual(store.currentPairing()?.hubLabel, "new-mac.ts.net")
         let raw = try String(contentsOf: root.appendingPathComponent("pairing.json"), encoding: .utf8)
         XCTAssertFalse(raw.contains("new-token"), "the token never goes in the shared marker")
@@ -140,7 +144,7 @@ final class PairingFlowTests: XCTestCase {
 
     func testSuccessKeepsAnExplicitPort() async {
         let stored = Box(nil)
-        _ = await flow(claim: .success(PairingClaim(token: "t", deviceId: "d")), stored: stored)
+        _ = await flow(claim: .success(PairingClaim(token: "t", deviceId: "d", hubId: "h")), stored: stored)
             .run(url: "http://mac.ts.net:3001/ui/#claim=c")
         XCTAssertEqual(stored.config?.baseURL.absoluteString, "http://mac.ts.net:3001")
         XCTAssertEqual(store.currentPairing()?.hubLabel, "mac.ts.net:3001")
@@ -159,5 +163,118 @@ final class PairingFlowTests: XCTestCase {
         guard case .success = good else { return XCTFail("expected success") }
         XCTAssertEqual(stored.config?.token, "right")
         XCTAssertNil(store.currentPairing(), "a legacy pairing has no hub-issued id, so the marker is cleared")
+    }
+
+    func testAClaimWithoutAHubIdAsksTheHubAndSavesWhatItLearns() async {
+        let stored = Box(nil)
+        let result = await flow(claim: .success(PairingClaim(token: "t", deviceId: "d")), learnedHubId: "learned-hub", stored: stored)
+            .run(url: "http://mac.ts.net/ui/#claim=c")
+        guard case .success(let hub) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(hub.config.hubId, "learned-hub")
+        XCTAssertEqual(stored.config?.hubId, "learned-hub")
+        XCTAssertEqual(store.currentPairing()?.hubBinding, "learned-hub")
+    }
+
+    func testAHubThatCannotNameItselfStillPairsButBindsNothing() async throws {
+        try store.setCurrentHubBinding("old-hub", label: "old-mac.ts.net")
+        let stored = Box(oldConfig)
+        let result = await flow(claim: .success(PairingClaim(token: "t", deviceId: "d")), stored: stored)
+            .run(url: "http://mac.ts.net/ui/#claim=c")
+        guard case .success(let hub) = result else { return XCTFail("\(result)") }
+        XCTAssertNil(hub.config.hubId)
+        XCTAssertEqual(hub.config.deviceId, "d")
+        XCTAssertNil(store.currentPairing(), "no install id, so nothing can be bound to this Mac; the old Mac's marker must not linger")
+    }
+
+    func testALegacyLinkLearnsTheHubIdToo() async {
+        let stored = Box(nil)
+        let result = await flow(claim: .failure(.malformedURL), learnedHubId: "legacy-hub", stored: stored)
+            .run(url: "http://mac.ts.net/ui/#token=right")
+        guard case .success(let hub) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(hub.config.hubId, "legacy-hub")
+        XCTAssertNil(hub.config.deviceId)
+    }
+}
+
+// The Keychain pairing is the one source of truth (review S4).
+final class HubConfigTests: XCTestCase {
+    func testPairingsSavedByOlderBuildsStillDecode() throws {
+        let legacy = Data(#"{"baseURL":"http://mac.ts.net","token":"t"}"#.utf8)
+        let config = try JSONDecoder().decode(HubConfig.self, from: legacy)
+        XCTAssertEqual(config, HubConfig(baseURL: URL(string: "http://mac.ts.net")!, token: "t"))
+        XCTAssertNil(config.deviceId)
+        XCTAssertNil(config.hubId)
+    }
+
+    func testAMalformedExtraNeverCostsThePairing() throws {
+        let odd = Data(#"{"baseURL":"http://mac.ts.net","token":"t","deviceId":7,"hubId":{"x":1}}"#.utf8)
+        let config = try JSONDecoder().decode(HubConfig.self, from: odd)
+        XCTAssertEqual(config.token, "t")
+        XCTAssertNil(config.deviceId)
+        XCTAssertNil(config.hubId)
+    }
+
+    func testRoundTripKeepsBothIds() throws {
+        let original = HubConfig(baseURL: URL(string: "http://mac.ts.net:3001")!, token: "secret", deviceId: "dev", hubId: "hub")
+        let back = try JSONDecoder().decode(HubConfig.self, from: JSONEncoder().encode(original))
+        XCTAssertEqual(back, original)
+    }
+
+    func testPairingKeyPrefersTheHubThenTheDeviceThenTheHost() {
+        let base = URL(string: "http://Mac.TS.net:3001")!
+        XCTAssertEqual(HubConfig(baseURL: base, token: "t", deviceId: "d", hubId: "h").pairingKey, "hub:h")
+        XCTAssertEqual(HubConfig(baseURL: base, token: "t", deviceId: "d").pairingKey, "dev:d")
+        XCTAssertEqual(HubConfig(baseURL: base, token: "t").pairingKey, "host:mac.ts.net")
+    }
+}
+
+// Launch: make pairing.json agree with the Keychain, and never clear it because a read failed.
+final class PairingMarkerReconcileTests: XCTestCase {
+    private let base = URL(string: "http://mac.ts.net:3001")!
+    private func marker(_ id: String, label: String? = "mac.ts.net:3001") -> CapturePairingMarker {
+        CapturePairingMarker(hubBinding: id, hubLabel: label, pairedAt: Date(timeIntervalSince1970: 1))
+    }
+
+    func testAnUnreadableKeychainNeverChangesTheMarker() {
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .unreadable, marker: marker("hub")), .leave)
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .unreadable, marker: nil), .leave)
+    }
+
+    func testAKeychainThatDefinitelyHoldsNoPairingClearsAStaleMarker() {
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .notFound, marker: marker("hub")), .clear)
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .notFound, marker: nil), .leave)
+    }
+
+    func testAMarkerThatAlreadyAgreesIsLeftAloneSoPairedAtDoesNotMove() {
+        let config = HubConfig(baseURL: base, token: "t", deviceId: "d", hubId: "hub")
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .found(config), marker: marker("hub")), .leave)
+    }
+
+    func testAMarkerThatDisagreesIsRewrittenFromTheKeychain() {
+        let config = HubConfig(baseURL: base, token: "t", deviceId: "d", hubId: "hub")
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .found(config), marker: marker("some-old-device-id")),
+                       .write(hubId: "hub", label: "mac.ts.net:3001"))
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .found(config), marker: nil),
+                       .write(hubId: "hub", label: "mac.ts.net:3001"))
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .found(config), marker: marker("hub", label: "other-host")),
+                       .write(hubId: "hub", label: "mac.ts.net:3001"))
+    }
+
+    func testAPairingWithNoKnownHubIdBindsNothing() {
+        let config = HubConfig(baseURL: base, token: "t", deviceId: "d")
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .found(config), marker: marker("old")), .clear)
+        XCTAssertEqual(PairingMarker.reconcile(keychain: .found(config), marker: nil), .leave)
+    }
+
+    func testApplyWritesAndClearsTheRealMarker() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("reconcile-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CaptureStore(root: root)
+        PairingMarker.apply(.write(hubId: "hub", label: "mac.ts.net"), store: store)
+        XCTAssertEqual(store.currentHubBinding(), "hub")
+        PairingMarker.apply(.leave, store: store)
+        XCTAssertEqual(store.currentHubBinding(), "hub")
+        PairingMarker.apply(.clear, store: store)
+        XCTAssertNil(store.currentHubBinding())
     }
 }

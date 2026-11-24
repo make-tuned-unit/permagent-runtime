@@ -86,6 +86,18 @@ struct ClaimResponse {
     /// clear, never listed again.
     token: String,
     device: DeviceView,
+    /// This hub's persisted install id (`instance_id.rs`): a UUID minted once,
+    /// stable across restarts, different for every Mac. NOT a secret. A paired
+    /// phone stores it with the pairing so it can tell "the same Mac" from "a
+    /// different Mac" even when an address or a device id changes.
+    hub_id: String,
+}
+
+#[derive(Serialize)]
+struct HubIdentityResponse {
+    /// Same value `ClaimResponse.hub_id` carries; lets a phone paired before
+    /// this field existed learn it without re-pairing.
+    hub_id: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -252,13 +264,27 @@ async fn claim(
     state
         .device_registry
         .claim(&body.code)
-        .map(|(token, device)| Json(ClaimResponse { token, device }))
+        .map(|(token, device)| {
+            Json(ClaimResponse {
+                token,
+                device,
+                hub_id: permagent::instance_id::get_instance_id().to_string(),
+            })
+        })
         .ok_or(StatusCode::NOT_FOUND)
+}
+
+/// `GET /api/hub/identity` (bearer: master or device): which hub am I talking to.
+async fn hub_identity() -> Json<HubIdentityResponse> {
+    Json(HubIdentityResponse {
+        hub_id: permagent::instance_id::get_instance_id().to_string(),
+    })
 }
 
 /// Bearer-protected registry management (mounted under the auth middleware).
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/hub/identity", get(hub_identity))
         .route("/api/devices", get(list_devices))
         .route("/api/devices/pair", post(create_pairing))
         .route("/api/devices/{id}", patch(rename_device))

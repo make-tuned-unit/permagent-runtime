@@ -948,22 +948,32 @@ enum KeychainStore {
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
     static func load() -> HubConfig? {
+        if case .found(let config) = loadResult() { return config }
+        return nil
+    }
+
+    /// Like `load`, but says WHY there is no pairing: nothing stored
+    /// (`notFound`), or the Keychain could not be read / the item would not decode
+    /// (`unreadable`). Callers that would act on "no pairing" (clear a marker,
+    /// show the pairing screen) must not treat `unreadable` as `notFound`.
+    static func loadResult() -> KeychainLoad {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
             kSecReturnData as String: true,
         ]
         var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        guard let config = try? JSONDecoder().decode(HubConfig.self, from: data) else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status == errSecItemNotFound { return .notFound }
+        guard status == errSecSuccess, let data = out as? Data else { return .unreadable }
+        guard let config = try? JSONDecoder().decode(HubConfig.self, from: data) else { return .unreadable }
         var updateQuery = query
         updateQuery.removeValue(forKey: kSecReturnData as String)
         let accessibility: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         SecItemUpdate(updateQuery as CFDictionary, accessibility as CFDictionary)
-        return config
+        return .found(config)
     }
 }
 

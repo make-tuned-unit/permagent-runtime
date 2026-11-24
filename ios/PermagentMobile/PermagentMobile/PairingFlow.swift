@@ -8,6 +8,42 @@ import Foundation
 struct HubConfig: Codable, Equatable, Sendable {
     var baseURL: URL       // http://<magicdns> — via tailscale serve, no port
     var token: String      // daemon_token (the pairing secret)
+    /// The hub-minted per-pairing device id (non-secret). Nil for a legacy
+    /// `#token=` pairing. Kept INSIDE the Keychain item, written in the same
+    /// atomic save as the token, so the Keychain is the one source of truth;
+    /// `pairing.json` and the UserDefaults copy are caches of it.
+    var deviceId: String?
+    /// The hub's persisted install id (non-secret): the same on every pairing
+    /// with the same Mac, different for every Mac. Nil until the hub returns it
+    /// (an older hub never does).
+    var hubId: String?
+
+    init(baseURL: URL, token: String, deviceId: String? = nil, hubId: String? = nil) {
+        self.baseURL = baseURL
+        self.token = token
+        self.deviceId = deviceId
+        self.hubId = hubId
+    }
+
+    private enum CodingKeys: String, CodingKey { case baseURL, token, deviceId, hubId }
+
+    /// Pairings saved by older builds hold only `baseURL` and `token`; they must
+    /// still decode, and a malformed extra must never cost the owner the pairing.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try c.decode(URL.self, forKey: .baseURL)
+        token = try c.decode(String.self, forKey: .token)
+        deviceId = (try? c.decodeIfPresent(String.self, forKey: .deviceId)) ?? nil
+        hubId = (try? c.decodeIfPresent(String.self, forKey: .hubId)) ?? nil
+    }
+
+    /// Who this pairing is, for "did the pairing change?": the hub's install id
+    /// when known, else the per-pairing device id, else the host. Never a secret.
+    var pairingKey: String {
+        if let hubId, !hubId.isEmpty { return "hub:\(hubId)" }
+        if let deviceId, !deviceId.isEmpty { return "dev:\(deviceId)" }
+        return "host:\(HubAddress.displayHost(for: baseURL) ?? baseURL.absoluteString)"
+    }
 }
 
 /// Routes used to ask the hub a question about a TOKEN. `/status` is public and
@@ -17,13 +53,20 @@ enum HubRoutes {
     static let reachability = "/status"
     static let tokenProbe = "/api/henry/status"
 
-    /// What a token-probe answer means. 401 is the hub refusing the token; any
-    /// other answer below 500 means the hub took it (a hub too old to have the
-    /// route still proves it is there and spoke).
+    /// What a token-probe answer means. Only a 2xx proves the hub took the token;
+    /// only 401/403 is the hub refusing it. Anything else (a 404 from some other
+    /// web server on that address, a 3xx, a 5xx) proves nothing about the token and
+    /// is treated as "not a working hub here": a failure when pairing, and
+    /// "unreachable" in the Your Mac row. `/api/henry/status` has existed on every
+    /// hub since 2026-05-13, two months before claim pairing, so a 404 can only
+    /// mean this address is not a Permagent hub.
     enum TokenVerdict: Equatable { case accepted, rejected, unreachable }
     static func tokenVerdict(statusCode: Int) -> TokenVerdict {
-        if statusCode == 401 { return .rejected }
-        return statusCode < 500 ? .accepted : .unreachable
+        switch statusCode {
+        case 200..<300: return .accepted
+        case 401, 403: return .rejected
+        default: return .unreachable
+        }
     }
 }
 
@@ -77,11 +120,13 @@ struct PairingClaim: Equatable, Sendable {
     let token: String
     /// The hub-minted per-pairing device id; nil for a legacy `#token=` pairing.
     let deviceId: String?
+    /// The hub's install id from the claim response; nil from an older hub.
+    var hubId: String? = nil
 }
 
 struct PairedHub: Equatable, Sendable {
     let config: HubConfig
-    let deviceId: String?
+    var deviceId: String? { config.deviceId }
 }
 
 struct PairingFlow: Sendable {
@@ -92,8 +137,13 @@ struct PairingFlow: Sendable {
     var verifyToken: @Sendable (_ config: HubConfig) async -> Result<Void, HubPairingError>
     /// Replace the stored pairing (Keychain + in-memory client); false if it could not be saved.
     var commit: @Sendable (_ config: HubConfig) async -> Bool
-    /// Rewrite the App Group `pairing.json` marker Capture reads.
-    var publishBinding: @Sendable (_ deviceId: String?, _ base: URL) async -> Void
+    /// Rewrite the App Group `pairing.json` marker Capture reads, from the
+    /// pairing that was just saved to the Keychain.
+    var publishBinding: @Sendable (_ config: HubConfig) async -> Void
+    /// Ask a hub that accepted this token for its install id
+    /// (`GET /api/hub/identity`), when the claim response did not carry one.
+    /// Best effort: nil means "could not learn it", never an error.
+    var fetchHubId: @Sendable (_ config: HubConfig) async -> String? = { _ in nil }
 
     func run(url: String) async -> Result<PairedHub, HubPairingError> {
         guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
@@ -109,13 +159,11 @@ struct PairingFlow: Sendable {
                 .map { String($0.dropFirst(key.count + 1)) }
         }
 
-        let config: HubConfig
-        var deviceId: String?
+        var config: HubConfig
         if let code = fragmentValue("claim"), !code.isEmpty {
             switch await exchangeClaim(code, base) {
             case .success(let claim):
-                config = HubConfig(baseURL: base, token: claim.token)
-                deviceId = claim.deviceId
+                config = HubConfig(baseURL: base, token: claim.token, deviceId: claim.deviceId, hubId: claim.hubId)
             case .failure(let error): return .failure(error)
             }
         } else if let legacy = fragmentValue("token"), !legacy.isEmpty {
@@ -124,24 +172,70 @@ struct PairingFlow: Sendable {
         } else {
             return .failure(.malformedURL)
         }
+        // A hub that did not name itself in the claim (or a legacy token link) can
+        // still be asked. If it cannot answer the pairing stands without an id.
+        if config.hubId == nil { config.hubId = await fetchHubId(config) }
         // Only now, with the new pairing proven, does the old one go.
         // If the save fails the flow stops BEFORE pairing.json is written, so the
         // marker never names a pairing the Keychain does not hold.
         guard await commit(config) else { return .failure(.couldNotSave) }
-        await publishBinding(deviceId, base)
-        return .success(PairedHub(config: config, deviceId: deviceId))
+        await publishBinding(config)
+        return .success(PairedHub(config: config))
     }
 }
 
 enum PairingMarker {
-    /// Tell the Share Extension which pairing this phone is on, so it can stamp
-    /// new captures: the hub-minted per-pairing device id (non-secret; NEVER the
-    /// token) plus the hub's host as a display label. A legacy `#token=` pairing
-    /// has no such id, so the marker is cleared. Runs off the calling actor: it
-    /// is a small file write.
-    static func publish(deviceId: String?, baseURL: URL, store: CaptureStore?) async {
+    /// Tell the Share Extension which Mac this phone is on, so it can stamp new
+    /// captures: the hub's install id (non-secret; NEVER the token) plus the
+    /// hub's host as a display label. No known install id means no capture can be
+    /// bound to this Mac, so the marker is cleared. Runs off the calling actor:
+    /// it is a small file write.
+    static func publish(hubId: String?, baseURL: URL, store: CaptureStore?) async {
         await Task.detached(priority: .utility) {
-            try? store?.setCurrentHubBinding(deviceId, label: CaptureHub.label(for: baseURL))
+            try? store?.setCurrentHubBinding(hubId, label: CaptureHub.label(for: baseURL))
         }.value
     }
+
+    /// What launch must do to the marker so it agrees with the Keychain (S4: the
+    /// Keychain is the one source of truth; the marker is its cache).
+    enum Reconcile: Equatable {
+        case leave
+        case write(hubId: String, label: String?)
+        case clear
+    }
+
+    /// Pure. A read that FAILED never changes the marker (unreadable is not
+    /// "unpaired"); only a definite "no pairing" clears it, and a pairing whose
+    /// hub id is not known yet clears it too (nothing can be bound to it).
+    static func reconcile(keychain: KeychainLoad, marker: CapturePairingMarker?) -> Reconcile {
+        switch keychain {
+        case .unreadable:
+            return .leave
+        case .notFound:
+            return marker == nil ? .leave : .clear
+        case .found(let config):
+            guard let hubId = config.hubId, !hubId.isEmpty else {
+                return marker == nil ? .leave : .clear
+            }
+            let label = CaptureHub.label(for: config.baseURL)
+            if let marker, marker.hubBinding == hubId, marker.hubLabel == label { return .leave }
+            return .write(hubId: hubId, label: label)
+        }
+    }
+
+    static func apply(_ action: Reconcile, store: CaptureStore?) {
+        switch action {
+        case .leave: break
+        case .clear: try? store?.setCurrentHubBinding(nil)
+        case .write(let hubId, let label): try? store?.setCurrentHubBinding(hubId, label: label)
+        }
+    }
+}
+
+/// The outcome of reading the Keychain pairing. `unreadable` (locked, entitlement
+/// or I/O trouble) is NOT the same as `notFound`.
+enum KeychainLoad: Equatable {
+    case found(HubConfig)
+    case notFound
+    case unreadable
 }
