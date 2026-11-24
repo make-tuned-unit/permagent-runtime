@@ -97,7 +97,7 @@ pub fn spawn(_state: Arc<AppState>) {
     } else {
         tracing::info!(
             target: "permagentd::concierge",
-            "Concierge is off ({}=false) — triage loop idle until enabled in Settings → Features",
+            "Concierge is off ({}=false) — triage loop idle until enabled in Settings → Agents",
             concierge::CONCIERGE_ENABLED_KEY
         );
     }

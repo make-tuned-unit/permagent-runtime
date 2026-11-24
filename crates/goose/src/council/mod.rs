@@ -62,7 +62,7 @@ pub const SELF_KNOWLEDGE_FEATURE: FeatureDescriptor = FeatureDescriptor {
             body: "The Council is off until the user turns on council_enabled under \
                    Settings → Agents. A scanner of every connected chat model is \
                    switched on by them, never by you. Coding CLIs are not seats; \
-                   membership checkboxes on that same Features row exclude a provider. \
+                   membership checkboxes on that same Agents row exclude a provider. \
                    Tell them plainly that each session spends API credits on every \
                    seated model.",
             open_surface: Some(SurfaceRef {
