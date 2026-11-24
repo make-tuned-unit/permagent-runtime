@@ -23,6 +23,11 @@ const SEED_MARKER_KEY: &str = "onboarding_memories_seeded";
 /// Additive orientation (how to use the app). Separate marker so installs that
 /// already ran the v1 welcome set still get the map of current surfaces.
 const HOW_TO_USE_MARKER: &str = "onboarding_how_to_use_seeded";
+/// Corrective batch (2026-11-23): installs that ran onboarding before the Settings
+/// panes were renamed hold seed memories saying "Settings → Features", a pane that
+/// no longer exists, and `search_memory` recalls them. The keys are stable, so
+/// writing the current text under the same keys replaces the old content.
+const PANE_NAMES_MARKER: &str = "onboarding_pane_names_corrected_20261123";
 /// `source` tag recorded on every seeded memory.
 const SEED_SOURCE: &str = "permagent.onboarding";
 /// Episode every seeded memory is filed under — the first-run seeding itself.
@@ -76,6 +81,19 @@ const HOW_TO_USE_MEMORIES: &[SeedMemory] = &[SeedMemory {
                   The Council, council_status is the cheap live query; council_convene spends \
                   every seated chat model.",
 }];
+
+/// The seed memories that name a Settings pane, re-written under the corrective
+/// marker. Built from the live constants so the two cannot drift apart.
+const PANE_NAME_CORRECTIONS: &[SeedMemory] = &[
+    SeedMemory {
+        key: SEED_MEMORIES[2].key,
+        content: SEED_MEMORIES[2].content,
+    },
+    SeedMemory {
+        key: HOW_TO_USE_MEMORIES[0].key,
+        content: HOW_TO_USE_MEMORIES[0].content,
+    },
+];
 
 fn marker_set(key: &str) -> bool {
     Config::global().get_param::<bool>(key).unwrap_or(false)
@@ -134,6 +152,7 @@ pub async fn seed_onboarding_memories() {
         HOW_TO_USE_MEMORIES,
     )
     .await;
+    seed_batch(PANE_NAMES_MARKER, HOW_TO_USE_EPISODE_ID, PANE_NAME_CORRECTIONS).await;
 }
 
 #[cfg(test)]
@@ -174,5 +193,31 @@ mod tests {
         assert!(how.content.contains("The Council"));
         assert!(how.content.contains("council_status"));
         assert!(how.content.contains("Settings → Agents"));
+    }
+
+    /// Installs that already ran onboarding keep their old seed memories, because
+    /// the original markers never reset. The corrective batch must therefore use
+    /// its own marker, re-write the SAME keys (so the content is replaced, not
+    /// duplicated), and carry no retired pane name.
+    #[test]
+    fn pane_name_corrections_replace_the_old_seed_under_a_new_marker() {
+        assert_batch(PANE_NAME_CORRECTIONS);
+        assert_ne!(PANE_NAMES_MARKER, SEED_MARKER_KEY);
+        assert_ne!(PANE_NAMES_MARKER, HOW_TO_USE_MARKER);
+        for fix in PANE_NAME_CORRECTIONS {
+            assert!(
+                SEED_MEMORIES
+                    .iter()
+                    .chain(HOW_TO_USE_MEMORIES.iter())
+                    .any(|m| m.key == fix.key && m.content == fix.content),
+                "{} is not the live seed text under its own key",
+                fix.key
+            );
+        }
+        for m in SEED_MEMORIES.iter().chain(HOW_TO_USE_MEMORIES.iter()) {
+            for retired in ["Settings → Features", "Settings → Data sources", "Settings → Spend"] {
+                assert!(!m.content.contains(retired), "{} names {retired}", m.key);
+            }
+        }
     }
 }
