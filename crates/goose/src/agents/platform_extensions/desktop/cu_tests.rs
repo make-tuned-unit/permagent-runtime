@@ -462,7 +462,15 @@ fn planner_acts_on_safe_presses_and_gates_consequential_ones() {
         }
     ));
     assert!(matches!(
-        plan_press(&login(), &q("Sign In"), 10),
+        plan_press(
+            &login(),
+            &Query {
+                label: "Sign In".into(),
+                role: Some("AXButton".into()),
+                ..Default::default()
+            },
+            10
+        ),
         Plan::NeedsApproval {
             action_class: consequence::SUBMIT,
             ..
@@ -704,7 +712,7 @@ mod live_suite {
             {
                 if let Some(p) = step["path"].as_str() {
                     assert!(
-                        p.starts_with("$CU_ROOT/"),
+                        p == "$CU_ROOT" || p.starts_with("$CU_ROOT/"),
                         "{id}: path outside the temp root: {p}"
                     );
                 }
