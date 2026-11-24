@@ -1759,13 +1759,13 @@ async fn board_action(
     let evidence = match held_evidence {
         Some(e) if admitted => e,
         Some(e) if from_review => format!(
-            "Not yet checked against the source; review it before acting. {e}"
+            "Not checked against the source; review it before acting. {e}"
         ),
         Some(e) => format!(
             "Unverified legacy evidence; review the cited source before acting. {e}"
         ),
         None if from_review => {
-            "Not yet checked against the source; its evidence was not retained.".to_string()
+            "Not checked against the source; its evidence was not retained.".to_string()
         }
         None => "Unverified legacy action; its evidence was not retained.".to_string(),
     };
@@ -7622,14 +7622,14 @@ mod tests {
             assert_eq!(Some(&window.start), last.window_start.as_ref());
             assert_eq!(window.data_through, last.data_through);
             assert!(!identity.created_at.is_empty());
-            // The fresh evidence travels with it, labelled as not yet checked:
+            // The fresh evidence travels with it, labelled as not checked:
             // an analyst card has no admission receipt (a53fa9eac, fail closed
             // on unsupported evidence claims) until the analyst-action evidence
             // gate lands. It is NOT a legacy row, and must not read as one.
             assert_eq!(fresh.evidence_status, "unverified");
             assert_eq!(
                 fresh.evidence,
-                "Not yet checked against the source; review it before acting. 1200 pageviews"
+                "Not checked against the source; review it before acting. 1200 pageviews"
             );
             assert!(!fresh.evidence.contains("legacy"));
         }

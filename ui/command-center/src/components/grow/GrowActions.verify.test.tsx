@@ -439,7 +439,7 @@ describe('Verify change', () => {
       routeTo(data);
       await render(<GrowActions project={project} colors={colors} />);
 
-      expect(container.textContent).toContain('Not yet checked against the source');
+      expect(container.textContent).toContain('has not checked against the source');
       expect(container.textContent).not.toContain('I expect this to move');
       expect(container.textContent).not.toContain('I did this — start measuring');
       expect(container.querySelector('[data-testid="action-impact-confidence"]')).toBeNull();
@@ -493,7 +493,7 @@ describe('Verify change', () => {
       projectId="p1" action={standaloneVerifyAction(undefined)} colors={colors} onChanged={() => {}}
     />);
     expect(maybeButton('It did land — record my word')).toBeUndefined();
-    expect(container.textContent).toContain('before starting measurement');
+    expect(container.textContent).toContain('Grow can measure only copy tests for now');
   });
 
   it('will not check anything until the claim is pre-registered', async () => {

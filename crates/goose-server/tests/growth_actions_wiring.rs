@@ -900,7 +900,7 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         card["evidence"]
             .as_str()
             .unwrap()
-            .starts_with("Not yet checked against the source"),
+            .starts_with("Not checked against the source"),
         "{card}"
     );
     let replaced = growth_store::get(&pool, &reviewed.id, &stale.id)
