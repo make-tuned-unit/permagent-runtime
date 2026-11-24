@@ -21,11 +21,10 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         category: crate::agents::self_knowledge::FeatureCategory::Guard,
         what_it_does:
             "Automatic runs tool calls, Chat only makes none, Ask every time asks first and Smart \
-             approve only for sensitive ones (both locked in Settings for now). A per-tool \
-             Never allow holds even in Automatic",
+             approve only for sensitive ones. A per-tool Never allow holds even in Automatic",
         why_it_matters:
-            "You cannot loosen your mode (configure_propose). A denied call is the user's rule: \
-             say so, do not route around it",
+            "Changing your mode is a proposal the user approves (configure_propose). A denied \
+             call is the user's rule: say so, do not route around it",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };
