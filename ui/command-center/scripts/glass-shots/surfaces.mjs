@@ -1,0 +1,92 @@
+// Surface catalogue for the glass screenshot harness. Each surface is
+//   { id, group, how, sensitive?, run: async (page, h) => void }
+// `run` starts from a reset state (Home, nothing open) and leaves the surface
+// on screen; the harness screenshots afterwards. A throwing `run` is recorded
+// as "skipped" in manifest.json with the reason — never silently dropped.
+// Navigation is by accessible role/name only, so it survives restyling.
+
+const sb = (page, name) => page.getByRole('button', { name: new RegExp(`^${name}\\b`) }).first();
+export const go = async (page, name) => { await sb(page, name).click(); await page.waitForTimeout(1200); };
+const clickName = async (page, re, opts = {}) => { await page.getByRole('button', { name: re, ...opts }).first().click(); await page.waitForTimeout(700); };
+const clickText = async (page, text) => { await page.getByText(text, { exact: true }).locator('visible=true').first().click(); await page.waitForTimeout(700); };
+
+const settings = (key, label, sensitive) => ({
+  id: `settings-${key}`, group: 'Settings', how: `Sidebar Settings, then "${label}" in the Settings rail`, sensitive,
+  run: async (p) => { await go(p, 'Settings'); await clickName(p, new RegExp(`^${label}`)); await p.waitForTimeout(800); },
+});
+const history = (label) => ({
+  id: `history-${label.toLowerCase()}`, group: 'History', how: `Sidebar History, then the "${label}" segment`,
+  run: async (p) => { await go(p, 'History'); await clickText(p, label); },
+});
+const grow = (label) => ({
+  id: `grow-${label.toLowerCase()}`, group: 'Workspaces', how: `Sidebar Grow, then the "${label}" tab`,
+  run: async (p) => { await go(p, 'Grow'); await clickText(p, label); await p.waitForTimeout(800); },
+});
+
+// Projects remembers its open project across visits; always start from the list.
+const openHarbor = async (p) => {
+  await go(p, 'Projects');
+  const back = p.getByRole('button', { name: /All Projects/ }).first();
+  if (await back.isVisible().catch(() => false)) { await back.click(); await p.waitForTimeout(600); }
+  await clickName(p, /^Open project Harbor/); await p.waitForTimeout(1000);
+};
+
+export const SURFACES = [
+  // Boot / first run
+  { id: 'boot-unpaired', group: 'Boot', how: 'Open /ui/ in a browser with no stored token (phone / remote pairing page)', mode: 'unpaired', run: async () => {} },
+  { id: 'wizard-welcome', group: 'Boot', how: 'First run: /config/startup lacks wizard_complete (harness stubs the response)', mode: 'wizard', run: async () => {} },
+  { id: 'wizard-step-2', group: 'Boot', how: 'Wizard, "Get started" then step 2', mode: 'wizard', run: async (p) => { await clickName(p, /Get started/); } },
+
+  // Workspaces (sidebar rows)
+  { id: 'home', group: 'Workspaces', how: 'Sidebar Home (default landing)', run: async () => {} },
+  { id: 'home-layouts', group: 'Home overlays', how: 'Home header, "Layouts" popover', run: async (p) => { await clickName(p, /^Layouts/); } },
+  { id: 'home-overflow-menu', group: 'Home overlays', how: 'Home header, the three-dot overflow menu', run: async (p) => { await p.locator('[aria-label*="More"], [aria-label*="more"], [aria-haspopup="menu"]').first().click(); await p.waitForTimeout(600); } },
+  { id: 'home-customize', group: 'Home overlays', how: 'Home header, "Customize" (edit mode + add-card picker)', run: async (p) => { await clickName(p, /^Customize/); } },
+  { id: 'projects', group: 'Workspaces', how: 'Sidebar Projects', run: async (p) => { await go(p, 'Projects'); const back = p.getByRole('button', { name: /All Projects/ }).first(); if (await back.isVisible().catch(() => false)) { await back.click(); await p.waitForTimeout(600); } } },
+  { id: 'project-overview', group: 'Workspaces', how: 'Projects, open a project card (Overview tab)', run: async (p) => { await openHarbor(p); } },
+  { id: 'project-details', group: 'Workspaces', how: 'Project, "Details" tab', run: async (p) => { await openHarbor(p); await clickText(p, 'Details'); await p.waitForTimeout(800); } },
+  { id: 'project-kanban', group: 'Workspaces', how: 'Project, "Kanban" tab', run: async (p) => { await openHarbor(p); await clickText(p, 'Kanban'); await p.waitForTimeout(1200); } },
+  { id: 'card-detail-modal', group: 'Modals', how: 'Project Kanban, click a card (CardDetailModal)', run: async (p) => { await openHarbor(p); await clickText(p, 'Kanban'); await p.waitForTimeout(1000); await clickName(p, /^Open card /); await p.waitForTimeout(900); } },
+  { id: 'people', group: 'Workspaces', how: 'Sidebar People', run: async (p) => { await go(p, 'People'); await p.waitForTimeout(1200); } },
+  { id: 'people-list', group: 'Workspaces', how: 'People, "List" segment (directory)', run: async (p) => { await go(p, 'People'); await clickText(p, 'List'); await p.waitForTimeout(800); } },
+  { id: 'person-detail-modal', group: 'Modals', how: 'People, List, click a person (PersonDetailModal)', run: async (p) => { await go(p, 'People'); await clickText(p, 'List'); await p.waitForTimeout(800); await p.getByText('Mira Okafor').first().click(); await p.waitForTimeout(1200); } },
+  { id: 'build', group: 'Workspaces', how: 'Sidebar Build', run: async (p) => { await go(p, 'Build'); } },
+  grow('Actions'), grow('Results'), grow('Strategy'), grow('Calendar'), grow('Analytics'),
+  { id: 'finance-household', group: 'Workspaces', how: 'Sidebar Finance, "Household" tab', run: async (p) => { await go(p, 'Finance'); await clickText(p, 'Household'); } },
+  { id: 'finance-holdings', group: 'Workspaces', how: 'Finance, "Holdings" tab', run: async (p) => { await go(p, 'Finance'); await clickText(p, 'Holdings'); } },
+  { id: 'finance-research', group: 'Workspaces', how: 'Finance, "Research" tab', run: async (p) => { await go(p, 'Finance'); await clickText(p, 'Research'); } },
+  { id: 'automate-automations', group: 'Workspaces', how: 'Sidebar Automate, "Automations" tab', run: async (p) => { await go(p, 'Automate'); await clickText(p, 'Automations'); } },
+  { id: 'automate-activity', group: 'Workspaces', how: 'Automate, "Activity" tab', run: async (p) => { await go(p, 'Automate'); await clickText(p, 'Activity'); } },
+  { id: 'automate-skills', group: 'Workspaces', how: 'Automate, "Skills" tab', run: async (p) => { await go(p, 'Automate'); await clickText(p, 'Skills'); } },
+  { id: 'world', group: 'Workspaces', how: 'Sidebar World (Solar Forum, WebGL; may render software-only)', run: async (p) => { await go(p, 'World'); await p.waitForTimeout(3500); } },
+  { id: 'brain', group: 'Workspaces', how: 'Sidebar Brain', run: async (p) => { await go(p, 'Brain'); await p.waitForTimeout(1500); } },
+  { id: 'meeting-start-popover', group: 'Overlays', how: 'Sidebar Meetings row (MeetingStartPopover: pick project, Start)', run: async (p) => { await clickName(p, /^Meetings/); await p.waitForTimeout(900); } },
+  { id: 'meetings-library', group: 'Overlays', how: 'Sidebar, the list icon beside the Meetings row ("All meetings", activePanel=meetings)', run: async (p) => { await clickName(p, /^All meetings/); await p.waitForTimeout(1400); } },
+  { id: 'meeting-page', group: 'Overlays', how: 'All meetings, open a meeting row (MeetingPage)', run: async (p) => { await clickName(p, /^All meetings/); await p.waitForTimeout(1000); await p.getByText('Weekly product sync').first().click(); await p.waitForTimeout(1500); } },
+  history('Sessions'), history('Downloads'), history('Activity'), history('Spend'),
+  { id: 'notifications-tray', group: 'Overlays', how: 'Sidebar Notifications (tray)', run: async (p) => { await go(p, 'Notifications'); } },
+
+  // Settings
+  settings('preferences', 'Preferences'), settings('agent', 'Persona'), settings('agents', 'Agents'),
+  settings('memory', 'Memory'), settings('autonomy', 'Autonomy'), settings('tools', 'Tools'),
+  settings('models', 'Models'), settings('keys', 'API keys', true), settings('devices', 'Devices', true),
+  settings('services', 'Services'), settings('appearance', 'Appearance'), settings('shortcuts', 'Shortcuts'),
+  settings('privacy', 'Privacy', true),
+
+  // Chat
+  { id: 'chat-launcher', group: 'Chat', how: 'Floating "Chat with <agent>" button, bottom right (visible on Home)', run: async () => {} },
+  { id: 'chat-dock-open', group: 'Chat', how: 'Click "Chat with <agent>" (ChatDock opens at the right)', run: async (p) => { await clickName(p, /^Chat with /); await p.waitForTimeout(1500); } },
+  { id: 'chat-dock-session-picker', group: 'Chat', how: 'Chat dock, session picker', run: async (p) => { await clickName(p, /^Chat with /); await p.waitForTimeout(1200); await p.locator('[aria-label*="session" i], [aria-label*="history" i]').first().click(); await p.waitForTimeout(800); } },
+  { id: 'chat-window', group: 'Chat', how: 'Detached chat window: /ui/?view=chat', url: '?view=chat', run: async (p) => { await p.waitForTimeout(1500); } },
+  { id: 'pane-window', group: 'Chat', how: 'Detached pane window: /ui/?view=pane (no pane payload; shows its empty state)', url: '?view=pane', run: async (p) => { await p.waitForTimeout(1200); } },
+];
+
+export const KNOWN_UNCAPTURED = [
+  'Toast stack and the activePanel=skills overlay: only reachable through the zustand store / agent events, which the bundle does not expose to the page.',
+  'Goal detail modal (GoalDetailModalHost): needs a goal card in Review; no fixture seeded.',
+  'Decision inbox / review (dashboard/decisions): needs pending decisions; seed more via sqlite to capture.',
+  'Terminal and Browser panes (terminal/, browser/): native Tauri webviews / PTY, not renderable in a browser.',
+  'Call-offer rail and meeting recorder popovers (voice/): need native call detection / microphone.',
+  'Provider modals (ConfigureProviderModal, AddCustomProviderModal): reachable from Settings > Models with provider rows; not scripted.',
+  'World sub-places (PlacePanel, WorldAppearance, PickerHUD): WebGL; only the World entry view is captured.',
+];
