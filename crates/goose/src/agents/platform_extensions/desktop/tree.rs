@@ -246,16 +246,15 @@ const META_WORDS: &[&str] = &[
     "title",
     "description",
     "id",
-    "type",
-    "count",
-    "length",
     "policy",
     "rules",
     "requirements",
 ];
 
-/// A chat/search composer that merely mentions a secret-ish channel or query
-/// ("Message #secret-ops", "Search passwords").
+/// A chat composer that merely names a secret-ish channel or contact
+/// ("Message #secret-ops", "Reply to @password"). Only the `#`/`@` mention is
+/// dropped; the rest of the label is still checked, so "Write the verification
+/// code" and "Send to card number" stay secrets.
 const COMPOSER_LEADS: &[&str] = &[
     "message", "reply", "chat", "send", "write", "search", "find", "compose", "filter",
 ];
@@ -271,30 +270,61 @@ pub fn sensitive_label_kind(label: &str) -> Option<&'static str> {
     sensitive_label_kind_in(label, &[])
 }
 
+/// Remove `#channel` / `@contact` mentions (a mention is `#`/`@` followed by
+/// word characters, `-` or `_`).
+fn strip_mentions(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut in_mention = false;
+    for c in label.chars() {
+        if c == '#' || c == '@' {
+            in_mention = true;
+            out.push(' ');
+        } else if in_mention && (c.is_alphanumeric() || c == '-' || c == '_') {
+            // swallowed
+        } else {
+            in_mention = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Words that mark a neighbouring label as part of a payment form.
+const PAYMENT_WORDS: &[&str] = &["card", "cvv", "cvc", "expiry", "expiration", "expires"];
+
 /// Words that mark a neighbouring label as part of an address form.
 const ADDRESS_WORDS: &[&str] = &[
     "address", "street", "city", "state", "country", "zip", "postal", "postcode", "district",
     "town", "village", "landmark", "locality",
 ];
 
+/// Real address context: at least TWO neighbouring address fields (every
+/// checkout form has a lone "country"), and no payment field among them (a
+/// payment form is never an address form).
 fn has_address_context(context: &[&str]) -> bool {
-    context.iter().any(|l| {
-        tokens(l)
-            .iter()
-            .any(|t| ADDRESS_WORDS.contains(&t.as_str()))
-    })
+    let mut address_fields = 0;
+    for l in context {
+        let toks = tokens(l);
+        if toks.iter().any(|t| PAYMENT_WORDS.contains(&t.as_str())) {
+            return false;
+        }
+        if toks.iter().any(|t| ADDRESS_WORDS.contains(&t.as_str())) {
+            address_fields += 1;
+        }
+    }
+    address_fields >= 2
 }
 
 /// [`sensitive_label_kind`] with the labels of the field's neighbours. An
 /// Indian "PIN code" is a postal code when the fields around it are address
 /// fields; on its own ("Enter your PIN code") it stays a secret.
 pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static str> {
-    let toks = tokens(label);
+    let mut toks = tokens(label);
     if toks
         .first()
         .is_some_and(|t| COMPOSER_LEADS.contains(&t.as_str()))
     {
-        return None;
+        toks = tokens(&strip_mentions(label));
     }
     for t in &toks {
         if let Some((_, kind)) = SENSITIVE_ALIASES.iter().find(|(a, _)| a == t) {
@@ -314,7 +344,11 @@ pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static
                 continue;
             }
             let next = toks.get(i + phrase.len()).map(String::as_str);
-            if next.is_some_and(|n| META_WORDS.contains(&n)) {
+            // Only a meta word that ENDS the label right after the phrase
+            // ("secret name", "API key id") names a secret rather than holds one.
+            if next.is_some_and(|n| META_WORDS.contains(&n))
+                && i + phrase.len() + 1 == toks.len()
+            {
                 continue;
             }
             if phrase.len() == 1
@@ -937,10 +971,13 @@ mod tests {
             "Secret name",
             "Password label",
             "API key id",
-            "Message #secrets",
-            "Message #api-keys",
+            // Singular, so these only pass through the #/@ mention rule (the
+            // plural forms matched nothing even without it).
+            "Message #secret",
+            "Message #api-key",
             "Message #secret-ops",
-            "Search passwords",
+            "Reply to @password",
+            "Search #password",
             "Reply to Pin",
         ] {
             assert_eq!(sensitive_label_kind(label), None, "{label}");
@@ -952,6 +989,19 @@ mod tests {
             "Password",
             "Enter your PIN",
             "Enter your PIN code",
+            // S8: the composer rule checks the whole label, not its first word.
+            "Write the verification code",
+            "Send to card number",
+            "Find your API key",
+            "Search password",
+            "Message #general card number",
+            // S8: ambiguous words are not meta words.
+            "Card number (type without spaces)",
+            "PIN (length 4)",
+            "API key (type or paste)",
+            "Secret count",
+            "Password type",
+            "Secret name for the new item",
         ] {
             assert!(sensitive_label_kind(label).is_some(), "{label}");
         }
@@ -961,6 +1011,12 @@ mod tests {
     fn pin_code_is_a_postal_code_only_among_address_fields() {
         assert!(sensitive_label_kind_in("PIN code", &[]).is_some());
         assert!(sensitive_label_kind_in("PIN code", &["Card holder"]).is_some());
+        // S8: one country field is on every checkout form; it is not an address form.
+        assert!(sensitive_label_kind_in("PIN code", &["Country"]).is_some());
+        assert!(sensitive_label_kind_in("PIN code", &["Country", "Card holder"]).is_some());
+        // Two address fields plus a payment field: a payment form, still a secret.
+        assert!(sensitive_label_kind_in("PIN code", &["City", "State", "Card number"]).is_some());
+        assert_eq!(sensitive_label_kind_in("PIN code", &["City", "State"]), None);
         let address = ["Street address", "City", "State"];
         assert_eq!(sensitive_label_kind_in("PIN code", &address), None);
         // The context never rescues a real secret.
