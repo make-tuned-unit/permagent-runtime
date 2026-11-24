@@ -47,21 +47,18 @@ struct YourMacCard: View {
                         Text("Your Mac")
                             .font(.brandHeadline)
                             .foregroundStyle(ChatSurface.text)
-                        // When the Mac can't be reached the status line already
-                        // names the host; repeating it above would be noise.
-                        if link.state == .connected || link.state == .checking || link.host == nil {
-                            Text(link.host ?? "Not paired")
-                                .font(.jetbrainsMono(12))
-                                .foregroundStyle(ChatSurface.muted)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
                         statusLine
+                        // The full address, quiet, on one line (never wraps mid-word).
+                        Text(link.host ?? "Not paired")
+                            .font(.brandCaption)
+                            .foregroundStyle(ChatSurface.dim)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Your Mac, \(link.host ?? "not paired"). \(statusText)")
+                .accessibilityLabel("Your Mac, \(link.host ?? "not paired"). \(spokenStatus)")
 
                 Button {
                     showingRepair = true
@@ -90,12 +87,26 @@ struct YourMacCard: View {
         }
     }
 
+    /// First DNS label ("jesses-mac-mini-1"); the full host is on the line below.
+    private var shortName: String? {
+        link.host.flatMap { $0.split(separator: ".").first.map(String.init) }
+    }
+
+    /// Spoken label keeps the full host.
+    private var spokenStatus: String {
+        switch link.state {
+        case .checking, .connected: statusText
+        case .unreachable: "Can’t reach \(link.host ?? "your Mac")"
+        case .rejected: "\(link.host ?? "Your Mac") no longer accepts this phone"
+        }
+    }
+
     private var statusText: String {
         switch link.state {
         case .checking: "Checking"
         case .connected: "Connected"
-        case .unreachable: "Can’t reach \(link.host ?? "your Mac")"
-        case .rejected: "\(link.host ?? "Your Mac") no longer accepts this phone"
+        case .unreachable: "Can’t reach \(shortName ?? "your Mac")"
+        case .rejected: "\(shortName ?? "Your Mac") no longer accepts this phone"
         }
     }
 
@@ -105,8 +116,10 @@ struct YourMacCard: View {
                 .fill(dot)
                 .frame(width: 7, height: 7)
             Text(statusText)
-                .font(link.state == .unreachable || link.state == .rejected ? .jetbrainsMono(12) : .brandCaption)
-                .foregroundStyle(link.state == .connected || link.state == .checking ? ChatSurface.muted : Brand.danger)
+                .font(.brandCaption)
+                .foregroundStyle(ChatSurface.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 
