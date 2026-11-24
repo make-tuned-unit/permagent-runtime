@@ -232,6 +232,20 @@ enum PairingMarker {
     }
 }
 
+/// Compare-and-swap for "add the hub id to the pairing the phone holds": the id was
+/// learned over the network, so by the time it arrives the owner may have re-paired.
+/// The update applies only if the Keychain STILL holds exactly the pairing the id
+/// was asked for; otherwise it is dropped, never written over the newer pairing.
+enum PairingHubIdUpdate {
+    /// The pairing to save, or nil when the Keychain no longer holds `expected`.
+    static func updated(current: KeychainLoad, expected: HubConfig, hubId: String) -> HubConfig? {
+        guard !hubId.isEmpty, case .found(let now) = current, now == expected else { return nil }
+        var next = expected
+        next.hubId = hubId
+        return next
+    }
+}
+
 /// The outcome of reading the Keychain pairing. `unreadable` (locked, entitlement
 /// or I/O trouble) is NOT the same as `notFound`.
 enum KeychainLoad: Equatable {

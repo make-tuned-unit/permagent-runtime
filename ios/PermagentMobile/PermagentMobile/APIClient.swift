@@ -18,6 +18,18 @@ actor APIClient {
         return true
     }
 
+    /// Add a learned hub id to the pairing the phone holds, ONLY if the Keychain still
+    /// holds exactly `expected` (compare-and-swap). The whole check-and-save runs
+    /// inside the actor with no suspension point, so a re-pair (`pair`) cannot land
+    /// between the check and the write. Returns the saved pairing, or nil when the
+    /// owner re-paired meanwhile (the stale id is dropped) or the Keychain refused.
+    func setHubId(_ hubId: String, ifPairingIs expected: HubConfig) -> HubConfig? {
+        guard let next = PairingHubIdUpdate.updated(current: KeychainStore.loadResult(), expected: expected, hubId: hubId),
+              KeychainStore.save(next) else { return nil }
+        config = next
+        return next
+    }
+
     func loadSavedPairing() {
         #if DEBUG
         if DesignPreview.enabled { return }

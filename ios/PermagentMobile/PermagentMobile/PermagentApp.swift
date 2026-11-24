@@ -300,17 +300,20 @@ final class HubSession: ObservableObject {
     /// learn the hub's install id for a pairing made before the hub returned one.
     /// Never clears the marker because a Keychain read failed.
     static func reconcileCaptureMarker(store: CaptureStore? = CaptureStore.appGroup()) async {
-        var load = KeychainStore.loadResult()
-        // A pairing without an install id asks the hub (one short request). The
-        // pairing itself is untouched except for the extra id, saved atomically.
-        if case .found(var config) = load, config.hubId == nil,
-           let learned = await fetchHubId(config: config) {
-            config.hubId = learned
-            if await APIClient.shared.pair(config) { load = .found(config) }
+        // A pairing without an install id asks the hub (one short request). The id
+        // arrives later, so the owner may have re-paired in between: it is saved only
+        // if the Keychain STILL holds the pairing it was asked for (compare-and-swap
+        // inside APIClient), never written over a newer pairing.
+        if case .found(let original) = KeychainStore.loadResult(), original.hubId == nil,
+           let learned = await fetchHubId(config: original),
+           await APIClient.shared.setHubId(learned, ifPairingIs: original) != nil {
+            // saved: the same pairing, now carrying the hub id
         }
+        // Decide from a FRESH read, with no suspension point between the read and
+        // the write, so a stale snapshot can never rewrite the marker.
+        let load = KeychainStore.loadResult()
         if case .found(let config) = load { WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId) }
-        let marker = await Task.detached(priority: .utility) { store?.currentPairing() }.value
-        PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: marker), store: store)
+        PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: store?.currentPairing()), store: store)
     }
 
     /// `GET /api/hub/identity` with the pairing's own bearer: the hub's install id,

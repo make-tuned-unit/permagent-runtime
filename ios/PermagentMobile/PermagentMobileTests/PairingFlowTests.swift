@@ -290,3 +290,36 @@ final class PairingMarkerReconcileTests: XCTestCase {
         XCTAssertNil(store.currentHubBinding())
     }
 }
+
+// The hub id arrives over the network; the owner may have re-paired meanwhile (review S2).
+final class PairingHubIdUpdateTests: XCTestCase {
+    private let a = HubConfig(baseURL: URL(string: "http://mac-a.ts.net")!, token: "tok-A", deviceId: "dev-A")
+    private let b = HubConfig(baseURL: URL(string: "http://mac-b.ts.net")!, token: "tok-B", deviceId: "dev-B", hubId: "hub-B")
+
+    func testTheIdIsAddedWhenTheKeychainStillHoldsThePairingItWasAskedFor() {
+        let next = PairingHubIdUpdate.updated(current: .found(a), expected: a, hubId: "hub-A")
+        XCTAssertEqual(next, HubConfig(baseURL: a.baseURL, token: "tok-A", deviceId: "dev-A", hubId: "hub-A"))
+    }
+
+    func testARePairInTheMeantimeWinsAndTheStaleIdIsDropped() {
+        // The id was fetched for pairing A, but the Keychain now holds pairing B.
+        XCTAssertNil(PairingHubIdUpdate.updated(current: .found(b), expected: a, hubId: "hub-A"),
+                     "the old pairing must never be written back over the new one")
+    }
+
+    func testAChangedTokenOrDeviceForTheSameHostIsAlsoANewPairing() {
+        var rotated = a; rotated.token = "tok-A2"
+        XCTAssertNil(PairingHubIdUpdate.updated(current: .found(rotated), expected: a, hubId: "hub-A"))
+        var other = a; other.deviceId = "dev-A2"
+        XCTAssertNil(PairingHubIdUpdate.updated(current: .found(other), expected: a, hubId: "hub-A"))
+    }
+
+    func testAnUnreadableOrMissingKeychainNeverReceivesAWrite() {
+        XCTAssertNil(PairingHubIdUpdate.updated(current: .unreadable, expected: a, hubId: "hub-A"))
+        XCTAssertNil(PairingHubIdUpdate.updated(current: .notFound, expected: a, hubId: "hub-A"))
+    }
+
+    func testAnEmptyIdIsNotAnId() {
+        XCTAssertNil(PairingHubIdUpdate.updated(current: .found(a), expected: a, hubId: ""))
+    }
+}
