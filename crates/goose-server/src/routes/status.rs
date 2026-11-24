@@ -113,6 +113,9 @@ async fn run_tailscale(bin: &str, args: &[&str]) -> TailscaleRun {
 type CachedJson = std::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>;
 static STATUS_CACHE: CachedJson = std::sync::Mutex::new(None);
 static ACCESS_CACHE: CachedJson = std::sync::Mutex::new(None);
+/// Bumped whenever Serve is about to change, so a GET that started before the
+/// change cannot re-cache its stale answer after the PUT wrote the fresh one.
+static ACCESS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn cache_get(cache: &CachedJson) -> Option<serde_json::Value> {
     let guard = cache.lock().ok()?;
@@ -215,6 +218,7 @@ async fn tailnet_access_get() -> Json<serde_json::Value> {
     if let Some(v) = cache_get(&ACCESS_CACHE) {
         return Json(v);
     }
+    let generation = ACCESS_GEN.load(std::sync::atomic::Ordering::SeqCst);
     let bin = tailscale_bin().await;
     let serve = match &bin {
         Some(b) => read_serve_state(b).await,
@@ -225,7 +229,9 @@ async fn tailnet_access_get() -> Json<serde_json::Value> {
         "serve_url": serve,
         "available": bin.is_some(),
     });
-    cache_put(&ACCESS_CACHE, &v);
+    if ACCESS_GEN.load(std::sync::atomic::Ordering::SeqCst) == generation {
+        cache_put(&ACCESS_CACHE, &v);
+    }
     Json(v)
 }
 
@@ -256,6 +262,7 @@ async fn tailnet_access_put(
     };
 
     // State is about to change; never serve a stale cached answer after this.
+    ACCESS_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     *ACCESS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let out = match run_tailscale(&bin, &args).await {
         TailscaleRun::Done(out) => out,
