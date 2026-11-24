@@ -79,8 +79,8 @@ fn tailscale_command(bin: &str) -> std::process::Command {
 
 /// Async variant of [`tailscale_command`]; killed if the future is dropped.
 fn tailscale_tokio_command(bin: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(bin);
-    cmd.env("TAILSCALE_BE_CLI", "1").kill_on_drop(true);
+    let mut cmd = tokio::process::Command::from(tailscale_command(bin));
+    cmd.kill_on_drop(true);
     cmd
 }
 
