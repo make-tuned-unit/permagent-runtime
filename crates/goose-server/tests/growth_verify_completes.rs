@@ -102,7 +102,9 @@ fn seed(title: &str) -> ActionSeed {
         // reads it from — the generator is told to name the concrete file.
         recommendation: "Add an FAQPage block to src/pages/index.astro".into(),
         category: Some("aeo".into()),
-        artifact_kind: Some("prompt".into()),
+        // The verify gate also requires the row to be the text change the
+        // copy receipt is minted for.
+        artifact_kind: Some("source_text_change".into()),
         artifact: None,
         target_metric: Some("sessions".into()),
         target_dir: Some("up".into()),

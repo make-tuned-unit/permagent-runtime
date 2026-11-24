@@ -3412,7 +3412,11 @@ fn has_current_implementation_admission(
             return false;
         }
         let receipt = prose.admission_receipt.as_deref();
+        // The receipt alone is not enough: the row must also be the text
+        // change the receipt is minted for, so the gate does not rest on
+        // fingerprint uniqueness (a same-fingerprint analyst row, say).
         receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
+            && action.artifact_kind.as_deref() == Some("source_text_change")
     })
 }
 
@@ -6362,6 +6366,7 @@ mod tests {
     fn only_currently_admitted_suggestions_can_start_measurement() {
         let mut action = row(Some(("sessions", "down")), None);
         action.fingerprint = "current-fingerprint".into();
+        action.artifact_kind = Some("source_text_change".into());
         action.verified_at = None;
         let legacy = ActionsCache {
             prose: vec![CachedProse {
@@ -6403,6 +6408,17 @@ mod tests {
             ..Default::default()
         };
         assert!(can_start_measurement(&action, &copy_hypothesis));
+
+        // The receipt is not enough on its own: a row that is not the text
+        // change it is minted for (same fingerprint, other kind) is refused.
+        for kind in [Some("prompt"), Some("none"), None] {
+            let mut other = action.clone();
+            other.artifact_kind = kind.map(str::to_string);
+            assert!(
+                !can_start_measurement(&other, &copy_hypothesis),
+                "a copy receipt must not admit a {kind:?} row"
+            );
+        }
 
         action.verified_at = Some("2026-08-11T14:00:00Z".into());
         assert!(can_start_measurement(&action, &ActionsCache::default()));
