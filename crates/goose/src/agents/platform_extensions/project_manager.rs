@@ -464,7 +464,8 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         id: "grow",
         display_name: "Grow tab",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "A per-project go-to-market workspace: strategy pillars (audience, value \
+        what_it_does: "Per-project go-to-market workspace; only the owner can Send, Verify or mark Done a \
+             copy-test suggestion. You cannot do any of the three. Its strategy pillars (audience, value \
              proposition, positioning, channels, content) you think through with the user; \
              set_project_brand for THIS project's voice, origin, and palette; a content \
              calendar of drafted posts you run as a loop — social_content_brief, card_create \
@@ -480,14 +481,13 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              shows the project's real visitor and traffic numbers — from the daemon's own \
              first-party collector, or from a provider the user already has (Plausible or \
              GoatCounter) — with any post or outreach you draft written in a crisp human voice, \
-             never chatbot boilerplate. Grow also ranks suggestions as cards that move \
-             suggested, started, done, verified, measuring, judged. Only a copy-test suggestion \
-             (a wording change checked against the project's source) can be Sent as one coding \
-             goal, Started, marked Done and Verified as shipped; Send is the owner's \
-             alone and lands only after their Approve and an independent review. Analyst cards \
-             are marked not yet checked against the source and cannot be sent or verified yet. \
-             Read them with observe_app surface grow (project scope); you cannot Send, Verify \
-             or mark one Done",
+             never chatbot boilerplate. Grow also ranks suggestions as cards that move through \
+             suggested, in_progress, done, verified, measuring, judged. Any suggestion can be \
+             Started or dismissed; only a copy-test suggestion (a wording change checked against \
+             the project's source) can be Sent as one coding goal, marked Done or Verified as \
+             shipped, all by the owner, and Send lands only after their Approve and an \
+             independent review. Analyst cards read Not yet checked against the source and cannot \
+             be sent or verified yet. Read them with observe_app surface grow (project scope)",
         why_it_matters:
             "It is where the user takes a project to market with you. When they want to reach an \
              audience, plan a launch, or draft a post, bring them here, draft in their voice, \
@@ -574,16 +574,15 @@ pub const DEVICES_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         display_name: "Devices",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "Settings → Devices pairs the user's other devices to this machine (the hub): it \
-             names the device and mints a pairing URL carrying a one-time claim code (single \
+            "Settings → Devices pairs other devices to the hub; only the hub's own app can pair or \
+             manage them. It names the device and mints a pairing URL carrying a one-time claim code (single \
              use, ten-minute expiry) that the device exchanges for its own bearer token, \
              auto-fills the hub's Tailscale MagicDNS name when a tailnet is detected, and any \
              browser on the tailnet that opens the URL becomes a full Permagent client with a \
              token of its own. Paired devices are listed by name \
              with a last-seen time, and each one is revocable — the user can name a device, see \
-             when it last connected, and revoke its access from this surface. Only the hub's \
-             own app (its master token) can pair or manage devices: a paired device can rename \
-             or revoke only itself and cannot pair or revoke any other device. A paired phone can mint a \
+             when it last connected, and revoke its access from this surface. A paired \
+             device (not the hub's master token) can rename or revoke only itself. A paired phone can mint a \
              voice-only credential for its own Apple Watch (named \"<phone> Watch\", 30 days, \
              revocable, accepted only by the voice connection). One Brain on the hub — other \
              devices connect to it, nothing syncs",
@@ -626,14 +625,15 @@ pub const IOS_COMPANION_FEATURE: crate::agents::self_knowledge::FeatureDescripto
         display_name: "iOS companion",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "A native iPhone app that is a pocket client of the hub — paired by pasting the \
-             Settings → Devices URL. From it the user chats with you live (the phone and the \
+            "iPhone and Apple Watch pocket client of the hub, paired by pasting the \
+             Settings → Devices URL. From the phone the user chats with you live (the phone and the \
              desktop are the same sessions on the same daemon), sees decisions pending and goals \
              in flight, dictates a note that the hub transcribes with its own local Whisper \
              (no cloud speech-to-text) and files as a project note, records a whole meeting \
              (Notes tab) for the hub to transcribe, talks to you by voice, and manages agents, \
-             automations and the model from Control. Its Apple Watch app (chat orb, note \
-             dictation) goes through the phone and holds only a voice-only credential. Everything you do from the \
+             automations and the model from Control. The Watch app (chat orb, note \
+             dictation) talks to the hub directly with a voice-only credential, through the phone \
+             when that fails; notes go through the phone. Everything you do from the \
              phone acts on the hub and every connected screen renders it live; the phone keeps \
              its pairing token in the Keychain and holds no user data except \
              a recording not yet sent to the hub, which it keeps until the hub has returned its \

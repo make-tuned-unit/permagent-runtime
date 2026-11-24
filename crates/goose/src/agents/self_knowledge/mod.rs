@@ -1503,7 +1503,7 @@ mod tests {
 
     /// The gate table IS the set of switches Settings → Agents renders. When a
     /// worker gains or loses a gate here,
-    /// `ui/command-center/src/components/settings/features/features.ts` must
+    /// `ui/command-center/src/components/settings/workerGates.ts` must
     /// move with it, or the pane will be missing a switch the daemon honours —
     /// which is exactly how the Guard came to have no toggle outside the Models
     /// pane.
@@ -2669,9 +2669,10 @@ mod tests {
         // suggestions can be Sent, Started, Verified and Done; analyst cards
         // are not yet checked against the source and cannot be sent or verified.
         assert!(brief.contains("copy-test suggestion"));
-        assert!(brief.contains("not yet checked against the source"));
+        assert!(brief.contains("Not yet checked against the source"));
         assert!(brief.contains("cannot be sent or verified yet"));
-        assert!(brief.contains("you cannot Send, Verify or mark one Done"));
+        assert!(brief.contains("only the owner can Send, Verify or mark Done"));
+        assert!(brief.contains("Any suggestion can be Started or dismissed"));
         assert!(
             brief.contains("title and body stay")
                 || brief.contains("without rewriting the copy")
