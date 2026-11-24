@@ -103,4 +103,15 @@ describe('Devices pairing base', () => {
     await createLink();
     expect(container.textContent).toContain('http://100.64.0.5:4000/ui/#claim=abc123');
   });
+
+  it('withholds the QR when only the MagicDNS name is known (Serve off)', async () => {
+    mockHub({ enabled: false, serve_url: null }, 'mac.tail1.ts.net');
+    await render();
+    await createLink();
+    expect(container.querySelector('[data-testid="pairing-needs-remote"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('#claim=');
+    const input = container.querySelector('input[placeholder="mac.tail1.ts.net"]') as HTMLInputElement | null;
+    expect(input).not.toBeNull();
+    expect(input!.value).toBe('');
+  });
 });

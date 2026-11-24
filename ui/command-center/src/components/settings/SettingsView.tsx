@@ -2083,7 +2083,6 @@ export function DevicesPanel() {
     apiFetch<{ installed: boolean; running: boolean; magic_dns_name: string | null }>('/api/tailnet/status')
       .then(t => {
         setTailnet(t);
-        if (t.magic_dns_name) setHost(t.magic_dns_name);
       })
       .catch(() => setTailnet(null));
   }, []);
@@ -2313,7 +2312,7 @@ export function DevicesPanel() {
             </span>
           </div>
         </Row>
-        <Row label="Tailnet" hint={tailnet?.running ? 'Detected — address filled in automatically.' : tailnet?.installed ? 'Tailscale is installed but not connected.' : 'Tailscale not detected on this machine.'}>
+        <Row label="Tailnet" hint={tailnet?.running ? 'Detected — turn on Remote access to publish this Mac on it.' : tailnet?.installed ? 'Tailscale is installed but not connected.' : 'Tailscale not detected on this machine.'}>
           {tailnet?.running ? (
             <span style={{ fontSize: textSize.caption, color: colors.accentText }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
           ) : (
@@ -2352,7 +2351,7 @@ export function DevicesPanel() {
           <TextInput
             value={access?.serve_url ?? host}
             onChange={setHost}
-            placeholder="my-mac.tailnet-name.ts.net"
+            placeholder={tailnet?.magic_dns_name ?? 'my-mac.tailnet-name.ts.net'}
             disabled={!!access?.serve_url}
           />
         </Row>
