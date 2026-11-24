@@ -22,6 +22,8 @@ struct PairingView: View {
     @State private var cameraState: CameraState = .checking
     @State private var scannerID = UUID()
     @State private var isPairing = false
+    /// A link to a different host, waiting for the owner's yes.
+    @State private var pendingSwitch: (link: String, change: HubSwitch)?
     /// Bumped by a failed pairing attempt only (never a keystroke) — drives the shake.
     @State private var shakeCount = 0
 
@@ -124,6 +126,20 @@ struct PairingView: View {
             }
         }
         .task { await prepareCamera() }
+        .alert(
+            "Pair with \(pendingSwitch?.change.newHost ?? "this Mac") instead of \(pendingSwitch?.change.currentHost ?? "your current Mac")?",
+            isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } })
+        ) {
+            Button("Pair") {
+                if let link = pendingSwitch?.link {
+                    pendingSwitch = nil
+                    Task { await pair(using: link, confirmed: true) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingSwitch = nil; scannerID = UUID() }
+        } message: {
+            Text("This phone will stop talking to \(pendingSwitch?.change.currentHost ?? "your current Mac") once the new pairing connects.")
+        }
     }
 
     @ViewBuilder
@@ -218,8 +234,12 @@ struct PairingView: View {
         }
     }
 
-    private func pair(using value: String) async {
-        guard !isPairing else { return }
+    private func pair(using value: String, confirmed: Bool = false) async {
+        guard !isPairing, pendingSwitch == nil else { return }
+        if !confirmed, let change = await session.switchConfirmation(for: value) {
+            pendingSwitch = (value, change)
+            return
+        }
         isPairing = true
         errorMessage = nil
         let result = await session.pair(from: value)

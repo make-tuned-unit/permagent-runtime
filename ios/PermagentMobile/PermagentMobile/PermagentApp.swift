@@ -250,6 +250,13 @@ final class HubSession: ObservableObject {
         return .success(())
     }
 
+    /// Non-nil when `link` points at a different host than the current pairing:
+    /// the UI asks before spending the claim code.
+    func switchConfirmation(for link: String) async -> HubSwitch? {
+        let current = await APIClient.shared.currentConfig().flatMap { HubAddress.displayHost(for: $0.baseURL) }
+        return HubSwitch.confirmation(currentHost: current, link: link)
+    }
+
     /// A legacy `#token=` pairing has no claim to exchange; prove the token by
     /// asking a route that REQUIRES it (`/status` is public and ignores it).
     static func verifyToken(_ config: HubConfig) async -> Result<Void, PairingError> {

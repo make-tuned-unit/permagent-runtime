@@ -25,6 +25,23 @@ final class HubAddressTests: XCTestCase {
     }
 }
 
+final class HubSwitchTests: XCTestCase {
+    func testSameHostNeverAsks() {
+        XCTAssertNil(HubSwitch.confirmation(currentHost: "mac.ts.net", link: "http://mac.ts.net/ui/#claim=a"))
+        XCTAssertNil(HubSwitch.confirmation(currentHost: "Mac.TS.net", link: "http://mac.ts.net:3001/ui/#claim=a"), "case and port do not make a different Mac")
+    }
+
+    func testDifferentHostAsksAndNamesBoth() {
+        let change = HubSwitch.confirmation(currentHost: "old-mac.ts.net", link: "http://new-mac.ts.net/ui/#claim=a")
+        XCTAssertEqual(change, HubSwitch(newHost: "new-mac.ts.net", currentHost: "old-mac.ts.net"))
+    }
+
+    func testFirstPairingAndUnreadableLinksNeverAsk() {
+        XCTAssertNil(HubSwitch.confirmation(currentHost: nil, link: "http://new-mac.ts.net/ui/#claim=a"))
+        XCTAssertNil(HubSwitch.confirmation(currentHost: "old-mac.ts.net", link: ""), "a malformed link gets the normal error, not a prompt")
+    }
+}
+
 final class HubRoutesTests: XCTestCase {
     func testTokenProbeIsNotThePublicStatusRoute() {
         // /status ignores the bearer, so it can never answer 401 and proves nothing about a token.

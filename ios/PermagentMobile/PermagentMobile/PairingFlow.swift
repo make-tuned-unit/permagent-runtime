@@ -59,6 +59,20 @@ enum HubAddress {
     }
 }
 
+/// Re-pairing to a DIFFERENT host is a switch, not a repair, so it is confirmed
+/// before the single-use claim is spent. Same host (or nothing paired yet, or a
+/// link we can't read) needs no prompt.
+struct HubSwitch: Equatable {
+    let newHost: String
+    let currentHost: String
+
+    static func confirmation(currentHost: String?, link: String) -> HubSwitch? {
+        guard let current = currentHost.flatMap({ HubAddress.displayHost(from: $0) }),
+              let new = HubAddress.displayHost(from: link) else { return nil }
+        return new == current ? nil : HubSwitch(newHost: new, currentHost: current)
+    }
+}
+
 struct PairingClaim: Equatable, Sendable {
     let token: String
     /// The hub-minted per-pairing device id; nil for a legacy `#token=` pairing.
