@@ -111,6 +111,7 @@ final class CaptureDrain: ObservableObject {
         let config: HubConfig
         let records: [CaptureRecord]
         let states: [UUID: CaptureSyncState]
+        let unreadable: Set<UUID>
         let promptedFor: String?
     }
 
@@ -118,11 +119,12 @@ final class CaptureDrain: ObservableObject {
     /// state, read off the main actor.
     private func snapshot() async -> Snapshot? {
         guard case .found(let config) = pairingProvider(), let store = storeProvider() else { return nil }
-        let (records, states, promptedFor) = await Task.detached(priority: .userInitiated) {
+        let (records, read, promptedFor) = await Task.detached(priority: .userInitiated) {
             let sync = CaptureSyncStore(root: store.root)
-            return (store.list(quarantining: false).records, sync.all(), sync.promptedFor())
+            return (store.list(quarantining: false).records, sync.allWithUnreadable(), sync.promptedFor())
         }.value
-        return Snapshot(store: store, config: config, records: records, states: states, promptedFor: promptedFor)
+        return Snapshot(store: store, config: config, records: records, states: read.states,
+                        unreadable: read.unreadable, promptedFor: promptedFor)
     }
 
     /// Recompute what is held and whether the one-time prompt is due.
@@ -132,7 +134,8 @@ final class CaptureDrain: ObservableObject {
             return
         }
         let current = CurrentHub(config: snap.config)
-        let plan = CaptureDrainPlanner.plan(records: snap.records, states: snap.states, current: current, now: clock())
+        let plan = CaptureDrainPlanner.plan(records: snap.records, states: snap.states, current: current,
+                                            now: clock(), unreadable: snap.unreadable)
         held = plan.held
         hostName = HubAddress.displayHost(for: snap.config.baseURL)
         promptPending = CaptureDrainPlanner.shouldPrompt(held: plan.held, promptedFor: snap.promptedFor, current: current)
@@ -169,7 +172,8 @@ final class CaptureDrain: ObservableObject {
         let sync = CaptureSyncStore(root: snap.store.root)
         let current = CurrentHub(config: snap.config)
         var states = snap.states
-        let plan = CaptureDrainPlanner.plan(records: snap.records, states: states, current: current, now: clock())
+        let plan = CaptureDrainPlanner.plan(records: snap.records, states: states, current: current,
+                                            now: clock(), unreadable: snap.unreadable)
         let byKey = Dictionary(uniqueKeysWithValues: snap.records.map { ($0.idempotencyKey, $0) })
 
         for key in plan.eligible {

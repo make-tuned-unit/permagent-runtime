@@ -67,11 +67,26 @@ struct CaptureSyncStore: Sendable {
 
     private func url(_ key: UUID) -> URL { stateDir.appendingPathComponent(key.uuidString + ".json") }
 
-    /// A missing or unreadable file is a fresh state: "never tried".
+    /// What reading one state file says. A MISSING file is a fresh state ("never
+    /// tried"); a file that EXISTS but cannot be read or decoded is `unreadable`, which
+    /// is not the same thing: treating it as fresh would lose `local_only` (Keep on
+    /// phone) and re-send or re-ask. Same split the capture store makes between a read
+    /// error and a decode error.
+    enum Read: Equatable { case state(CaptureSyncState), unreadable }
+
+    func readStrict(_ key: UUID) -> Read {
+        let file = url(key)
+        guard FileManager.default.fileExists(atPath: file.path) else { return .state(CaptureSyncState()) }
+        guard let data = try? Data(contentsOf: file),
+              let state = try? CaptureStore.decoder.decode(CaptureSyncState.self, from: data) else { return .unreadable }
+        return .state(state)
+    }
+
+    /// Convenience for the owner's own actions (Send, Keep on phone): they overwrite the
+    /// file on purpose, so an unreadable one is simply replaced.
     func read(_ key: UUID) -> CaptureSyncState {
-        guard let data = try? Data(contentsOf: url(key)),
-              let state = try? CaptureStore.decoder.decode(CaptureSyncState.self, from: data) else { return CaptureSyncState() }
-        return state
+        if case .state(let s) = readStrict(key) { return s }
+        return CaptureSyncState()
     }
 
     func write(_ state: CaptureSyncState, for key: UUID) throws {
@@ -82,15 +97,23 @@ struct CaptureSyncStore: Sendable {
         try data.write(to: url(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    func all() -> [UUID: CaptureSyncState] {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return [:] }
-        var out: [UUID: CaptureSyncState] = [:]
+    /// Every capture's state, plus the keys whose file exists but is unreadable. The
+    /// drain skips those for the pass: not sent, not held, not re-asked.
+    func allWithUnreadable() -> (states: [UUID: CaptureSyncState], unreadable: Set<UUID>) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: stateDir.path) else { return ([:], []) }
+        var states: [UUID: CaptureSyncState] = [:]
+        var unreadable: Set<UUID> = []
         for name in names where name.hasSuffix(".json") {
             guard let key = UUID(uuidString: String(name.dropLast(5))) else { continue }
-            out[key] = read(key)
+            switch readStrict(key) {
+            case .state(let s): states[key] = s
+            case .unreadable: unreadable.insert(key)
+            }
         }
-        return out
+        return (states, unreadable)
     }
+
+    func all() -> [UUID: CaptureSyncState] { allWithUnreadable().states }
 
     func remove(_ keys: [UUID]) {
         for key in keys { try? FileManager.default.removeItem(at: url(key)) }

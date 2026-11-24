@@ -44,14 +44,18 @@ struct CaptureDrainPlan: Equatable, Sendable {
 }
 
 enum CaptureDrainPlanner {
+    /// `unreadable`: captures whose sync-state file exists but cannot be read. They are
+    /// skipped for this pass (neither sent nor held), because "unknown" must never be
+    /// read as "never tried" (that would lose Keep on phone).
     static func plan(records: [CaptureRecord], states: [UUID: CaptureSyncState],
-                     current: CurrentHub?, now: Date) -> CaptureDrainPlan {
+                     current: CurrentHub?, now: Date, unreadable: Set<UUID> = []) -> CaptureDrainPlan {
         var plan = CaptureDrainPlan()
         // Unpaired (or the pairing could not be read): nothing leaves, nothing is "held".
         guard let current else { return plan }
         var groups: [String?: [UUID]] = [:]
         for record in records.sorted(by: { $0.createdAt < $1.createdAt }) {
             let key = record.idempotencyKey
+            if unreadable.contains(key) { continue }
             let state = states[key] ?? CaptureSyncState()
             if state.isSynced || state.rejected || state.localOnly { continue }
             if isEligible(record: record, state: state, current: current) {

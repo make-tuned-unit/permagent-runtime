@@ -596,4 +596,33 @@ final class CaptureDrainEngineTests: XCTestCase {
         XCTAssertEqual(transport.sent.count, 1)
     }
 
+    // ── An unreadable state file means "skip", never "never tried" (review S6) ──
+
+    func testAKeptCaptureWhoseStateFileCannotBeReadIsNotSent() async throws {
+        let kept = try save("kept", binding: "hub-A")        // bound to THIS Mac, so otherwise eligible
+        var s = CaptureSyncState(); s.localOnly = true
+        try sync.write(s, for: kept.idempotencyKey)
+        let file = root.appendingPathComponent("state/\(kept.idempotencyKey.uuidString).json")
+        try Data("not json at all".utf8).write(to: file)     // exists, but cannot be decoded
+
+        let e = engine()
+        let report = await e.drain()
+        XCTAssertEqual(report.sent, 0)
+        XCTAssertTrue(transport.sent.isEmpty, "Keep on phone must not fail open")
+        XCTAssertEqual(e.heldCount, 0, "and it is not held or re-asked either")
+        XCTAssertEqual(sync.allWithUnreadable().unreadable, [kept.idempotencyKey])
+
+        // The file is repaired: the owner's Keep is back in force.
+        try sync.write(s, for: kept.idempotencyKey)
+        _ = await e.drain()
+        XCTAssertTrue(transport.sent.isEmpty)
+        XCTAssertTrue(sync.read(kept.idempotencyKey).localOnly)
+    }
+
+    func testAMissingStateFileIsStillJustNeverTried() async throws {
+        let r = try save("fresh", binding: "hub-A")
+        XCTAssertEqual(sync.readStrict(r.idempotencyKey), .state(CaptureSyncState()))
+        _ = await engine().drain()
+        XCTAssertEqual(transport.sent.count, 1)
+    }
 }
