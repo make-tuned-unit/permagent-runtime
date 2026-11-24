@@ -16,7 +16,7 @@
 //!      is deliberately in-memory: a cold start re-accumulates (W3 contract).
 //!
 //! GATING — explicit config, default OFF. A proactive-origination organ must be
-//! turned on deliberately (`initiative_enabled: true` — the Settings → Features
+//! turned on deliberately (`initiative_enabled: true` — the Settings → Agents
 //! switch), mirroring the posture of the other autonomous workers (orchestrator,
 //! steward). The loop ALWAYS spawns and re-reads the flag on every tick (the
 //! Strix shape), so a flip takes effect at the next tick with no daemon
@@ -93,7 +93,7 @@ pub fn spawn(pool: Pool<Sqlite>) {
         tracing::info!(
             target: "initiative",
             tick_secs,
-            "initiative driver OFF ({INITIATIVE_ENABLED_KEY}=false) — idle until enabled in Settings → Features"
+            "initiative driver OFF ({INITIATIVE_ENABLED_KEY}=false) — idle until enabled in Settings → Agents"
         );
     }
     tokio::spawn(run_driver(pool, tick_secs));

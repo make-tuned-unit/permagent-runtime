@@ -60,9 +60,9 @@ pub const SELF_KNOWLEDGE_FEATURE: FeatureDescriptor = FeatureDescriptor {
         TeachingStep {
             title: "The user flips the switch",
             body: "The Council is off until the user turns on council_enabled under \
-                   Settings → Features. A scanner of every connected chat model is \
+                   Settings → Agents. A scanner of every connected chat model is \
                    switched on by them, never by you. Coding CLIs are not seats; \
-                   membership checkboxes on that same Features row exclude a provider. \
+                   membership checkboxes on that same Agents row exclude a provider. \
                    Tell them plainly that each session spends API credits on every \
                    seated model.",
             open_surface: Some(SurfaceRef {
@@ -152,7 +152,7 @@ pub async fn convene(
     caller: &dyn debate::MemberCaller,
 ) -> Result<Convened, String> {
     if !is_enabled() {
-        return Err("council_enabled is off — turn it on under Settings → Features".to_string());
+        return Err("council_enabled is off — turn it on under Settings → Agents".to_string());
     }
     let reservation = try_reserve()?;
     convene_reserved(pool, trigger, extra_question, None, caller, reservation).await
@@ -679,14 +679,14 @@ fn render_status(view: &StatusView) -> String {
         out.push_str("The Council is ON (council_enabled).\n");
     } else {
         out.push_str(
-            "The Council is OFF (council_enabled=false). Flip Settings → Features to turn it on. \
+            "The Council is OFF (council_enabled=false). Flip Settings → Agents to turn it on. \
              council_status and council_report still work; council_convene refuses until the flag is on.\n",
         );
     }
     if view.seated.is_empty() {
         out.push_str(
             "Seated: none — connect a chat-completion provider key, or un-exclude a seat \
-             under Settings → Features. Coding CLIs are not seats.\n",
+             under Settings → Agents. Coding CLIs are not seats.\n",
         );
     } else {
         out.push_str(&format!(
@@ -875,7 +875,7 @@ mod tests {
         assert!(lesson.contains("council_report"));
         assert!(lesson.contains("council_convene"));
         assert!(lesson.contains("council_enabled"));
-        assert!(lesson.contains("Settings → Features"));
+        assert!(lesson.contains("Settings → Agents"));
     }
 
     /// D-N5-1: the Council had no event of any kind, so the World seat could

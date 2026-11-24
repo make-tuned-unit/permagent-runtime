@@ -241,7 +241,7 @@ impl FinanceClient {
                  polybot_status / polybot_start / polybot_pause / polybot_scan operate the \
                  user's Polybot process (launchd + PAUSED + a scan trigger). That bot can \
                  place Polymarket orders. You never hold its keys — they live in the \
-                 keychain, entered on the Finance tab or Settings → Search & tools. If \
+                 keychain, entered on the Finance tab or Settings → Services. If \
                  credentials are missing, tell the user to add them there; do not ask \
                  them to paste keys in chat.\n\n\
                  You own the Finance tab end to end — the same rows the user sees. \
@@ -263,7 +263,7 @@ impl FinanceClient {
                  The Orchestrator (the main session) can see this tab and will query you. \
                  Answer with your tools — do not send them to look it up themselves. \
                  You own the numbers.\n\n\
-                 Public data sources the user enabled under Settings → Data sources \
+                 Public data sources the user enabled under Settings → Services \
                  (Finance, crypto, …) flow here automatically. Call them with \
                  public_api_call; public_api_list shows what is on. The Orchestrator \
                  can call every enabled source, not only finance.\n\n\
@@ -962,7 +962,7 @@ impl FinanceClient {
                  Polymarket keys are in the keychain. Call this FIRST — a May bankroll \
                  with the process down is not a live wallet. Never ask the user to paste \
                  keys here; if credentials_ready is false, send them to the Finance tab \
-                 or Settings → Search & tools."
+                 or Settings → Services."
                     .to_string(),
                 schema::<NoParams>(),
             ),

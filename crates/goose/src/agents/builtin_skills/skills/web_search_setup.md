@@ -34,7 +34,7 @@ provider's site and paste it into the app. Your job is to make that painless.
    Do not guess what the page shows — read it.
 
 4. **Land them at the credential field.** Tell them to open
-   **Settings → API keys → "Search & tools"**, paste the key into the matching
+   **Settings → Services → "Search providers"**, paste the key into the matching
    provider's field, and press Save. Saving stores the key in the OS keychain
    and turns that provider on automatically.
 

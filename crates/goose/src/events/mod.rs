@@ -29,7 +29,7 @@ pub const WORLD_VIEW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
         id: "world_view",
         display_name: "World View",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "A live 3D rotunda ringed by a colonnade where your three agents — you (the orchestrator), the Librarian, and the Reader — are embodied and animate from your real memory recall, worker state, and events streamed over /events. Real active goals light plaques over the working bay's benches, the Librarian pulls a book from the mezzanine wall during real describe runs, clicking a pedestal glides the camera to it, and the Mesh Stargate stands at the colonnade opening with an honest Forum plaque",
+        what_it_does: "A live 3D world where your agents are embodied and animate from your real memory recall, worker state and events streamed over /events. It opens on a compact habitat of places that navigate_app opens by section (the app map lists them); the wider campus keeps the rotunda, with real active goals lit over the working bay and the Librarian pulling a book during real describe runs. Selecting an agent opens its desk; its Chat is the shared orchestrator conversation, and briefs and questions only open drafts",
         why_it_matters: "The user can watch your background activity in real time, press T for a guided camera tour, pick any agent from the roster to follow in third-person and open its live HUD, and drive the followed agent on foot with the arrow keys or WASD",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
@@ -40,13 +40,13 @@ pub const WORLD_VIEW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
 /// inspect what the runtime is doing. Static: editorial, no live status claim.
 /// Lives as the Activity page inside Settings (2026-08 Console consolidation) —
 /// the agent opens it via `navigate_app("Trace")`, which deep-links to
-/// Settings → Activity.
+/// History → Activity.
 pub const TRACE_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
     crate::agents::self_knowledge::FeatureDescriptor {
         id: "trace",
         display_name: "Execution trace",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "A live, chronological readout of the runtime's most recent events straight off the running system's event streams — the Activity page in Settings, each entry a timestamp and event type as tool calls, worker activity, navigations, and lifecycle signals fire in real time. It reflects the whole running system and needs no session id",
+        what_it_does: "A live, chronological readout of the runtime's most recent events straight off the running system's event streams — the Activity segment of the History tab, each entry a timestamp and event type as tool calls, worker activity, navigations, and lifecycle signals fire in real time. It reflects the whole running system and needs no session id",
         why_it_matters: "It is the low-level, in-the-moment 'what is the system doing right now' view for inspecting or debugging behavior as it happens — distinct from the Activity timeline, which is the curated, durable record of what your agents did; when the user wants to watch the raw event stream or see what just fired under the hood, bring them here",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],

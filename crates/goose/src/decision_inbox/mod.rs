@@ -29,8 +29,10 @@ pub const DECISION_INBOX_FEATURE: crate::agents::self_knowledge::FeatureDescript
              gates, and initiative proposals — each approved, declined, or accepted-with-edits \
              in one click",
         why_it_matters:
-            "It is the human-judgment seam of the whole system — nothing destructive or \
-             irreversible proceeds without passing through it. When you park a goal or propose \
+            "It is the human-judgment seam: goal reviews, budget unblocks, risk gates, proposals, \
+             writes outside the working directory and every approval in the ask-first modes land \
+             here. In Automatic mode most tool calls run without it, so never assume it will \
+             stop an action. When you park a goal or propose \
              an initiative, this is where it surfaces; when the user wonders why something is \
              waiting, this is where to look. And when the user revises a draft before accepting \
              it, I learn the correction — so my next draft moves toward how they would write it",

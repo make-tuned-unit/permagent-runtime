@@ -23,6 +23,15 @@ const SEED_MARKER_KEY: &str = "onboarding_memories_seeded";
 /// Additive orientation (how to use the app). Separate marker so installs that
 /// already ran the v1 welcome set still get the map of current surfaces.
 const HOW_TO_USE_MARKER: &str = "onboarding_how_to_use_seeded";
+/// Corrective batch (2026-11-23): installs that ran onboarding before the Settings
+/// panes were renamed hold seed memories saying "Settings → Features", a pane that
+/// no longer exists, and `search_memory` recalls them. The keys are stable, so
+/// writing the current text under the same key replaces the old content. It only
+/// ever REWRITES a memory that still exists and still names a retired pane: a
+/// memory the owner forgot stays forgotten (a delete leaves no tombstone, so an
+/// unconditional write would bring it back), and one without a retired name is
+/// untouched.
+const PANE_NAMES_MARKER: &str = "onboarding_pane_names_corrected_20261123";
 /// `source` tag recorded on every seeded memory.
 const SEED_SOURCE: &str = "permagent.onboarding";
 /// Episode every seeded memory is filed under — the first-run seeding itself.
@@ -55,7 +64,7 @@ const SEED_MEMORIES: &[SeedMemory] = &[
                   approve or reject. Projects holds your codebases, Brain is what I remember, \
                   People is who we know, Automate is scheduled work. Optional workers (The Guard, \
                   The Council, Concierge, Initiative) stay off until you flip them under \
-                  Settings → Features. I will offer to walk you through unused features over time.",
+                  Settings → Agents. I will offer to walk you through unused features over time.",
     },
 ];
 
@@ -69,13 +78,76 @@ const HOW_TO_USE_MEMORIES: &[SeedMemory] = &[SeedMemory {
                   The Council's weekly report lands there once that worker is on. Projects are \
                   your codebases; Brain is durable memory; People is the CRM; Build is the coding \
                   workspace; Automate is scheduled recipes; Grow and Finance are go-to-market and \
-                  the Financier ledger. Settings → Features is where optional workers live \
+                  the Financier ledger. Settings → Agents is where optional workers live \
                   (Initiative, Playbook, Concierge, Steward git-health, The Guard, The Council) — \
                   they spend API credits and stay off until you flip them. After the first tour I \
                   offer unused features one at a time; say yes and I open the real surface. For \
                   The Council, council_status is the cheap live query; council_convene spends \
                   every seated chat model.",
 }];
+
+/// The seed memories that name a Settings pane, re-written under the corrective
+/// marker. Built from the live constants so the two cannot drift apart.
+const PANE_NAME_CORRECTIONS: &[SeedMemory] = &[
+    SeedMemory {
+        key: SEED_MEMORIES[2].key,
+        content: SEED_MEMORIES[2].content,
+    },
+    SeedMemory {
+        key: HOW_TO_USE_MEMORIES[0].key,
+        content: HOW_TO_USE_MEMORIES[0].content,
+    },
+];
+
+/// Pane names that no longer exist; a seed memory containing one is stale.
+const RETIRED_PANE_PHRASES: &[&str] = &[
+    "Settings → Features",
+    "Settings → Data sources",
+    "Settings → Spend",
+];
+
+/// Whether the corrective batch should rewrite a memory: it exists AND still
+/// names a retired pane. `None` (never written, or forgotten) is left alone.
+fn needs_pane_correction(existing: Option<&str>) -> bool {
+    existing.is_some_and(|content| RETIRED_PANE_PHRASES.iter().any(|p| content.contains(p)))
+}
+
+/// The corrective batch: for each memory, read it first and rewrite only when
+/// [`needs_pane_correction`]. The marker is set either way once the Brain was
+/// readable, so this runs once per install.
+async fn correct_stale_pane_names() {
+    if marker_set(PANE_NAMES_MARKER) {
+        return;
+    }
+    let Some(brain) = get_global_brain() else {
+        return;
+    };
+    for fix in PANE_NAME_CORRECTIONS {
+        let existing = match brain.get_memory_by_key(fix.key).await {
+            Ok(found) => found.map(|m| m.content),
+            Err(e) => {
+                tracing::warn!("onboarding seed: could not read '{}': {e}; will retry", fix.key);
+                return;
+            }
+        };
+        if !needs_pane_correction(existing.as_deref()) {
+            continue;
+        }
+        let opts = RememberOpts {
+            source: Some(SEED_SOURCE.to_string()),
+            visibility: Visibility::Private,
+            episode_id: Some(HOW_TO_USE_EPISODE_ID.to_string()),
+            ..Default::default()
+        };
+        if let Err(e) = brain.remember_with(fix.key, fix.content, opts).await {
+            tracing::warn!("onboarding seed: failed to correct '{}': {e}; will retry", fix.key);
+            return;
+        }
+    }
+    if let Err(e) = Config::global().set_param(PANE_NAMES_MARKER, true) {
+        tracing::warn!("onboarding seed: corrected memories but failed to set {PANE_NAMES_MARKER}: {e}");
+    }
+}
 
 fn marker_set(key: &str) -> bool {
     Config::global().get_param::<bool>(key).unwrap_or(false)
@@ -134,6 +206,7 @@ pub async fn seed_onboarding_memories() {
         HOW_TO_USE_MEMORIES,
     )
     .await;
+    correct_stale_pane_names().await;
 }
 
 #[cfg(test)]
@@ -173,6 +246,55 @@ mod tests {
         assert!(how.content.contains("Decision Inbox"));
         assert!(how.content.contains("The Council"));
         assert!(how.content.contains("council_status"));
-        assert!(how.content.contains("Settings → Features"));
+        assert!(how.content.contains("Settings → Agents"));
+    }
+
+    /// Installs that already ran onboarding keep their old seed memories, because
+    /// the original markers never reset. The corrective batch must therefore use
+    /// its own marker, re-write the SAME keys (so the content is replaced, not
+    /// duplicated), and carry no retired pane name.
+    #[test]
+    fn pane_name_corrections_replace_the_old_seed_under_a_new_marker() {
+        assert_batch(PANE_NAME_CORRECTIONS);
+        assert_ne!(PANE_NAMES_MARKER, SEED_MARKER_KEY);
+        assert_ne!(PANE_NAMES_MARKER, HOW_TO_USE_MARKER);
+        for fix in PANE_NAME_CORRECTIONS {
+            assert!(
+                SEED_MEMORIES
+                    .iter()
+                    .chain(HOW_TO_USE_MEMORIES.iter())
+                    .any(|m| m.key == fix.key && m.content == fix.content),
+                "{} is not the live seed text under its own key",
+                fix.key
+            );
+        }
+        for m in SEED_MEMORIES.iter().chain(HOW_TO_USE_MEMORIES.iter()) {
+            for retired in RETIRED_PANE_PHRASES {
+                assert!(!m.content.contains(retired), "{} names {retired}", m.key);
+            }
+        }
+    }
+
+    #[test]
+    fn a_forgotten_seed_memory_stays_forgotten() {
+        // The owner deleted it: nothing to read, so nothing is written back.
+        assert!(!needs_pane_correction(None));
+    }
+
+    #[test]
+    fn an_existing_memory_naming_a_retired_pane_is_corrected() {
+        assert!(needs_pane_correction(Some(
+            "Optional workers stay off until you flip them under Settings → Features."
+        )));
+        assert!(needs_pane_correction(Some("see Settings → Data sources")));
+    }
+
+    #[test]
+    fn an_existing_memory_without_a_retired_pane_is_untouched() {
+        assert!(!needs_pane_correction(Some(
+            "Optional workers stay off until you flip them under Settings → Agents."
+        )));
+        // The owner's own edit of the content is never overwritten either.
+        assert!(!needs_pane_correction(Some("my own note about onboarding")));
     }
 }

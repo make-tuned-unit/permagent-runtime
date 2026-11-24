@@ -41,6 +41,9 @@
 pub mod teachable;
 pub mod usage;
 
+#[cfg(test)]
+mod coverage_tests;
+
 use std::fmt::Write as _;
 
 use once_cell::sync::Lazy;
@@ -153,10 +156,10 @@ pub static WORKER_DESCRIPTORS: &[FeatureDescriptor] = &[
     usage::ONBOARDING_COACH_FEATURE,
     crate::growth::GROWTH_MEASUREMENT_FEATURE,
     // Render-gated (see `worker_descriptor_visible`): hidden from the brief
-    // while `playbook_enabled` is off (Settings → Features), so this experimental, unproven
+    // while `playbook_enabled` is off (Settings → Agents), so this experimental, unproven
     // capability does not enter every user's Henry until deliberately enabled.
     crate::playbook::PLAYBOOK_SYNTHESIS_FEATURE,
-    // Render-gated on `concierge_enabled` (Settings → Features, default OFF): the Concierge
+    // Render-gated on `concierge_enabled` (Settings → Agents, default OFF): the Concierge
     // inbox-triage character (#640) is hidden from the brief until deliberately
     // enabled, so the canonical prompt snapshots stay byte-for-byte identical.
     crate::concierge::SELF_KNOWLEDGE_FEATURE,
@@ -166,7 +169,7 @@ pub static WORKER_DESCRIPTORS: &[FeatureDescriptor] = &[
     crate::strix::SELF_KNOWLEDGE_FEATURE,
     crate::agents::platform_extensions::finance::SELF_KNOWLEDGE_FEATURE,
     crate::agents::platform_extensions::forecaster::SELF_KNOWLEDGE_FEATURE,
-    // Render-gated on `council_enabled` (Settings → Features, default OFF): a
+    // Render-gated on `council_enabled` (Settings → Agents, default OFF): a
     // multi-provider debate that spends every connected chat model is switched
     // on deliberately, and until then the brief stays byte-for-byte identical.
     crate::council::SELF_KNOWLEDGE_FEATURE,
@@ -343,7 +346,7 @@ pub fn worker_live_state_for(
         "council" => Some(if flags.council_enabled {
             "on — weekly Sunday-night debate across connected chat providers; council_status is the live query, council_report the last digest, council_convene to run one".to_string()
         } else {
-            "off (council_enabled=false) — flip Settings → Features; council_status still answers seats and the last report".to_string()
+            "off (council_enabled=false) — flip Settings → Agents; council_status still answers seats and the last report".to_string()
         }),
         _ => None,
     }
@@ -358,6 +361,7 @@ pub static GUARD_DESCRIPTORS: &[FeatureDescriptor] = &[
     crate::agents::schema_validation::SELF_KNOWLEDGE_FEATURE,
     crate::sovereignty::SELF_KNOWLEDGE_FEATURE,
     crate::agents::platform_extensions::goal_engine::GOAL_LANDING_FEATURE,
+    crate::permission::permission_inspector::SELF_KNOWLEDGE_FEATURE,
 ];
 
 /// User-facing surfaces. Each entry is a `const` co-located with its module.
@@ -392,6 +396,7 @@ pub static SURFACE_DESCRIPTORS: &[FeatureDescriptor] = &[
     crate::sovereignty::GOVERNANCE_SURFACE_FEATURE,
     crate::agents::platform_extensions::app_perception::SELF_KNOWLEDGE_FEATURE,
     crate::config::agent_identity::AGENTS_SURFACE_FEATURE,
+    crate::backup::BACKUPS_FEATURE,
 ];
 
 /// Tool ids that are described under another category and therefore skipped in
@@ -1042,7 +1047,7 @@ const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
 A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
 - Briefings: the automatic prompt includes only unread reports linked to the active goal/card. Use app_perception(surface=briefings) to inspect the global inbox on demand. A missing current-goal briefing line does not mean the global inbox is empty. Surface only material alerts relevant to the current task without appending unrelated notices to completed answers. Unread items may be historical; compare timestamps and scope with newer dependency checks before claiming an outage. A dependency check is not a completed scan. Briefings are not approval; destructive work requires human authorization.\n\
 - Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
-- Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Features, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
+- Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Agents, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
 - \"(status truncated)\" closes the per-turn status when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
 
 // ── Compact inventory + on-demand detail ───────────────────────────────
@@ -1496,9 +1501,9 @@ mod tests {
             .contains(STEWARD_SCAN_ENABLED_KEY));
     }
 
-    /// The gate table IS the set of switches Settings → Features renders. When a
+    /// The gate table IS the set of switches Settings → Agents renders. When a
     /// worker gains or loses a gate here,
-    /// `ui/command-center/src/components/settings/features/features.ts` must
+    /// `ui/command-center/src/components/settings/workerGates.ts` must
     /// move with it, or the pane will be missing a switch the daemon honours —
     /// which is exactly how the Guard came to have no toggle outside the Models
     /// pane.
@@ -1520,6 +1525,27 @@ mod tests {
                 "strix_enabled",
             ]
         );
+    }
+
+    /// Rerunnable prompt-size evidence: prints the unscoped brief's size in
+    /// bytes and tokens for the compact and full styles, so a descriptor
+    /// change can be measured before and after.
+    #[tokio::test]
+    #[ignore = "size report, not an assertion"]
+    async fn brief_size_report() {
+        let counter = crate::token_counter::create_token_counter().await.unwrap();
+        for (label, style) in [
+            ("compact", InventoryStyle::Compact),
+            ("full", InventoryStyle::Full),
+        ] {
+            let (stable, live) = unscoped_builder().build_parts_with(style);
+            println!(
+                "BRIEF_SIZE {label} stable_bytes={} stable_tokens={} live_tokens={}",
+                stable.len(),
+                counter.count_tokens(&stable),
+                counter.count_tokens(&live)
+            );
+        }
     }
 
     /// Rerunnable raw evidence for descriptor audits. Kept ignored because it
@@ -1628,6 +1654,7 @@ mod tests {
         "governance",
         "app_awareness",
         "agents",
+        "backups",
     ];
     /// The Phase-2-v1 lesson set — each must resolve to a descriptor with steps.
     const V1_LESSON_IDS: &[&str] = &["reader", "brain", "scheduler", "persona"];
@@ -1851,6 +1878,7 @@ mod tests {
             "tool_argument_validation",
             "sovereignty_guard",
             "goal_landing",
+            "permission_modes",
         ];
         for id in KNOWN_GUARD_IDS {
             let n = GUARD_DESCRIPTORS.iter().filter(|d| d.id == *id).count();
@@ -1877,6 +1905,8 @@ mod tests {
         assert!(brief.contains("## Guardrails you operate under"));
         assert!(brief.contains("**Credential commit guard**"));
         assert!(brief.contains("**Tool argument validation**"));
+        assert!(brief.contains("**Permission mode**"));
+        assert!(brief.contains("Never allow holds even in Automatic"));
         // The sovereignty guard renders unconditionally (always-visible, like
         // every guard): the agent must be able to describe the boundary — and
         // recognize a `[sovereign]` refusal — even when the mode is off, and
@@ -2494,7 +2524,9 @@ mod tests {
             "automatic notices must stay scoped to the active goal"
         );
         assert!(LIVE_STATUS_GUIDE.contains("app_perception(surface=briefings)"));
-        assert!(LIVE_STATUS_GUIDE.contains("without appending unrelated notices to completed answers"));
+        assert!(
+            LIVE_STATUS_GUIDE.contains("without appending unrelated notices to completed answers")
+        );
     }
 
     #[test]
@@ -2633,6 +2665,14 @@ mod tests {
         assert!(brief.contains("social_content_brief"));
         assert!(brief.contains("connect_project_channel"));
         assert!(brief.contains("publisher_status"));
+        // The suggestion lifecycle (owner decision 2026-11-23): copy-test
+        // suggestions can be Sent, Started, Verified and Done; analyst cards
+        // are not yet checked against the source and cannot be sent or verified.
+        assert!(brief.contains("copy-test suggestion"));
+        assert!(brief.contains("Not checked against the source"));
+        assert!(brief.contains("cannot be sent or verified yet"));
+        assert!(brief.contains("only the owner can Send, Verify or mark Done"));
+        assert!(brief.contains("Any suggestion can be Started or dismissed"));
         assert!(
             brief.contains("title and body stay")
                 || brief.contains("without rewriting the copy")
@@ -2699,7 +2739,7 @@ mod tests {
     /// - **Code Mode** varies by disclosure mode; `all_possible_tools()` is the
     ///   union of every mode's `tools_for_disclosure`, so a tool added to any
     ///   branch lands here automatically.
-    fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
+    pub(super) fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
         use crate::agents::platform_extensions::{
             analyze, app_conductor, app_perception, apps, browser, chatrecall, configure_app,
             council, dashboard, desktop, developer, ext_manager, file_to_project, finance,
