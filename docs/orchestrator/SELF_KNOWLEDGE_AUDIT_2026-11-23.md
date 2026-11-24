@@ -34,14 +34,14 @@ Legend for "registered": R = in a registry the brief renders, N = no descriptor.
 | Meetings: lossless audio | none | N | under | Kept audio is Apple Lossless at the source rate; not mentioned | Added |
 | Meetings: phone as recorder | none | N | under | iPhone Notes tab records a meeting for the hub; not mentioned | Added to meetings and iOS companion |
 | Meetings tools | `platform_extensions/mod.rs` (Meetings) | R | ok | Tool list matches (naming guard) | none |
-| Grow: suggestions lifecycle | `project_manager.rs:462` | R | under | Described posts and analytics only. Nothing on suggested, started, done, verified, measuring, judged; that only copy-test suggestions can be Sent, Started, Verified and Done; that analyst cards are marked unverified in the code (the owner's 2026-11-23 wording, "not yet checked against the source", is not yet in this tree) and cannot be sent or verified; that Send is owner-only and the agent cannot Send, Verify or mark Done | Added |
+| Grow: suggestions lifecycle | `project_manager.rs:462` | R | under | Described posts and analytics only. Nothing on suggested, started, done, verified, measuring, judged; that any suggestion can be Started (stored `in_progress`) or dismissed but only copy-test suggestions can be Sent, marked Done or Verified, by the owner alone; that analyst cards read "Not yet checked against the source" (`growth_actions.rs:1762`, after merging the app line through `714f5a5eb`) and cannot be sent or verified; that Send is owner-only and the agent cannot Send, Verify or mark Done | Added |
 | Grow measurement | `growth/mod.rs:79` | R | ok | Matches the routes | none |
 | Devices and pairing | `project_manager.rs:571` | R | under | No statement that only the master token pairs or manages devices (F2), that a device can only rename or revoke itself | Added |
 | Watch credential | none | N | under | A phone may mint a voice-only credential for its own Watch (30 days, revocable, accepted only by `/voice`) | Added to devices |
 | iOS companion | `project_manager.rs:623` | R | under | "Dictates a note" only; phone also records meetings, talks by voice, has Control (agents, automations, model, features), and carries a Watch app | Rewritten |
 | Voice | `config/agent_identity.rs:122` | R | under | No wake phrase, spoken stop, enrolled voiceprint, or the shared current chat session across desktop, Orb, phone and Watch | Added |
 | Desktop and computer use | `platform_extensions/mod.rs` (Desktop Control) | R | over | "Clicking and typing are approval-gated like shell": in Auto mode they run unless the user set a per-tool rule | Corrected |
-| Permission modes (Auto NeverAllow) | none | N | under | Nothing told the agent that Chat, Auto, Approve and Smart approve exist, that a per-tool Never allow holds even in Auto (flow-batch2), or that it cannot loosen its own mode | New guard `permission_modes` (`permission_inspector.rs:17`) |
+| Permission modes (Auto NeverAllow) | none | N | under | Nothing told the agent about the modes, that a per-tool Never allow holds even in Auto (flow-batch2), or that it cannot loosen its own mode | New guard `permission_modes` (`permission_inspector.rs:17`), using the UI's labels (Automatic, Chat only, Ask every time, Smart approve) and saying the last two are locked in Settings today |
 | Browser | `platform_extensions/mod.rs` (Browser) | R | ok | Tools and wake flow match | none |
 | Code harness | `project_manager.rs:400` | R | ok | | none |
 | Finance, Financier | `finance.rs:1141`, `:1176` | R | ok | Tool lists match the naming guard | Settings pane names fixed |
@@ -49,7 +49,7 @@ Legend for "registered": R = in a registry the brief renders, N = no descriptor.
 | Forecaster | `forecaster.rs:583` | R | ok | | none |
 | Librarian | `librarian.rs:28` | R | ok | | none |
 | Council | `council/mod.rs:41` | R | stale | Told the user to flip "Settings → Features" (now Agents) | Fixed |
-| Decision inbox, inbox tools | `decision_inbox/mod.rs:21`, Decision Inbox extension | R | ok | | none |
+| Decision inbox, inbox tools | `decision_inbox/mod.rs:21`, Decision Inbox extension | R | over | "Nothing destructive or irreversible proceeds without passing through it": in Automatic mode desktop clicks and in-workdir destructive commands run with no Inbox step (found by the Opus review) | Scoped to what actually lands there |
 | Schedules and automations | `scheduler.rs:20`, Recipe Author | R | ok | The 15-minute floor and paused-on-create claims match the code | none |
 | First-party analytics | `project_manager.rs:537` | R | ok | | none |
 | Backups | none (route `/api/backups`, Settings → Privacy & data) | N | under | Snapshots, retention and Back up now were invisible to the agent | New surface `backups` (`backup.rs:36`) |
@@ -82,35 +82,30 @@ Legend for "registered": R = in a registry the brief renders, N = no descriptor.
 
 ## 4. Prompt size
 
-Measured with `brief_size_report` (o200k tokens, unscoped session, every flag on for the "all flags" rows, default flags for the budget test).
+Not measured after the change; the gate run must do it. What is known:
 
-Two renderings matter. The desktop chat's default is **compact** (name, state and first sentence per item; guards in full); CLI, recipe and scoped sessions and `describe_capability` use the **full** prose.
+| Measure | Before (`3812e78f0`) | After |
+|---|---|---|
+| Compact stable brief, unscoped, all flags on | 25,528 bytes, 5,385 o200k tokens (measured) | pending: run `brief_size_report` |
+| Full stable brief, unscoped, all flags on | 87,781 bytes, 18,233 tokens (measured) | pending |
+| Whole system prefix, unscoped | 92,470 bytes (about 23,118 tokens) | was +3,058 bytes before the review trims (+764 tokens, worst family 23,999 against a 23,400 ceiling); the trims below should recover part of it |
+| Scoped (CLI) prefix | about 3,731 tokens; ceiling 3,900 | the guard section is rendered in scoped sessions: the first commit added 619 bytes (about 4,003 tokens worst family, over the ceiling); the guard was then roughly halved. Expect the gate to show whether 3,900 still holds |
 
-| Measure | Before (`3812e78f0`) | After | Source |
-|---|---|---|---|
-| Compact stable brief, unscoped, all flags on | 25,528 bytes, 5,385 o200k tokens | **not yet measured** (gate pending) | `brief_size_report`; the "after" run compiled a stale build and was discarded |
-| Full stable brief, unscoped, all flags on | 87,781 bytes, 18,233 tokens | not yet measured | same |
-| Whole system prefix, unscoped, no model family | 92,470 bytes, about 23,118 tokens | 95,528 bytes, about 23,882 tokens (+3,058 bytes, +764 tokens) | `family_prompt_size_table` snapshot; the delta is the byte difference of the regenerated `basic.snap` |
-| Worst family (`qwen-local`) | about 23,234 tokens | about 23,999 tokens | same |
-| Scoped (CLI) prefix | about 3,731 tokens | unchanged | same |
+Review trims: the permission guard cut to about half; World View, Sovereign controls and Meeting notes deduplicated against the app map and the Sovereignty guard. Ceilings are back to their base values; the hand-computed `family_prompt_size_table` snapshot was dropped. If the gate shows an overrun, raise a ceiling only from the measured number and write the reason beside it.
 
-Where the growth sits: the always-on guard `permission_modes` (about 120 tokens in every rendering), the `backups` surface, and prose that only the full style and `describe_capability` carry. The app map lost about 700 bytes (the stale Record and Source-meeting text). In the compact style each new or changed surface still costs one line, so the compact delta is expected to be small (roughly one guard plus one surface line, minus the app-map trim); this is an estimate until the compact measurement is rerun.
-
-The unscoped ceiling in `family_prompt_size_table` was raised 23,400 to 24,100 with the reason recorded beside it. The compact budget in `coverage_tests.rs` (27,000 bytes) is an estimate, not a measurement, and must be tightened to the measured size when the gate runs.
+The compact budget in `coverage_tests.rs` (26,000 bytes, all flags on) is an estimate (25,528 plus about 130), not a measurement; replace it with measured size plus slack.
 
 ## 5. Snapshot changes
 
-Regenerated with `INSTA_UPDATE=always`, then reviewed line by line:
+None are hand-edited now. The gate run (`INSTA_UPDATE=always`) will regenerate and the diff must be reviewed line by line. These will change: `basic`, `one_extension`, `typical_setup`, `all_platform_extensions` (descriptor text for Deliberate, Desktop Control, Data sources, World View, Voice, Devices, iOS companion, Grow, Session history, Execution trace, Meeting notes, Sovereign controls and Decision Inbox; a Backups line; the app-map Projects and Record bullets; the live-status guide; the Sovereignty guard and the new Permission mode guard; `all_platform_extensions` also three Finance tool lines), and `family_prompt_size_table` (unscoped rows, and the scoped rows because guards render in scoped sessions). The four brief snapshots committed on this branch predate the review edits and are stale.
 
-- `basic`, `one_extension`, `typical_setup`, `all_platform_extensions` (same set of changes in each): lines 29-30 (Deliberate, Desktop Control: pane name and approval wording), 45 (Data sources: Services), 68 (World View), 71 (Voice), 76-77 (Devices, iOS companion), 83 (Grow tab), 91-94 (Session history, Execution trace, Meeting notes, Sovereign controls), 97 added (Backups), 104-105 (Projects and Record bullets of the app map), 122 and 130 (live-status guide and Sovereignty guard), 132 added (Permission mode guard). `all_platform_extensions` also changes lines 295, 303 and 602 (Finance tool prose: Services pane).
-- `family_prompt_size_table`: unscoped rows only, computed from the byte delta (+3,058) because the test panics on its ceiling before it writes the snapshot; verify when the test next runs.
+## 6. Gates (all still to run)
 
-## 6. Gates
-
-Run in this worktree under the build lock: clippy `--no-deps -p permagent --lib` reported 177 warnings (the limit given was 176; a baseline clippy on `3812e78f0` was queued but not run, and none of the warnings are in files this change touches other than two string-only edits). `self_knowledge`, `prompt_manager`, `dictation` and `meetings` tests: 220 passed, 1 failed (`family_prompt_size_table`, fixed by the ceiling and snapshot above, not re-run). The full `cargo test -p permagent --lib` comparison against the 21 known failures and the daemon crate (`app_catalog`, `onboarding_seed`) were not run; the daemon crate edits are `catalog.yaml` text and the `onboarding_seed` string and its assertion.
+Nothing from this branch has passed a gate. Earlier partial run: 220 passed, 1 failed (`family_prompt_size_table`), before the review edits. Still required: the full `cargo test -p permagent --lib` against the 21 known failures; clippy `--no-deps -p permagent --lib` against 176 (the unreviewed run showed 177 with no baseline taken on `3812e78f0`); `brief_size_report`; the `permagent-daemon` tests for `app_catalog` and `onboarding_seed` (including the new corrective-seed test); a YAML parse of `catalog.yaml`.
 
 ## 7. Not fixed here
 
-- Tool-response strings in `configure_app.rs` still name panes by the mapped names only where the old name had a clear successor; `Settings → Autonomy & guardrails` for `GOOSE_MODE` is the one judgement call.
-- The six undescribed route modules above.
-- Capture: describe it in the gate that adds its tool, then delete its `PENDING_CAPABILITIES` entry (the test will demand that).
+- Six undescribed route modules, now pinned as a set in `KNOWN_ROUTE_GAPS`.
+- Capture: describe it in the gate that adds its tool and delete its `PENDING_CAPABILITIES` entry. The pending test matches any tool starting with `capture`, plus guessed names.
+- UI copy that over-promises call detection for "apps" (Settings text and the Never list's `app` kind).
+- Comment-only leftovers outside the scanned files (`extension_manager.rs:135`, `events/activity.rs:79`, daemon comments).
