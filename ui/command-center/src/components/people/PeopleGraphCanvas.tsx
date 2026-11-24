@@ -347,6 +347,7 @@ function PersonNode({
   onFocusChange: (id: string | null) => void;
   onOpen?: () => void;
 }) {
+  const { colors } = useTheme();
   const you = isYou(node);
   const bridge = isBridge(node);
   // "active" — hovered, keyboard-focused, or the selected (detail-open)
@@ -399,8 +400,9 @@ function PersonNode({
             fontFamily: font.body,
             fontSize: textSize.micro,
             fontWeight: 600,
-            color: '#fff',
-            background: 'rgba(8,10,16,0.78)',
+            color: colors.text,
+            background: colors.surfaceHi,
+            border: `1px solid ${colors.border}`,
             borderRadius: radius.xs,
             padding: `${space.xxs}px ${space.sm}px`,
             whiteSpace: 'nowrap',

@@ -26,6 +26,9 @@ import { Tooltip } from '../common/Tooltip';
 import { Expand } from '../common/Expand';
 import { GlassView } from '../common/GlassView';
 import { cardAttrs } from '../common/Card';
+import { Segmented } from '../common/SegmentedControl';
+import { ProjectTable } from './ProjectTable';
+import { statusTone } from './projectStatus';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -315,7 +318,15 @@ projects, onOpenProject, onStatusChange }: {
   // way to tell which project needed attention without opening it. Fetched
   // for the active grid only — the shelved sections are collapsed by default
   // and load their signal once expanded, below.
-  const signals = useProjectSignals(active.map(p => p.id));
+  const [layout, setLayout] = useState<'cards' | 'table'>(() => {
+    try { return localStorage.getItem('pa.projects.layout') === 'table' ? 'table' : 'cards'; } catch { return 'cards'; }
+  });
+  const pickLayout = (next: 'cards' | 'table') => {
+    setLayout(next);
+    try { localStorage.setItem('pa.projects.layout', next); } catch { /* per-viewer convenience only */ }
+  };
+  const tableRows = projects.filter(p => (statusFilter === 'all' || p.status === statusFilter) && matches(p)).sort(byRecency);
+  const signals = useProjectSignals((layout === 'table' ? tableRows : active).map(p => p.id));
 
   return (
     <GlassView className="project-collection-page" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
@@ -327,6 +338,8 @@ projects, onOpenProject, onStatusChange }: {
         title="Projects"
         subtitle={`${filteredCount} of ${projects.length} projects`}
         actions={<div className="project-collection-controls">
+          <Segmented kind="value" size="small" label="Projects layout" value={layout} onChange={pickLayout}
+            items={[{ key: 'cards', label: 'Cards' }, { key: 'table', label: 'Table' }]} />
           <SearchField aria-label="Search projects" placeholder="Search name, description, or tags" value={query}
             onChange={e => setQuery(e.target.value)} />
           <label className="project-collection-filter">
@@ -341,8 +354,11 @@ projects, onOpenProject, onStatusChange }: {
       />
 
       <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${space.xl}px` }}>
+        {layout === 'table' && (
+          <ProjectTable projects={tableRows} signals={signals} onOpen={onOpenProject} />
+        )}
         {/* ACTIVE — the page. Responsive grid, drop target for reactivation. */}
-        {(statusFilter === 'all' || statusFilter === 'active') && <section aria-labelledby="projects-active-heading" className="project-collection-group">
+        {layout === 'cards' && (statusFilter === 'all' || statusFilter === 'active') && <section aria-labelledby="projects-active-heading" className="project-collection-group">
         <div className="project-collection-group-heading">
           <div>
             <h2 id="projects-active-heading">Active</h2>
@@ -382,7 +398,7 @@ projects, onOpenProject, onStatusChange }: {
         </section>}
 
         {/* PAUSED / ARCHIVED — slim disclosure shelves, also drop targets. */}
-        {SECONDARY_STATUSES.filter(col => statusFilter === 'all' || statusFilter === col.key).map(col => {
+        {layout === 'cards' && SECONDARY_STATUSES.filter(col => statusFilter === 'all' || statusFilter === col.key).map(col => {
           const colProjects = projects.filter(p => p.status === col.key && matches(p)).sort(byRecency);
           const isOver = dragOverCol === col.key;
           const isOpen = statusFilter === col.key || !!query.trim() || (expanded[col.key] ?? false);
@@ -509,6 +525,10 @@ function ProjectCard({
     >
       <div className="project-collection-card-heading">
         {isPersonal && <Chip kind="static" tone="accent">Default</Chip>}
+        {!isPersonal && (
+          <span aria-hidden="true" data-testid="project-status-dot"
+            style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, alignSelf: 'center', background: colors[statusTone(project.status).dot] }} />
+        )}
         <span className="project-collection-card-title">
           {project.name}
         </span>
