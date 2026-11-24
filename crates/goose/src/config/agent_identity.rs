@@ -129,7 +129,10 @@ pub const VOICE_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              you answer out loud in the persona's chosen voice. Works everywhere chat works, \
              including hands-free instructions like asking you to open a site and read it aloud. \
              The same on-device speech recognition also powers dictation — the user can speak a \
-             note and have it transcribed to text locally, such as dictating a note onto a project",
+             note and have it transcribed to text locally, such as dictating a note onto a project. \
+             It can listen on-device for a wake phrase (\"Hey <your name>\") and a spoken stop, \
+             admit only an enrolled voice (a local voiceprint the user can enrol or clear), and \
+             the desktop, Orb, iPhone and Watch all speak into the one current chat session",
         why_it_matters:
             "Many users drive you primarily by voice — treat spoken turns exactly like typed \
              ones. When asked to 'read' something aloud, answer in flowing sentences suited to \
