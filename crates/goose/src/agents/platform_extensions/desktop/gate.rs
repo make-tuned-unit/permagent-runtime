@@ -238,24 +238,38 @@ fn chord_class(words: &[String]) -> Option<&'static str> {
     key.and_then(|k| consequence::classify_key_chord(&mods, &k))
 }
 
+/// Peekaboo nouns whose `<noun> list` form only reads.
+const READ_NOUNS: &[&str] = &["app", "window", "space", "dock", "dialog", "menu", "menubar"];
+
+/// True when the command is one of the EXACT read forms; everything else is
+/// judged as input. The forms are: `see` and `image` without a caller-supplied
+/// `--path` (an arbitrary output path is a file write) and without `--pid`
+/// (a target the deny-list cannot name); `list ...`; `permissions ...`; and
+/// `<noun> list` with `list` in position 1 exactly. Anything that merely
+/// CONTAINS the word `list`/`get`/`info` is not a read (`type "get" --return`,
+/// `clipboard --action get`, `menubar click --title X`).
+fn is_exact_read(words: &[String]) -> bool {
+    let Some(verb) = words.first().map(|w| w.to_lowercase()) else {
+        return false;
+    };
+    match verb.as_str() {
+        "list" | "permissions" => true,
+        "see" | "image" => !words.iter().skip(1).any(|w| {
+            let w = w.to_lowercase();
+            w == "--path" || w.starts_with("--path=") || w == "--pid" || w.starts_with("--pid=")
+        }),
+        noun if READ_NOUNS.contains(&noun) => words
+            .get(1)
+            .is_some_and(|w| w.eq_ignore_ascii_case("list")),
+        _ => false,
+    }
+}
+
 /// Classify one Peekaboo `computer_control` command string.
 pub fn classify_computer_control(command: &str) -> Option<&'static str> {
     let words = split_words(command);
     let verb = words.first()?.to_lowercase();
-    // Pure reads and positioning never ask.
-    if matches!(
-        verb.as_str(),
-        "see" | "image" | "list" | "permissions" | "menubar" | "scroll" | "move"
-    ) {
-        return None;
-    }
-    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    if lower
-        .iter()
-        .skip(1)
-        .take(2)
-        .any(|w| matches!(w.as_str(), "list" | "get" | "info" | "frontmost"))
-    {
+    if is_exact_read(&words) {
         return None;
     }
     let rest = &words[1..];
@@ -644,7 +658,11 @@ mod tests {
         );
         assert_eq!(classify_computer_control("list apps"), None);
         assert_eq!(classify_computer_control("window list --app Safari"), None);
-        assert_eq!(classify_computer_control("scroll --direction down"), None);
+        // `scroll` is NOT a read: it changes the value under the pointer.
+        assert_eq!(
+            classify_computer_control("scroll --direction down"),
+            Some(consequence::OPAQUE_INPUT)
+        );
         assert_eq!(
             classify_computer_control("hotkey --keys cmd,q"),
             Some(consequence::SYSTEM)
@@ -665,6 +683,59 @@ mod tests {
             "press tab",
             "hotkey --keys cmd,c",
         ] {
+            assert_eq!(
+                classify_computer_control(blind),
+                Some(consequence::OPAQUE_INPUT),
+                "{blind}"
+            );
+        }
+    }
+
+    #[test]
+    fn peekaboo_reads_are_an_exact_allow_list() {
+        // True reads never ask.
+        for read in [
+            "see",
+            "see --app Safari --annotate",
+            "image --mode frontmost",
+            "image --app Safari --retina",
+            "list apps",
+            "list windows --app Safari",
+            "permissions status",
+            "window list --app Safari",
+            "app list",
+            "space list",
+            "dock list",
+            "dialog list",
+            "menu list --app Safari",
+            "menubar list",
+        ] {
+            assert_eq!(classify_computer_control(read), None, "{read}");
+        }
+        // Blind input and everything that only LOOKS like a read asks.
+        for ask in [
+            "menubar click --title \"Wi-Fi\"",
+            "menubar click --index 3",
+            "type \"get\" --return",
+            "type \"list\"",
+            "type \"info\"",
+            "clipboard --action get",
+            "clipboard --action set --text x",
+            "click --window-title info --coords 10,20",
+            "click --on B3 --app list",
+            "image --path /x.png",
+            "image --mode frontmost --path ~/.zshrc",
+            "see --path /x.png",
+            "see --path=/x.png",
+            "image --pid 123",
+            "window close --app Safari",
+            "app list-and-quit",
+            "move --coords 1,1",
+            "scroll --direction down",
+        ] {
+            assert!(classify_computer_control(ask).is_some(), "{ask}");
+        }
+        for blind in ["menubar click --index 3", "type \"get\" --return", "clipboard --action get"] {
             assert_eq!(
                 classify_computer_control(blind),
                 Some(consequence::OPAQUE_INPUT),
