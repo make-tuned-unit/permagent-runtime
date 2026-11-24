@@ -36,6 +36,8 @@ enum HubPairingError: Error, Sendable {
     case hubUnreachable(detail: String?)
     case claimRejected(statusCode: Int)
     case unexpectedResponse(statusCode: Int?)
+    /// The Keychain refused the new pairing. The claim code is already spent.
+    case couldNotSave
 }
 
 /// How a hub address is shown to the owner: the host only, no scheme, port,
@@ -74,8 +76,8 @@ struct PairingFlow: Sendable {
     /// A legacy `#token=` link carries no claim to exchange, so it is proven by
     /// asking the hub about itself with that token before it replaces anything.
     var verifyToken: @Sendable (_ config: HubConfig) async -> Result<Void, HubPairingError>
-    /// Replace the stored pairing (Keychain + in-memory client).
-    var commit: @Sendable (_ config: HubConfig) async -> Void
+    /// Replace the stored pairing (Keychain + in-memory client); false if it could not be saved.
+    var commit: @Sendable (_ config: HubConfig) async -> Bool
     /// Rewrite the App Group `pairing.json` marker Capture reads.
     var publishBinding: @Sendable (_ deviceId: String?, _ base: URL) async -> Void
 
@@ -109,7 +111,9 @@ struct PairingFlow: Sendable {
             return .failure(.malformedURL)
         }
         // Only now, with the new pairing proven, does the old one go.
-        await commit(config)
+        // If the save fails the flow stops BEFORE pairing.json is written, so the
+        // marker never names a pairing the Keychain does not hold.
+        guard await commit(config) else { return .failure(.couldNotSave) }
         await publishBinding(deviceId, base)
         return .success(PairedHub(config: config, deviceId: deviceId))
     }

@@ -9,9 +9,13 @@ actor APIClient {
     static let shared = APIClient()
     private var config: HubConfig?
 
-    func pair(_ config: HubConfig) {
+    /// Stores the pairing. The in-memory client only switches once the Keychain
+    /// write succeeded, so the two never disagree; false means nothing changed.
+    @discardableResult
+    func pair(_ config: HubConfig) -> Bool {
+        guard KeychainStore.save(config) else { return false }
         self.config = config
-        KeychainStore.save(config)
+        return true
     }
 
     func loadSavedPairing() {
@@ -917,8 +921,9 @@ struct AnyCodable: Decodable, Sendable {
 
 enum KeychainStore {
     private static let key = "ai.permagent.hub-pairing"
-    static func save(_ config: HubConfig) {
-        guard let data = try? JSONEncoder().encode(config) else { return }
+    @discardableResult
+    static func save(_ config: HubConfig) -> Bool {
+        guard let data = try? JSONEncoder().encode(config) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
@@ -929,13 +934,18 @@ enum KeychainStore {
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        if SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess { return }
+        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return true }
+        // Add only when there is genuinely no item. Any other update failure
+        // must not fall through to an add that would report "duplicate" and
+        // leave the old pairing in place unnoticed.
+        guard updated == errSecItemNotFound else { return false }
         var add = query
         // The locked phone is the watch's network relay. Make the pairing
         // credential available after the first device unlock so a
         // WatchConnectivity background launch can authenticate while locked.
         add.merge(attributes) { _, new in new }
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
     static func load() -> HubConfig? {
         let query: [String: Any] = [

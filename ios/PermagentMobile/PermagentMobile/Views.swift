@@ -239,6 +239,8 @@ struct PairingView: View {
             } else {
                 errorMessage = "Couldn’t reach the hub. Check that the hub address matches the machine actually running the daemon, and that both devices are on the tailnet."
             }
+        case .couldNotSave:
+            errorMessage = "This phone couldn’t save the new pairing, so nothing changed. That link is now used up: create a new one on your Mac (Permagent → Settings → Devices → Pair a device) and try again."
         case .claimRejected(let statusCode):
             errorMessage = "The hub rejected this pairing code (HTTP \(statusCode)). It may be expired, already used, or unknown. Create a fresh link in Permagent → Settings → Devices → Pair a device and scan it."
         case .unexpectedResponse(let statusCode):

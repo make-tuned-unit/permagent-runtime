@@ -55,12 +55,13 @@ final class PairingFlowTests: XCTestCase {
     /// A flow wired to an in-memory "keychain" (`stored`) and the real marker writer on a temp store.
     private func flow(claim: Result<PairingClaim, HubPairingError>,
                       verify: Result<Void, HubPairingError> = .success(()),
+                      saves: Bool = true,
                       stored: Box) -> PairingFlow {
         let marker = StoreBox(store)
         return PairingFlow(
             exchangeClaim: { _, _ in claim },
             verifyToken: { _ in verify },
-            commit: { stored.config = $0 },
+            commit: { if saves { stored.config = $0 }; return saves },
             publishBinding: { id, base in await PairingMarker.publish(deviceId: id, baseURL: base, store: marker.store) }
         )
     }
@@ -107,6 +108,17 @@ final class PairingFlowTests: XCTestCase {
         XCTAssertEqual(store.currentPairing()?.hubLabel, "new-mac.ts.net")
         let raw = try String(contentsOf: root.appendingPathComponent("pairing.json"), encoding: .utf8)
         XCTAssertFalse(raw.contains("new-token"), "the token never goes in the shared marker")
+    }
+
+    func testKeychainFailureFailsBeforeWritingTheMarkerAndKeepsTheOldPairing() async throws {
+        try store.setCurrentHubBinding("old-device", label: "old-mac.ts.net")
+        let stored = Box(oldConfig)
+        let result = await flow(claim: .success(PairingClaim(token: "new-token", deviceId: "new-device")), saves: false, stored: stored)
+            .run(url: "http://new-mac.ts.net/ui/#claim=good")
+        guard case .failure(.couldNotSave) = result else { return XCTFail("expected couldNotSave, got \(result)") }
+        XCTAssertEqual(stored.config, oldConfig)
+        XCTAssertEqual(store.currentPairing()?.hubBinding, "old-device", "the marker must not name a pairing the Keychain lacks")
+        XCTAssertEqual(store.currentPairing()?.hubLabel, "old-mac.ts.net")
     }
 
     func testSuccessKeepsAnExplicitPort() async {
