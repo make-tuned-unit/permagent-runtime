@@ -141,7 +141,7 @@ export function CalendarSection({
             data-testid="queue-filter"
             style={{
               display: 'flex', gap: SEGMENT_STRIP_PAD, flexWrap: 'wrap',
-              background: colors.fillSubtle, borderRadius: SEGMENT_STRIP_RADIUS, padding: SEGMENT_STRIP_PAD,
+              background: colors.bgDeeper, borderRadius: SEGMENT_STRIP_RADIUS, padding: SEGMENT_STRIP_PAD,
               marginBottom: space.lg,
             }}
           >

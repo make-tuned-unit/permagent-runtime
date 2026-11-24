@@ -105,9 +105,9 @@ export function GrowHero({
       }}
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em' }}>{label}</div>
+        <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>{label}</div>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: space.lg, flexWrap: 'wrap', marginTop: space.sm }}>
-          <div style={{ fontFamily: font.display, fontSize: 44, lineHeight: 1.05, fontWeight: 700, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ fontFamily: font.display, fontSize: textSize.display, lineHeight: 1.1, fontWeight: 700, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>
             {value != null ? <AnimatedNumber value={value} suffix={suffix} /> : emptyValue}
           </div>
           {delta}

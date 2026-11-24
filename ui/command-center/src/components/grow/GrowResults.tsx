@@ -311,8 +311,8 @@ function FleetHero({ fleet, colors }: { fleet: GrowthFleetResults; colors: Theme
       label="Net result, helped minus hindered"
       value={trend.length ? net : fleet.helped - fleet.hindered}
       delta={change != null && change !== 0 ? (
-        <Chip kind="count" tone={change > 0 ? 'success' : 'danger'} title="Change over the last 4 weeks">
-          {change > 0 ? '▲' : '▼'} {Math.abs(change)} in 4 wks
+        <Chip kind="count" tone={change > 0 ? 'success' : 'danger'}>
+          {change > 0 ? '▲' : '▼'} {Math.abs(change)} in the last 4 weeks
         </Chip>
       ) : undefined}
       series={series.length >= 2 ? series : undefined}

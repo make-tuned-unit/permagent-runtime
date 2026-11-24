@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FiCheckCircle, FiXCircle, FiClock } from 'react-icons/fi';
 import { api } from '../../lib/api';
-import { font, alpha } from '../../styles/tokens';
+import { font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 /** H1: the execution status enum's display labels; anything else shows as sent. */

@@ -141,7 +141,7 @@ export function HeroStat({
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.lg, flexWrap: 'wrap' }}>
         <span
           style={{
-            fontFamily: font.display, fontSize: 30, fontWeight: 600, lineHeight: 1.1, letterSpacing: '-0.02em',
+            fontFamily: font.display, fontSize: textSize.display, fontWeight: 700, lineHeight: 1.1,
             ...tabularNums, color: tone ?? colors.text,
           }}
         >

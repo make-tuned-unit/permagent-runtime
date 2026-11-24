@@ -10,7 +10,6 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
-import { AnimatedNumber } from '../common/AnimatedNumber';
 import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import type { Project } from '../projects/types';

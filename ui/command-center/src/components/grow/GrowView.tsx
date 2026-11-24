@@ -337,7 +337,7 @@ export function GrowView() {
           the view's one accented action (D8). It said nothing the title
           does not. */}
       <ViewHeader
-        hardEdge={false}
+        surface={colors.bg}
         title="Grow"
         subtitle={
           <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap' }}>
@@ -384,7 +384,7 @@ export function GrowView() {
           radius is the strip's minus the strip's padding — `concentric()`,
           not a second number picked by eye (D4). `segmentedTab` derives it
           from the same two values. */}
-      <div role="tablist" aria-label="Grow view" style={{ display: 'flex', gap: SEGMENT_STRIP_PAD, background: colors.fillSubtle, borderRadius: SEGMENT_STRIP_RADIUS, padding: SEGMENT_STRIP_PAD }}>
+      <div role="tablist" aria-label="Grow view" style={{ display: 'flex', gap: SEGMENT_STRIP_PAD, background: colors.bgDeeper, borderRadius: SEGMENT_STRIP_RADIUS, padding: SEGMENT_STRIP_PAD }}>
         {LENSES.map((l) => {
           const selected = lens === l;
           return (

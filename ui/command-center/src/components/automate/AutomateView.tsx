@@ -60,7 +60,6 @@ import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { cardAttrs } from '../common/Card';
 import { slabAttrs } from '../common/Slab';
-import { SolidPlane } from '../common/SolidPlane';
 import { StateBlock } from '../common/StateBlock';
 import { Expand } from '../common/Expand';
 import { GlassView } from '../common/GlassView';
