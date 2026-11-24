@@ -778,15 +778,26 @@ mod tests {
         );
     }
 
-    /// A config as `ProviderEntry::normalize_model_config` builds it: canonical
-    /// limits, then a finite materialized output default.
+    /// A config as `ProviderEntry::normalize_model_config` builds it for a
+    /// request with no explicit output: canonical limits, then the catalog
+    /// output is set aside, our finite default is materialized first, and that
+    /// default is clamped to the catalog's output limit.
     fn normalized(provider: &str, model: &str) -> ModelConfig {
-        ModelConfig {
+        let cfg = ModelConfig {
             model_name: model.to_string(),
             ..ModelConfig::default()
         }
-        .with_canonical_limits(provider)
-        .with_explicit_output_default()
+        .with_canonical_limits(provider);
+        let catalog_output = cfg.max_tokens;
+        let mut cfg = ModelConfig {
+            max_tokens: None,
+            ..cfg
+        }
+        .with_explicit_output_default();
+        if let Some(limit) = catalog_output.filter(|limit| *limit > 0) {
+            cfg.max_tokens = cfg.max_tokens.map(|cap| cap.min(limit));
+        }
+        cfg
     }
 
     /// 2026-11-06, QA flow-tests Area 1 (F5): a one-word "hi" on
@@ -889,7 +900,8 @@ mod tests {
             // Both are reasoning models: the materialized finite default is
             // what the hold reserves, not an unbounded vendor maximum.
             assert!(bound.output_tokens > 0, "{model}: {bound:?}");
-            assert!(bound.output_tokens as i32 <= cfg.max_tokens.unwrap(), "{model}: {bound:?}");
+            let expected = (cfg.max_tokens.unwrap() as usize).min(output_reservation_cap(&cfg));
+            assert_eq!(bound.output_tokens, expected, "{model}: {bound:?}");
             assert!(bound.amount_usd < 1.0, "{model}: {bound:?}");
         }
     }
