@@ -3,11 +3,6 @@
 
 import Foundation
 
-struct HubConfig: Codable, Equatable {
-    var baseURL: URL       // http://<magicdns> — via tailscale serve, no port
-    var token: String      // daemon_token (the pairing secret)
-}
-
 enum APIError: Error { case unauthorized, badStatus(Int), notPaired, dictationUnavailable, daemon(String) }
 
 actor APIClient {

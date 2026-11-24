@@ -5,6 +5,22 @@
 
 import Foundation
 
+struct HubConfig: Codable, Equatable, Sendable {
+    var baseURL: URL       // http://<magicdns> — via tailscale serve, no port
+    var token: String      // daemon_token (the pairing secret)
+}
+
+enum HubPairingError: Error, Sendable {
+    case malformedURL
+    // Carries the underlying URLSession failure so the UI can name the real
+    // cause (DNS vs. connection refused vs. offline vs. TLS) instead of a
+    // single catch-all — the difference is exactly what tells us whether a
+    // pairing failure is the phone, the tailnet, or the hub.
+    case hubUnreachable(detail: String?)
+    case claimRejected(statusCode: Int)
+    case unexpectedResponse(statusCode: Int?)
+}
+
 /// How a hub address is shown to the owner: the host only, no scheme, port,
 /// path, claim code or token.
 enum HubAddress {
@@ -24,29 +40,29 @@ enum HubAddress {
     }
 }
 
-struct PairingClaim: Equatable {
+struct PairingClaim: Equatable, Sendable {
     let token: String
     /// The hub-minted per-pairing device id; nil for a legacy `#token=` pairing.
     let deviceId: String?
 }
 
-struct PairedHub: Equatable {
+struct PairedHub: Equatable, Sendable {
     let config: HubConfig
     let deviceId: String?
 }
 
-struct PairingFlow {
+struct PairingFlow: Sendable {
     /// `POST /pair/claim`.
-    var exchangeClaim: (_ code: String, _ base: URL) async -> Result<PairingClaim, HubSession.PairingError>
+    var exchangeClaim: @Sendable (_ code: String, _ base: URL) async -> Result<PairingClaim, HubPairingError>
     /// A legacy `#token=` link carries no claim to exchange, so it is proven by
     /// asking the hub about itself with that token before it replaces anything.
-    var verifyToken: (_ config: HubConfig) async -> Result<Void, HubSession.PairingError>
+    var verifyToken: @Sendable (_ config: HubConfig) async -> Result<Void, HubPairingError>
     /// Replace the stored pairing (Keychain + in-memory client).
-    var commit: (_ config: HubConfig) async -> Void
+    var commit: @Sendable (_ config: HubConfig) async -> Void
     /// Rewrite the App Group `pairing.json` marker Capture reads.
-    var publishBinding: (_ deviceId: String?, _ base: URL) async -> Void
+    var publishBinding: @Sendable (_ deviceId: String?, _ base: URL) async -> Void
 
-    func run(url: String) async -> Result<PairedHub, HubSession.PairingError> {
+    func run(url: String) async -> Result<PairedHub, HubPairingError> {
         guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
               let scheme = comps.scheme,
               scheme == "http" || scheme == "https",
@@ -82,11 +98,15 @@ struct PairingFlow {
     }
 }
 
-extension PairingFlow {
-    static let live = PairingFlow(
-        exchangeClaim: { code, base in await HubSession.exchangeClaim(code: code, base: base) },
-        verifyToken: { config in await HubSession.verifyToken(config) },
-        commit: { config in await APIClient.shared.pair(config) },
-        publishBinding: { deviceId, base in await HubSession.publishCaptureBinding(deviceId: deviceId, baseURL: base) }
-    )
+enum PairingMarker {
+    /// Tell the Share Extension which pairing this phone is on, so it can stamp
+    /// new captures: the hub-minted per-pairing device id (non-secret; NEVER the
+    /// token) plus the hub's host as a display label. A legacy `#token=` pairing
+    /// has no such id, so the marker is cleared. Runs off the calling actor: it
+    /// is a small file write.
+    static func publish(deviceId: String?, baseURL: URL, store: CaptureStore?) async {
+        await Task.detached(priority: .utility) {
+            try? store?.setCurrentHubBinding(deviceId, label: CaptureHub.label(for: baseURL))
+        }.value
+    }
 }

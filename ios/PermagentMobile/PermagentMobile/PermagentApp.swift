@@ -111,12 +111,15 @@ private struct DesignPreviewRoot: View {
             case "voice": VoiceView()
             case "models": NavigationStack { ModelPickerView() }
             case "control": ControlHubView()
+            case "home": HomeView(tab: .constant(.home))
+            case "repair": PairingView(repairing: true, onCancel: {}, onPaired: {})
             case "captures": NavigationStack { CaptureInboxView() }
             case "captures-unpaired": NavigationStack { CaptureInboxView(localOnly: true) }
             case "capture-share": CaptureShareDesignPreview(state: DesignPreview.captureState)
             default: ChatView()
             }
         }
+        .environmentObject(HubSession())
         .allowsHitTesting(false)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Text("DESIGN PREVIEW · SAMPLE DATA")
@@ -154,16 +157,7 @@ private struct CaptureShareDesignPreview: View {
 
 @MainActor
 final class HubSession: ObservableObject {
-    enum PairingError: Error {
-        case malformedURL
-        // Carries the underlying URLSession failure so the UI can name the real
-        // cause (DNS vs. connection refused vs. offline vs. TLS) instead of a
-        // single catch-all — the difference is exactly what tells us whether a
-        // pairing failure is the phone, the tailnet, or the hub.
-        case hubUnreachable(detail: String?)
-        case claimRejected(statusCode: Int)
-        case unexpectedResponse(statusCode: Int?)
-    }
+    typealias PairingError = HubPairingError
 
     @Published var isPaired = false
     /// Bumped on every successful pairing, so views showing hub state reload.
@@ -282,9 +276,7 @@ final class HubSession: ObservableObject {
     /// changes. Runs off the main actor: it is a small file write.
     static func publishCaptureBinding(deviceId: String?, baseURL: URL,
                                       store: CaptureStore? = CaptureStore.appGroup()) async {
-        await Task.detached(priority: .utility) {
-            try? store?.setCurrentHubBinding(deviceId, label: CaptureHub.label(for: baseURL))
-        }.value
+        await PairingMarker.publish(deviceId: deviceId, baseURL: baseURL, store: store)
     }
 
     /// Turn a URLSession failure into a short, specific phrase. The URLError
@@ -367,6 +359,15 @@ final class HubSession: ObservableObject {
             }
         }
     }
+}
+
+extension PairingFlow {
+    static var live: PairingFlow { PairingFlow(
+        exchangeClaim: { code, base in await HubSession.exchangeClaim(code: code, base: base) },
+        verifyToken: { config in await HubSession.verifyToken(config) },
+        commit: { config in await APIClient.shared.pair(config) },
+        publishBinding: { deviceId, base in await HubSession.publishCaptureBinding(deviceId: deviceId, baseURL: base) }
+    ) }
 }
 
 /// The app's top-level surfaces. Hashable tags so any card, row, or agent

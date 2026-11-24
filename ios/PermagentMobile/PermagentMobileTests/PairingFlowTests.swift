@@ -37,17 +37,19 @@ final class PairingFlowTests: XCTestCase {
     private let oldConfig = HubConfig(baseURL: URL(string: "http://old-mac.ts.net")!, token: "old-token")
 
     /// A flow wired to an in-memory "keychain" (`stored`) and the real marker writer on a temp store.
-    private func flow(claim: Result<PairingClaim, HubSession.PairingError>,
-                      verify: Result<Void, HubSession.PairingError> = .success(()),
+    private func flow(claim: Result<PairingClaim, HubPairingError>,
+                      verify: Result<Void, HubPairingError> = .success(()),
                       stored: Box) -> PairingFlow {
-        PairingFlow(
+        let marker = StoreBox(store)
+        return PairingFlow(
             exchangeClaim: { _, _ in claim },
             verifyToken: { _ in verify },
             commit: { stored.config = $0 },
-            publishBinding: { id, base in await HubSession.publishCaptureBinding(deviceId: id, baseURL: base, store: self.store) }
+            publishBinding: { id, base in await PairingMarker.publish(deviceId: id, baseURL: base, store: marker.store) }
         )
     }
-    final class Box { var config: HubConfig?; init(_ c: HubConfig?) { config = c } }
+    final class StoreBox: @unchecked Sendable { let store: CaptureStore; init(_ s: CaptureStore) { store = s } }
+    final class Box: @unchecked Sendable { var config: HubConfig?; init(_ c: HubConfig?) { config = c } }
 
     func testFailedClaimKeepsTheOldPairingAndMarker() async throws {
         try store.setCurrentHubBinding("old-device", label: "old-mac.ts.net")
