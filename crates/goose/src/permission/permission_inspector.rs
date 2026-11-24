@@ -20,15 +20,12 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         display_name: "Permission mode",
         category: crate::agents::self_knowledge::FeatureCategory::Guard,
         what_it_does:
-            "Every tool call passes the user's permission mode: Chat makes no tool calls, Auto \
-             runs them, Approve asks before any tool that is not read-only, Smart approve has a \
-             model judge which calls are sensitive and asks only for those. A \
-             per-tool rule the user set always holds: Never allow denies the call even in Auto, \
-             and Ask before asks even in Auto",
+            "Automatic runs tool calls, Chat only makes none, Ask every time asks first and Smart \
+             approve only for sensitive ones (both locked in Settings for now). A per-tool \
+             Never allow holds even in Automatic",
         why_it_matters:
-            "You cannot loosen your own mode: a change to autonomy is a proposal the user \
-             approves (configure_propose). A denied or waiting call is the user's rule, so say \
-             so rather than retrying it or reaching the same effect through another tool",
+            "You cannot loosen your mode (configure_propose). A denied call is the user's rule: \
+             say so, do not route around it",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };

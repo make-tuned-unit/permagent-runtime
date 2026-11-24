@@ -1906,7 +1906,7 @@ mod tests {
         assert!(brief.contains("**Credential commit guard**"));
         assert!(brief.contains("**Tool argument validation**"));
         assert!(brief.contains("**Permission mode**"));
-        assert!(brief.contains("Never allow denies the call even in Auto"));
+        assert!(brief.contains("Never allow holds even in Automatic"));
         // The sovereignty guard renders unconditionally (always-visible, like
         // every guard): the agent must be able to describe the boundary — and
         // recognize a `[sovereign]` refusal — even when the mode is off, and
