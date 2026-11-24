@@ -1385,7 +1385,15 @@ mod tests {
     /// the permission-mode guard). Measured worst case 23,864 (`qwen-local`) after
     /// trimming; the desktop chat's default compact inventory is 199 bytes SMALLER
     /// than before (25,329 against 25,528).
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 23_900;
+    ///
+    /// Raised 23_900 -> 24_100 (2026-11-24, Capture Gate 2): the read-only Captures
+    /// extension (list_captures, search_captures, get_capture) is a default-on
+    /// descriptor in the full inventory, about +100 tokens: one description and
+    /// one why-it-matters paragraph, trimmed to the two facts the agent must not
+    /// guess (the user's own words are separate from untrusted source content; a
+    /// research or task intent is a wish, not an approval). Re-measured, not guessed:
+    /// see the `family_prompt_size_table` snapshot for the exact worst case.
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_100;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon

@@ -379,10 +379,9 @@ const ROUTE_COVERAGE: &[(&str, Result<&str, &str>)] = &[
         "incidents",
         Err("GAP: incident triage has no descriptor; workers file them, the user resolves them"),
     ),
-    (
-        "captures",
-        Err("sync endpoints for the phone's Share Extension; the agent's read tool and its descriptor come with the tool"),
-    ),
+    // The phone's sync endpoints; the agent reads the same rows through the
+    // read-only `captures` extension (list_captures, search_captures, get_capture).
+    ("captures", Ok("captures")),
     ("integrations", Ok("concierge")),
     (
         "job_health",
@@ -524,11 +523,10 @@ fn the_known_undescribed_route_gaps_are_exactly_the_pinned_set() {
 /// cannot use them yet. Pending is a decision, not an omission: the entry says
 /// what lands and where, and the test fails the moment a descriptor or tool
 /// appears for it, so the entry gets removed rather than left to rot.
-const PENDING_CAPABILITIES: &[(&str, &str, &[&str])] = &[(
-    "capture",
-    "iOS share extension (phone-only so far); its agent tool comes in a later gate",
-    &["capture_item", "capture_to_project", "capture_share", "list_captures"],
-)];
+///
+/// Empty now: `capture` was pending until its read-only tool landed
+/// (`platform_extensions::captures_tools`, descriptor id `captures`).
+const PENDING_CAPABILITIES: &[(&str, &str, &[&str])] = &[];
 
 #[test]
 fn pending_capabilities_have_neither_a_descriptor_nor_a_tool_yet() {

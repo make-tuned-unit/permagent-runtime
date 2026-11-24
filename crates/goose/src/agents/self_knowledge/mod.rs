@@ -2741,7 +2741,7 @@ mod tests {
     ///   branch lands here automatically.
     pub(super) fn extension_tool_inventories() -> Vec<(&'static str, Vec<rmcp::model::Tool>)> {
         use crate::agents::platform_extensions::{
-            analyze, app_conductor, app_perception, apps, browser, chatrecall, configure_app,
+            analyze, app_conductor, app_perception, apps, browser, captures_tools, chatrecall, configure_app,
             council, dashboard, desktop, developer, ext_manager, file_to_project, finance,
             forecaster, harness_watch, inbox_tools, listen, meetings, model_manager, orchestrator,
             people, project_manager, pronunciation, public_apis, recipe_author, retrospect, skills,
@@ -2771,6 +2771,10 @@ mod tests {
             (
                 inbox_tools::EXTENSION_NAME,
                 inbox_tools::InboxClient::get_tools(),
+            ),
+            (
+                captures_tools::EXTENSION_NAME,
+                captures_tools::CapturesClient::get_tools(),
             ),
             (
                 app_conductor::EXTENSION_NAME,
