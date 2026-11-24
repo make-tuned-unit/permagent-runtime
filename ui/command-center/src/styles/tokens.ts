@@ -1,7 +1,8 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
 import { switchThemeInstantly } from '../lib/themeFlip';
+import './glassDirection';
 import {
-  CANVAS, canvasCss, fieldFor, planeFill, planeShadow,
+  BOLD_TEXT_MUTED, CANVAS, canvasCss, fieldBoldFor, fieldFor, planeBoldFill, planeBoldShadow, planeFill, planeShadow,
   type PlaneState,
 } from './glassPlanes';
 
@@ -1329,8 +1330,11 @@ export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi' | 
  * GPU re-measurement that gates the transparent window itself.
  */
 export const RAIL_FILL_OVER_VIBRANCY: Record<ThemeId, string> = {
-  dark: _rgba(DARK_COLORS.surface, 0.5),
-  aurora: _rgba(AURORA_COLORS.surface, 0.5),
+  // 0.5 -> 0.62 (facelift phase 1): over a bright wallpaper the rail's labels
+  // lost contrast. A thicker tint only raises the frozen M4 floor; the rail
+  // still shows the material through 38% of itself.
+  dark: _rgba(DARK_COLORS.surface, 0.62),
+  aurora: _rgba(AURORA_COLORS.surface, 0.62),
   silver: _rgba(SILVER_COLORS.surface, 0.62),
 };
 
@@ -1427,8 +1431,23 @@ export const CAPTION_INKS = [
   'text', 'textMuted', 'textMutedOnGlass',
 ] as const satisfies readonly (keyof ThemeColors)[];
 
+// Direction "bold" lifts the dark themes' muted ink (styles/glassPlanes.ts
+// BOLD_TEXT_MUTED); one cached object per theme so identity stays stable.
+const _boldColors: Partial<Record<ThemeId, ThemeColors>> = {};
+function _boldInk(c: ThemeColors, theme: ThemeId): ThemeColors {
+  const muted = BOLD_TEXT_MUTED[theme];
+  if (!muted) return c;
+  const hit = _boldColors[theme];
+  if (hit && hit.surface === c.surface) return hit;
+  return (_boldColors[theme] = { ...c, textMuted: muted });
+}
+
 export function getThemedColors(): ThemeColors {
-  return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];
+  if (getIncreaseContrast()) return THEME_COLORS_IC[_activeTheme];
+  const c = THEME_COLORS[_activeTheme];
+  return typeof document !== 'undefined' && document.documentElement.dataset.glassDirection === 'bold'
+    ? _boldInk(c, _activeTheme)
+    : c;
 }
 
 // ── Reactive appearance prefs ────────────────────────────────────────
@@ -1642,6 +1661,12 @@ function _syncCssVars() {
   for (const tier of ['card', 'slab'] as const) {
     root.setProperty(`--glass-${tier}`, planeFill(tier, _activeTheme, planeState));
     root.setProperty(`--glass-${tier}-shadow`, planeShadow(tier, _activeTheme, planeState));
+  }
+  // Direction "bold" (the third comparison direction), same states.
+  root.setProperty('--field-bold', fieldBoldFor(_activeTheme, planeState));
+  for (const tier of ['card', 'slab'] as const) {
+    root.setProperty(`--glass-${tier}-bold`, planeBoldFill(tier, _activeTheme, planeState));
+    root.setProperty(`--glass-${tier}-bold-shadow`, planeBoldShadow(tier, _activeTheme, planeState));
   }
   const glass = getThemedGlass();
   const flat = getReduceTransparency();

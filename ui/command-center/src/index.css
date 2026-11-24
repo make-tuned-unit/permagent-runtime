@@ -112,6 +112,45 @@ html.native-vibrancy[data-glass-direction='full'] .pa-field-scope [data-testid='
   background: transparent !important;
   box-shadow: none !important;
 }
+/* ---- Direction "bold": the same structure, turned up. Same gating. -------- */
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope {
+  background: var(--field-bold);
+}
+/* The cell clips at zero inset (overflow hidden); bold needs the card's outer
+   shadow and its lift to show, so the cell stops clipping. */
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell {
+  overflow: visible !important;
+}
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell [data-home-card-body] > * {
+  background: var(--glass-card-bold) !important;
+  border-color: transparent !important;
+  box-shadow: var(--glass-card-bold-shadow) !important;
+  transition: transform var(--pa-dur-snappy) var(--pa-ease-snappy);
+}
+/* Hover lifts the tile on the snappy spring, transform only. */
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell:hover [data-home-card-body] > * {
+  transform: translateY(-2px);
+}
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-home-cell[data-home-section='attention'] [data-home-card-body] > * {
+  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--pa-accent-text) 65%, transparent), var(--glass-card-bold-shadow) !important;
+}
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope [data-testid='view-header'] {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+html.native-vibrancy[data-glass-direction='bold'] .pa-field-scope .pa-set-group,
+html.native-vibrancy[data-glass-direction='bold'] .pa-settings-rail {
+  background: var(--glass-slab-bold) !important;
+  border-color: transparent !important;
+  border-radius: var(--pa-radius-xl) !important;
+  box-shadow: var(--glass-slab-bold-shadow) !important;
+}
+html.native-vibrancy[data-glass-direction='bold'] .pa-settings-rail {
+  margin: var(--pa-space-xl) 0 var(--pa-space-xl) var(--pa-space-xl);
+}
+html.native-vibrancy[data-reduce-motion='true'][data-glass-direction='bold'] .pa-field-scope .pa-home-cell:hover [data-home-card-body] > * {
+  transform: none;
+}
 /* Settings groups and the settings nav are slabs. */
 html.native-vibrancy[data-glass-direction='full'] .pa-field-scope .pa-set-group,
 html.native-vibrancy[data-glass-direction='full'] .pa-settings-rail {

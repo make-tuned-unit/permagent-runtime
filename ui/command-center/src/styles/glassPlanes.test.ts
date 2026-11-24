@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
-  CANVAS, FIELD, PLANES, canvasCss, fieldCss, fieldFor, planeFill, planeShadow,
+  BOLD_TEXT_MUTED, CANVAS, FIELD, FIELD_BOLD, PLANES, PLANES_BOLD, canvasCss, fieldBoldAt, fieldBoldCss, fieldBoldFor,
+  fieldCss, fieldFor, planeBoldFill, planeBoldShadow, planeFill, planeShadow,
   type PlaneState, type PlaneThemeId, type PlaneTier, type Rgb,
 } from './glassPlanes';
 import {
@@ -180,5 +181,132 @@ describe('the states of the facelift tokens', () => {
     setTheme('dark');
     expect(document.documentElement.style.getPropertyValue('--pa-canvas-radius')).toBe(`${concentric(WINDOW_RADIUS, GLASS_INSET)}px`);
     expect(document.documentElement.style.getPropertyValue('--pa-canvas-inset')).toBe(`${GLASS_INSET}px`);
+  });
+});
+
+/**
+ * Direction "bold". The field's worst case is SAMPLED from the real gradient
+ * geometry (not "every blob at peak"), with the grain at its maximum alpha.
+ * The sheens are evaluated at the corner of the text-safe zone: text sits at
+ * least 16px inside a card at least 240x120 px, where the 180deg specular
+ * band (stop 38%) and the 135deg diagonal (stop 60%, t = (x + y) / (w + h))
+ * have already faded. On light themes the sheens only brighten, so the worst
+ * case there is no sheen at all.
+ */
+describe('bold: text floor over the sampled field worst case', () => {
+  const SAFE = { x: 16, y: 16, w: 240, h: 120 };
+  const sheenAlpha = (s: { angle: number; alpha: number; stop: number }) => {
+    const t = s.angle === 180 ? SAFE.y / SAFE.h : (SAFE.x + SAFE.y) / (SAFE.w + SAFE.h);
+    return s.alpha * Math.max(0, 1 - t / (s.stop / 100));
+  };
+  function worst(tier: PlaneTier, t: PlaneThemeId, ink: { text: string; muted: string }) {
+    const p = PLANES_BOLD[tier][t]; const g = FIELD_BOLD[t].grain;
+    let muted = Infinity; let primary = Infinity;
+    for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) {
+      const f = over(g.rgb, g.alpha, fieldBoldAt(t, i / 40, j / 40));
+      let c = over(hex(p.base), p.alpha, f);
+      if (t !== 'silver') for (const sh of p.sheens) c = over(sh.rgb, sheenAlpha(sh), c);
+      muted = Math.min(muted, ratio(hex(ink.muted), c));
+      primary = Math.min(primary, ratio(hex(ink.text), c));
+    }
+    return { muted, primary };
+  }
+  for (const tier of TIERS) for (const t of THEMES) {
+    it(`${tier} in ${t}: muted ink >= 4.5:1, text >= 7:1`, () => {
+      setTheme(t as ThemeId);
+      document.documentElement.dataset.glassDirection = 'bold';
+      const c = getThemedColors();
+      document.documentElement.dataset.glassDirection = 'faithful';
+      const { muted, primary } = worst(tier, t, { text: c.text, muted: c.textMuted });
+      expect(muted, `${tier}/${t} muted ink ${c.textMuted}`).toBeGreaterThanOrEqual(4.5);
+      expect(primary, `${tier}/${t} text`).toBeGreaterThanOrEqual(7);
+    });
+  }
+  it('the brighter muted ink is only worn under bold, and is brighter than textMuted', () => {
+    setTheme('dark');
+    document.documentElement.dataset.glassDirection = 'faithful';
+    const base = getThemedColors().textMuted;
+    document.documentElement.dataset.glassDirection = 'bold';
+    const bold = getThemedColors().textMuted;
+    document.documentElement.dataset.glassDirection = 'faithful';
+    expect(bold).toBe(BOLD_TEXT_MUTED.dark);
+    expect(bold).not.toBe(base);
+    expect(ratio(hex(bold), hex('#0B1220'))).toBeGreaterThan(ratio(hex(base), hex('#0B1220')));
+    setTheme('silver');
+    document.documentElement.dataset.glassDirection = 'bold';
+    expect(getThemedColors().textMuted).toBe('#4B5563'); // silver keeps its own
+    document.documentElement.dataset.glassDirection = 'faithful';
+  });
+});
+
+describe('bold: the brief\'s numbers', () => {
+  it('fills are translucent enough to show the field (dark <= .45, silver <= .50)', () => {
+    for (const tier of TIERS) {
+      for (const t of ['dark', 'aurora'] as const) { expect(PLANES_BOLD[tier][t].alpha).toBeGreaterThanOrEqual(0.4); expect(PLANES_BOLD[tier][t].alpha).toBeLessThanOrEqual(0.45); }
+      expect(PLANES_BOLD[tier].silver.alpha).toBeGreaterThanOrEqual(0.45);
+      expect(PLANES_BOLD[tier].silver.alpha).toBeLessThanOrEqual(0.5);
+    }
+  });
+  it('every plane has the specular band and the diagonal sheen', () => {
+    for (const tier of TIERS) for (const t of THEMES) {
+      const angles = PLANES_BOLD[tier][t].sheens.map(s => s.angle);
+      expect(angles).toEqual([180, 135]);
+      expect(planeBoldFill(tier, t, 'glass')).toMatch(/linear-gradient\(180deg.*?transparent \d+%\), linear-gradient\(135deg/);
+    }
+  });
+  it('the dark field has three blobs with the brief\'s weights; silver is stronger than full', () => {
+    expect(FIELD_BOLD.dark.blobs.map(b => b.alpha)).toEqual([0.28, 0.26, 0.22]);
+    expect(FIELD_BOLD.dark.blobs[0].x).toBeLessThan(0.3); // the light source is top-left
+    expect(FIELD_BOLD.dark.blobs[0].y).toBeLessThan(0.2);
+    expect(FIELD_BOLD.silver.base).toBe('#F3F6FA');
+    expect(FIELD_BOLD.silver.blobs[0].alpha).toBeGreaterThan(FIELD.silver.blobs[0].alpha);
+    expect(FIELD_BOLD.silver.blobs[1].alpha).toBeGreaterThan(FIELD.silver.blobs[1].alpha);
+  });
+  it('the grain is at most 0.04 alpha, baked into an image, with no CSS filter or opacity', () => {
+    for (const t of THEMES) {
+      expect(FIELD_BOLD[t].grain.alpha).toBeLessThanOrEqual(0.04);
+      const css = fieldBoldCss(t);
+      expect(css).toContain('feTurbulence');
+      expect(css).toMatch(/^url\("data:image\/svg\+xml,/);
+      expect(css).not.toMatch(/backdrop|filter:|opacity:|will-change/);
+    }
+  });
+  it('no bold tier emits a backdrop-filter, in any state', () => {
+    const states: PlaneState[] = ['glass', 'contrast', 'opaque'];
+    for (const tier of TIERS) for (const t of THEMES) for (const s of states) {
+      expect(planeBoldFill(tier, t, s)).not.toMatch(/blur|backdrop|saturate/i);
+      expect(planeBoldShadow(tier, t, s)).not.toMatch(/blur\(|backdrop/i);
+    }
+  });
+  it('the rim, outer shadow and contact shadow are all present', () => {
+    for (const tier of TIERS) for (const t of ['dark', 'aurora'] as const) {
+      const sh = planeBoldShadow(tier, t, 'glass');
+      expect(sh).toContain('inset 0 0 0 0.5px rgba(255,255,255,0.16)');
+      expect(sh).toMatch(/0 10px 30px rgba\(0,0,0,/);
+      expect(sh).toMatch(/0 1px 2px rgba\(0,0,0,/);
+    }
+  });
+  it('Reduce Transparency and Increase Contrast collapse bold exactly as they do full', () => {
+    for (const t of THEMES) for (const tier of TIERS) {
+      expect(planeBoldFill(tier, t, 'opaque')).toBe(planeFill(tier, t, 'opaque'));
+      expect(fieldBoldFor(t, 'opaque')).toBe(fieldFor(t, 'opaque') === FIELD[t].base ? FIELD_BOLD[t].base : '');
+      expect(fieldBoldFor(t, 'contrast')).toBe(FIELD_BOLD[t].base);
+      const a = Number(/,([\d.]+)\)$/.exec(planeBoldFill(tier, t, 'contrast'))![1]);
+      expect(a).toBeGreaterThanOrEqual(0.94);
+      expect(planeBoldShadow(tier, t, 'contrast')).toMatch(/inset 0 0 0 1px/);
+    }
+  });
+  it('the bold CSS variables follow the accessibility attributes', () => {
+    setTheme('dark');
+    const root = document.documentElement;
+    expect(root.style.getPropertyValue('--glass-card-bold')).toContain('rgba(30,36,51,0.42)');
+    expect(root.style.getPropertyValue('--field-bold')).toContain('feTurbulence');
+    setNativeReduceTransparency(true);
+    expect(root.style.getPropertyValue('--glass-card-bold')).toBe('#1E2433');
+    expect(root.style.getPropertyValue('--field-bold')).toBe(FIELD_BOLD.dark.base);
+    setNativeReduceTransparency(false);
+    setNativeIncreaseContrast(true);
+    expect(root.style.getPropertyValue('--glass-card-bold')).toContain('0.94');
+    expect(root.style.getPropertyValue('--field-bold')).toBe(FIELD_BOLD.dark.base);
   });
 });
