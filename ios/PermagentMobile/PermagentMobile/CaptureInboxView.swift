@@ -300,6 +300,14 @@ struct CaptureDetailView: View {
                                 .frame(minHeight: DesignPolicy.controlSize, alignment: .leading)
                         }
                     }
+                    // A rejection is not forever: the Mac may have been fixed (a limit it
+                    // miscounted, an older build). Send clears it and asks the Mac again.
+                    if case .rejected = status {
+                        Button { Task { await drain.send([record.idempotencyKey]); await load() } } label: {
+                            Text("Try again").font(.body.weight(.semibold))
+                                .frame(minHeight: DesignPolicy.controlSize, alignment: .leading)
+                        }
+                    }
                 }
             }
             .padding()

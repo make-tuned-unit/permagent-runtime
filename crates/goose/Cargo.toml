@@ -176,6 +176,8 @@ tokio-util = { workspace = true, features = ["compat"] }
 agent-client-protocol-schema = { workspace = true }
 sacp = { workspace = true, features = ["unstable"] }
 unicode-normalization = "0.1"
+# Grapheme counting that matches the phone's Swift String.count (captures limits).
+unicode-segmentation = "1"
 
 # For local Whisper transcription (optional, behind "local-inference" feature)
 candle-core = { version = "0.11", default-features = false, optional = true }

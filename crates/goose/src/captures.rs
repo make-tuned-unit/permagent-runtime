@@ -129,9 +129,24 @@ fn clean(s: Option<String>) -> Option<String> {
     s.filter(|v| !v.trim().is_empty())
 }
 
+/// The phone caps text with Swift's `String.count`, which counts extended
+/// grapheme clusters; Rust `chars()` counts scalars, so a CRLF, an emoji with a skin
+/// tone or a flag is one cluster there and two or more here. Count clusters the way
+/// the phone does, with 5% slack because the two Unicode versions can disagree on a
+/// rare cluster. The 256 KiB body limit stays the real ceiling.
+fn exceeds(text: &str, max: usize) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    // Bytes are never fewer than clusters: if the byte length is within the limit,
+    // the cluster count is too, and the segmentation pass is skipped.
+    if text.len() <= max {
+        return false;
+    }
+    text.graphemes(true).count() > max + max / 20
+}
+
 fn check_len(name: &str, v: &Option<String>, max: usize) -> Result<(), CaptureInvalid> {
     if let Some(v) = v {
-        if v.chars().count() > max {
+        if exceeds(v, max) {
             return invalid(format!("{name} is longer than {max} characters"));
         }
     }
@@ -143,7 +158,7 @@ fn check_len(name: &str, v: &Option<String>, max: usize) -> Result<(), CaptureIn
 /// allowed to be STORED and later shown or handed to a fetcher.
 fn check_url(name: &str, v: &Option<String>) -> Result<(), CaptureInvalid> {
     let Some(raw) = v else { return Ok(()) };
-    if raw.chars().count() > MAX_URL_LEN {
+    if exceeds(raw, MAX_URL_LEN) {
         return invalid(format!("{name} is longer than {MAX_URL_LEN} characters"));
     }
     // rust-url silently DROPS tab, CR and LF inside its input, so a link like
@@ -533,8 +548,59 @@ mod tests {
             assert!(validate(i).is_err(), "{bad:?} must be refused");
             let mut i = incoming();
             i.canonical_url = Some(bad.into());
-            assert!(validate(i).is_err(), "{bad:?} must be refused as the canonical url too");
+            assert!(
+                validate(i).is_err(),
+                "{bad:?} must be refused as the canonical url too"
+            );
         }
+    }
+
+    #[test]
+    fn limits_count_graphemes_the_way_the_phone_does() {
+        // 20,000 grapheme clusters, but far more scalars: CRLF is 2 scalars, a family
+        // emoji is 7, a thumbs-up with a skin tone is 2, a flag is 2.
+        let mut text = String::new();
+        let unit = [
+            "a",
+            "\r\n",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+            "\u{1F44D}\u{1F3FD}",
+            "\u{1F1EB}\u{1F1F7}",
+            "e\u{301}",
+        ];
+        for i in 0..MAX_SHARED_TEXT_LEN {
+            text.push_str(unit[i % unit.len()]);
+        }
+        assert!(
+            text.chars().count() > MAX_SHARED_TEXT_LEN * 2,
+            "the fixture really has more scalars than clusters"
+        );
+        let mut i = incoming();
+        i.shared_text = Some(text.clone());
+        assert!(
+            validate(i).is_ok(),
+            "a text the phone accepted at its 20,000-Character cap must be accepted"
+        );
+
+        // Within the 5% slack is still accepted; well past it is refused.
+        let mut over_slack = text;
+        over_slack.push_str(&"a".repeat(MAX_SHARED_TEXT_LEN / 20));
+        let mut i = incoming();
+        i.shared_text = Some(over_slack.clone());
+        assert!(validate(i).is_ok(), "5% slack");
+        over_slack.push('b');
+        let mut i = incoming();
+        i.shared_text = Some(over_slack);
+        assert!(validate(i).is_err(), "past the slack");
+
+        // The note and the pasted comment get the same treatment.
+        let note = "\r\n".repeat(MAX_NOTE_LEN);
+        let mut i = incoming();
+        i.user_note = Some(note);
+        assert!(
+            validate(i).is_ok(),
+            "2,000 CRLFs are 2,000 Characters on the phone"
+        );
     }
 
     #[test]
