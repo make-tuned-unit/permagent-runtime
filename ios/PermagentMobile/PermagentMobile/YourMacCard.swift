@@ -40,7 +40,7 @@ struct YourMacCard: View {
                 HStack(spacing: 14) {
                     Image(systemName: "desktopcomputer")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(ChatSurface.spark)
+                        .foregroundStyle(Brand.cyanInk)
                         .frame(width: 36, height: 36)
                         .background(ChatSurface.control, in: Circle())
                     VStack(alignment: .leading, spacing: 3) {
@@ -69,7 +69,7 @@ struct YourMacCard: View {
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(ChatSurface.dim)
                     }
-                    .foregroundStyle(link.state == .connected || link.state == .checking ? ChatSurface.text : ChatSurface.spark)
+                    .foregroundStyle(link.state == .connected || link.state == .checking ? ChatSurface.text : Brand.cyanInk)
                     .padding(.horizontal, 14)
                     .frame(minHeight: DesignPolicy.controlSize)
                     .background(ChatSurface.control, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

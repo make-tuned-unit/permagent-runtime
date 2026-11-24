@@ -60,7 +60,7 @@ struct HomeView: View {
                                     Image(systemName: "qrcode.viewfinder").font(.caption.weight(.semibold))
                                     Text("Pair again").font(.subheadline.weight(.semibold))
                                 }
-                                .foregroundStyle(ChatSurface.spark)
+                                .foregroundStyle(Brand.cyanInk)
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: DesignPolicy.controlSize)
                                 .background(ChatSurface.control, in: Capsule())
