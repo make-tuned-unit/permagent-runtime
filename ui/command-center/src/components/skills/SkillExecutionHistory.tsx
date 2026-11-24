@@ -85,13 +85,13 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
               : null;
 
             return (
-              <div key={exec.id} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: alpha(colors.surface, 0.502) }}>
+              <div key={exec.id} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: colors.fillSubtle }}>
                 {exec.status === 'completed' ? (
-                  <FiCheckCircle size={12} className="text-emerald-400 shrink-0 mt-0.5" />
+                  <FiCheckCircle size={12} className="shrink-0 mt-0.5" style={{ color: colors.success }} />
                 ) : exec.status === 'failed' ? (
-                  <FiXCircle size={12} className="text-red-400 shrink-0 mt-0.5" />
+                  <FiXCircle size={12} className="shrink-0 mt-0.5" style={{ color: colors.danger }} />
                 ) : (
-                  <FiClock size={12} className="text-amber-400 shrink-0 mt-0.5" />
+                  <FiClock size={12} className="shrink-0 mt-0.5" style={{ color: colors.warning }} />
                 )}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 text-pa-micro" style={{ fontFamily: font.mono }}>
@@ -101,15 +101,12 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
                     {duration !== null && (
                       <span style={{ color: colors.textMuted }}>{duration}s</span>
                     )}
-                    <span className={`${
-                      exec.status === 'completed' ? 'text-emerald-400' :
-                      exec.status === 'failed' ? 'text-red-400' : 'text-amber-400'
-                    }`}>
+                    <span style={{ color: exec.status === 'completed' ? colors.success : exec.status === 'failed' ? colors.danger : colors.warning }}>
                       {EXEC_STATUS_LABEL[exec.status] ?? exec.status}
                     </span>
                   </div>
                   {exec.error_message && (
-                    <p className="text-pa-micro text-red-400/80 mt-0.5 truncate">{exec.error_message}</p>
+                    <p className="text-pa-micro mt-0.5 truncate" style={{ color: colors.danger }}>{exec.error_message}</p>
                   )}
                 </div>
               </div>

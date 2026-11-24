@@ -3,6 +3,7 @@ import { FiZap, FiClock } from 'react-icons/fi';
 import type { SkillState } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { cardAttrs } from '../common/Card';
 
 /** H1: the skill status enum's display labels; anything else shows as sent. */
 const SKILL_STATUS_LABEL: Record<string, string> = { active: 'Active', paused: 'Paused', draft: 'Draft', archived: 'Archived', disabled: 'Disabled' };
@@ -27,7 +28,9 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
       onClick={() => onSelect(skill.id)}
       className="pa-row w-full text-left rounded-lg p-4 cursor-pointer"
       data-interactive="true"
+      {...cardAttrs}
       style={{
+        outline: isSelected ? `1.5px solid ${colors.borderHi}` : undefined, outlineOffset: -1,
         border: `1px solid ${isSelected ? alpha(colors.cyan, 0.502) : colors.border}`,
         // The card keeps its 8px corner (`.pa-row`'s own default, 6, would
         // beat the Tailwind rounded-lg class, which comes earlier).
@@ -41,9 +44,7 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
       <div className="flex items-start gap-3">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
-            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              isActive ? 'bg-emerald-400' : 'bg-slate-500'
-            }`} />
+            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: isActive ? colors.success : colors.textDim }} />
             <h3 className="text-sm truncate" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{skill.name}</h3>
           </div>
           {skill.description && (
@@ -68,11 +69,11 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
           </div>
         </div>
         {skill.status && (
-          <span style={{ fontFamily: font.mono }} className={`shrink-0 rounded px-1.5 py-0.5 text-pa-micro ${
-            skill.status === 'active' ? 'bg-emerald-400/10 text-emerald-400' :
-            skill.status === 'paused' ? 'bg-amber-400/10 text-amber-400' :
-            'bg-slate-400/10 text-slate-400'
-          }`}>
+          <span className="shrink-0 rounded px-1.5 py-0.5 text-pa-micro" style={{
+            fontFamily: font.mono,
+            color: skill.status === 'active' ? colors.success : skill.status === 'paused' ? colors.warning : colors.textMuted,
+            background: alpha(skill.status === 'active' ? colors.success : skill.status === 'paused' ? colors.warning : colors.textMuted, 0.12),
+          }}>
             {SKILL_STATUS_LABEL[skill.status] ?? skill.status}
           </span>
         )}

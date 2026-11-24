@@ -2,6 +2,7 @@
  * One line at the top of Automate: paused schedules, reported problems, or
  * digest availability. See `jobHealthModel.ts`.
  */
+import { cardAttrs } from '../common/Card';
 import type { CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -32,6 +33,7 @@ export function JobHealthStrip({ summary, onOpen, canOpen }: {
       role="status"
       data-testid="job-health-strip"
       data-state={summary.state}
+      {...(summary.state === 'problems' ? {} : summary.state === 'ok' ? {} : cardAttrs)}
       style={{
         display: 'flex', alignItems: 'flex-start', gap: space.lg, flexWrap: 'wrap',
         padding: summary.state === 'ok' ? `${space.xs}px 0` : `${space.md}px ${space.xxl}px`, borderRadius: radius.md, marginBottom: space.xl,
@@ -55,7 +57,7 @@ export function JobHealthStrip({ summary, onOpen, canOpen }: {
             const chip: CSSProperties = {
               display: 'inline-flex', alignItems: 'baseline', gap: space.sm,
               padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.sm,
-              background: colors.surface, border: `1px solid ${colors.border}`,
+              background: colors.fillSubtle, border: `1px solid ${colors.border}`,
             };
             return onOpen && canOpen?.(p.id) ? (
               <button
@@ -66,7 +68,7 @@ export function JobHealthStrip({ summary, onOpen, canOpen }: {
                 onClick={() => onOpen(p.id)}
                 style={{
                   ...chip,
-                  '--pa-btn-bg': colors.surface, '--pa-btn-bg-hover': colors.surfaceHi,
+                  '--pa-btn-bg': colors.fillSubtle, '--pa-btn-bg-hover': colors.surfaceHi,
                   '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
                   '--pa-btn-pad': `${space.xxs}px ${space.md}px`, '--pa-btn-radius': `${radius.sm}px`,
                 } as CSSProperties}

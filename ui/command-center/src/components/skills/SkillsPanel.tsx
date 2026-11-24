@@ -11,6 +11,7 @@ import { SkillDetailPanel } from './SkillDetailPanel';
 
 import { Tooltip } from '../common/Tooltip';
 import { GlassView } from '../common/GlassView';
+import { SolidPlane } from '../common/SolidPlane';
 /**
  * Full Skills Library. Reused as a workspace tool (no chrome) and as the
  * `activePanel:'skills'` overlay — when hosted as an overlay, `onClose` is
@@ -81,7 +82,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
           <div className="flex items-center gap-2">
             <span
               className="rounded px-1.5 py-0.5 text-pa-caption1"
-              style={{ fontFamily: font.mono, backgroundColor: colors.surface, color: colors.textMuted }}
+              style={{ fontFamily: font.mono, backgroundColor: colors.fillSubtle, color: colors.textMuted }}
             >
               {filtered.length}
             </span>
@@ -221,8 +222,10 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
 
       {/* Right: Detail panel */}
       {selectedSkill && (
-        <div className="w-1/2">
-          <SkillDetailPanel skill={selectedSkill} />
+        <div className="w-1/2" style={{ padding: space.xl, display: 'flex' }}>
+          <SolidPlane tone="surface" style={{ flex: 1 }}>
+            <SkillDetailPanel skill={selectedSkill} />
+          </SolidPlane>
         </div>
       )}
     </GlassView>
