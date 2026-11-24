@@ -1,0 +1,10 @@
+{"_note":"SYNTHETIC. Safari-style web login: real password fields are role AXTextField with subrole AXSecureTextField; the 'Card' box is a plain text field; 'Verification' is a decoy named like a secret but not shielded.",
+ "windows":[{"role":"AXWindow","title":"Sign in","frame":[0,0,900,700],"children":[
+  {"role":"AXWebArea","title":"Sign in","children":[
+    {"role":"AXTextField","title":"Email","value":"me@example.test","frame":[100,100,300,30]},
+    {"role":"AXTextField","subrole":"AXSecureTextField","title":"Password","value":"••••••••","frame":[100,150,300,30]},
+    {"role":"AXTextField","title":"Card number","value":"4242 4242 4242 4242","frame":[100,200,300,30]},
+    {"role":"AXTextField","title":"Verification code","frame":[100,250,300,30]},
+    {"role":"AXLink","title":"Forgot password?","frame":[100,290,120,20],"actions":["AXPress"]},
+    {"role":"AXButton","title":"Sign In","frame":[100,330,100,32],"actions":["AXPress"]},
+    {"role":"AXButton","title":"Cancel","frame":[210,330,100,32],"actions":["AXPress"]}]}]}]}

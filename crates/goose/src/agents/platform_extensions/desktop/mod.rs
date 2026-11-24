@@ -24,7 +24,16 @@
 //!   mis-clicking. Secure (password) fields are redacted on read and refused
 //!   on type.
 
+pub mod consequence;
+pub mod focus_guard;
+pub mod geometry;
+pub mod matching;
+pub mod plan;
+pub mod settle;
 pub mod tree;
+
+#[cfg(test)]
+mod cu_tests;
 
 #[cfg(target_os = "macos")]
 mod macos;
