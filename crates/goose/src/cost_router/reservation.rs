@@ -20,7 +20,7 @@ use crate::model::ModelConfig;
 use crate::providers::canonical::published_prices::{
     cache_write_reservation_factor, published_pricing_upper_bound,
 };
-use crate::providers::canonical::{Pricing, maybe_get_pricing, worst_case_pricing};
+use crate::providers::canonical::{maybe_get_pricing, worst_case_pricing, Pricing};
 use crate::session::CostTier;
 use thiserror::Error;
 
@@ -763,7 +763,10 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
-                assert_eq!(bound.pricing_provenance, PricingProvenance::PublishedUpperBound);
+                assert_eq!(
+                    bound.pricing_provenance,
+                    PricingProvenance::PublishedUpperBound
+                );
                 let expected = 2.0 * (bound.input_tokens as f64 + bound.output_tokens as f64 * 2.5)
                     / 1_000_000.0;
                 assert!((bound.amount_usd - expected).abs() < 1e-12);
@@ -806,7 +809,10 @@ mod tests {
     #[test]
     fn default_haiku_5_5_can_reserve_a_hi_turn() {
         let cfg = normalized("anthropic", "claude-haiku-5-5");
-        assert!(cfg.context_limit.is_some() && cfg.max_tokens.is_some(), "{cfg:?}");
+        assert!(
+            cfg.context_limit.is_some() && cfg.max_tokens.is_some(),
+            "{cfg:?}"
+        );
         let (pricing, provenance) = resolve_pricing("anthropic", "claude-haiku-5-5").unwrap();
         assert_eq!(provenance, PricingProvenance::PublishedUpperBound);
         assert_eq!((pricing.input, pricing.output), (Some(0.50), Some(2.50)));
@@ -820,7 +826,10 @@ mod tests {
         )
         .unwrap()
         .expect("a paid model needs a hold");
-        assert!(bound.amount_usd < 1.0, "a 'hi' turn must reserve well under the cap: {bound:?}");
+        assert!(
+            bound.amount_usd < 1.0,
+            "a 'hi' turn must reserve well under the cap: {bound:?}"
+        );
     }
 
     /// B1: the owner's live default spelling. `custom_anthropic_haiku55`
@@ -863,7 +872,10 @@ mod tests {
                     )
                     .unwrap()
                     .expect("a paid model needs a hold");
-                    assert_eq!(bound.pricing_provenance, PricingProvenance::PublishedUpperBound);
+                    assert_eq!(
+                        bound.pricing_provenance,
+                        PricingProvenance::PublishedUpperBound
+                    );
                     assert!(bound.amount_usd < TASK_CAP, "{bound:?}");
                 }
             },
@@ -883,10 +895,17 @@ mod tests {
             ("deepseek-v4-pro", 1.32, 3.96),
         ] {
             let cfg = normalized("custom_deepseek", model);
-            assert!(cfg.context_limit.is_some() && cfg.max_tokens.is_some(), "{model}: {cfg:?}");
+            assert!(
+                cfg.context_limit.is_some() && cfg.max_tokens.is_some(),
+                "{model}: {cfg:?}"
+            );
             let (pricing, provenance) = resolve_pricing("custom_deepseek", model).unwrap();
             assert_eq!(provenance, PricingProvenance::CanonicalExact, "{model}");
-            assert_eq!((pricing.input, pricing.output), (Some(input), Some(output)), "{model}");
+            assert_eq!(
+                (pricing.input, pricing.output),
+                (Some(input), Some(output)),
+                "{model}"
+            );
             let bound = plan_reservation_bound_for_prompt(
                 "custom_deepseek",
                 model,
