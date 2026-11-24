@@ -480,7 +480,14 @@ pub const GROW_FEATURE: crate::agents::self_knowledge::FeatureDescriptor =
              shows the project's real visitor and traffic numbers — from the daemon's own \
              first-party collector, or from a provider the user already has (Plausible or \
              GoatCounter) — with any post or outreach you draft written in a crisp human voice, \
-             never chatbot boilerplate",
+             never chatbot boilerplate. Grow also ranks suggestions as cards that move \
+             suggested, started, done, verified, measuring, judged. Only a copy-test suggestion \
+             (a wording change checked against the project's source) can be Sent as one coding \
+             goal, Started, Verified as shipped and finished as Done; Send is the owner's \
+             alone and lands only after their Approve and an independent review. Analyst cards \
+             are marked not yet checked against the source and cannot be sent or verified yet. \
+             Read them with observe_app surface grow (project scope); you cannot Send, Verify \
+             or mark one Done",
         why_it_matters:
             "It is where the user takes a project to market with you. When they want to reach an \
              audience, plan a launch, or draft a post, bring them here, draft in their voice, \
