@@ -1378,14 +1378,7 @@ mod tests {
     /// inventory (worst now 23,189, `qwen-local`). The desktop chat's default
     /// compact inventory pays one short line each. Set just above the measured
     /// size; trimming remains the follow-up.
-    ///
-    /// Raised 23_400 -> 24_100 (2026-11-23, self-knowledge audit): the descriptors
-    /// now carry facts the agent lacked (call detection, device authority and the
-    /// Watch credential, the Grow suggestion lifecycle, voice wake and voiceprint,
-    /// Backups, the permission-mode guard), +3,058 bytes net after trimming the
-    /// stale Record text from the app map; worst now 23,999 (`qwen-local`). The
-    /// desktop chat's default compact inventory pays one short line each.
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 24_100;
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 23_400;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon
