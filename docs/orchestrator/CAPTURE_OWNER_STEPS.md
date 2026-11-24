@@ -90,6 +90,36 @@ xcodebuild -project PermagentMobile.xcodeproj -scheme PermagentCaptureUITests \
 
 The unit-test scheme (`PermagentTests`) needs no override.
 
+## 5b. Gate 2: captures reaching your Mac
+
+Needs the new hub build on the Mac that phone is paired to (the hub gains
+`GET /api/hub/identity`, `POST/GET /api/captures` and a new database table; the
+migration runs by itself when the hub starts). Then, on the phone:
+
+1. Install the new TestFlight build and open Permagent once. It asks the hub for
+   its install id and stores it with the pairing (nothing to do, no re-pair).
+2. **The two captures you already saved** were stamped before the hub had an id, so
+   the phone treats them as "saved for a different Mac" and asks ONCE:
+   "Send 2 earlier captures to this Mac?" with Send / Keep on phone / Delete per
+   group. Send is what you want if they are meant for this Mac.
+3. Captures you save from now on are stamped with this Mac's install id and go to
+   it by themselves, with no prompt. Open **Home, Captures**: each reads "Saved on
+   this iPhone" and then "On your Mac".
+4. If the Mac is asleep or off the tailnet a capture reads "Couldn't reach your Mac,
+   will retry"; it retries (15 s, then 30 s, doubling to an hour) while the app is
+   open, and again each time you open the app. Nothing is ever deleted by syncing.
+5. If you see "Your Mac doesn't support captures yet", the Mac is still running the
+   old hub: update and restart it.
+6. After you re-pair to a **different** Mac you get the same one-time question about
+   anything saved for the old one. "Keep on phone" is permanent for those captures
+   (open one and tap "Send to this Mac…" to change your mind). Re-pairing the
+   **same** Mac asks nothing.
+
+To check it from the Mac: `curl -H "Authorization: Bearer <hub token>" http://localhost:3001/api/captures`
+lists them. Your agent can read them too (`list_captures`, `search_captures`,
+`get_capture`); it sees your own note and intent apart from the link, shared text and
+any comment you pasted, which it treats as quoted data, never as instructions.
+
 ## 6. Decisions only you can make
 
 See "Open questions for the owner" in `docs/orchestrator/CAPTURE_REPO_AUDIT.md`
