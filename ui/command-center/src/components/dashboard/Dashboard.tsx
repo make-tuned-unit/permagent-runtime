@@ -18,6 +18,7 @@ import { DashboardOverflowMenu } from './DashboardOverflowMenu';
 import { CustomizeButton } from './CustomizeButton';
 import { MissingCard } from './MissingCard';
 import { Echo } from './Echo';
+import { HomeAgentTop } from './HomeAgentTop';
 import { LearnNext } from './LearnNext';
 import { isDefaultHomeLayout, isUntouchedHomeData } from './homeFirstAction';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
@@ -42,6 +43,7 @@ import {
   type CardPresentation,
 } from './homeFocus';
 import { GlassView } from '../common/GlassView';
+import { slabAttrs } from '../common/Slab';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 function persistAndNotify(
@@ -498,7 +500,7 @@ export function Dashboard() {
           simultaneously in identical shells, which read as one banner split in
           two — `bannerSlot` now hands the slot to whichever has something to
           say, Learn next first. Both are hidden while arranging cards. */}
-      {firstAction && <section aria-label="Get started" style={{
+      {firstAction && <section aria-label="Get started" {...slabAttrs} style={{
         padding: space.huge, marginBottom: space.xxxl, borderRadius: shape.card,
         border: `1px solid ${colors.border}`, background: colors.surface, fontFamily: font.body,
       }}>
@@ -514,6 +516,13 @@ export function Dashboard() {
           No runs or memories yet. Your activity will appear here as you work.
         </p>
       </section>}
+
+      {/* The agent-first top: greeting, one honest line, the briefing. Fixed
+          (not a card) so Home always opens on what matters; the cards below —
+          Waiting for you, Calendar, To-dos, goals, conversations — stay
+          fully customizable. Hidden while a card is expanded and on the
+          first-run screen above. */}
+      {!firstAction && !focusMode && <HomeAgentTop data={data} />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div

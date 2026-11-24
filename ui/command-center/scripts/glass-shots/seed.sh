@@ -20,7 +20,7 @@ P2=$(mk '{"name":"Lantern Cafe site","description":"Fixture: marketing site for 
 P3=$(mk '{"name":"Orchard Ledger","description":"Fixture: bookkeeping tool for a small orchard."}')
 
 NOW="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
-ago() { local u="${1: -1}"; [[ "$u" == "h" ]] && u="H"; date -u -v-"${1%?}${u}" +%Y-%m-%dT%H:%M:%S.000Z; }
+ago() { local u="${1: -1}"; [[ "$u" == "h" ]] && u="H"; [[ "$u" == "m" ]] && u="M"; date -u -v-"${1%?}${u}" +%Y-%m-%dT%H:%M:%S.000Z; }
 
 # Cards: 4-5 per project on the three default columns.
 for P in "$P1" "$P2" "$P3"; do
@@ -60,6 +60,29 @@ for T in "Plan the launch week|2h" "Summarise the beta feedback|1d" "Draft cafe 
   IFS='|' read -r name back <<<"$T"; sid="fixture-session-$n"; t="$(ago $back)"
   sqlite3 "$DB" "insert into sessions (id,name,description,user_set_name,session_type,working_dir,created_at,updated_at,accumulated_cost_usd) values ('$sid','$name','',1,'user','$ROOT','$t','$t',0.04)"
   sqlite3 "$DB" "insert into messages (session_id,message_id,role,content_json,created_timestamp,created_at) values ('$sid','m-$n-1','user','[{\"type\":\"text\",\"text\":\"Can you help me with: $name?\"}]',$(date +%s),'$t'),('$sid','m-$n-2','assistant','[{\"type\":\"text\",\"text\":\"Of course. Here is a first pass.\\n\\n1. Confirm the goal and the owner\\n2. List what is blocking it\\n3. Pick the smallest next step\\n\\nWant me to turn this into cards on the board?\"}]',$(date +%s),'$t')"
+  n=$((n+1))
+done
+# --- Lane A fixtures: goals with workers, pending decisions, recent agent sessions.
+# State-bound goal columns (Home's active goals read `state_binding`).
+sqlite3 "$DB" "update board_columns set column_kind='state', state_binding='in_progress' where project_id='$P1' and name='Doing'; update board_columns set column_kind='state', state_binding='ready' where project_id='$P2' and name='Backlog'; update board_columns set column_kind='state', state_binding='complete' where project_id='$P1' and name='Done'"
+col() { sqlite3 "$DB" "select id from board_columns where project_id='$1' and name='$2'"; }
+goal() { # id project column title worker note
+  sqlite3 "$DB" "insert into cards (id,project_id,card_type,title,description,column_id,position,created_by,assigned_to,metadata_json) values ('$1','$2','goal','$4','Fixture goal.','$3',20,'henry','$5','{}')"
+}
+goal goal-fx-1 "$P1" "$(col "$P1" Doing)" "Ship the offline mode for Harbor Notes" claude-code
+goal goal-fx-2 "$P1" "$(col "$P1" Doing)" "Tighten the onboarding copy" codex
+goal goal-fx-3 "$P2" "$(col "$P2" Backlog)" "Draft the opening-week menu page" hermes
+dec() { # id kind goal project tier headline detail hours
+  sqlite3 "$DB" "insert into decisions (id,kind,goal_id,project_id,tier,headline,detail,payload_json,rank,status,created_at) values ('$1','$2',$3,'$4',2,'$5','$6','{}',$8,'open','$(ago $7)')"
+}
+dec dec-fx-1 approve_review "'goal-fx-1'" "$P1" "Offline mode is ready for your review" "Fixture: the worker finished the change and ran the checks." 3h 3
+dec dec-fx-2 choice "'goal-fx-3'" "$P2" "Pick a tone for the cafe menu page" "Fixture: two drafts are ready." 1h 2
+dec dec-fx-3 risk_gate "NULL" "$P3" "Allow the ledger export to write to Documents" "Fixture: wants to save a CSV." 20m 1
+# Recent agent sessions inside the digest window (finished lately).
+n=10
+for T in "Weekly competitor scan|1h" "Reconcile March receipts|3h" "Summarise the beta feedback thread|5h"; do
+  IFS='|' read -r name back <<<"$T"; sid="fixture-session-$n"; t="$(ago $back)"
+  sqlite3 "$DB" "insert into sessions (id,name,description,user_set_name,session_type,working_dir,created_at,updated_at,accumulated_cost_usd) values ('$sid','$name','',1,'user','$ROOT','$t','$t',0.31)"
   n=$((n+1))
 done
 echo "seeded: 3 projects, 15 cards, ${#PEOPLE[@]} people, 3 meetings, 3 chats"

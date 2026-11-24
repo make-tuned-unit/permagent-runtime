@@ -11,7 +11,7 @@ import { SectionTitle, EmptyNote, CardScrollBody } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
 import { useDashboardInsights } from './useDashboardInsights';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 export function StalledPatternCard() {
   const { colors } = useTheme();
   const { data, loading, error } = useDashboardInsights();
@@ -20,7 +20,7 @@ export function StalledPatternCard() {
   const projectNames = new Map((data?.projectHealthGrid ?? []).map(p => [p.projectId, p.projectName]));
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: space.xxl,

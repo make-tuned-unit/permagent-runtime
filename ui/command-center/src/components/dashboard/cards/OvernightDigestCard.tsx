@@ -15,7 +15,7 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { useDashboardInsights, type DigestItem } from './useDashboardInsights';
 import { useCallback, useState } from 'react';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 export function OvernightDigestCard() {
   const { colors } = useTheme();
   const { data, loading, error, refresh } = useDashboardInsights();
@@ -32,7 +32,7 @@ export function OvernightDigestCard() {
   }, [switchToSession, openChatDock]);
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: space.xxl,

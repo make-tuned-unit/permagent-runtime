@@ -12,7 +12,7 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { MarkdownContent } from '../../chat/MarkdownContent';
 import { CardScrollBody } from '../atoms';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 import { Expand } from '../../common/Expand';
 /**
  * The report body is markdown (the Council writes `**Verdict:**`, `####`
@@ -112,7 +112,7 @@ export function CouncilCard() {
     <>
       <div
         data-testid="council-card"
-        style={{
+        {...cardAttrs} style={{
           height: '100%', boxSizing: 'border-box',
           ...cardSurface(colors),
           padding: `${space.xxxl}px`,

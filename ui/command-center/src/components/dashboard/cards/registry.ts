@@ -2,7 +2,7 @@ import type { ComponentType } from 'react';
 import { StatsCard } from './StatsCard';
 import { InFlightCard } from './InFlightCard';
 import { RecentCard } from './RecentCard';
-import { DecisionsCard } from './DecisionsCard';
+import { WaitingForYouCard } from './WaitingForYouCard';
 import { TimelineCard } from './TimelineCard';
 import { TodosCard } from './TodosCard';
 import { ManifestCard } from './ManifestCard';
@@ -129,7 +129,7 @@ export const CARD_REGISTRY: Record<string, CardRegistryEntry> = {
   // nav status indicator beside Home (components/sidebar/NavAgentStatus.tsx).
   // useLayout.ts strips any persisted 'hero' card so an old layout degrades
   // to "not there" instead of a MissingCard ghost tile.
-  decisions: { component: DecisionsCard, name: 'Decisions',      description: 'What your agent needs from you', defaultSize: { w: 5, h: 4 } },
+  decisions: { component: WaitingForYouCard, name: 'Decisions',      description: 'What your agent needs from you', defaultSize: { w: 5, h: 4 } },
   stats:     { component: StatsCard,    name: 'Stats',           description: 'Sessions today, memory nodes',  defaultSize: { w: 5, h: 4 } },
   in_flight: { component: InFlightCard, name: 'Active goals', description: 'Goals in Ready or In Progress. Some may be queued or waiting; this is not a count of running workers.', defaultSize: { w: 12, h: 3 } },
   recent:    { component: RecentCard,   name: 'Recent conversations', description: 'Your recent conversations',   defaultSize: { w: 12, h: 4 } },
