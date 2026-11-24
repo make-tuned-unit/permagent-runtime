@@ -625,8 +625,8 @@ pub const IOS_COMPANION_FEATURE: crate::agents::self_knowledge::FeatureDescripto
         display_name: "iOS companion",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
         what_it_does:
-            "iPhone and Apple Watch pocket client of the hub, paired by pasting the \
-             Settings → Devices URL. From the phone the user chats with you live (the phone and the \
+            "iPhone and Apple Watch pocket client of the hub; the phone pairs by the \
+             Settings → Devices URL. It provisions the Watch's credential. From the phone the user chats with you live (the phone and the \
              desktop are the same sessions on the same daemon), sees decisions pending and goals \
              in flight, dictates a note that the hub transcribes with its own local Whisper \
              (no cloud speech-to-text) and files as a project note, records a whole meeting \
