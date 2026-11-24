@@ -1752,11 +1752,21 @@ async fn board_action(
     // present cached model labels or targets as current claims.
     let has_durable_claim = admitted || row.verified_at.is_some();
     let held_evidence = prose_evidence.clone().or_else(|| doc_str("evidence"));
+    // A row a review wrote is a fresh analyst card, not a legacy one: it has
+    // simply not been through the source evidence check. Only rows no review
+    // stamped (written before reviews were recorded) are genuinely legacy.
+    let from_review = row.review_id.is_some();
     let evidence = match held_evidence {
         Some(e) if admitted => e,
+        Some(e) if from_review => format!(
+            "Not yet checked against the source; review it before acting. {e}"
+        ),
         Some(e) => format!(
             "Unverified legacy evidence; review the cited source before acting. {e}"
         ),
+        None if from_review => {
+            "Not yet checked against the source; its evidence was not retained.".to_string()
+        }
         None => "Unverified legacy action; its evidence was not retained.".to_string(),
     };
     GrowthAction {
@@ -2845,7 +2855,21 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, sea
                     dismissed_before: &dismissed_before,
                     route,
                 };
-                analyse(pool, &context, seams, &meter, &mut notes).await
+                let attempt = analyse(pool, &context, seams, &meter, &mut notes).await;
+                // The copy-test path runs ALONGSIDE the analyst: it is the
+                // only producer of an admission receipt, so without it no
+                // card could ever be sent, started, verified or finished.
+                match attempt {
+                    Attempt::Answered { mut kept, reason } => {
+                        let admitted =
+                            admit_copy_hypothesis(project, &summary, route, seams, &meter, &mut notes)
+                                .await;
+                        let reason = if admitted.is_empty() { reason } else { None };
+                        kept.extend(admitted);
+                        Attempt::Answered { kept, reason }
+                    }
+                    other => other,
+                }
             }
         },
     };
@@ -3125,6 +3149,121 @@ async fn analyse(
         reason: None,
     }
 }
+
+/// The prompt of the copy-test selector: the one model call whose reply can
+/// earn an admission receipt. Restored from the app line (`841cc8d99`), cut to
+/// the copy hypothesis. The reply is never trusted: [`growth_evidence::admit_reply`]
+/// admits only an exact, server-checked fact pairing and builds every word of
+/// the card itself.
+const COPY_HYPOTHESIS_SYSTEM: &str = "You are a strict Grow evidence selector. The user-facing output is assembled by the server from typed facts; your prose and artifacts are never admitted.\n\n\
+    Select one bounded copy hypothesis, or return an empty list. A copy hypothesis needs one exact source-copy fact and its matching aggregate event fact. Never infer visitor linkage, funnel loss, checkout outcomes, or a metric target.\n\n\
+    Reply ONLY with JSON. Copy IDs from the evidence block. Propose one short plain-text CTA label (max 64 characters). The server preserves the existing href and event; do not claim uplift, cohort linkage, checkout completion, or a target metric. Return an empty actions array if no example is supported:\n\
+    {\"actions\":[{\"claimKind\":\"copy_hypothesis\",\"factIds\":[\"source-copy:app/page.tsx:12\",\"analytics.event.0\"],\"operation\":\"replace_static_cta_text_hypothesis\",\"replacementText\":\"Get the free guide\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}";
+
+/// The copy selector's brief: the evidence block with its citation IDs, and
+/// the source declarations the copy facts come from.
+fn render_copy_brief(
+    project_name: &str,
+    summary: &AnalyticsSummary,
+    source: &SourceEvidenceContext,
+) -> String {
+    format!(
+        "Project: {project_name}\nWindow: last {} days\n\n{}\n\n{}\n",
+        summary.period_days,
+        EvidenceContext::from_summary_and_source(summary, source).render(),
+        source.render()
+    )
+}
+
+/// The production path to an admission receipt (restored; the redesign merge
+/// `74dd7d084` had dropped the call, leaving `admit_reply` reachable only
+/// from tests, so no card could ever be verified or finished).
+///
+/// One extra, cap-held model call, made only when the project's own source
+/// declares a static CTA with a matching owner event contract. Its reply goes
+/// through the same fail-closed check as before: unknown fact IDs, mislinked
+/// facts, free-form model prose, a second proposal, and anything but a
+/// copy hypothesis are all refused. Analyst cards are NOT touched here; they
+/// stay unverified.
+///
+/// Best effort: any failure (no price, cap, provider error, stale source)
+/// yields no card and leaves the analyst's result exactly as it was.
+async fn admit_copy_hypothesis(
+    project: &Project,
+    summary: &AnalyticsSummary,
+    route: &analyst::AnalystRoute,
+    seams: &ReviewSeams,
+    meter: &SpendMeter,
+    notes: &mut ReviewNotes,
+) -> Vec<GrowthAction> {
+    let source = growth_source::collect_source_evidence(project).await;
+    if source.copies.is_empty() {
+        return Vec::new();
+    }
+    let user = render_copy_brief(&project.name, summary, &source);
+    let model = &route.route;
+    let hold = match meter.hold(
+        "copy_hypothesis",
+        &model.provider,
+        &model.model,
+        COPY_HYPOTHESIS_SYSTEM.len() + user.len(),
+        COPY_MAX_OUTPUT_TOKENS,
+    ) {
+        Ok(hold) => hold,
+        Err(why) => {
+            tracing::warn!(target: "permagentd::growth", "copy test skipped: {why}");
+            return Vec::new();
+        }
+    };
+    let reply = match (seams.analyst)(AnalystRequest {
+        route: model.clone(),
+        system: COPY_HYPOTHESIS_SYSTEM.to_string(),
+        user,
+        max_output_tokens: COPY_MAX_OUTPUT_TOKENS,
+    })
+    .await
+    {
+        Ok(reply) => reply,
+        Err(why) => {
+            meter.fail(hold);
+            tracing::warn!(target: "permagentd::growth", "copy test call failed: {why}");
+            return Vec::new();
+        }
+    };
+    let tokens = |t: Option<i64>| t.and_then(|t| i32::try_from(t).ok());
+    meter.settle(
+        hold,
+        &Usage::new(tokens(reply.input_tokens), tokens(reply.output_tokens), None),
+    );
+    let add = |total: Option<i64>, more: Option<i64>| match (total, more) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    };
+    notes.input_tokens = add(notes.input_tokens, reply.input_tokens);
+    notes.output_tokens = add(notes.output_tokens, reply.output_tokens);
+
+    // The reply is checked against the evidence as it is NOW: a source that
+    // changed during the call can no longer authorise a source-bound card.
+    let context = if source.is_current(project).await {
+        EvidenceContext::from_summary_source_for_project(summary, &source, Some(&project.id))
+    } else {
+        EvidenceContext::from_summary(summary)
+    };
+    let (admitted, rejected) = growth_evidence::admit_reply(&reply.text, &context);
+    if rejected > 0 {
+        tracing::warn!(
+            target: "permagentd::growth",
+            "evidence admission rejected {rejected} unsupported generated action(s)"
+        );
+    }
+    admitted
+        .into_iter()
+        .filter(growth_evidence::is_copy_hypothesis)
+        .collect()
+}
+
+/// The copy selector replies with one short JSON object.
+const COPY_MAX_OUTPUT_TOKENS: u64 = 600;
 
 /// The pooled cross-project block for the brief, or nothing.
 ///
@@ -7458,15 +7597,16 @@ mod tests {
             assert_eq!(Some(&window.start), last.window_start.as_ref());
             assert_eq!(window.data_through, last.data_through);
             assert!(!identity.created_at.is_empty());
-            // The fresh evidence travels with it, labelled as unverified: an
-            // analyst card has no admission receipt (a53fa9eac, fail closed on
-            // unsupported evidence claims), so the board shows it with the
-            // prefix until the analyst-action evidence gate lands.
+            // The fresh evidence travels with it, labelled as not yet checked:
+            // an analyst card has no admission receipt (a53fa9eac, fail closed
+            // on unsupported evidence claims) until the analyst-action evidence
+            // gate lands. It is NOT a legacy row, and must not read as one.
             assert_eq!(fresh.evidence_status, "unverified");
             assert_eq!(
                 fresh.evidence,
-                "Unverified legacy evidence; review the cited source before acting. 1200 pageviews"
+                "Not yet checked against the source; review it before acting. 1200 pageviews"
             );
+            assert!(!fresh.evidence.contains("legacy"));
         }
 
         /// The defect behind "the actions seem stale": the open board was fed

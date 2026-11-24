@@ -344,7 +344,7 @@ export function ActionVerify({
               data-testid="unverified-measurement-guard"
               style={{ fontSize: textSize.micro, color: colors.textDim }}
             >
-              This legacy suggestion has no current evidence validation. Review the source in a
+              This suggestion has not been checked against the source. Review the source in a
               fresh Grow review before starting measurement. You can dismiss this suggestion.
             </span>
           ) : action.actionMode !== 'implementation' ? (
