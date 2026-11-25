@@ -28,7 +28,7 @@ fn line_of(needle: &str) -> usize {
 fn pump_part_order_replica_matches_the_source() {
     scenario!(Spec::new("meetings", 3, 60), |_sb| async move {
         let fields_at = PUMP_SRC.find("pub fn fields(&self").expect("ChunkUpload::fields");
-        let fields_src = &PUMP_SRC[fields_at..fields_at + 900];
+        let fields_src = &PUMP_SRC[fields_at..];
         let order = ["(\"meetingId\"", "(\"track\"", "(\"offsetMs\"", "(\"clearMs\"", "(\"language\"", "(\"vocabulary\""];
         let mut last = 0;
         for name in order {
@@ -38,7 +38,7 @@ fn pump_part_order_replica_matches_the_source() {
         }
         // multipart_body: the loop over text parts comes before the `file` part.
         let body_at = PUMP_SRC.find("pub fn multipart_body").expect("multipart_body");
-        let body_src = &PUMP_SRC[body_at..body_at + 1200];
+        let body_src = &PUMP_SRC[body_at..];
         let loop_at = body_src.find("for (name, value) in fields").expect("text parts loop");
         let file_at = body_src.find("name=\\\"file\\\"").expect("file part");
         assert!(loop_at < file_at, "file part is no longer last (meeting_pump.rs:{})", line_of("pub fn multipart_body"));
