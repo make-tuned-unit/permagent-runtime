@@ -238,7 +238,9 @@ function __permagentLabelIsSensitive(label, addressContext, plain) {
       // Only a meta word that ENDS the label right after the phrase ("secret
       // name", "API key id") makes it a name rather than a secret.
       if (next && __PERMAGENT_META_WORDS.indexOf(next) !== -1 && i + phrase.length + 1 === toks.length) continue;
-      if ((plain || composer) && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1) continue;
+      if (plain && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1) continue;
+      // A composer relieves a weak word only right after "to" ("Reply to Pin").
+      if (composer && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1 && i > 0 && toks[i - 1] === 'to') continue;
       // Indian "PIN code" is a postal code when the form around it is an address
       // form; on its own ("Enter your PIN code") it stays a secret.
       if (phrase.length === 1 && phrase[0] === 'pin' && next === 'code' && addressContext) continue;

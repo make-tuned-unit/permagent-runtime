@@ -290,6 +290,8 @@ pub fn classify_script(script: &str) -> Option<&'static str> {
         "cliclick",
         "click button",
         "click menu",
+        "pyautogui",
+        "pynput",
     ];
     GUI_MARKERS
         .iter()
@@ -478,7 +480,7 @@ fn names_gui_marker(text: &str) -> bool {
     let l = text.to_lowercase();
     [
         "osascript", "cliclick", "peekaboo", "system events", "tell application", "tell app ",
-        "cgevent",
+        "cgevent", "pyautogui", "pynput",
     ]
     .iter()
     .any(|m| l.contains(m))
@@ -502,13 +504,9 @@ fn shell_hits_gui(command: &str, depth: usize) -> bool {
         let Some(first) = rest.first() else { continue };
         let cmd = command_basename(first);
         if GUI_PROGRAMS.contains(&cmd.as_str()) {
-            // `peekaboo` reads (`see`, `list ...`) stay reads, like computer_control.
-            if cmd == "peekaboo" {
-                let args = rest[1..].iter().map(|w| w.to_string()).collect::<Vec<_>>();
-                if is_exact_read(&args) {
-                    continue;
-                }
-            }
+            // ANY `peekaboo` run through the shell asks, reads included: unlike
+            // the `computer_control` tool, the shell path has no deny-list or
+            // frontmost check to back a read up.
             return true;
         }
         if SHELL_WRAPPERS.contains(&cmd.as_str()) {
@@ -600,6 +598,11 @@ fn app_flag_values(words: &[String]) -> Vec<String> {
             if let Some(v) = words.get(i + 1) {
                 out.push(v.clone());
             }
+            // The program text can arrive on stdin (a heredoc, a here-string
+            // or a pipe) instead of `-c`; the segments above never see it.
+            if (command.contains("<<") || command.contains('|')) && names_gui_marker(command) {
+                return true;
+            }
         }
         i += 1;
     }
@@ -628,6 +631,22 @@ pub fn check_computer_control_target(
         if let Some(why) = policy.check_app(t, Some(t)) {
             return Some(TargetVerdict::Deny(denied_error(&why)));
         }
+    }
+    // A window addressed by id or title with no app named cannot be checked
+    // against the deny-list (the window may belong to a denied app): ask.
+    if targets.is_empty()
+        && words.iter().skip(1).any(|w| {
+            let w = w.to_lowercase();
+            ["--window-id", "--window-title"]
+                .iter()
+                .any(|f| w == *f || w.starts_with(&format!("{f}=")))
+        })
+    {
+        return Some(TargetVerdict::Ask(
+            "the call addresses a window by id or title without naming its app, so the target \
+             cannot be checked against the deny-list"
+                .to_string(),
+        ));
     }
     let verb = words.first().map(|w| w.to_lowercase()).unwrap_or_default();
     let captures_screen = matches!(verb.as_str(), "see" | "image") && targets.is_empty();
@@ -1175,6 +1194,15 @@ mod tests {
             "osascript <<'EOF'\ntell application \"System Events\"\nkeystroke \"a\"\nend tell\nEOF",
             // Unparseable: errs toward asking.
             "echo \"unterminated | osascript -e beep",
+            // Any peekaboo run through the shell asks, reads included.
+            "peekaboo see --app Safari",
+            "peekaboo list apps",
+            // GUI libraries, inline, via heredoc, here-string and pipe.
+            "python3 -c \"import pyautogui; pyautogui.click(1, 2)\"",
+            "python3 - <<'EOF'\nimport pyautogui\npyautogui.press('enter')\nEOF",
+            "python3 <<< \"from pynput.keyboard import Controller\"",
+            "echo 'import pyautogui' | python3",
+            "node - <<'EOF'\nrequire('child_process').execSync('osascript -e beep')\nEOF",
         ] {
             assert_eq!(classify_shell(cmd), Some(consequence::OPAQUE_INPUT), "{cmd}");
         }
@@ -1203,8 +1231,6 @@ mod tests {
             "python3 -c \"print(1)\"",
             "bash -c \"ls -la\"",
             "sudo ls",
-            "peekaboo list apps",
-            "peekaboo see --app Safari",
             "ls $(pwd)",
             "FOO=osascript make",
         ] {
@@ -1433,6 +1459,67 @@ mod tests {
         let (approved, asks, _) =
             mixed(None, GooseMode::Approve, all_unseeded(), session, req()).await;
         assert!(asks && !approved);
+    }
+
+    /// R1: the executor splits with `shell_words`, which DROPS backslashes. The
+    /// gate must see the same words, or `--pa\\th` looks like a harmless flag.
+    #[test]
+    fn backslash_in_a_flag_cannot_hide_it_from_the_gate() {
+        // `--pa\th` is `--path` to the executor: a file write, not a read.
+        assert_eq!(
+            classify_computer_control("image --mode frontmost --pa\\th /tmp/x.png"),
+            Some(consequence::OPAQUE_INPUT)
+        );
+        // `--p\id` is `--pid`, a target the deny-list cannot name.
+        assert_eq!(
+            classify_computer_control("see --p\\id 123"),
+            Some(consequence::OPAQUE_INPUT)
+        );
+        // `--app 1Pass\word` is `--app 1Password`: denied.
+        let p = DenyPolicy::default();
+        assert!(matches!(
+            check_computer_control_target("see --app 1Pass\\word", false, &p, no_probe),
+            Some(TargetVerdict::Deny(_))
+        ));
+        // An unparseable command asks (classifier) / cannot be verified (target).
+        assert_eq!(
+            classify_computer_control("see \"unterminated"),
+            Some(consequence::OPAQUE_INPUT)
+        );
+        assert!(matches!(
+            check_computer_control_target("see \"unterminated", false, &p, no_probe),
+            Some(TargetVerdict::Ask(_))
+        ));
+    }
+
+    /// S5: a window addressed by id or by title with no app named cannot be
+    /// checked against the deny-list.
+    #[test]
+    fn window_id_and_title_without_an_app_ask() {
+        let p = DenyPolicy::default();
+        for cmd in [
+            "click --window-id 42 --coords 1,1",
+            "click --window-title=Vault --coords 1,1",
+            "click --window-title Vault --coords 1,1",
+        ] {
+            assert!(
+                matches!(
+                    check_computer_control_target(cmd, false, &p, no_probe),
+                    Some(TargetVerdict::Ask(_))
+                ),
+                "{cmd}"
+            );
+        }
+        // With the app named, the app check governs (Safari: fine).
+        assert_eq!(
+            check_computer_control_target(
+                "click --app Safari --window-title Vault --coords 1,1",
+                false,
+                &p,
+                no_probe
+            ),
+            None
+        );
     }
 
     #[tokio::test]

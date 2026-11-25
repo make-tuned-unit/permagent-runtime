@@ -265,6 +265,15 @@ test('the composer rule checks the whole label (S8)', () => {
   assert.equal(act(load(field('input', { type: 'text', 'aria-label': 'Message #general card number' })), 'type', 'x').ok, false);
 });
 
+test('a composer lead relieves a weak word only right after "to"', () => {
+  for (const label of ['Reply to Pin']) {
+    assert.equal(act(load(field('input', { type: 'text', 'aria-label': label })), 'type', 'x').ok, true, label);
+  }
+  for (const label of ['Write your PIN', 'Reply with your PIN', 'Send PIN', 'Write secret']) {
+    assert.equal(act(load(field('input', { type: 'text', 'aria-label': label })), 'type', 'x').ok, false, label);
+  }
+});
+
 test('a PIN code needs real address context, not one country field (S8)', () => {
   const formOf = (...fields) => ({ querySelectorAll: () => fields });
   const pin = () => field('input', { type: 'text', name: 'pinCode' });

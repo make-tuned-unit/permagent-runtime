@@ -351,9 +351,16 @@ pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static
             {
                 continue;
             }
-            // A composer ("Reply to Pin") relieves only the weak single words;
-            // "Write the verification code" and "Find your API key" stay secrets.
-            if composer && phrase.len() == 1 && matches!(phrase[0], "pin" | "secret") {
+            // A composer relieves only the weak single words, and only right
+            // after "to" ("Reply to Pin"). "Write your PIN", "Reply with your
+            // PIN", "Send PIN", "Write the verification code" and "Find your
+            // API key" stay secrets. (A `#`/`@` mention was already dropped.)
+            if composer
+                && phrase.len() == 1
+                && matches!(phrase[0], "pin" | "secret")
+                && i > 0
+                && toks[i - 1] == "to"
+            {
                 continue;
             }
             if phrase.len() == 1
@@ -999,6 +1006,11 @@ mod tests {
             "Send to card number",
             "Find your API key",
             "Search password",
+            // The composer relief is only for "to <weak word>".
+            "Write your PIN",
+            "Reply with your PIN",
+            "Send PIN",
+            "Write secret",
             "Message #general card number",
             // S8: ambiguous words are not meta words.
             "Card number (type without spaces)",
