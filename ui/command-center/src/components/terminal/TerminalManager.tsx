@@ -6,6 +6,8 @@ import { registerDropZone } from '../../lib/native-drag-drop';
 import { resolvePtyInjection } from './terminalDrop';
 import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
+import { GlassView } from '../common/GlassView';
+import { OnGlassContext } from '../../styles/onGlass';
 import { useGlass } from '../common/Glass';
 import { CycleTabsButton } from '../build/CycleTabsButton';
 import { nextPaneTabId, usePaneTabCycling } from '../build/paneTabCycling';
@@ -575,7 +577,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   } as CSSProperties);
 
   return (
-    <div ref={rootRef} onFocusCapture={selectPane} className="relative flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
+    <GlassView ref={rootRef} onFocusCapture={selectPane} className="relative flex h-full flex-col">
       {/* Drop-to-CC-terminal overlay (#557): shown while a file is dragged over
           the pane. pointer-events-none so it never intercepts the native drop.
           Opaque elevated veil over content — not a second glass plane (D2). */}
@@ -721,6 +723,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
       {/* PTY content layer — opaque theme bg; never glass (D1). Absolute
           children + flex-1 leftover are the rect fitVisibleTerminal measures;
           do not pad this wrapper. */}
+      <OnGlassContext.Provider value={false}>
       <div className="flex-1 min-h-0 relative" style={{ backgroundColor: colors.bg }}>
         {tabs.map(tab => (
           <div
@@ -747,6 +750,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
           </div>
         ))}
       </div>
-    </div>
+      </OnGlassContext.Provider>
+    </GlassView>
   );
 });
