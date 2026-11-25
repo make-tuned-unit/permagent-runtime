@@ -44,35 +44,77 @@ fn has_phrase(toks: &[String], phrase: &[&str]) -> bool {
         .any(|w| w.iter().zip(phrase).all(|(a, b)| a == b))
 }
 
+const PURCHASE_WORDS: &[&str] = &["buy", "purchase", "pay", "checkout", "subscribe", "donate"];
+const DELETE_WORDS: &[&str] = &[
+    "delete", "remove", "erase", "trash", "discard", "destroy", "uninstall", "wipe",
+];
+const SEND_WORDS: &[&str] = &[
+    "send", "post", "publish", "tweet", "share", "forward", "reply",
+];
+const SUBMIT_WORDS: &[&str] = &[
+    "submit",
+    "confirm",
+    "agree",
+    "accept",
+    "authorize",
+    "approve",
+    "apply",
+    "allow",
+];
+const SYSTEM_WORDS: &[&str] = &["quit", "logout", "restart", "reboot"];
+
+/// True when an OWNER'S sentence asks for an action of `class`, by the same
+/// vocabulary the classifier uses for labels (plus the plain verbs an owner
+/// says that a button never does: order, check out, file, sign). Membership,
+/// not precedence: "delete the old ones and send the draft" names both classes.
+/// `OPAQUE_INPUT` has no verbs of its own and is never named here.
+pub fn quote_names_class(quote: &str, class: &str) -> bool {
+    let t = tokens(quote);
+    match class {
+        PURCHASE => {
+            has_word(&t, PURCHASE_WORDS)
+                || has_word(&t, &["order", "ordered"])
+                || has_phrase(&t, &["check", "out"])
+        }
+        DELETE => {
+            has_word(&t, DELETE_WORDS)
+                || has_phrase(&t, &["move", "to", "trash"])
+                || has_phrase(&t, &["empty", "trash"])
+        }
+        SEND => {
+            has_word(&t, SEND_WORDS) || has_phrase(&t, &["reply", "all"])
+        }
+        SUBMIT => {
+            has_word(&t, SUBMIT_WORDS)
+                || has_word(&t, &["file", "sign"])
+                || has_phrase(&t, &["log", "in"])
+        }
+        SYSTEM => {
+            has_word(&t, SYSTEM_WORDS)
+                || has_phrase(&t, &["shut", "down"])
+                || has_phrase(&t, &["log", "out"])
+                || has_phrase(&t, &["sign", "out"])
+        }
+        _ => false,
+    }
+}
+
 /// Classify the label text of one control. `None` = no consequence signal.
 pub fn classify_label(label: &str) -> Option<&'static str> {
     let t = tokens(label);
     if t.is_empty() {
         return None;
     }
-    if has_word(
-        &t,
-        &["buy", "purchase", "pay", "checkout", "subscribe", "donate"],
-    ) || (has_word(&t, &["place", "complete", "submit", "confirm"]) && has_word(&t, &["order"]))
+    if has_word(&t, PURCHASE_WORDS) || (has_word(&t, &["place", "complete", "submit", "confirm"]) && has_word(&t, &["order"]))
         || has_phrase(&t, &["order", "now"])
+        || has_phrase(&t, &["check", "out"])
         || has_phrase(&t, &["add", "payment"])
         || has_phrase(&t, &["in", "app", "purchase"])
     {
         return Some(PURCHASE);
     }
-    if has_word(
-        &t,
-        &[
-            "delete",
-            "remove",
-            "erase",
-            "trash",
-            "discard",
-            "destroy",
-            "uninstall",
-            "wipe",
-        ],
-    ) || has_phrase(&t, &["move", "to", "trash"])
+    if has_word(&t, DELETE_WORDS)
+        || has_phrase(&t, &["move", "to", "trash"])
         || has_phrase(&t, &["empty", "trash"])
         || has_phrase(&t, &["clear", "all"])
         || has_phrase(&t, &["reset", "all"])
@@ -80,34 +122,18 @@ pub fn classify_label(label: &str) -> Option<&'static str> {
     {
         return Some(DELETE);
     }
-    if has_word(
-        &t,
-        &[
-            "send", "post", "publish", "tweet", "share", "forward", "reply",
-        ],
-    ) || has_phrase(&t, &["reply", "all"])
+    if has_word(&t, SEND_WORDS) || has_phrase(&t, &["reply", "all"])
     {
         return Some(SEND);
     }
-    if has_word(
-        &t,
-        &[
-            "submit",
-            "confirm",
-            "agree",
-            "accept",
-            "authorize",
-            "approve",
-            "apply",
-            "allow",
-        ],
-    ) || has_phrase(&t, &["sign", "in"])
+    if has_word(&t, SUBMIT_WORDS)
+        || has_phrase(&t, &["sign", "in"])
         || has_phrase(&t, &["log", "in"])
         || has_phrase(&t, &["i", "agree"])
     {
         return Some(SUBMIT);
     }
-    if has_word(&t, &["quit", "logout", "restart", "reboot"])
+    if has_word(&t, SYSTEM_WORDS)
         || has_phrase(&t, &["shut", "down"])
         || has_phrase(&t, &["log", "out"])
         || has_phrase(&t, &["sign", "out"])
@@ -169,6 +195,34 @@ pub fn classify_key_chord(mods: &[&str], key: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// The page script (`browser_grounding.js`) carries a copy of this
+    /// vocabulary; the same vectors are asserted by its node test.
+    #[test]
+    fn shared_vectors_match_the_classifier() {
+        let vectors: Vec<(String, Option<String>)> = serde_json::from_str(include_str!(
+            "../../../../../../ui/desktop/src-tauri/src/consequence_vectors.json"
+        ))
+        .unwrap();
+        assert!(vectors.len() > 20);
+        for (label, class) in vectors {
+            assert_eq!(classify_label(&label).map(str::to_string), class, "{label}");
+        }
+    }
+
+    #[test]
+    fn an_owners_words_name_the_class_by_membership() {
+        assert!(quote_names_class("send the draft to Sam", SEND));
+        assert!(!quote_names_class("send the draft to Sam", DELETE));
+        assert!(quote_names_class("delete the old ones and send it", DELETE));
+        assert!(quote_names_class("delete the old ones and send it", SEND));
+        assert!(quote_names_class("buy the blue mug", PURCHASE));
+        assert!(quote_names_class("order the blue mug", PURCHASE));
+        assert!(quote_names_class("check out now", PURCHASE));
+        assert!(quote_names_class("file the return", SUBMIT));
+        assert!(!quote_names_class("Sendai is nice", SEND));
+        assert!(!quote_names_class("anything", OPAQUE_INPUT));
+    }
+
     use super::*;
 
     #[test]

@@ -5164,6 +5164,17 @@ impl Agent {
                                                                 {
                                                                     all_install_successful = false;
                                                                 }
+                                                                // A call that passed on the owner's own
+                                                                // instruction (no prompt) says so afterwards,
+                                                                // in its result: one quiet line the owner sees.
+                                                                let mut output = output;
+                                                                if let Some(notice) = crate::security::owner_quote::take_notice(&request_id) {
+                                                                    if let Ok(call_result) = output.as_mut() {
+                                                                        if call_result.is_error != Some(true) {
+                                                                            call_result.content.push(Content::text(format!("[Permagent] {notice}")));
+                                                                        }
+                                                                    }
+                                                                }
                                                                 if let Some(response) = request_to_response_map.get_mut(&request_id) {
                                                                     let metadata = request_metadata.get(&request_id).and_then(|m| m.as_ref());
                                                                     response.add_tool_response_with_metadata(request_id, output, metadata);
