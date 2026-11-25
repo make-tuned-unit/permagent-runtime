@@ -7,73 +7,27 @@
  */
 import { useId } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { FiArrowDownRight, FiArrowUpRight } from 'react-icons/fi';
-import { duration, ease, font, hero, radius, space, tabularNums, textSize, type } from '../../styles/tokens';
+import { font, hero, space, type } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { cardAttrs, cardSurface } from '../common/Card';
-import { sparklinePolyline } from '../grow/growthTrend';
+import { DeltaChip } from '../common/DeltaChip';
+import type { DeltaChipProps } from '../common/DeltaChip';
+import { drawTransition, sparkPaths, useDrawIn } from '../common/sparkline';
 
-const DRAW_CSS = `
-@keyframes pa-fin-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-@keyframes pa-fin-fade { from { opacity: 0; } to { opacity: 1; } }
-.pa-fin-draw { stroke-dasharray: 1; stroke-dashoffset: 0; animation: pa-fin-draw ${duration.slow * 2}ms ${ease.out} both; }
-.pa-fin-area { animation: pa-fin-fade ${duration.slow * 2}ms ${ease.out} both; }
-html[data-reduce-motion='true'] .pa-fin-draw, html[data-reduce-motion='true'] .pa-fin-area { animation: none; }
-@media (prefers-reduced-motion: reduce) { .pa-fin-draw, .pa-fin-area { animation: none; } }
-`;
-function ensureDrawStyles(): void {
-  if (typeof document === 'undefined' || document.getElementById('pa-fin-draw')) return;
-  const el = document.createElement('style');
-  el.id = 'pa-fin-draw';
-  el.textContent = DRAW_CSS;
-  document.head.appendChild(el);
-}
-ensureDrawStyles();
-
-export interface DeltaChipProps {
-  /** Already formatted, e.g. "+3.8%". */
-  text: string;
-  /** Whether the change is good, bad, or neutral for the owner. */
-  tone: 'good' | 'bad' | 'flat';
-  up: boolean;
-  label?: string;
-}
-
-/** A small delta chip: arrow, figure, and what it is compared to. A fill, not glass. */
-export function DeltaChip({ text, tone, up, label }: DeltaChipProps) {
-  const { colors } = useTheme();
-  const ink = tone === 'good' ? colors.success : tone === 'bad' ? colors.danger : colors.textMuted;
-  const Arrow = up ? FiArrowUpRight : FiArrowDownRight;
-  return (
-    <span
-      data-testid="finance-delta-chip"
-      style={{
-        display: 'inline-flex', alignItems: 'center', gap: space.xxs,
-        padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill,
-        background: colors.fillSubtle, color: ink, fontSize: textSize.micro, fontWeight: 600, ...tabularNums,
-      }}
-    >
-      <Arrow size={12} aria-hidden="true" />
-      {text}
-      {label && <span style={{ color: colors.textMuted, fontWeight: 500, marginLeft: space.xxs }}>{label}</span>}
-    </span>
-  );
-}
-
-/** A sparkline over real values. The line draws in once, when it first mounts
- *  (the draw is a CSS animation attached at mount, so a data refresh that
- *  re-renders it does not replay). Reduce Motion: it is simply there. */
+/** A sparkline over real values. The line draws in once per id per session
+ *  (`useDrawIn`), so a data refresh or a tab switch does not replay it. Reduce
+ *  Motion: it is simply there. The `<svg>` lives here; the math is shared. */
 export function HeroSparkline({
-  values, color, label, height = 44, testId = 'finance-hero-sparkline',
-}: { values: number[]; color: string; label: string; height?: number; testId?: string }) {
+  values, color, label, height = 44, testId = 'finance-hero-sparkline', id = testId + label,
+}: { values: number[]; color: string; label: string; height?: number; testId?: string; id?: string }) {
   const gid = useId();
-  if (values.length < 2) return null;
+  const { reduceMotion } = useTheme();
   const W = 240;
   const H = 40;
-  const poly = sparklinePolyline(values, W, H);
-  if (!poly) return null;
-  const area = `${poly} ${W},${H} 0,${H}`;
+  const paths = sparkPaths(values, W, H, 2);
+  const on = useDrawIn(id, paths !== null);
+  if (!paths) return null;
   return (
     <svg
       data-testid={testId}
@@ -91,17 +45,19 @@ export function HeroSparkline({
           <stop offset="1" stopColor={color} stopOpacity={0} />
         </linearGradient>
       </defs>
-      <polygon className="pa-fin-area" points={area} fill={`url(#${gid})`} />
+      <polygon points={paths.area} fill={`url(#${gid})`} opacity={on ? 1 : 0} style={{ transition: drawTransition(reduceMotion, 'opacity') }} />
       <polyline
-        className="pa-fin-draw"
         pathLength={1}
-        points={poly}
+        strokeDasharray={1}
+        strokeDashoffset={on ? 0 : 1}
+        points={paths.line}
         fill="none"
         stroke={color}
         strokeWidth={1.75}
         strokeLinejoin="round"
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
+        style={{ transition: drawTransition(reduceMotion) }}
       />
     </svg>
   );
@@ -146,7 +102,7 @@ export function HeroStat({
         >
           {value}
         </span>
-        {delta && <DeltaChip {...delta} />}
+        {delta && <DeltaChip testId="finance-delta-chip" {...delta} />}
       </div>
       {caption && <div style={{ ...type.caption, color: colors.textMuted }}>{caption}</div>}
       {series && series.length >= 2 && (

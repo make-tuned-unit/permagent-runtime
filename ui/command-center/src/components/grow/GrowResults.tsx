@@ -23,7 +23,7 @@ import { AsOf } from '../common/AsOf';
 import type { Project } from '../projects/types';
 import { ACTION_CATEGORY_LABELS, normalizeActionCategory } from './growActionTabs';
 import { GrowthSparkline } from './GrowthSparkline';
-import { Chip } from '../common/Chip';
+import { DeltaChip } from '../common/DeltaChip';
 import { slabAttrs } from '../common/Slab';
 import { GrowHero } from './GrowHero';
 import { lastCumulativeNet } from './growthTrend';
@@ -311,9 +311,7 @@ function FleetHero({ fleet, colors }: { fleet: GrowthFleetResults; colors: Theme
       label="Net result, helped minus hindered"
       value={trend.length ? net : fleet.helped - fleet.hindered}
       delta={change != null && change !== 0 ? (
-        <Chip kind="count" tone={change > 0 ? 'success' : 'danger'}>
-          {change > 0 ? '▲' : '▼'} {Math.abs(change)} in the last 4 weeks
-        </Chip>
+        <DeltaChip text={String(Math.abs(change))} up={change > 0} tone={change > 0 ? 'good' : 'bad'} label="in the last 4 weeks" testId="grow-delta-chip" />
       ) : undefined}
       series={series.length >= 2 ? series : undefined}
       seriesLabel={`Cumulative helped minus hindered over ${series.length} weeks`}

@@ -9,62 +9,40 @@
  * the session (stroke-dashoffset, transform-free), and never again on a tab
  * switch or a refetch. Reduced motion paints it finished.
  */
-import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { cardAttrs } from '../common/Card';
-import { duration, ease, font, hero, radius, shape, space, textSize } from '../../styles/tokens';
+import { font, hero, radius, shape, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AnimatedNumber } from '../common/AnimatedNumber';
-
-const drawn = new Set<string>();
+import { drawTransition, sparkPaths, sparkPoints, useDrawIn } from '../common/sparkline';
 
 const W = 240;
 const H = 64;
-const PAD = 3;
 
 /** Points of a series inside the sparkline box. Exported for the tests. */
 export function heroSparkPoints(series: readonly number[]): { x: number; y: number }[] {
-  if (series.length < 2) return [];
-  const min = Math.min(...series);
-  const max = Math.max(...series);
-  const span = max - min || 1;
-  const last = series.length - 1;
-  return series.map((v, i) => ({
-    x: PAD + (i / last) * (W - PAD * 2),
-    y: PAD + (H - PAD * 2) - ((v - min) / span) * (H - PAD * 2),
-  }));
+  return sparkPoints(series, W, H);
 }
 
 function Spark({ id, series, colors, label }: { id: string; series: readonly number[]; colors: ThemeColors; label: string }) {
   const { reduceMotion } = useTheme();
-  const pts = heroSparkPoints(series);
-  const [on, setOn] = useState(() => reduceMotion || drawn.has(id));
-  const armed = useRef(false);
-  useEffect(() => {
-    if (on || armed.current || pts.length === 0) return;
-    armed.current = true;
-    drawn.add(id);
-    const raf = requestAnimationFrame(() => setOn(true));
-    return () => cancelAnimationFrame(raf);
-  }, [on, id, pts.length]);
-  if (pts.length === 0) return null;
-  const line = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const area = `${PAD},${H - PAD} ${line} ${W - PAD},${H - PAD}`;
-  const end = pts[pts.length - 1];
-  const draw = reduceMotion ? undefined : `stroke-dashoffset ${duration.smooth * 2}ms ${ease.out}`;
+  const paths = sparkPaths(series, W, H);
+  const on = useDrawIn(id, paths !== null);
+  if (!paths) return null;
+  const { line, area, end } = paths;
   return (
     <svg
       data-testid="grow-hero-spark"
       viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" width="100%" height={64}
       role="img" aria-label={label} style={{ display: 'block', overflow: 'visible' }}
     >
-      <polygon points={area} fill={colors.text} opacity={on ? 0.07 : 0} style={{ transition: reduceMotion ? undefined : `opacity ${duration.smooth * 2}ms ${ease.out}` }} />
+      <polygon points={area} fill={colors.text} opacity={on ? 0.07 : 0} style={{ transition: drawTransition(reduceMotion, 'opacity') }} />
       <polyline
         points={line} fill="none" stroke={colors.text} strokeOpacity={0.9} strokeWidth={2}
         strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"
         pathLength={1} strokeDasharray={1} strokeDashoffset={on ? 0 : 1}
-        style={{ transition: draw }}
+        style={{ transition: drawTransition(reduceMotion) }}
       />
       <circle cx={end.x} cy={end.y} r={3} fill={colors.text} opacity={on ? 1 : 0} />
     </svg>
