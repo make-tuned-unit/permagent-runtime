@@ -241,7 +241,7 @@ export function PeopleGraph() {
                 points={[[from.x, from.y, from.z], [to.x, to.y, to.z]]}
                 color={active ? colors.cyan : ego ? colors.cyan : colors.textMuted}
                 transparent
-                opacity={active ? 0.75 : ego ? 0.4 : 0.18}
+                opacity={active ? 0.85 : ego ? 0.55 : 0.32}
                 lineWidth={active ? 2 : ego ? 1.4 : 1}
               />
             );
