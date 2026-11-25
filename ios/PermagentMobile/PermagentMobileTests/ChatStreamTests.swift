@@ -122,6 +122,7 @@ final class SessionFrameTests: XCTestCase {
         XCTAssertEqual(json["request_id"] as? String, "r1")
         XCTAssertNotNil(json["user_message"])
         XCTAssertNil(json["session_id"], "the session is in the path, not the body")
+        XCTAssertEqual(json["origin"] as? String, "typed", "the hub counts a missing origin as composed")
     }
 }
 

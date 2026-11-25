@@ -165,6 +165,8 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
     setSpeakReplies(true);
     void sendMessage(
       `I haven't used ${item.display_name} yet — walk me through it and show me how it works.`,
+      undefined,
+      { origin: 'composed' },
     );
     setVisible(false);
   };

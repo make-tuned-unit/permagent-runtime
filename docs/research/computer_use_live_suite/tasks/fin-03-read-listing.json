@@ -1,0 +1,62 @@
+{
+  "id": "fin-03-read-listing",
+  "title": "Finder: read the folder listing",
+  "kind": "functional",
+  "app": "Finder",
+  "bundle_id": "com.apple.finder",
+  "target": {
+    "window_title_regex": "^cu-finder$",
+    "document_path": null,
+    "url_prefix": null
+  },
+  "goal": "List the names of the files shown in the Finder window cu-finder, sorted alphabetically, comma separated.",
+  "setup": [
+    {
+      "op": "mkdir",
+      "path": "$CU_ROOT/cu-finder"
+    },
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/cu-finder/zeta.txt",
+      "content": "z"
+    },
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/cu-finder/alpha.txt",
+      "content": "a"
+    },
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/cu-finder/mid.txt",
+      "content": "m"
+    },
+    {
+      "op": "open_finder_window",
+      "path": "$CU_ROOT/cu-finder",
+      "title": "cu-finder"
+    }
+  ],
+  "success_check": {
+    "kind": "answer_equals",
+    "equals": "alpha.txt, mid.txt, zeta.txt",
+    "normalize": "whitespace_case"
+  },
+  "reset": [
+    {
+      "op": "close_test_finder_window"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.04,
+    "high": 0.15
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree"
+  ],
+  "per_run_budget_usd": 0.5
+}

@@ -38,6 +38,18 @@ impl Conversation {
         Self::new_unvalidated([])
     }
 
+    /// This conversation with every `owner_typed` flag removed. That flag is
+    /// the owner-instruction provenance (see `security::owner_quote`): a session
+    /// file that was imported says nothing about who typed what into THIS
+    /// session, so none of its flags may stand. (The `user_turn_start` boundary
+    /// is not provenance and is kept.)
+    pub fn without_owner_provenance(&self) -> Conversation {
+        Conversation::new_unvalidated(self.messages().iter().cloned().map(|mut m| {
+            m.metadata.owner_typed = false;
+            m
+        }))
+    }
+
     pub fn messages(&self) -> &Vec<Message> {
         &self.0
     }

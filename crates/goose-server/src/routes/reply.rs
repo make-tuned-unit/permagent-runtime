@@ -80,9 +80,63 @@ pub fn track_tool_telemetry(content: &MessageContent, all_messages: &[Message]) 
     }
 }
 
+/// Who the client says wrote a submitted message.
+///
+/// The server cannot see a keyboard, so this is a client declaration, and the
+/// safe default is the weaker claim: a missing or unknown origin is
+/// `Composed`. Only `Typed` lets the message count as the owner's own words
+/// (`owner_typed`, which the owner-instruction pass reads). The desktop
+/// composer and the paired phone / Watch chat declare `typed`; every prompt the
+/// app builds itself (Grow, Echo, enrichment, forum, decision discussion) is
+/// `composed`, because it can embed CRM rows, RSS items or captures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// Text a person typed (or dictated) into a chat box.
+    Typed,
+    /// Anything else: composed by the app, a program or another agent.
+    #[default]
+    #[serde(other)]
+    Composed,
+}
+
+impl MessageOrigin {
+    /// Whether the message may be marked as a human submission.
+    pub fn is_human(self) -> bool {
+        self == MessageOrigin::Typed
+    }
+}
+
+/// Flags the client put on the wire message mean nothing: the agent sets the
+/// turn boundary (`user_turn_start`) and the provenance (`owner_typed`, only for
+/// a `typed` origin) itself. Both are cleared at parse time so no path (the
+/// no-provider save included) can persist a client-supplied flag.
+pub(crate) fn strip_wire_marker(mut message: Message) -> Message {
+    message.metadata.user_turn_start = false;
+    message.metadata.owner_typed = false;
+    message
+}
+
+/// History the client supplied (`override_conversation`) says nothing about
+/// who typed what, so none of its `owner_typed` flags may stand. The
+/// `user_turn_start` boundary is not provenance (it only bounds the stall
+/// window), so it is kept as the history had it.
+pub(crate) fn sanitize_client_history(history: Vec<Message>) -> Vec<Message> {
+    history
+        .into_iter()
+        .map(|mut m| {
+            m.metadata.owner_typed = false;
+            m
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ChatRequest {
     user_message: Message,
+    /// Who wrote `user_message`; absent means composed (see [`MessageOrigin`]).
+    #[serde(default)]
+    origin: MessageOrigin,
     /// Override the server's conversation history. Only use this when you need absolute control
     /// over the conversation state (e.g., administrative tools). For normal operations, the server
     /// is the source of truth - use truncate/fork endpoints to modify conversation history instead.
@@ -325,8 +379,9 @@ pub async fn reply(
     let stream = ReceiverStream::new(rx);
     let cancel_token = CancellationToken::new();
 
-    let user_message = request.user_message;
-    let override_conversation = request.override_conversation;
+    let user_message = strip_wire_marker(request.user_message);
+    let human_origin = request.origin.is_human();
+    let override_conversation = request.override_conversation.map(sanitize_client_history);
 
     let task_cancel = cancel_token.clone();
     let task_tx = tx.clone();
@@ -485,11 +540,12 @@ pub async fn reply(
         }
         let recognition_retrieval_id = recall_trace.retrieval_id().map(str::to_owned);
         let mut stream = match agent
-            .reply_with_recognition(
+            .reply_with_origin(
                 user_message.clone(),
                 session_config,
                 Some(task_cancel.clone()),
                 recognition_retrieval_id,
+                human_origin,
             )
             .await
         {
@@ -750,6 +806,58 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_unknown_origin_is_composed_never_human() {
+        use serde_json::json;
+        let parse = |v: serde_json::Value| -> MessageOrigin {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default)]
+                origin: MessageOrigin,
+            }
+            serde_json::from_value::<Req>(v).unwrap().origin
+        };
+        assert_eq!(parse(json!({})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": "composed"})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": "human"})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": ""})), MessageOrigin::Composed);
+        assert!(!parse(json!({})).is_human());
+        assert_eq!(parse(json!({"origin": "typed"})), MessageOrigin::Typed);
+        assert!(parse(json!({"origin": "typed"})).is_human());
+    }
+
+    #[test]
+    fn a_marker_on_the_wire_message_is_cleared_before_any_path_can_save_it() {
+        let wire = Message::user().with_text("send the draft to Sam").with_owner_typed();
+        assert!(wire.metadata.user_turn_start && wire.metadata.owner_typed);
+        let clean = strip_wire_marker(wire);
+        assert!(!clean.metadata.user_turn_start && !clean.metadata.owner_typed);
+        assert_eq!(clean.as_concat_text(), "send the draft to Sam");
+        // The no-provider branch saves exactly this value.
+        let src = include_str!("reply.rs");
+        let src = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(
+            src.contains("let user_message = strip_wire_marker(request.user_message);"),
+            "reply.rs must strip the wire marker before the no-provider save"
+        );
+    }
+
+    #[test]
+    fn client_supplied_history_never_keeps_a_turn_marker() {
+        let history = vec![
+            Message::user().with_text("send the draft to Sam").with_owner_typed(),
+            Message::assistant().with_text("ok"),
+            Message::user().with_text("again").with_owner_typed(),
+        ];
+        assert!(history[0].metadata.owner_typed);
+        let clean = sanitize_client_history(history);
+        assert_eq!(clean.len(), 3);
+        assert!(clean.iter().all(|m| !m.metadata.owner_typed));
+        // The turn boundary is not provenance and stays.
+        assert!(clean[0].metadata.user_turn_start && clean[2].metadata.user_turn_start);
+        assert_eq!(clean[0].as_concat_text(), "send the draft to Sam");
+    }
+
+    #[test]
     fn tool_telemetry_logs_an_is_error_result_as_an_error() {
         use rmcp::model::{CallToolResult, Content};
 
@@ -798,6 +906,7 @@ mod tests {
                     serde_json::to_string(&ChatRequest {
                         user_message: Message::user().with_text("test message"),
                         override_conversation: None,
+                        origin: Default::default(),
                         session_id: "test-session".to_string(),
                         recipe_name: None,
                         recipe_version: None,

@@ -33,6 +33,9 @@ pub struct SessionReplyRequest {
     /// Client-generated UUIDv7 identifying this request.
     pub request_id: String,
     pub user_message: Message,
+    /// Who wrote `user_message`; absent means composed (see `MessageOrigin`).
+    #[serde(default)]
+    pub origin: super::reply::MessageOrigin,
     #[serde(default)]
     pub override_conversation: Option<Vec<Message>>,
     /// Current UI state sent by the frontend (tab, selection, etc.).
@@ -571,7 +574,7 @@ pub async fn session_reply(
         }
     }
 
-    let mut user_message = request.user_message;
+    let mut user_message = super::reply::strip_wire_marker(request.user_message);
     // Uploaded attachment messages may not carry their own id. Reuse the
     // request id as a stable target for the persisted message row.
     if user_message.id.is_none() {
@@ -599,7 +602,10 @@ pub async fn session_reply(
         );
     }
 
-    let override_conversation = request.override_conversation;
+    let human_origin = request.origin.is_human();
+    let override_conversation = request
+        .override_conversation
+        .map(super::reply::sanitize_client_history);
     let app_context = request.app_context;
 
     let task_state = state.clone();
@@ -836,10 +842,12 @@ pub async fn session_reply(
         }
 
         let mut stream = match agent
-            .reply(
+            .reply_with_origin(
                 user_message.clone(),
                 session_config,
                 Some(task_cancel.clone()),
+                None,
+                human_origin,
             )
             .await
         {

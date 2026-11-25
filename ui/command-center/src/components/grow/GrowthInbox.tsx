@@ -139,6 +139,8 @@ function MoveCard({ move, colors, projectName }: {
     void sendMessage(
       `Let's work on this growth move for ${projectName}: "${move.title}". `
       + `The reason it came up: ${move.why}`,
+      undefined,
+      { origin: 'composed' },
     );
   };
 

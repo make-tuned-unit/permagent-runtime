@@ -81,6 +81,32 @@ describe('Chat attachment send contract', () => {
     expect(attachmentIds).toEqual(['attachment-42']);
   });
 
+  it('typed text travels alone in the first block; the attachment digest is a separate block (origin)', async () => {
+    const screenshot = new File(['fake-pixels'], 'story-session.png', { type: 'image/png' });
+
+    await useCommandCenter.getState().sendMessage('Review this session', [screenshot], { origin: 'typed' });
+
+    const [, text, , , , origin, attachedText] = mocks.sendReply.mock.calls[0];
+    expect(origin).toBe('typed');
+    expect(text).toBe('Review this session');
+    expect(attachedText).toContain('[attachment:attachment-42]');
+    expect(attachedText).toContain('partial but useful screenshot text');
+  });
+
+  it('a send that says nothing about its origin is composed (the safe default)', async () => {
+    await useCommandCenter.getState().sendMessage('Summarise the feed');
+    expect(mocks.sendReply.mock.calls[0][5]).toBe('composed');
+    mocks.sendReply.mockClear();
+    useCommandCenter.setState({ isStreaming: false });
+    await useCommandCenter.getState().sendMessage('Summarise the feed', undefined, { origin: 'typed' });
+    expect(mocks.sendReply.mock.calls[0][5]).toBe('typed');
+    mocks.sendReply.mockClear();
+    // Anything but the exact word 'typed' is composed.
+    useCommandCenter.setState({ isStreaming: false });
+    await useCommandCenter.getState().sendMessage('x', undefined, { origin: 'human' as never });
+    expect(mocks.sendReply.mock.calls[0][5]).toBe('composed');
+  });
+
   it('keeps an explicit visual fallback when OCR returns no text', async () => {
     mocks.readerIngest.mockResolvedValueOnce({
       summary: '',

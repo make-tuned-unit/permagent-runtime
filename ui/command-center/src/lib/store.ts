@@ -3,7 +3,7 @@ import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceH
 import { api, apiFetch, extractSystemNotice, extractText, extractThinking, fileToBase64, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
-import type { SessionSummary, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
+import type { SessionSummary, SendOptions, MessageOrigin, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
 import { costFromFrame, parseBudgetProjection, type CodingSpend } from './costMeter';
 import { maybeSpeakReply, replyDedupeKey } from './speakReplies';
 import { readLiveConversation } from './voiceHandoff';
@@ -414,7 +414,11 @@ interface CommandCenterStore {
   codingHarnessRunId: string | null;
   codingHarnessRevision: number;
   hydrateCodingHarness: () => Promise<void>;
-  sendMessage: (text: string, files?: File[]) => Promise<void>;
+  /** `origin` says who wrote `text`. Only the chat composer passes 'typed'; a
+   *  prompt the app builds (Grow, Echo, enrichment...) is 'composed', and so is
+   *  any caller that says nothing (the safe default: it can embed CRM or RSS
+   *  text, so the daemon must not count it as the owner's own instruction). */
+  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<void>;
   /** Interrupt the in-flight turn: POST /sessions/{id}/cancel with the active
    *  request_id. Returns true when the daemon confirmed a live request was
    *  cancelled (a terminal Finish follows on SSE and settles the UI); false
@@ -1623,7 +1627,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Send a message via POST /sessions/{id}/reply (fire-and-forget).
    * Events arrive on the per-session SSE channel and update chat state.
    */
-  sendMessage: async (text: string, files?: File[]) => {
+  sendMessage: async (text: string, files?: File[], opts?: SendOptions) => {
+    const origin: MessageOrigin = opts?.origin === 'typed' ? 'typed' : 'composed';
     console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
     const state = get();
     if (state.isStreaming) return;
@@ -1774,6 +1779,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Fold any Reader digests into the outgoing text. Screenshots send the
     // full OCR; documents send a gist + recall handle.
     let outgoingText = text;
+    let attachedText: string | undefined;
     const attachmentBlock = attachmentRefs.length > 0
       ? attachmentRefs.map(a => `📎 ${a.filename} [attachment:${a.id}]`).join('\n')
       : '';
@@ -1791,6 +1797,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // Replace the bare "(file upload)" placeholder ChatInput sends for
       // file-only messages; otherwise append.
       outgoingText = !text || text === '(file upload)' ? combinedBlock : `${text}\n\n${combinedBlock}`;
+      // What the app fetched for the person (OCR, document text) is NOT their
+      // words: it travels as a second text block, after the typed text.
+      attachedText = combinedBlock;
     }
 
     // Add user message to chat — includes inline images for rendering in the bubble
@@ -1829,10 +1838,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // request_id it returns so the Stop button can cancel THIS turn.
       const { request_id } = await api.sendReply(
         sessionId,
-        outgoingText,
+        // Typed text goes alone in the first text block; the attachment digest
+        // rides in a second one. A composed send is just its text.
+        origin === 'typed' && attachedText ? (!text || text === '(file upload)' ? '(file upload)' : text) : outgoingText,
         images,
         appContext,
         attachmentRefs.map(attachment => attachment.id),
+        origin,
+        origin === 'typed' ? attachedText : undefined,
       );
       set({ _activeRequestId: request_id });
     } catch (err) {
@@ -2008,7 +2021,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // (the daemon's injected context persists for the session after the first turn).
     set({ discussSeedDecisionId: decisionId });
     try {
-      await get().sendMessage(`I'd like to talk through this decision: "${headline}".`);
+      await get().sendMessage(`I'd like to talk through this decision: "${headline}".`, undefined, { origin: 'composed' });
     } finally {
       set({ discussSeedDecisionId: null });
     }

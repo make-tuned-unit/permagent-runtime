@@ -53,6 +53,10 @@ pub struct SnapshotElement {
     pub options: Vec<SnapshotOption>,
     #[serde(default)]
     pub options_truncated: bool,
+    /// Consequence class the page script gave this control (`desktop_purchase`,
+    /// `desktop_send`, ...), absent when it is not consequential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
 }
 
 /// The compact interactive-element list for the open page.
@@ -269,6 +273,7 @@ mod tests {
                 selected: true,
             }],
             options_truncated: false,
+            consequence: None,
         };
         let v = serde_json::to_value(&el).unwrap();
         assert_eq!(v["ref"], 3);

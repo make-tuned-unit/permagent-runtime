@@ -136,7 +136,9 @@ function __permagentName(el) {
       .trim();
     if (labelText) return __permagentClamp(labelText);
   }
-  var text = (el.textContent || '').trim();
+  // A textarea's textContent is its initial CONTENT (possibly a pasted secret),
+  // never its name.
+  var text = el.tagName === 'TEXTAREA' ? '' : (el.textContent || '').trim();
   if (text) return __permagentClamp(text);
   if (el.getAttribute) {
     t = el.getAttribute('placeholder');
@@ -173,18 +175,135 @@ var __PERMAGENT_SENSITIVE_PHRASES = [
   ['recovery', 'code'], ['verification', 'code'], ['one', 'time', 'code'], ['otp'],
 ];
 
-function __permagentLabelIsSensitive(label) {
-  var toks = ('' + label).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+// Run-together attribute values (`newpassword`, `cardnumber`, `apikey`) that a
+// tokenizer cannot split. Anything ENDING in `password`/`passwd`/`passcode`
+// also counts (`userpassword`, `loginpassword`).
+var __PERMAGENT_SENSITIVE_ALIASES = [
+  'cardnumber', 'cardnum', 'creditcard', 'debitcard', 'apikey', 'securitycode',
+  'onetimecode', 'otpcode', 'verificationcode', 'recoverycode', 'privatekey',
+  'socialsecurity',
+];
+// A sensitive word followed by one of these NAMES or DESCRIBES a secret rather
+// than holding it (`secret_name`, `password label`, `api key id`).
+var __PERMAGENT_META_WORDS = [
+  'name', 'label', 'title', 'description', 'id', 'policy', 'rules', 'requirements',
+];
+// Single-word hits that are weak on their own. Only these may be cancelled by
+// the plain-type / plain-autocomplete relief; every phrase or alias hit (card
+// number, cvv, otp, verification code, password, api key ...) is strong.
+var __PERMAGENT_WEAK_WORDS = ['pin', 'secret'];
+// A chat/search composer that merely mentions a secret-ish channel or query.
+var __PERMAGENT_COMPOSER_LEADS = [
+  'message', 'reply', 'chat', 'send', 'write', 'search', 'find', 'compose',
+  'filter',
+];
+
+// camelCase and ALLCAPS+Word boundaries become word breaks BEFORE lowercasing:
+// `newPassword` -> new password, `APIKey` -> api key, `otpCode` -> otp code.
+function __permagentTokens(label) {
+  return ('' + label)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function __permagentLabelIsSensitive(label, addressContext, plain) {
+  var raw = '' + label;
+  var toks0 = __permagentTokens(raw);
+  // A composer that merely NAMES a channel or contact ("Message #secret") is
+  // not a secret field. Only the #/@ mention is dropped; the rest of the label
+  // is still checked, so "Send to card number" or "Write the verification
+  // code" stay refused.
+  var composer = toks0.length && __PERMAGENT_COMPOSER_LEADS.indexOf(toks0[0]) !== -1;
+  if (composer) {
+    raw = raw.replace(/[#@][A-Za-z0-9_-]+/g, ' ');
+  }
+  var toks = __permagentTokens(raw);
+  for (var t = 0; t < toks.length; t++) {
+    var tok = toks[t];
+    if (__PERMAGENT_SENSITIVE_ALIASES.indexOf(tok) !== -1) return true;
+    // Run-together only: the bare words go through the phrase table below, so
+    // `password label` can still be recognised as a name, not a secret.
+    if (!/^(password|passwd|passcode)$/.test(tok) && /(password|passwd|passcode)$/.test(tok)) return true;
+  }
   for (var p = 0; p < __PERMAGENT_SENSITIVE_PHRASES.length; p++) {
     var phrase = __PERMAGENT_SENSITIVE_PHRASES[p];
     for (var i = 0; i + phrase.length <= toks.length; i++) {
       var ok = true;
       for (var j = 0; j < phrase.length; j++) if (toks[i + j] !== phrase[j]) { ok = false; break; }
-      if (ok) return true;
+      if (!ok) continue;
+      var next = toks[i + phrase.length];
+      // Only a meta word that ENDS the label right after the phrase ("secret
+      // name", "API key id") makes it a name rather than a secret.
+      if (next && __PERMAGENT_META_WORDS.indexOf(next) !== -1 && i + phrase.length + 1 === toks.length) continue;
+      if (plain && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1) continue;
+      // A composer relieves a weak word only right after "to" ("Reply to Pin").
+      if (composer && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1 && i > 0 && toks[i - 1] === 'to') continue;
+      // Indian "PIN code" is a postal code when the form around it is an address
+      // form; on its own ("Enter your PIN code") it stays a secret.
+      if (phrase.length === 1 && phrase[0] === 'pin' && next === 'code' && addressContext) continue;
+      return true;
     }
   }
   return false;
 }
+
+var __PERMAGENT_ADDRESS_WORDS = [
+  'address', 'street', 'city', 'state', 'country', 'zip', 'postal', 'postcode',
+  'district', 'town', 'village', 'landmark', 'locality',
+];
+// An autocomplete token that names an address part. `country` is deliberately
+// absent: every checkout form has one, so it says nothing about PIN codes.
+var __PERMAGENT_ADDRESS_AUTOCOMPLETE = [
+  'postal-code', 'street-address', 'address-line1', 'address-line2', 'address-line3',
+  'address-level1', 'address-level2',
+];
+var __PERMAGENT_PAYMENT_WORDS = ['card', 'cvv', 'cvc', 'expiry', 'expiration', 'expires'];
+
+// Adjacent fields in the same form/fieldset: do they make this an address form?
+function __permagentHasAddressContext(el) {
+  var box = null;
+  if (el.closest) box = el.closest('form') || el.closest('fieldset');
+  if (!box || !box.querySelectorAll) return false;
+  var peers = box.querySelectorAll('input, select, textarea');
+  var tokenHit = false;
+  var fieldHits = 0;
+  for (var i = 0; i < peers.length; i++) {
+    var peer = peers[i];
+    if (peer === el || !peer.getAttribute) continue;
+    var peerAddr = false;
+    var ac = ((peer.getAttribute('autocomplete') || '') + '').toLowerCase().split(/\s+/);
+    for (var a = 0; a < ac.length; a++) {
+      if (ac[a].indexOf('cc-') === 0) return false; // a payment form
+      if (__PERMAGENT_ADDRESS_AUTOCOMPLETE.indexOf(ac[a]) !== -1) { tokenHit = true; peerAddr = true; }
+    }
+    var names = [peer.getAttribute('name'), peer.getAttribute('id'),
+      peer.getAttribute('aria-label'), peer.getAttribute('placeholder')];
+    for (var n = 0; n < names.length; n++) {
+      if (!names[n]) continue;
+      var toks = __permagentTokens(names[n]);
+      for (var t = 0; t < toks.length; t++) {
+        if (__PERMAGENT_PAYMENT_WORDS.indexOf(toks[t]) !== -1) return false;
+        if (__PERMAGENT_ADDRESS_WORDS.indexOf(toks[t]) !== -1) peerAddr = true;
+      }
+    }
+    if (peerAddr) fieldHits++;
+  }
+  return tokenHit || fieldHits >= 2;
+}
+
+// Autocomplete tokens that say "this is plainly not a secret", and input types
+// that never hold one. Consulted AFTER the secret tokens above.
+var __PERMAGENT_PLAIN_AUTOCOMPLETE = [
+  'postal-code', 'street-address', 'address-line1', 'address-line2',
+  'address-line3', 'address-level1', 'address-level2', 'country',
+  'country-name', 'email', 'username', 'name', 'given-name',
+  'family-name', 'organization',
+];
+// `tel` is in neither list: card, PIN and OTP boxes use it for the keypad.
+var __PERMAGENT_PLAIN_TYPES = ['search', 'email', 'url', 'date', 'time'];
 
 function __permagentIsSensitive(el) {
   var tag = el.tagName.toLowerCase();
@@ -195,6 +314,12 @@ function __permagentIsSensitive(el) {
   for (var i = 0; i < ac.length; i++) {
     if (__PERMAGENT_SENSITIVE_AUTOCOMPLETE.indexOf(ac[i]) !== -1) return true;
   }
+  // The plain relief only cancels the weak single-word hits (`pin`, `secret`);
+  // card number, cvv, OTP, verification code, password, API key still refuse.
+  var plain = __PERMAGENT_PLAIN_TYPES.indexOf(type) !== -1;
+  for (var a = 0; a < ac.length; a++) {
+    if (__PERMAGENT_PLAIN_AUTOCOMPLETE.indexOf(ac[a]) !== -1) plain = true;
+  }
   var labels = [
     __permagentName(el),
     el.getAttribute && el.getAttribute('name'),
@@ -202,8 +327,9 @@ function __permagentIsSensitive(el) {
     el.getAttribute && el.getAttribute('aria-label'),
     el.getAttribute && el.getAttribute('placeholder'),
   ];
+  var addressContext = __permagentHasAddressContext(el);
   for (var k = 0; k < labels.length; k++) {
-    if (labels[k] && __permagentLabelIsSensitive(labels[k])) return true;
+    if (labels[k] && __permagentLabelIsSensitive(labels[k], addressContext, plain)) return true;
   }
   return false;
 }
@@ -218,6 +344,7 @@ function __permagentValue(el) {
     if (__permagentIsSensitive(el)) return el.value ? '••••' : '';
     return el.value != null ? String(el.value) : '';
   }
+  if (tag === 'textarea' && __permagentIsSensitive(el)) return el.value ? '••••' : '';
   if (tag === 'textarea' || tag === 'select') {
     return el.value != null ? String(el.value) : '';
   }
@@ -304,6 +431,100 @@ function __permagentStampGeneration(gen) {
   }
 }
 
+// ── Consequential controls (the browser's copy of the desktop gate) ─────────
+//
+// A click that buys, sends, deletes, submits or quits must ask the owner, as it
+// does on the desktop (crates/goose/.../desktop/consequence.rs). The vocabulary
+// below is that classifier's, plus checkout words; `consequence_vectors.json`
+// next to this file is asserted by BOTH the Rust and the node tests, so the two
+// cannot drift. Matching is by whole word, never substring ("Sendai" is safe).
+var __PERMAGENT_CQ_PURCHASE = ['buy', 'purchase', 'pay', 'checkout', 'subscribe', 'donate'];
+var __PERMAGENT_CQ_DELETE = ['delete', 'remove', 'erase', 'trash', 'discard', 'destroy', 'uninstall', 'wipe'];
+var __PERMAGENT_CQ_SEND = ['send', 'post', 'publish', 'tweet', 'share', 'forward', 'reply'];
+var __PERMAGENT_CQ_SUBMIT = ['submit', 'confirm', 'agree', 'accept', 'authorize', 'approve', 'apply', 'allow'];
+var __PERMAGENT_CQ_SYSTEM = ['quit', 'logout', 'restart', 'reboot'];
+
+function __permagentHasWord(toks, words) {
+  for (var i = 0; i < toks.length; i++) if (words.indexOf(toks[i]) !== -1) return true;
+  return false;
+}
+function __permagentHasPhrase(toks, phrase) {
+  for (var i = 0; i + phrase.length <= toks.length; i++) {
+    var ok = true;
+    for (var j = 0; j < phrase.length; j++) if (toks[i + j] !== phrase[j]) { ok = false; break; }
+    if (ok) return true;
+  }
+  return false;
+}
+
+// Class of one label ('' = none). Precedence: purchase > delete > send > submit > system.
+function __permagentLabelClass(label) {
+  var t = ('' + label).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!t.length) return '';
+  var P = __permagentHasPhrase;
+  if (__permagentHasWord(t, __PERMAGENT_CQ_PURCHASE) ||
+      (__permagentHasWord(t, ['place', 'complete', 'submit', 'confirm']) && __permagentHasWord(t, ['order'])) ||
+      P(t, ['order', 'now']) || P(t, ['check', 'out']) || P(t, ['add', 'payment']) || P(t, ['in', 'app', 'purchase'])) {
+    return 'desktop_purchase';
+  }
+  if (__permagentHasWord(t, __PERMAGENT_CQ_DELETE) || P(t, ['move', 'to', 'trash']) || P(t, ['empty', 'trash']) ||
+      P(t, ['clear', 'all']) || P(t, ['reset', 'all']) || P(t, ['factory', 'reset'])) {
+    return 'desktop_delete';
+  }
+  if (__permagentHasWord(t, __PERMAGENT_CQ_SEND) || P(t, ['reply', 'all'])) return 'desktop_send';
+  if (__permagentHasWord(t, __PERMAGENT_CQ_SUBMIT) || P(t, ['sign', 'in']) || P(t, ['log', 'in']) || P(t, ['i', 'agree'])) {
+    return 'desktop_submit';
+  }
+  if (__permagentHasWord(t, __PERMAGENT_CQ_SYSTEM) || P(t, ['shut', 'down']) || P(t, ['log', 'out']) ||
+      P(t, ['sign', 'out']) || P(t, ['force', 'quit'])) {
+    return 'desktop_system';
+  }
+  return '';
+}
+
+// Words in a FORM'S ACTION path that make its submit button a purchase / delete.
+var __PERMAGENT_CQ_ACTION_PURCHASE = ['checkout', 'pay', 'payment', 'purchase', 'buy', 'order', 'subscribe', 'subscription', 'donate'];
+var __PERMAGENT_CQ_ACTION_DELETE = ['delete', 'remove', 'destroy', 'unsubscribe'];
+
+// The consequence class of a live element ('' = none): by accessible name,
+// aria-label, title, button text / value, and - for a submit control - the
+// form's action. Only controls that can be clicked are judged; a SUBMIT-class
+// word ("Accept all" on a cookie banner) counts only on a real form submit.
+function __permagentConsequence(el) {
+  try {
+    var tag = el.tagName.toLowerCase();
+    var attr = function (k) { return (el.getAttribute && el.getAttribute(k)) || ''; };
+    var type = attr('type').toLowerCase();
+    var roleAttr = attr('role').toLowerCase();
+    var inputButton = tag === 'input' && ['submit', 'button', 'image', 'reset'].indexOf(type) !== -1;
+    var clickable = tag === 'button' || tag === 'a' || tag === 'summary' || inputButton ||
+      ['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio'].indexOf(roleAttr) !== -1;
+    if (!clickable) return '';
+    var form = el.form || (el.closest && el.closest('form')) || null;
+    var isSubmit = inputButton
+      ? (type === 'submit' || type === 'image')
+      : (tag === 'button' && (type === '' || type === 'submit') && !!form);
+    var texts = [__permagentName(el), attr('aria-label'), attr('title')];
+    if (inputButton) texts.push(el.value != null ? String(el.value) : '');
+    var own = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (own) texts.push(own.slice(0, 120));
+    for (var i = 0; i < texts.length; i++) {
+      if (!texts[i]) continue;
+      var c = __permagentLabelClass(texts[i]);
+      if (c === 'desktop_submit' && !isSubmit) continue;
+      if (c) return c;
+    }
+    if (isSubmit && form && form.getAttribute) {
+      var action = ('' + (form.getAttribute('action') || '')).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      if (__permagentHasWord(action, __PERMAGENT_CQ_ACTION_DELETE)) return 'desktop_delete';
+      if (__permagentHasWord(action, __PERMAGENT_CQ_ACTION_PURCHASE)) return 'desktop_purchase';
+    }
+    return '';
+  } catch (e) {
+    return '';
+  }
+}
+
 // Walk the interactive elements, stamp fresh refs, return the compact list.
 // Renumbers from 0 every call (clears prior refs first) so a snapshot always
 // supersedes the last — refs are never carried across snapshots.
@@ -316,6 +537,8 @@ function __permagentSnapshot(maxEls, gen) {
   var generation = __permagentStampGeneration(gen);
   var stale = document.querySelectorAll('[data-permagent-ref]');
   for (var s = 0; s < stale.length; s++) stale[s].removeAttribute('data-permagent-ref');
+  var staleCq = document.querySelectorAll('[data-permagent-cq]');
+  for (var sc = 0; sc < staleCq.length; sc++) staleCq[sc].removeAttribute('data-permagent-cq');
 
   var nodes = document.querySelectorAll(__PERMAGENT_INTERACTIVE_SELECTOR);
   var elements = [];
@@ -331,6 +554,11 @@ function __permagentSnapshot(maxEls, gen) {
     }
     el.setAttribute('data-permagent-ref', String(n));
     var entry = { ref: n, role: __permagentRole(el), name: __permagentName(el), tag: el.tagName.toLowerCase() };
+    var cq = __permagentConsequence(el);
+    if (cq) {
+      entry.consequence = cq;
+      el.setAttribute('data-permagent-cq', cq);
+    }
     var val = __permagentValue(el);
     if (val !== undefined && val !== null) entry.value = val;
     if (entry.tag === 'select') {
@@ -478,6 +706,19 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
   }
   try {
     if (action === 'click') {
+      // The control may have become consequential since the snapshot the
+      // approval gate judged ("Next" turned into "Place order"): refuse it.
+      var liveCq = __permagentConsequence(el);
+      var snapCq = (el.getAttribute && el.getAttribute('data-permagent-cq')) || '';
+      if (liveCq && liveCq !== snapCq) {
+        return {
+          ok: false,
+          error:
+            'refused: this control changed since the snapshot and is now a ' + liveCq.replace('desktop_', '') +
+            ' action the approval gate has not seen — take a fresh get_page_snapshot and try again',
+          snapshot: __permagentSnapshot(maxEls, nextGen),
+        };
+      }
       __permagentClick(el);
     } else if (action === 'type') {
       if (__permagentIsSensitive(el)) {

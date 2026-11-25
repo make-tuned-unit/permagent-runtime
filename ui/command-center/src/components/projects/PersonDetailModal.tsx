@@ -463,7 +463,7 @@ export function PersonDetailModal({
     setError(null);
     try {
       openChatDock();
-      await sendMessage(buildEnrichmentMessage(view));
+      await sendMessage(buildEnrichmentMessage(view), undefined, { origin: 'composed' });
     } catch (e) {
       setError(`Couldn't start enrichment: ${(e as Error).message}`);
     } finally {

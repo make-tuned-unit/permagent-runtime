@@ -6335,7 +6335,9 @@ impl SessionStorage {
         builder.apply().await?;
 
         if let Some(conversation) = import.conversation {
-            self.replace_conversation(&session.id, &conversation)
+            // An imported file is third-party text: none of its messages was
+            // typed by this owner into this session (see owner_quote).
+            self.replace_conversation(&session.id, &conversation.without_owner_provenance())
                 .await?;
         }
 
@@ -8108,6 +8110,35 @@ mod tests {
         assert_eq!(conversation.messages()[1].role, Role::Assistant);
     }
 
+    /// An imported session file is third-party text. A message in it that
+    /// arrives marked `owner_typed` must not count as one this owner typed.
+    #[tokio::test]
+    async fn import_clears_user_turn_markers() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let original = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Original".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let marked = Message::user()
+            .with_text("send the draft to Sam")
+            .with_owner_typed();
+        sm.add_message(&original.id, &marked).await.unwrap();
+        // The marker survives a plain copy of the owner's own session...
+        let exported = sm.export_session(&original.id).await.unwrap();
+        assert!(exported.contains("ownerTyped"), "fixture is marked");
+        // ...but not an import.
+        let imported = sm.import_session(&exported, None).await.unwrap();
+        let messages = imported.conversation.unwrap();
+        assert_eq!(messages.messages().len(), 1);
+        assert!(!messages.messages()[0].metadata.owner_typed);
+    }
+
     #[tokio::test]
     async fn test_list_sessions_filters_by_type() {
         let temp_dir = TempDir::new().unwrap();
@@ -8517,6 +8548,7 @@ mod tests {
                     user_visible: false,
                     agent_visible: true,
                     user_turn_start: false,
+                    owner_typed: false,
                 },
             },
         )

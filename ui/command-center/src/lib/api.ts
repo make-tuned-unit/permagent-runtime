@@ -1353,9 +1353,14 @@ export async function synthesizeVoice(text: string, voiceId?: string | null): Pr
 }
 
 /** Build a user Message in the format the daemon expects */
+/** Who wrote a submitted message (see the daemon's `MessageOrigin`). */
+export type MessageOrigin = 'typed' | 'composed';
+export interface SendOptions { origin?: MessageOrigin }
+
 export function buildUserMessage(
   text: string,
   images?: Array<{ data: string; mime_type: string }>,
+  attachedText?: string,
 ): DaemonMessage {
   const content: MessageContent[] = [];
   if (images) {
@@ -1364,6 +1369,8 @@ export function buildUserMessage(
     }
   }
   content.push({ type: 'text', text });
+  // Not the person's words: kept in its own block so the daemon can tell.
+  if (attachedText) content.push({ type: 'text', text: attachedText });
   return {
     role: 'user',
     created: Math.floor(Date.now() / 1000),
@@ -2187,12 +2194,14 @@ export const api = {
     images?: Array<{ data: string; mime_type: string }>,
     appContext?: AppContextPayload,
     attachmentIds: string[] = [],
+    origin: MessageOrigin = 'composed',
+    attachedText?: string,
   ): Promise<{ request_id: string }> => {
     // uuidV4, not crypto.randomUUID: companion devices reach the hub over
     // plain-HTTP tailnet URLs (insecure origin), where randomUUID is undefined
     // and a raw call would make every chat send throw.
     const requestId = uuidV4();
-    const userMessage = buildUserMessage(text, images);
+    const userMessage = buildUserMessage(text, images, attachedText);
     const contentTypes = userMessage.content.map(c => (c as { type: string }).type);
     console.log('[api-reply] POST /sessions/' + sessionId + '/reply',
       '— content blocks:', contentTypes,
@@ -2201,6 +2210,8 @@ export const api = {
     const body: Record<string, unknown> = {
       request_id: requestId,
       user_message: userMessage,
+      // Only 'typed' lets the daemon count this as the owner's own words.
+      origin,
     };
     if (appContext) {
       body.app_context = appContext;

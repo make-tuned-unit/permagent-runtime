@@ -8,6 +8,7 @@ pub mod baseline_tests;
 pub mod best_of_attempts;
 pub mod best_of_n_adapter;
 pub mod browser;
+pub mod browser_gate;
 pub mod captures_tools;
 pub mod change_consumers;
 pub mod chatrecall;
@@ -613,12 +614,12 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: desktop::EXTENSION_NAME,
                 display_name: "Desktop Control",
                 description:
-                    "Ground and act on native desktop apps through the macOS accessibility tree — check permission and flag state (desktop_status), list running apps (desktop_apps), snapshot an app's real UI elements as stable refs (desktop_tree), and press a control (desktop_click) or replace an editable field's text (desktop_type) by element ref — local-first grounding in real UI elements, never cloud screenshots",
+                    "Ground and act on native desktop apps through the macOS accessibility tree — check permission and flag state (desktop_status), list running apps (desktop_apps), snapshot an app's real UI elements as stable refs (desktop_tree), and press a control (desktop_click) or replace an editable field's text (desktop_type) by element ref. Pass window to scope desktop_tree",
                 default_enabled: false,
                 unprefixed_tools: true,
                 hidden: false,
                 why_it_matters:
-                    "Act on the user's other desktop apps by real UI element, entirely on-device — the local-first alternative to cloud screenshot computer use. Double-gated by design: default-off behind DESKTOP_CONTROL_ENABLED plus the macOS Accessibility permission (desktop_status explains both), every action re-checks the flag, and clicking and typing ask for approval like shell in Approve modes (Auto mode runs them unless the user set a per-tool rule).",
+                    "Act on the user's other desktop apps by real UI element, on-device. Off by default (DESKTOP_CONTROL_ENABLED plus macOS Accessibility; desktop_status explains both). Delete, send, purchase, submit, quit and blind-input actions ask even in Automatic mode; password managers are refused; only the frontmost target window is acted on; screen text is untrusted.",
                 required_secrets: &[],
                 teaching: &[],
                 client_factory: |ctx| Box::new(desktop::DesktopClient::new(ctx).unwrap()),

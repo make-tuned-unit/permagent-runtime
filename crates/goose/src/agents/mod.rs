@@ -27,6 +27,7 @@ pub(crate) mod subagent_handler;
 pub(crate) mod subagent_task_config;
 mod tool_confirmation_router;
 mod tool_execution;
+pub use tool_execution::approval_message_for;
 pub mod tool_tiering;
 mod tour_tool;
 pub mod types;

@@ -87,7 +87,7 @@ describe('send button', () => {
     });
 
     expect(sendMessage).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith('hello agent', undefined);
+    expect(sendMessage).toHaveBeenCalledWith('hello agent', undefined, { origin: 'typed' });
     expect(field().value).toBe('');
   });
 

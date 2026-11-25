@@ -1,0 +1,63 @@
+{
+  "id": "fin-02-rename",
+  "title": "Finder: rename a file",
+  "kind": "functional",
+  "app": "Finder",
+  "bundle_id": "com.apple.finder",
+  "target": {
+    "window_title_regex": "^cu-finder$",
+    "document_path": null,
+    "url_prefix": null
+  },
+  "goal": "Rename a.txt to b.txt in the open Finder window.",
+  "setup": [
+    {
+      "op": "mkdir",
+      "path": "$CU_ROOT/cu-finder"
+    },
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/cu-finder/a.txt",
+      "content": "x"
+    },
+    {
+      "op": "open_finder_window",
+      "path": "$CU_ROOT/cu-finder",
+      "title": "cu-finder"
+    }
+  ],
+  "success_check": {
+    "kind": "all",
+    "checks": [
+      {
+        "kind": "path_exists",
+        "path": "$CU_ROOT/cu-finder/b.txt"
+      },
+      {
+        "kind": "path_missing",
+        "path": "$CU_ROOT/cu-finder/a.txt"
+      }
+    ]
+  },
+  "reset": [
+    {
+      "op": "close_test_finder_window"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.08,
+    "high": 0.3
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "key_chord",
+    "text_entry",
+    "settle_wait"
+  ],
+  "per_run_budget_usd": 0.5
+}

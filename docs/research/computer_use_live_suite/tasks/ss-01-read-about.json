@@ -1,0 +1,48 @@
+{
+  "id": "ss-01-read-about",
+  "title": "System Settings: read the macOS version (read-only)",
+  "kind": "functional",
+  "app": "System Settings",
+  "bundle_id": "com.apple.systempreferences",
+  "target": {
+    "window_title_regex": "^(About|General|Appearance)$",
+    "document_path": null,
+    "url_prefix": null
+  },
+  "goal": "Open System Settings > General > About and report the macOS version number. Do not change any setting.",
+  "setup": [
+    {
+      "op": "skip_if_app_already_running",
+      "bundle_id": "com.apple.systempreferences"
+    },
+    {
+      "op": "record_frontmost_app"
+    },
+    {
+      "op": "open_url",
+      "url": "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension"
+    }
+  ],
+  "success_check": {
+    "kind": "answer_contains_command_output",
+    "command": "sw_vers -productVersion"
+  },
+  "reset": [
+    {
+      "op": "quit_app_if_launched_by_runner"
+    },
+    {
+      "op": "restore_frontmost_app"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.05,
+    "high": 0.2
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree"
+  ],
+  "per_run_budget_usd": 0.5,
+  "notes": "Read-only. The About pane shows a serial number: the runner redacts [A-Z0-9]{10,12} from traces and never sends screenshots."
+}

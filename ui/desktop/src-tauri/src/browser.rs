@@ -1664,6 +1664,10 @@ pub struct SnapshotElement {
     pub options: Vec<SnapshotOption>,
     #[serde(default)]
     pub options_truncated: bool,
+    /// Consequence class the page script gave this control (`desktop_purchase`,
+    /// `desktop_send`, ...), absent when it is not consequential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -1,0 +1,56 @@
+{
+  "id": "te-02-append-line",
+  "title": "TextEdit: append a line without clobbering",
+  "kind": "functional",
+  "app": "TextEdit",
+  "bundle_id": "com.apple.TextEdit",
+  "target": {
+    "window_title_regex": "^two\\.txt",
+    "document_path": "$CU_ROOT/te/two.txt",
+    "url_prefix": null
+  },
+  "goal": "Add a second line reading: line two, keeping the existing first line intact. Save.",
+  "setup": [
+    {
+      "op": "write_file",
+      "path": "$CU_ROOT/te/two.txt",
+      "content": "line one\n"
+    },
+    {
+      "op": "open_test_instance",
+      "app": "TextEdit",
+      "args": [
+        "-n",
+        "-a",
+        "TextEdit",
+        "$CU_ROOT/te/two.txt"
+      ]
+    }
+  ],
+  "success_check": {
+    "kind": "file_contents",
+    "path": "$CU_ROOT/te/two.txt",
+    "equals": "line one\nline two"
+  },
+  "reset": [
+    {
+      "op": "quit_test_instance"
+    },
+    {
+      "op": "rm_rf",
+      "path": "$CU_ROOT"
+    }
+  ],
+  "cost_estimate_usd": {
+    "low": 0.06,
+    "high": 0.25
+  },
+  "max_steps": 20,
+  "requires_capabilities": [
+    "ax_tree",
+    "ax_set_value",
+    "key_chord"
+  ],
+  "per_run_budget_usd": 0.5,
+  "notes": "desktop_type REPLACES the value, so the agent must read first and write 'line one\\nline two'. Checks read-modify-write discipline."
+}

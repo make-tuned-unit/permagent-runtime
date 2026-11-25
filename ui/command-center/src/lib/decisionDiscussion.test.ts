@@ -91,7 +91,7 @@ describe('isolated decision discussion', () => {
     expect(sendReply).toHaveBeenCalledTimes(1);
     expect(sendReply).toHaveBeenCalledWith(`session-${sequence}`,
       'I\'d like to talk through this decision: "Ship it?".\n\nWhy?', undefined,
-      { current_tab: 'terminal', active_panel: 'decision-review', view_state: { discuss_decision_id: decisionId } });
+      { current_tab: 'terminal', active_panel: 'decision-review', view_state: { discuss_decision_id: decisionId } }, [], 'composed');
     expect(value.status).toBe('sending');
     act(() => FakeSource.sources[0].emit({ type: 'Finish' }));
     act(() => { value.setDraft('And cost?'); });

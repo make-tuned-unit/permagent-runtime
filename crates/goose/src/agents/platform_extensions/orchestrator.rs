@@ -13594,7 +13594,8 @@ impl OrchestratorClient {
         };
 
         let mut stream = agent
-            .reply(user_message, session_config, Some(cancel_token.clone()))
+            // Text one agent wrote for another session is never the owner's.
+            .reply_agent_authored(user_message, session_config, Some(cancel_token.clone()))
             .await
             .map_err(|e| format!("Failed to start reply: {}", e))?;
 
