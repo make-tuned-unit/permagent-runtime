@@ -53,3 +53,20 @@ describe('ToolResult label (R3)', () => {
     expect(container.textContent).toContain('Widget status');
   });
 });
+
+describe('ToolResult live state', () => {
+  it('says Running only for a call without a result while a reply streams, then a check mark when it finishes', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ isStreaming: true } as never); });
+    act(() => { root.render(<ToolResult call={{ id: 't1', name: 'developer__shell', arguments: {} }} activityId="m:t1" />); });
+    expect(container.querySelector('[data-testid="tool-call"]')!.getAttribute('data-tool-state')).toBe('running');
+    expect(container.textContent).toContain('Running');
+    act(() => { root.render(<ToolResult call={{ id: 't1', name: 'developer__shell', arguments: {}, result: 'ok', success: true }} activityId="m:t1" />); });
+    expect(container.querySelector('[data-testid="tool-call"]')!.getAttribute('data-tool-state')).toBe('done');
+    expect(container.textContent).not.toContain('Running');
+    // an old call with no result claims nothing once no reply is streaming
+    act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
+    act(() => { root.render(<ToolResult call={{ id: 't2', name: 'developer__shell', arguments: {} }} activityId="m:t2" />); });
+    expect(container.textContent).not.toContain('Running');
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SEEN_MAX, initialActivityState, isSeeded, isSourceStale, reduceActivity,
+  SEEN_MAX, initialActivityState, isSeeded, isSourceStale, reduceActivity, resetSource,
   type ActivitySnapshot, type ActivityState, type ActivityTransition,
 } from './surfaceActivity';
 
@@ -135,5 +135,24 @@ describe('sources are independent', () => {
     const d2 = reduceActivity(d1.state, snap(['d9'], { source: 'decisions' }));
     expect(d2.transitions).toEqual([{ type: 'start', source: 'decisions', id: 'd9', revision: 'r1' }]);
     expect(isSourceStale(d2.state, 'sessions')).toBe(false);
+  });
+});
+
+describe('resetSource', () => {
+  it('a reset source takes its next snapshot as a silent baseline again (a different chat opened)', () => {
+    const first = run([snap(['a'], { source: 'tools' })]);
+    const cleared = resetSource(first.state, 'tools');
+    expect(isSeeded(cleared, 'tools')).toBe(false);
+    const next = run([snap(['b'], { source: 'tools' })], cleared);
+    expect(next.all[0]).toEqual([]);
+  });
+  it('tool calls start once and stop only when a terminal id confirms it', () => {
+    const { all } = run([
+      snap([], { source: 'tools' }),
+      snap(['t1'], { source: 'tools' }),
+      snap([], { source: 'tools', terminalIds: ['t1'] }),
+    ]);
+    expect(types(all[1])).toEqual(['start:t1']);
+    expect(all[2]).toEqual([{ type: 'stop', source: 'tools', id: 't1', confirmed: true }]);
   });
 });

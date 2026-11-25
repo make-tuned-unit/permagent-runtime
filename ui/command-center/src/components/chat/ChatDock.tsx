@@ -348,6 +348,7 @@ export function ChatDock() {
         <div className="pa-chat-dock-header" style={{ flexShrink: 0 }}>
           <ViewHeader
             title="Chat"
+            nowrap
             actions={(
               <>
                 {/* Speak replies (#18) — the agent voices completed replies; this is

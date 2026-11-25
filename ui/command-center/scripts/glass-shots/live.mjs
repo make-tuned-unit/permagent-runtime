@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { convoBase, toolReq, toolRes } from './surfaces.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? d : (process.argv[i + 1]?.startsWith('--') || process.argv[i + 1] === undefined ? true : process.argv[i + 1]); };
@@ -100,6 +101,19 @@ async function install(ctx, fx) {
       in_flight: fx.running, recent: [],
     } });
   });
+  // Lane D: a fixture conversation for the open chat session, and a reply that is accepted (the answer arrives over the fake session stream).
+  await ctx.route(/\/api\/sessions\/[^/?]+(\?.*)?$/, async route => {
+    if (route.request().method() !== 'GET' || !fx.convo) return route.continue();
+    const r = await route.fetch(); const j = await r.json();
+    return route.fulfill({ response: r, json: { ...j, conversation: fx.convo, provider_name: 'fixture', model_config: { model_name: 'fixture-model' } } });
+  });
+  await ctx.route(/\/sessions\/[^/]+\/reply$/, route => {
+    if (!fx.convo) return route.continue();
+    const body = JSON.parse(route.request().postData() || '{}'); fx.rid = body.request_id;
+    return route.fulfill({ json: { request_id: body.request_id } });
+  });
+  // The meeting recorder's readiness check, for scenarios that record.
+  await ctx.route('**/api/dictation/status', route => (fx.dictation ? route.fulfill({ json: { status: 'available', reason: 'model_available', model: 'base', inference_verified: false } }) : route.continue()));
   // Finance: the board is served from fx.finance (a fixture); null means "not mocked" and the hub answers.
   await ctx.route(/\/api\/finance$/, route => (fx.finance ? route.fulfill({ json: fx.finance }) : route.continue()));
   await ctx.route('**/api/dashboard/insights', route => {
@@ -187,6 +201,16 @@ async function open({ theme = 'dark', reduceMotion = false, reduceTransparency =
     localStorage.removeItem('permagent.decisions.held.v1');
   } catch {} }, [token, theme, reduceMotion, reduceTransparency]);
   await install(ctx, fx);
+  if (fx.convo) await ctx.addInitScript(() => {
+    const Real = window.EventSource; window.__sse = [];
+    class Fake { constructor(url) { this.url = url; this.readyState = 1; window.__sse.push(this); setTimeout(() => this.onopen && this.onopen({}), 30); } close() { this.readyState = 2; } addEventListener() {} removeEventListener() {} }
+    window.EventSource = function (url, o) { return /\/sessions\/[^/]+\/events/.test(String(url)) ? new Fake(url) : new Real(url, o); };
+    window.__pushSSE = (obj) => { for (const s of window.__sse) if (s.readyState === 1 && s.onmessage) s.onmessage({ data: JSON.stringify(obj), lastEventId: '' }); };
+  });
+  if (fx.mic) await ctx.addInitScript(() => {
+    // A silent synthetic microphone: the recorder reaches its real "recording" state without hardware.
+    Object.defineProperty(AudioContext.prototype, 'state', { get() { return 'running'; } }); AudioContext.prototype.resume = async () => {}; navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(); const d = c.createMediaStreamDestination(); const o = c.createOscillator(); const g = c.createGain(); g.gain.value = 0; o.connect(g); g.connect(d); o.start(); return d.stream; };
+  });
   const page = await ctx.newPage();
   const hub = { sockets: [] };
   page.on('pageerror', e => console.log('  pageerror:', String(e).slice(0, 160)));
@@ -357,6 +381,75 @@ const SCENARIOS = {
   },
 };
 
+
+// ---- Lane D scenarios: chat message arrival, a tool call start -> finish ---------------------
+const sse = (page, obj) => page.evaluate(o => window.__pushSSE(o), obj);
+const frameMsg = (role, content, id = 'srv') => ({ type: 'Message', message: { id, role, created: Math.floor(Date.now() / 1000), content, metadata: { userVisible: true, agentVisible: true } } });
+async function sendChat(page, text) {
+  const launcher = page.getByRole('button', { name: /^Chat with / }).first();
+  if (await launcher.isVisible().catch(() => false)) await launcher.click();
+  await page.waitForTimeout(1800);
+  const box = page.locator('textarea').last(); await box.click(); await box.pressSequentially(text, { delay: 18 });
+  await page.waitForTimeout(300); await page.keyboard.press('Enter'); await page.waitForTimeout(500);
+}
+const finishTurn = async (page, fx, extra) => {
+  fx.convo = [...fx.convo, { id: 'u2', role: 'user', created: Math.floor(Date.now() / 1000) - 5, content: [{ type: 'text', text: fx.sentText }], metadata: { userVisible: true, agentVisible: true } }, ...extra];
+  await sse(page, { type: 'Finish', reason: 'stop' });
+};
+Object.assign(SCENARIOS, {
+  'chat-message': {
+    fx: () => makeFx({ convo: convoBase(), sentText: 'Yes, please batch the notes and show me the timing.' }),
+    run: async (page, fx) => {
+      await sendChat(page, fx.sentText);
+      await sse(page, { type: 'ActiveRequests', request_ids: [fx.rid] });
+      await page.waitForTimeout(900);
+      for (const part of ['Done. ', 'I batched the serialisation in groups of 50 ', 'and the export now takes about **310 ms**.']) { await sse(page, frameMsg('assistant', [{ type: 'text', text: part }])); await page.waitForTimeout(700); }
+      await finishTurn(page, fx, [{ id: 'a2', role: 'assistant', created: Math.floor(Date.now() / 1000), content: [{ type: 'text', text: 'Done. I batched the serialisation in groups of 50 and the export now takes about **310 ms**.' }], metadata: { userVisible: true, agentVisible: true } }]);
+      await page.waitForTimeout(2400);
+    },
+  },
+  'chat-tool': {
+    fx: () => makeFx({ convo: convoBase(), sentText: 'Run the export profile again after the change.' }),
+    run: async (page, fx) => {
+      await sendChat(page, fx.sentText);
+      await sse(page, { type: 'ActiveRequests', request_ids: [fx.rid] });
+      await page.waitForTimeout(700);
+      await sse(page, frameMsg('assistant', [{ type: 'text', text: 'Running the profile.' }])); await page.waitForTimeout(900);
+      await sse(page, frameMsg('assistant', [toolReq('tcB', 'developer__shell', { command: 'npm run profile -- export' })])); await page.waitForTimeout(2600);   // started: running
+      await sse(page, frameMsg('user', [toolRes('tcB', 'export: 312 ms\n  serialize: 88 ms\n  write: 224 ms')], 'u-res')); await page.waitForTimeout(2200); // finished
+      await sse(page, frameMsg('assistant', [{ type: 'text', text: 'The export now takes 312 ms.' }])); await page.waitForTimeout(500);
+      await finishTurn(page, fx, [
+        { id: 'a2', role: 'assistant', created: Math.floor(Date.now() / 1000), content: [{ type: 'text', text: 'Running the profile.' }, toolReq('tcB', 'developer__shell', { command: 'npm run profile -- export' })], metadata: { userVisible: true, agentVisible: true } },
+        { id: 'u3', role: 'user', created: Math.floor(Date.now() / 1000), content: [toolRes('tcB', 'export: 312 ms\n  serialize: 88 ms\n  write: 224 ms')], metadata: { userVisible: false, agentVisible: true } },
+        { id: 'a3', role: 'assistant', created: Math.floor(Date.now() / 1000), content: [{ type: 'text', text: 'The export now takes 312 ms.' }], metadata: { userVisible: true, agentVisible: true } },
+      ]);
+      await page.waitForTimeout(2200);
+    },
+  },
+});
+
+async function startMeeting(page) {
+  await page.getByRole('button', { name: /^Meetings\b/ }).first().click(); await page.waitForTimeout(900);
+  const sel = page.getByLabel('Notes go to').first();
+  await sel.selectOption({ index: 1 }).catch(async () => { await sel.selectOption({ index: 0 }).catch(() => {}); });
+  await page.waitForTimeout(500);
+  await page.getByTestId('meeting-start').click(); await page.waitForTimeout(500);
+}
+Object.assign(SCENARIOS, {
+  'meeting-record': {
+    fx: () => makeFx({ dictation: true, mic: true }),
+    run: async (page) => {
+      await page.waitForTimeout(800);
+      page.on('console', m => console.log('  [console]', m.type(), m.text().slice(0, 160)));
+      await startMeeting(page);               // recording starts: the rail dot settles in, the panel enters, a strip crosses its top
+      await page.waitForTimeout(3600);
+      console.log('  surfaces:', JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('[data-surface],[role=alert]')].map(e => e.textContent.slice(0, 160)))));
+      await page.getByRole('button', { name: /^End meeting/ }).first().click();   // recording stops
+      await page.waitForTimeout(3200);
+    },
+  },
+});
+
 async function videos() {
   { const c = await browser.newContext(); const p = await c.newPage(); const vt = await p.evaluate(() => 'startViewTransition' in document); await c.close(); manifest.notes.push(`startViewTransition available in this WebKit: ${vt}`); console.log('  startViewTransition available:', vt); }
   const names = SCEN ? String(SCEN).split(',') : Object.keys(SCENARIOS);
@@ -365,7 +458,7 @@ async function videos() {
     const tmp = path.join(OUT, '_video'); fs.mkdirSync(tmp, { recursive: true });
     const fx = s.fx();
     const { ctx, page, hub, readyAt } = await open({ video: tmp, fx, reduceMotion, clock: s.clock });
-    try { await s.run(page, fx, hub); } catch (e) { manifest.notes.push(`${name}${reduceMotion ? ' (reduced)' : ''}: ${String(e.message).split('\n')[0]}`); console.log('  FAIL', name, String(e.message).split('\n')[0]); }
+    try { await s.run(page, fx, hub); } catch (e) { await page.screenshot({ path: path.join(OUT, `fail-${name}.png`) }).catch(() => {}); manifest.notes.push(`${name}${reduceMotion ? ' (reduced)' : ''}: ${String(e.message).split('\n')[0]}`); console.log('  FAIL', name, String(e.message).split('\n')[0]); }
     const vp = await page.video().path();
     await ctx.close();
     const dest = path.join(OUT, 'videos', `${name}.${reduceMotion ? 'reduced' : 'normal'}.webm`);
@@ -461,8 +554,8 @@ async function p3shots() {
 
 // ---- idle proof ------------------------------------------------------------------------------
 
-async function idle(anim, WINDOW_MS) {
-  const fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED });
+async function idle(anim, WINDOW_MS, view = 'home') {
+  const fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED, ...(view === 'chat' ? { convo: convoBase() } : {}) });
   const ctx = await browser.newContext({ viewport: { width: W, height: H } });
   await ctx.addInitScript(([t, anim]) => { try { localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', 'dark'); if (anim !== 'default') localStorage.setItem('permagent-idle-anim', anim); localStorage.removeItem('permagent.decisions.held.v1'); } catch {}
     const w = window; w.__idle = { raf: 0, setInterval: [], setTimeout: 0, rafAt: [], rafStacks: {}, on: false };
@@ -476,6 +569,8 @@ async function idle(anim, WINDOW_MS) {
   await page.goto(`${BASE}/ui/`, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(5000);
   await page.getByRole('button', { name: /^Home\b/ }).first().click({ timeout: 3000 }).catch(() => {});
+  if (view === 'chat') { const l = page.getByRole('button', { name: /^Chat with / }).first(); if (await l.isVisible().catch(() => false)) await l.click(); }
+  if (view === 'meetings') await page.getByRole('button', { name: /^All meetings/ }).first().click();
   await page.waitForTimeout(5000); // settle: past the first-reveal stagger and every entrance
   const sample = () => page.evaluate(() => ({
     animations: document.getAnimations().map(a => ({ name: a.animationName ?? a.transitionProperty ?? a.constructor.name, target: (a.effect?.target?.className?.toString?.() || a.effect?.target?.tagName || '').slice(0, 60), state: a.playState })),
@@ -492,7 +587,8 @@ async function idle(anim, WINDOW_MS) {
   await ctx.close();
   const running = a => a.animations.filter(x => x.state === 'running');
   manifest.idle = manifest.idle ?? {};
-  manifest.idle[anim] = {
+  const idleKey = view === 'home' ? anim : `${view}:${anim}`;
+  manifest.idle[idleKey] = {
     windowMs: WINDOW_MS,
     runningAnimationsBefore: running(before).length, runningAnimationsMid: running(mid).length, runningAnimationsAfter: running(after).length,
     runningAnimationDetail: running(after),
@@ -502,12 +598,13 @@ async function idle(anim, WINDOW_MS) {
     setIntervalCreatedBeforeWindow: stats.setInterval.filter(x => !x.during).map(x => x.ms),
     setTimeoutCallsInWindow: stats.setTimeout,
   };
-  console.log('  idle', anim, JSON.stringify(manifest.idle[anim]));
+  console.log('  idle', idleKey, JSON.stringify(manifest.idle[idleKey]));
 }
 
 if (ONLY === 'all' || ONLY === 'videos') await videos();
 if (ONLY === 'all' || ONLY === 'shots') await shots();
 if (ONLY === 'all' || ONLY === 'p3shots') await p3shots();
+if (ONLY === 'idleviews') { await idle('default', Number(arg('idle-ms', 60_000)), 'chat'); await idle('default', Number(arg('idle-ms', 60_000)), 'meetings'); }
 if (ONLY === 'all' || ONLY === 'idle') { await idle('default', Number(arg('idle-ms', 60_000))); await idle('breathing', 15_000); }
 await browser.close();
 const mp = path.join(OUT, 'manifest.json');

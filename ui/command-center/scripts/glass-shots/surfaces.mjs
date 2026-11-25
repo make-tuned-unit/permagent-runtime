@@ -58,6 +58,36 @@ const finStub = (tab) => ({ id: `finance-${tab}-data`, group: 'Workspaces', how:
   await go(p, 'Finance'); await clickName(p, /^Refresh/); await p.waitForTimeout(900); await clickText(p, tab); await p.waitForTimeout(1500);
 } });
 
+
+// Lane D: a fixture conversation (fake names), served by a Playwright route for the open chat session.
+const nowS = () => Math.floor(Date.now() / 1000);
+const msgT = (role, text, id, ago) => ({ id, role, created: nowS() - ago, content: [{ type: 'text', text }], metadata: { userVisible: true, agentVisible: true } });
+export const toolReq = (id, name, args) => ({ type: 'toolRequest', id, toolCall: { status: 'success', value: { name, arguments: args } } });
+export const toolRes = (id, text) => ({ type: 'toolResponse', id, toolResult: { status: 'success', value: { content: [{ type: 'text', text }] } } });
+export const convoBase = () => [
+  msgT('user', 'The Harbor Notes export button feels slow. Can you find out why?', 'c1', 900),
+  { ...msgT('assistant', 'I will profile the export and read the handler.', 'c2', 880), content: [
+    { type: 'text', text: 'I will profile the export and read the handler.' },
+    toolReq('tcA', 'developer__shell', { command: 'npm run profile -- export' }),
+  ] },
+  { id: 'c3', role: 'user', created: nowS() - 870, content: [toolRes('tcA', 'export: 1840 ms\n  serialize: 1610 ms\n  write: 230 ms')], metadata: { userVisible: false, agentVisible: true } },
+  msgT('assistant', 'The export spends **1.6 seconds** serialising every note, one at a time.\n\n- The loop awaits each note before starting the next.\n- Batching them would bring it near 300 ms.\n\nShall I make that change?', 'c4', 860),
+];
+export const convoStub = async (page, convo) => {
+  await page.route(/\/api\/sessions\/[^/?]+(\?.*)?$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const r = await route.fetch(); const j = await r.json();
+    return route.fulfill({ response: r, json: { ...j, conversation: convo, provider_name: 'fixture', model_config: { model_name: 'fixture-model' } } });
+  });
+};
+const chatConvo = (extra) => ({ id: extra.id, group: 'Chat', how: extra.how, url: extra.url, run: async (p) => {
+  await convoStub(p, convoBase());
+  if (extra.url) { await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForTimeout(3500); } else { await clickName(p, /^Chat with /); }
+  await p.getByText('Harbor Notes export button').first().waitFor({ timeout: 8000 }).catch(() => {});
+  await p.waitForTimeout(1500);
+  if (extra.after) await extra.after(p);
+} });
+
 export const SURFACES = [
   finStub('Household'), finStub('Holdings'),
   // Boot / first run
@@ -100,6 +130,14 @@ export const SURFACES = [
   { id: 'world', group: 'Workspaces', how: 'Sidebar World (Solar Forum, WebGL; may render software-only)', run: async (p) => { await go(p, 'World'); await p.waitForTimeout(3500); } },
   { id: 'brain', group: 'Workspaces', how: 'Sidebar Brain', run: async (p) => { await go(p, 'Brain'); await p.waitForTimeout(1500); } },
   { id: 'meeting-start-popover', group: 'Overlays', how: 'Sidebar Meetings row (MeetingStartPopover: pick project, Start)', run: async (p) => { await clickName(p, /^Meetings/); await p.waitForTimeout(900); } },
+  { id: 'meeting-live', group: 'Overlays', how: 'Start a meeting (silent synthetic microphone, transcription readiness stubbed): the live panel floating, rail showing Recording', run: async (p) => {
+      await p.route('**/api/dictation/status', (r) => r.fulfill({ json: { status: 'available', reason: 'model_available', model: 'base', inference_verified: false } }));
+      await p.addInitScript(() => { Object.defineProperty(AudioContext.prototype, 'state', { get() { return 'running'; } }); AudioContext.prototype.resume = async () => {}; navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(); const d = c.createMediaStreamDestination(); const o = c.createOscillator(); const g = c.createGain(); g.gain.value = 0; o.connect(g); g.connect(d); o.start(); return d.stream; }; });
+      await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForTimeout(4000);
+      await clickName(p, /^Meetings/); await p.waitForTimeout(700);
+      const sel = p.getByLabel('Notes go to').first(); await sel.selectOption({ index: 1 }).catch(() => {});
+      await p.getByTestId('meeting-start').click(); await p.waitForTimeout(3500);
+  } },
   { id: 'meetings-library', group: 'Overlays', how: 'Sidebar, the list icon beside the Meetings row ("All meetings", activePanel=meetings)', run: async (p) => { await clickName(p, /^All meetings/); await p.waitForTimeout(1400); } },
   { id: 'meeting-page', group: 'Overlays', how: 'All meetings, open a meeting row (MeetingPage)', run: async (p) => { await clickName(p, /^All meetings/); await p.waitForTimeout(1000); await p.getByText('Weekly product sync').first().click(); await p.waitForTimeout(1500); } },
   history('Sessions'), history('Downloads'), history('Activity'), history('Spend'),
@@ -116,11 +154,15 @@ export const SURFACES = [
   { id: 'chat-launcher', group: 'Chat', how: 'Floating "Chat with <agent>" button, bottom right (visible on Home)', run: async () => {} },
   { id: 'chat-dock-open', group: 'Chat', how: 'Click "Chat with <agent>" (ChatDock opens at the right)', run: async (p) => { await clickName(p, /^Chat with /); await p.waitForTimeout(1500); } },
   { id: 'chat-dock-session-picker', group: 'Chat', how: 'Chat dock, session picker', run: async (p) => { await clickName(p, /^Chat with /); await p.waitForTimeout(1200); await p.locator('[aria-label*="session" i], [aria-label*="history" i]').first().click(); await p.waitForTimeout(800); } },
+  chatConvo({ id: 'chat-conversation', how: 'Chat dock with a conversation: user turn, a finished tool call, an agent reply (fixture session via route)' }),
+  chatConvo({ id: 'chat-tool-open', how: 'Chat dock, the finished tool call opened', after: async (p) => { await p.getByRole('button', { name: /Run a command|Shell|command/i }).first().click().catch(() => {}); await p.waitForTimeout(700); } }),
+  chatConvo({ id: 'chat-window-conversation', how: 'Detached chat window with the fixture conversation', url: '?view=chat' }),
   { id: 'chat-window', group: 'Chat', how: 'Detached chat window: /ui/?view=chat', url: '?view=chat', run: async (p) => { await p.waitForTimeout(1500); } },
   { id: 'pane-window', group: 'Chat', how: 'Detached pane window: /ui/?view=pane (no pane payload; shows its empty state)', url: '?view=pane', run: async (p) => { await p.waitForTimeout(1200); } },
 ];
 
 export const KNOWN_UNCAPTURED = [
+  'Terminal / Browser (Lane D): the Build surface shows their real chrome (tab strips, address bar, status bar) with the native webview/PTY areas in their "Desktop App Required" state.',
   'Toast stack and the activePanel=skills overlay: only reachable through the zustand store / agent events, which the bundle does not expose to the page.',
   'Terminal and Browser panes (terminal/, browser/): native Tauri webviews / PTY, not renderable in a browser.',
   'Call-offer rail and meeting recorder popovers (voice/): need native call detection / microphone.',
