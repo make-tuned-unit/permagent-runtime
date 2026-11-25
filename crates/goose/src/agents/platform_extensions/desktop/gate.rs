@@ -554,10 +554,10 @@ fn shell_hits_gui(command: &str, depth: usize) -> bool {
             // Inline code: `python3 -c "..."`, `node -e "..."`, `perl -e ...`.
             let mut it = rest.iter().skip(1);
             while let Some(w) = it.next() {
-                if matches!(w.as_str(), "-c" | "-e" | "-p" | "-pe" | "-E" | "--eval" | "-r") {
-                    if it.next().is_some_and(|code| names_gui_marker(code)) {
-                        return true;
-                    }
+                if matches!(w.as_str(), "-c" | "-e" | "-p" | "-pe" | "-E" | "--eval" | "-r")
+                    && it.next().is_some_and(|code| names_gui_marker(code))
+                {
+                    return true;
                 }
             }
         }
