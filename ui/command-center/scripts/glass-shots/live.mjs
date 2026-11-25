@@ -442,6 +442,25 @@ Object.assign(SCENARIOS, {
       await page.waitForTimeout(2400);
     },
   },
+  // A call parked for the owner's approval says so, and is not "Running" (then the owner allows it and it finishes)
+  'chat-approval': {
+    fx: () => makeFx({ convo: convoBase(), sentText: 'Clear the build cache and rebuild.' }),
+    run: async (page, fx) => {
+      await sendChat(page, fx.sentText);
+      await sse(page, { type: 'ActiveRequests', request_ids: [fx.rid] });
+      await page.waitForTimeout(700);
+      await sse(page, frameMsg('assistant', [toolReq('tcC', 'developer__shell', { command: 'rm -rf build/cache && npm run build' })])); await page.waitForTimeout(600);
+      await sse(page, frameMsg('assistant', [{ type: 'toolConfirmationRequest', id: 'tcC', toolName: 'developer__shell', arguments: { command: 'rm -rf build/cache && npm run build' }, prompt: null }])); await page.waitForTimeout(2400);
+      const card = (await page.locator('[data-testid="tool-call"]').last().textContent()) ?? ''; const state = await page.locator('[data-testid="tool-call"]').last().getAttribute('data-tool-state');
+      const ok = /Waiting for your approval/.test(card) && !/Running/.test(card) && state === 'awaiting-approval';
+      manifest.notes.push(`chat-approval: card="${card.trim()}" state=${state} ok=${ok}`); console.log('  chat-approval card:', JSON.stringify(card.trim()), state);
+      if (!ok) process.exitCode = 1;
+      await sse(page, frameMsg('user', [toolRes('tcC', 'build ok')], 'u-res')); await page.waitForTimeout(1800);
+      await sse(page, frameMsg('assistant', [{ type: 'text', text: 'Rebuilt.' }])); await page.waitForTimeout(400);
+      await finishTurn(page, fx, [{ id: 'a2', role: 'assistant', created: Math.floor(Date.now() / 1000), content: [{ type: 'text', text: 'Rebuilt.' }], metadata: { userVisible: true, agentVisible: true } }]);
+      await page.waitForTimeout(1500);
+    },
+  },
   'chat-tool': {
     fx: () => makeFx({ convo: convoBase(), sentText: 'Run the export profile again after the change.' }),
     run: async (page, fx) => {

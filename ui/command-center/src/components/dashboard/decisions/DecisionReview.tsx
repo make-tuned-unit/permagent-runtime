@@ -626,6 +626,8 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   const suggestion = recommendedLabel(d);
   const check = checkApprovalOf(d);
   const toolArgs = toolArgumentsText(d);
+  // The hub's own note on a request (e.g. a prompt-injection finding): the owner reads it before allowing.
+  const securityNote = typeof d.payload?.security_message === 'string' && d.payload.security_message.trim() ? d.payload.security_message.trim() : null;
   const technical = technicalDetails(d);
   const staged = d.staged_answer ?? null;
   // A spoken "approve" is not offered for commit while the review rules
@@ -643,7 +645,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   if (unblockReason(d) === 'attempt_cap' && spent !== null) leadFacts.attempts = spent;
 
   const hasEvidence = target.kind === 'dispatch' || target.kind === 'council_report' || target.kind === 'budget'
-    || !!check || !!toolArgs || intelItems.length > 0;
+    || !!check || !!toolArgs || !!securityNote || intelItems.length > 0;
   const titleEl = (
     <h2
       ref={titleRef}
@@ -775,6 +777,9 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
               </div>
               {check.reason && <div style={{ ...type.small, color: colors.textMuted }}>{check.reason}</div>}
             </div>
+          )}
+          {securityNote && (
+            <div role="note" aria-label="Security note" data-testid="security-note" style={{ ...type.small, color: colors.warning, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{securityNote}</div>
           )}
           {toolArgs && <pre aria-label="Tool arguments" style={pre}>{toolArgs}</pre>}
           {intelItems.map((item, index) => (
