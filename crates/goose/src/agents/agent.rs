@@ -3637,16 +3637,50 @@ impl Agent {
     /// identity for durable provider-attribution write-back. Existing callers
     /// should continue using [`Self::reply`]; this additive seam is used only
     /// by the recall-aware server route.
-    #[instrument(
-        skip(self, user_message, session_config, cancel_token, recognition_retrieval_id),
-        fields(user_message, trace_input, session.id = %session_config.id)
-    )]
     pub async fn reply_with_recognition(
         &self,
         user_message: Message,
         session_config: SessionConfig,
         cancel_token: Option<CancellationToken>,
         recognition_retrieval_id: Option<String>,
+    ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
+        self.reply_with_origin(
+            user_message,
+            session_config,
+            cancel_token,
+            recognition_retrieval_id,
+            true,
+        )
+        .await
+    }
+
+    /// [`Self::reply`] for text that a PERSON did not submit: a recipe's or
+    /// `-t` prompt, a prompt another agent wrote, anything a program composed.
+    /// It behaves exactly like `reply` (budget task, history, everything)
+    /// except that the message is never marked `user_turn_start`, so the
+    /// owner-instruction confirmation (`security::owner_quote`) can never be
+    /// satisfied by it.
+    pub async fn reply_agent_authored(
+        &self,
+        user_message: Message,
+        session_config: SessionConfig,
+        cancel_token: Option<CancellationToken>,
+    ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
+        self.reply_with_origin(user_message, session_config, cancel_token, None, false)
+            .await
+    }
+
+    #[instrument(
+        skip(self, user_message, session_config, cancel_token, recognition_retrieval_id),
+        fields(user_message, trace_input, session.id = %session_config.id)
+    )]
+    async fn reply_with_origin(
+        &self,
+        user_message: Message,
+        session_config: SessionConfig,
+        cancel_token: Option<CancellationToken>,
+        recognition_retrieval_id: Option<String>,
+        human_submitted: bool,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         let session_manager = self.config.session_manager.clone();
 
@@ -3695,11 +3729,13 @@ impl Agent {
         // explicit boundary marker only for the same ordinary interactive
         // turn that opens a new budget task; scheduled/headless continuations
         // and history commands do not manufacture user-turn boundaries.
-        let user_message = if starts_new_turn {
-            user_message.with_user_turn_start()
-        } else {
-            user_message
-        };
+        //
+        // The marker doubles as the owner-instruction provenance
+        // (`security::owner_quote`): it must mean "a person submitted this".
+        // So it is set only for a human submission, and a flag the wire
+        // message arrived with is cleared on every other path.
+        let mut user_message = user_message;
+        user_message.metadata.user_turn_start = starts_new_turn && human_submitted;
         if starts_new_turn {
             session_manager
                 .begin_budget_task_with_contract(&session_config.id, &user_message)
@@ -8925,6 +8961,85 @@ mod tests {
                 ),
             ))
         }
+    }
+
+    /// The marker is the owner-instruction provenance: it must mean "a person
+    /// submitted this". Only a human submission to an interactive session
+    /// carries it; agent-authored text and non-interactive sessions never do,
+    /// even when the wire message arrived already marked.
+    #[tokio::test]
+    async fn the_turn_marker_is_set_only_for_a_human_submission() -> anyhow::Result<()> {
+        use crate::session::session_manager::SessionType;
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let provider = Arc::new(PromptCapturingProvider {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        for (session_type, agent_authored, wire_marked, want) in [
+            (SessionType::User, false, false, true),
+            (SessionType::Terminal, false, false, true),
+            // A prompt another agent or a program wrote, into an interactive session.
+            (SessionType::User, true, false, false),
+            (SessionType::User, true, true, false),
+            // Non-interactive sessions never carry it, whatever the wire said.
+            (SessionType::Scheduled, false, true, false),
+            (SessionType::SubAgent, false, true, false),
+            (SessionType::Hidden, false, true, false),
+        ] {
+            let session = manager
+                .create_session(
+                    directory.path().to_path_buf(),
+                    format!("marker {session_type:?} {agent_authored} {wire_marked}"),
+                    session_type,
+                    GooseMode::Auto,
+                )
+                .await?;
+            let seed = Message::user().with_text("seed");
+            manager
+                .begin_budget_task_with_contract(&session.id, &seed)
+                .await?;
+            agent.update_provider(provider.clone(), &session.id).await?;
+            let mut msg = Message::user().with_text("send the draft to Sam");
+            if wire_marked {
+                msg = msg.with_user_turn_start();
+            }
+            let config = SessionConfig {
+                id: session.id.clone(),
+                schedule_id: None,
+                max_turns: Some(1),
+                retry_config: None,
+            };
+            let mut reply = if agent_authored {
+                agent.reply_agent_authored(msg, config, None).await?
+            } else {
+                agent.reply(msg, config, None).await?
+            };
+            while let Some(event) = reply.next().await {
+                event?;
+            }
+            let stored = manager.get_session(&session.id, true).await?;
+            let user = stored
+                .conversation
+                .expect("conversation")
+                .messages()
+                .iter()
+                .find(|m| m.role == rmcp::model::Role::User)
+                .cloned()
+                .expect("a stored user message");
+            assert_eq!(
+                user.metadata.user_turn_start, want,
+                "{session_type:?} agent_authored={agent_authored} wire_marked={wire_marked}"
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

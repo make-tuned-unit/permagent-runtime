@@ -293,6 +293,12 @@ pub struct CliSession {
     completion_cache: Arc<std::sync::RwLock<CompletionCache>>,
     debug: bool,
     run_mode: RunMode,
+    /// True only while the message being processed was typed by a person at
+    /// this terminal's prompt. A `-t` / recipe prompt, a queued compaction
+    /// trigger and anything else the program composed is NOT typed, and goes
+    /// to the agent as agent-authored text (never the owner-instruction
+    /// provenance marker).
+    human_typed_turn: bool,
     scheduled_job_id: Option<String>,
     max_turns: Option<u32>,
     edit_mode: Option<EditMode>,
@@ -496,6 +502,7 @@ impl CliSession {
             completion_cache: Arc::new(std::sync::RwLock::new(CompletionCache::new())),
             debug,
             run_mode: RunMode::Normal,
+            human_typed_turn: false,
             scheduled_job_id,
             max_turns,
             edit_mode,
@@ -1407,6 +1414,7 @@ impl CliSession {
         match self.run_mode {
             RunMode::Normal => {
                 history.save(editor);
+                self.human_typed_turn = true;
                 self.push_message(Message::user().with_text(content));
 
                 // Submission clears the edit field, so write the accepted turn
@@ -2335,6 +2343,8 @@ impl CliSession {
                 .extend_system_prompt(brain_sync::RECALL_PROMPT_KEY.to_string(), String::new())
                 .await;
         }
+        // Only a person typing at an interactive prompt submits owner text.
+        let typed_by_person = interactive && std::mem::take(&mut self.human_typed_turn);
         let user_message = self
             .messages
             .last()
@@ -2348,15 +2358,23 @@ impl CliSession {
         });
         let _drop_handle = AbortOnDropHandle::new(handle);
 
-        let mut stream = Some(
+        let mut stream = Some(if typed_by_person {
             self.agent
                 .reply(
                     user_message.clone(),
                     session_config.clone(),
                     Some(cancel_token.clone()),
                 )
-                .await?,
-        );
+                .await?
+        } else {
+            self.agent
+                .reply_agent_authored(
+                    user_message.clone(),
+                    session_config.clone(),
+                    Some(cancel_token.clone()),
+                )
+                .await?
+        });
 
         let mut composer = self.composer.take();
         if let Some(c) = composer.as_mut() {
