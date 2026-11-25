@@ -1,3 +1,4 @@
+import { installCursorLight } from './components/common/cursorLight';
 import { installDetailsFallback } from './lib/detailsFallback';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
@@ -195,6 +196,7 @@ function App() {
   useEffect(() => { initReduceTransparencyBridge(); }, []);
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
+  useEffect(() => installCursorLight(), []);
   // ⌘+ / ⌘− / ⌘0: text size (C7). The browser pane keeps the keys for its
   // own page zoom only while focus is in it (M2) — not merely while visible.
   useTextSizeShortcuts(() => Boolean((document.activeElement as Element | null)?.closest?.('[data-browser-pane]')));
