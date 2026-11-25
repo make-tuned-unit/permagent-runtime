@@ -38,6 +38,17 @@ impl Conversation {
         Self::new_unvalidated([])
     }
 
+    /// This conversation with every `user_turn_start` marker removed. The
+    /// marker is the owner-instruction provenance (see `security::owner_quote`):
+    /// history the client supplied, or a session file that was imported, says
+    /// nothing about who typed what, so none of its markers may stand.
+    pub fn without_turn_markers(&self) -> Conversation {
+        Conversation::new_unvalidated(self.messages().iter().cloned().map(|mut m| {
+            m.metadata.user_turn_start = false;
+            m
+        }))
+    }
+
     pub fn messages(&self) -> &Vec<Message> {
         &self.0
     }

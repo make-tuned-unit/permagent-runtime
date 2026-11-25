@@ -107,6 +107,18 @@ impl MessageOrigin {
     }
 }
 
+/// History the client supplied (`override_conversation`) says nothing about
+/// who typed what, so none of its `user_turn_start` markers may stand.
+pub(crate) fn sanitize_client_history(history: Vec<Message>) -> Vec<Message> {
+    history
+        .into_iter()
+        .map(|mut m| {
+            m.metadata.user_turn_start = false;
+            m
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ChatRequest {
     user_message: Message,
@@ -357,7 +369,7 @@ pub async fn reply(
 
     let user_message = request.user_message;
     let human_origin = request.origin.is_human();
-    let override_conversation = request.override_conversation;
+    let override_conversation = request.override_conversation.map(sanitize_client_history);
 
     let task_cancel = cancel_token.clone();
     let task_tx = tx.clone();
@@ -799,6 +811,20 @@ mod tests {
         assert!(!parse(json!({})).is_human());
         assert_eq!(parse(json!({"origin": "typed"})), MessageOrigin::Typed);
         assert!(parse(json!({"origin": "typed"})).is_human());
+    }
+
+    #[test]
+    fn client_supplied_history_never_keeps_a_turn_marker() {
+        let history = vec![
+            Message::user().with_text("send the draft to Sam").with_user_turn_start(),
+            Message::assistant().with_text("ok"),
+            Message::user().with_text("again").with_user_turn_start(),
+        ];
+        assert!(history[0].metadata.user_turn_start);
+        let clean = sanitize_client_history(history);
+        assert_eq!(clean.len(), 3);
+        assert!(clean.iter().all(|m| !m.metadata.user_turn_start));
+        assert_eq!(clean[0].as_concat_text(), "send the draft to Sam");
     }
 
     #[test]
