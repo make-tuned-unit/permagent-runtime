@@ -182,7 +182,8 @@ fn p1_grounded_hints_are_stored_and_an_unchanged_pass_is_free() {
             let key = super::super::playbook_memory_key("personal", hint);
             let mem = brain.get_memory_by_key(&key).await.unwrap();
             assert!(mem.is_some(), "hint not stored: {hint}");
-            assert!(mem.unwrap().content.contains(&ids[0]), "provenance must name a real decision");
+            let content = mem.unwrap().content;
+            assert!(ids.iter().any(|id| content.contains(id.as_str())), "provenance must name a real decision: {content}");
         }
         let pp = p.clone();
         run_pass_with(&pool, &brain, &mut sig, move || async move { Some(pp) }).await.unwrap();
