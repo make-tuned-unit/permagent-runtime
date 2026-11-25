@@ -212,6 +212,12 @@ impl EnabledExtensionsState {
         config: &Config,
     ) -> Result<Vec<String>> {
         let session = session_manager.get_session(session_id, false).await?;
+        // Only a person's own chats follow the global config. A sub-agent, a
+        // goal worker or a reviewer is narrowed at dispatch, a gateway, ACP or
+        // terminal session has its own surface: none of them is widened on resume.
+        if !matches!(session.session_type, crate::session::SessionType::User) {
+            return Ok(Vec::new());
+        }
         let mut data = session.extension_data.clone();
         let added = Self::refresh_data_from_config(&mut data, config)?;
         if !added.is_empty() {
@@ -381,6 +387,52 @@ mod tests {
         assert!(EnabledExtensionsState::refresh_data_from_config(&mut data, &config)
             .unwrap()
             .is_empty());
+    }
+
+    /// Review L2: the refresh is for the owner's own chats. A sub-agent, goal
+    /// worker or reviewer session keeps the set it was dispatched with.
+    #[tokio::test]
+    async fn refresh_only_touches_user_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(dir.path().to_path_buf());
+        let config = config_with_enabled_platform("captures");
+        for kind in [
+            crate::session::SessionType::SubAgent,
+            crate::session::SessionType::Hidden,
+            crate::session::SessionType::Terminal,
+            crate::session::SessionType::Gateway,
+            crate::session::SessionType::Scheduled,
+        ] {
+            let session = manager
+                .create_session(
+                    dir.path().to_path_buf(),
+                    format!("{kind:?}"),
+                    kind,
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            manager
+                .update(&session.id)
+                .extension_data(extension_data_with(vec![test_extension()]))
+                .apply()
+                .await
+                .unwrap();
+            let added =
+                EnabledExtensionsState::refresh_session_from_config(&manager, &session.id, &config)
+                    .await
+                    .unwrap();
+            assert!(added.is_empty(), "{kind:?} must not be refreshed, got {added:?}");
+            let reloaded = manager.get_session(&session.id, false).await.unwrap();
+            let names: Vec<String> =
+                EnabledExtensionsState::from_extension_data(&reloaded.extension_data)
+                    .unwrap()
+                    .extensions
+                    .iter()
+                    .map(|e| e.name().to_string())
+                    .collect();
+            assert_eq!(names, vec!["developer".to_string()], "{kind:?}");
+        }
     }
 
     #[test]
