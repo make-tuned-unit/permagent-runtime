@@ -57,7 +57,7 @@ const DECISIONS = {
   shell: () => ({
     id: 'dec-shell', kind: 'tool_approval', goal_id: null, project_id: null, tier: 2,
     headline: 'Allow Aria to run a shell command', detail: '',
-    payload: { tool_name: 'developer__shell', input: { command: 'rm -rf build/cache && npm run build -- --production' } },
+    payload: { tool_name: 'developer__shell', arguments: { command: 'rm -rf build/cache && npm run build -- --production' } },
     rank: 2, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
     created_at: ago(42), resolved_at: null,
     summary: 'Aria wants to clear the build cache and rebuild so the export fix can be checked against a clean build. It only touches the build folder inside Harbor Notes.',
@@ -364,6 +364,40 @@ const SCENARIOS = {
       await page.getByTestId('finance-category-Groceries').click(); await page.waitForTimeout(1500);
     },
   },
+  // A tool approval is never one click: its tile offers Review only, and Review shows the whole command and the hub's security note.
+  'tool-review': {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), { ...DECISIONS.shell(), payload: { tool_name: 'developer__shell', arguments: { command: 'rm -rf build/cache && npm run build -- --production' }, security_message: 'This command deletes files. It only touches build/cache inside Harbor Notes.' } }], digest: FINISHED }),
+    run: async (page) => {
+      await page.waitForTimeout(1800);
+      const buttons = await page.locator('[data-testid="waiting-tile-dec-shell"] button').allTextContents();
+      const inlineAllow = buttons.some(b => /^(Allow|Approve)/.test(b.trim()));
+      manifest.notes.push(`tool-review: tile buttons=${JSON.stringify(buttons)} inlineAllow=${inlineAllow}`); console.log('  tool-review tile buttons:', JSON.stringify(buttons), 'inlineAllow:', inlineAllow);
+      if (inlineAllow) process.exitCode = 1;
+      await page.getByRole('button', { name: /^Review: Allow Aria to run a shell command/ }).first().click(); await page.waitForTimeout(2400);
+      const dialog = await page.locator('[role="dialog"]').first().textContent().catch(() => '');
+      const showsCommand = /rm -rf build\/cache/.test(dialog || ''); const showsNote = /deletes files/.test(dialog || '');
+      manifest.notes.push(`tool-review: review shows command=${showsCommand} securityNote=${showsNote}`); console.log('  tool-review review shows command:', showsCommand, 'note:', showsNote);
+      if (!showsCommand) process.exitCode = 1;
+      await page.waitForTimeout(1200);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(1200);
+    },
+  },
+  // Allow is held, then the same decision is answered elsewhere: nothing is sent, and the tile says so
+  'answered-elsewhere': {
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'ok' }),
+    run: async (page, fx, hub) => {
+      await page.waitForTimeout(1000);
+      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(1600);               // held, Undo showing
+      fx.decisions = fx.decisions.filter(d => d.id !== 'dec-offline'); pushEvent(hub, 'decision_resolved'); // answered on another device
+      await page.waitForTimeout(2600);
+      const text = (await page.locator('[data-testid="waiting-status-dec-offline"]').textContent().catch(() => '')) ?? '';
+      await page.waitForTimeout(4200);                                                                  // past the 5 s hold: still nothing sent
+      const ok = /Answered elsewhere/.test(text) && fx.answers.length === 0;
+      manifest.notes.push(`answered-elsewhere: status="${text.trim()}" answersSent=${fx.answers.length} ok=${ok}`); console.log('  answered-elsewhere status:', JSON.stringify(text.trim()), 'answers sent:', fx.answers.length);
+      if (!ok) process.exitCode = 1;
+      await page.waitForTimeout(800);
+    },
+  },
   // the cursor light on a card
   light: {
     fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()] }),
@@ -557,12 +591,14 @@ async function p3shots() {
 async function idle(anim, WINDOW_MS, view = 'home') {
   const fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED, ...(view === 'chat' ? { convo: convoBase() } : {}) });
   const ctx = await browser.newContext({ viewport: { width: W, height: H } });
-  await ctx.addInitScript(([t, anim]) => { try { localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', 'dark'); if (anim !== 'default') localStorage.setItem('permagent-idle-anim', anim); localStorage.removeItem('permagent.decisions.held.v1'); } catch {}
+  const selftest = arg('idle-selftest', false) === true;  // negative control: a deliberate rAF loop must FAIL the assertion
+  await ctx.addInitScript(([t, anim, selftest]) => { try { localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', 'dark'); if (anim !== 'default') localStorage.setItem('permagent-idle-anim', anim); localStorage.removeItem('permagent.decisions.held.v1'); } catch {}
     const w = window; w.__idle = { raf: 0, setInterval: [], setTimeout: 0, rafAt: [], rafStacks: {}, on: false };
     const raf = w.requestAnimationFrame.bind(w); w.requestAnimationFrame = cb => { if (w.__idle.on) { w.__idle.raf++; const st = (new Error().stack || '').split('\n').slice(1, 6).map(l => l.replace(/https?:\/\/[^/]+\/ui\//, '').trim()).join(' <- '); w.__idle.rafStacks[st] = (w.__idle.rafStacks[st] || 0) + 1; } return raf(cb); };
     const si = w.setInterval.bind(w); w.setInterval = (cb, ms, ...a) => { w.__idle.setInterval.push({ ms, during: w.__idle.on }); return si(cb, ms, ...a); };
     const st = w.setTimeout.bind(w); w.setTimeout = (cb, ms, ...a) => { if (w.__idle.on) w.__idle.setTimeout++; return st(cb, ms, ...a); };
-  }, [token, anim]);
+    if (selftest) { const loop = () => w.requestAnimationFrame(loop); st(loop, 3000); }
+  }, [token, anim, selftest]);
   await install(ctx, fx);
   const page = await ctx.newPage();
   await page.routeWebSocket(/\/events/, () => {});
@@ -599,6 +635,32 @@ async function idle(anim, WINDOW_MS, view = 'home') {
     setTimeoutCallsInWindow: stats.setTimeout,
   };
   console.log('  idle', idleKey, JSON.stringify(manifest.idle[idleKey]));
+  assertIdle(idleKey, manifest.idle[idleKey], anim === 'default');
+}
+
+/**
+ * The idle proof ASSERTS (it used to only measure). At default settings, after
+ * settling, a whole window must show: no rAF callback, no running animation (at
+ * the start, midway or the end), no `data-signal` element, and no interval
+ * created inside the window. Any failure is recorded on the manifest entry and
+ * makes the run exit non-zero. The opt-in `breathing` look is measured but is
+ * allowed to animate, so it is not held to the default's zero.
+ */
+function assertIdle(key, rec, strict) {
+  const failures = [];
+  if (strict) {
+    if (rec.rafCallbacksInWindow > 0) failures.push(`${rec.rafCallbacksInWindow} requestAnimationFrame callbacks in the window (${JSON.stringify(rec.rafSources)})`);
+    for (const k of ['runningAnimationsBefore', 'runningAnimationsMid', 'runningAnimationsAfter']) {
+      if (rec[k] > 0) failures.push(`${rec[k]} running animations (${k}): ${JSON.stringify(rec.runningAnimationDetail)}`);
+    }
+    if (rec.dataSignalElements > 0) failures.push(`${rec.dataSignalElements} elements still carry data-signal`);
+    if (rec.setIntervalCreatedInWindow > 0) failures.push(`${rec.setIntervalCreatedInWindow} intervals created inside the window`);
+  }
+  rec.asserted = strict;
+  rec.pass = failures.length === 0;
+  rec.failures = failures;
+  if (failures.length) { console.error(`  IDLE FAIL ${key}:\n    - ${failures.join('\n    - ')}`); process.exitCode = 1; }
+  else console.log(`  IDLE PASS ${key}${strict ? '' : ' (not asserted: opt-in look)'}`);
 }
 
 if (ONLY === 'all' || ONLY === 'videos') await videos();

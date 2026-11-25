@@ -2,7 +2,9 @@
 // The idle proof, as far as jsdom can show it: after a signal has played and
 // settled, the motion layer holds no timer, no frame, no running slot and no
 // listener that fires on its own. The real-browser half (document.getAnimations(),
-// rAF and timers over a measured window) is scripts/glass-shots/idle.mjs.
+// rAF and timers over a measured window, ASSERTED: it fails the run) is idle() in
+// scripts/glass-shots/live.mjs, run with `--only idle` (Home) and `--only idleviews`
+// (chat and Meetings).
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
