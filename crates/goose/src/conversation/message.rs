@@ -636,6 +636,14 @@ pub struct MessageMetadata {
     /// Internal user-role nudges are unmarked and must not reset turn-scoped guards.
     #[serde(default, skip_serializing_if = "is_false")]
     pub user_turn_start: bool,
+    /// PROVENANCE, separate from the turn boundary above: a person typed (or
+    /// dictated at a chat prompt) this message's text themselves. Set only by
+    /// `Agent::reply_with_origin` for a typed submission that opens a turn; a
+    /// voice transcript, an app-composed prompt, a recipe or another agent's
+    /// text starts a turn (`user_turn_start`) but is never `owner_typed`. The
+    /// owner-instruction pass (`security::owner_quote`) reads only this flag.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner_typed: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -648,6 +656,7 @@ impl Default for MessageMetadata {
             user_visible: true,
             agent_visible: true,
             user_turn_start: false,
+            owner_typed: false,
         }
     }
 }
@@ -659,6 +668,7 @@ impl MessageMetadata {
             user_visible: false,
             agent_visible: true,
             user_turn_start: false,
+            owner_typed: false,
         }
     }
 
@@ -668,6 +678,7 @@ impl MessageMetadata {
             user_visible: true,
             agent_visible: false,
             user_turn_start: false,
+            owner_typed: false,
         }
     }
 
@@ -677,6 +688,7 @@ impl MessageMetadata {
             user_visible: false,
             agent_visible: false,
             user_turn_start: false,
+            owner_typed: false,
         }
     }
 
@@ -1027,6 +1039,14 @@ impl Message {
     /// reply. Agent-generated user-role continuation nudges remain unmarked.
     pub fn with_user_turn_start(mut self) -> Self {
         self.metadata.user_turn_start = true;
+        self
+    }
+
+    /// Mark this message as typed by the owner (provenance, see
+    /// [`MessageMetadata::owner_typed`]). A typed submission also starts a turn.
+    pub fn with_owner_typed(mut self) -> Self {
+        self.metadata.user_turn_start = true;
+        self.metadata.owner_typed = true;
         self
     }
 
@@ -1391,6 +1411,17 @@ mod tests {
 
         let marked = Message::user().with_text("new turn").with_user_turn_start();
         assert!(marked.metadata.user_turn_start);
+        assert!(!marked.metadata.owner_typed, "a turn boundary is not provenance");
+
+        // Provenance is its own flag, optional on the wire and omitted when false.
+        assert!(!old_metadata.owner_typed);
+        assert!(serde_json::to_value(old_metadata).unwrap().get("ownerTyped").is_none());
+        let typed = Message::user().with_text("hi").with_owner_typed();
+        assert!(typed.metadata.user_turn_start && typed.metadata.owner_typed);
+        assert_eq!(
+            serde_json::to_value(typed.metadata).unwrap().get("ownerTyped"),
+            Some(&serde_json::json!(true))
+        );
     }
 
     #[test]

@@ -38,13 +38,14 @@ impl Conversation {
         Self::new_unvalidated([])
     }
 
-    /// This conversation with every `user_turn_start` marker removed. The
-    /// marker is the owner-instruction provenance (see `security::owner_quote`):
-    /// history the client supplied, or a session file that was imported, says
-    /// nothing about who typed what, so none of its markers may stand.
-    pub fn without_turn_markers(&self) -> Conversation {
+    /// This conversation with every `owner_typed` flag removed. That flag is
+    /// the owner-instruction provenance (see `security::owner_quote`): a session
+    /// file that was imported says nothing about who typed what into THIS
+    /// session, so none of its flags may stand. (The `user_turn_start` boundary
+    /// is not provenance and is kept.)
+    pub fn without_owner_provenance(&self) -> Conversation {
         Conversation::new_unvalidated(self.messages().iter().cloned().map(|mut m| {
-            m.metadata.user_turn_start = false;
+            m.metadata.owner_typed = false;
             m
         }))
     }

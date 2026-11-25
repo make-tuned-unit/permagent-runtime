@@ -335,7 +335,7 @@ mod tests {
     }
 
     fn owner(text: &str) -> Message {
-        let mut m = Message::user().with_text(text).with_user_turn_start();
+        let mut m = Message::user().with_text(text).with_owner_typed();
         m.id = Some(format!("o-{text}"));
         m
     }

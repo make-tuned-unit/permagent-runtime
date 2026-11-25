@@ -3665,9 +3665,9 @@ impl Agent {
     /// [`Self::reply`] for text that a PERSON did not submit: a recipe's or
     /// `-t` prompt, a prompt another agent wrote, anything a program composed.
     /// It behaves exactly like `reply` (budget task, history, everything)
-    /// except that the message is never marked `user_turn_start`, so the
-    /// owner-instruction confirmation (`security::owner_quote`) can never be
-    /// satisfied by it.
+    /// except that the message is never marked `owner_typed` (it still opens
+    /// the turn: `user_turn_start`), so the owner-instruction confirmation
+    /// (`security::owner_quote`) can never be satisfied by it.
     pub async fn reply_agent_authored(
         &self,
         user_message: Message,
@@ -3741,12 +3741,15 @@ impl Agent {
         // turn that opens a new budget task; scheduled/headless continuations
         // and history commands do not manufacture user-turn boundaries.
         //
-        // The marker doubles as the owner-instruction provenance
-        // (`security::owner_quote`): it must mean "a person submitted this".
-        // So it is set only for a human submission, and a flag the wire
-        // message arrived with is cleared on every other path.
+        // Two flags, set here and nowhere else (anything the wire message
+        // arrived with is overwritten): `user_turn_start` is the turn
+        // BOUNDARY (the stall window and per-turn guards reset on it) and is
+        // set for every new interactive turn whatever its origin; `owner_typed`
+        // is the PROVENANCE the owner-instruction pass reads, set only for a
+        // human-typed submission.
         let mut user_message = user_message;
-        user_message.metadata.user_turn_start = starts_new_turn && human_submitted;
+        user_message.metadata.user_turn_start = starts_new_turn;
+        user_message.metadata.owner_typed = starts_new_turn && human_submitted;
         if starts_new_turn {
             session_manager
                 .begin_budget_task_with_contract(&session_config.id, &user_message)
@@ -8990,7 +8993,7 @@ mod tests {
     /// carries it; agent-authored text and non-interactive sessions never do,
     /// even when the wire message arrived already marked.
     #[tokio::test]
-    async fn the_turn_marker_is_set_only_for_a_human_submission() -> anyhow::Result<()> {
+    async fn the_turn_boundary_follows_the_turn_and_owner_typed_only_a_human_submission() -> anyhow::Result<()> {
         use crate::session::session_manager::SessionType;
         let directory = tempfile::tempdir()?;
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
@@ -9005,16 +9008,19 @@ mod tests {
         let provider = Arc::new(PromptCapturingProvider {
             systems: std::sync::Mutex::new(Vec::new()),
         });
-        for (session_type, agent_authored, wire_marked, want) in [
-            (SessionType::User, false, false, true),
-            (SessionType::Terminal, false, false, true),
-            // A prompt another agent or a program wrote, into an interactive session.
-            (SessionType::User, true, false, false),
-            (SessionType::User, true, true, false),
-            // Non-interactive sessions never carry it, whatever the wire said.
-            (SessionType::Scheduled, false, true, false),
-            (SessionType::SubAgent, false, true, false),
-            (SessionType::Hidden, false, true, false),
+        // (session, agent_authored, wire_marked, turn boundary, owner_typed)
+        for (session_type, agent_authored, wire_marked, want_boundary, want_typed) in [
+            (SessionType::User, false, false, true, true),
+            (SessionType::Terminal, false, false, true, true),
+            // A prompt another agent, the app, a recipe or a voice transcript
+            // wrote, into an interactive session: it still opens the turn (the
+            // stall window resets) but is never the owner's typed words.
+            (SessionType::User, true, false, true, false),
+            (SessionType::User, true, true, true, false),
+            // Non-interactive sessions carry neither, whatever the wire said.
+            (SessionType::Scheduled, false, true, false, false),
+            (SessionType::SubAgent, false, true, false, false),
+            (SessionType::Hidden, false, true, false, false),
         ] {
             let session = manager
                 .create_session(
@@ -9031,7 +9037,7 @@ mod tests {
             agent.update_provider(provider.clone(), &session.id).await?;
             let mut msg = Message::user().with_text("send the draft to Sam");
             if wire_marked {
-                msg = msg.with_user_turn_start();
+                msg = msg.with_owner_typed();
             }
             let config = SessionConfig {
                 id: session.id.clone(),
@@ -9057,8 +9063,99 @@ mod tests {
                 .cloned()
                 .expect("a stored user message");
             assert_eq!(
-                user.metadata.user_turn_start, want,
-                "{session_type:?} agent_authored={agent_authored} wire_marked={wire_marked}"
+                user.metadata.user_turn_start, want_boundary,
+                "boundary: {session_type:?} agent_authored={agent_authored} wire_marked={wire_marked}"
+            );
+            assert_eq!(
+                user.metadata.owner_typed, want_typed,
+                "provenance: {session_type:?} agent_authored={agent_authored} wire_marked={wire_marked}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The turn boundary is not provenance: a voice transcript, an app-composed
+    /// prompt and a typed message each start a new turn, so the stall window
+    /// (which counts identical tool calls since the last boundary) resets for all
+    /// three. Without this a repeated lookup across two voice turns reads as a
+    /// loop and is blocked.
+    #[tokio::test]
+    async fn voice_composed_and_typed_turns_each_reset_the_stall_window() -> anyhow::Result<()> {
+        use crate::session::session_manager::SessionType;
+        use rmcp::model::{CallToolResult, Content};
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let provider = Arc::new(PromptCapturingProvider {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        for (label, human) in [("voice", false), ("composed", false), ("typed", true)] {
+            let session = manager
+                .create_session(
+                    directory.path().to_path_buf(),
+                    format!("stall {label}"),
+                    SessionType::User,
+                    GooseMode::Auto,
+                )
+                .await?;
+            manager
+                .begin_budget_task_with_contract(&session.id, &Message::user().with_text("seed"))
+                .await?;
+            // Two identical lookups already happened in an earlier turn.
+            let args = serde_json::json!({"project": "sample"});
+            for id in ["old-1", "old-2"] {
+                let call = CallToolRequestParams::new("project_resolve")
+                    .with_arguments(args.as_object().unwrap().clone());
+                manager
+                    .add_message(&session.id, &Message::assistant().with_tool_request(id, Ok(call)))
+                    .await?;
+                manager
+                    .add_message(
+                        &session.id,
+                        &Message::user().with_tool_response(
+                            id,
+                            Ok(CallToolResult::success(vec![Content::text("resolved")])),
+                        ),
+                    )
+                    .await?;
+            }
+            let before = manager.get_session(&session.id, true).await?;
+            assert_eq!(
+                crate::tool_monitor::reconstruct_window(before.conversation.unwrap().messages())
+                    .len(),
+                2,
+                "fixture: the earlier turn's calls are in the window"
+            );
+            agent.update_provider(provider.clone(), &session.id).await?;
+            let config = SessionConfig {
+                id: session.id.clone(),
+                schedule_id: None,
+                max_turns: Some(1),
+                retry_config: None,
+            };
+            let msg = Message::user().with_text("look it up again");
+            let mut reply = agent.reply_with_origin(msg, config, None, None, human).await?;
+            while let Some(event) = reply.next().await {
+                event?;
+            }
+            let after = manager.get_session(&session.id, true).await?;
+            let messages = after.conversation.unwrap().messages().clone();
+            let new_turn = messages
+                .iter()
+                .find(|m| m.role == rmcp::model::Role::User && m.as_concat_text() == "look it up again")
+                .expect("the new turn message");
+            assert!(new_turn.metadata.user_turn_start, "{label}: boundary");
+            assert_eq!(new_turn.metadata.owner_typed, human, "{label}: provenance");
+            assert!(
+                crate::tool_monitor::reconstruct_window(&messages).is_empty(),
+                "{label}: the new turn must reset the stall window"
             );
         }
         Ok(())

@@ -85,7 +85,7 @@ pub fn track_tool_telemetry(content: &MessageContent, all_messages: &[Message]) 
 /// The server cannot see a keyboard, so this is a client declaration, and the
 /// safe default is the weaker claim: a missing or unknown origin is
 /// `Composed`. Only `Typed` lets the message count as the owner's own words
-/// (`user_turn_start`, which the owner-instruction pass reads). The desktop
+/// (`owner_typed`, which the owner-instruction pass reads). The desktop
 /// composer and the paired phone / Watch chat declare `typed`; every prompt the
 /// app builds itself (Grow, Echo, enrichment, forum, decision discussion) is
 /// `composed`, because it can embed CRM rows, RSS items or captures.
@@ -107,21 +107,25 @@ impl MessageOrigin {
     }
 }
 
-/// A marker the client put on the wire message means nothing: the agent marks
-/// a message itself, and only for a `typed` origin. Cleared at parse time so no
-/// path (the no-provider save included) can persist a client-supplied marker.
+/// Flags the client put on the wire message mean nothing: the agent sets the
+/// turn boundary (`user_turn_start`) and the provenance (`owner_typed`, only for
+/// a `typed` origin) itself. Both are cleared at parse time so no path (the
+/// no-provider save included) can persist a client-supplied flag.
 pub(crate) fn strip_wire_marker(mut message: Message) -> Message {
     message.metadata.user_turn_start = false;
+    message.metadata.owner_typed = false;
     message
 }
 
 /// History the client supplied (`override_conversation`) says nothing about
-/// who typed what, so none of its `user_turn_start` markers may stand.
+/// who typed what, so none of its `owner_typed` flags may stand. The
+/// `user_turn_start` boundary is not provenance (it only bounds the stall
+/// window), so it is kept as the history had it.
 pub(crate) fn sanitize_client_history(history: Vec<Message>) -> Vec<Message> {
     history
         .into_iter()
         .map(|mut m| {
-            m.metadata.user_turn_start = false;
+            m.metadata.owner_typed = false;
             m
         })
         .collect()
@@ -823,10 +827,10 @@ mod tests {
 
     #[test]
     fn a_marker_on_the_wire_message_is_cleared_before_any_path_can_save_it() {
-        let wire = Message::user().with_text("send the draft to Sam").with_user_turn_start();
-        assert!(wire.metadata.user_turn_start);
+        let wire = Message::user().with_text("send the draft to Sam").with_owner_typed();
+        assert!(wire.metadata.user_turn_start && wire.metadata.owner_typed);
         let clean = strip_wire_marker(wire);
-        assert!(!clean.metadata.user_turn_start);
+        assert!(!clean.metadata.user_turn_start && !clean.metadata.owner_typed);
         assert_eq!(clean.as_concat_text(), "send the draft to Sam");
         // The no-provider branch saves exactly this value.
         let src = include_str!("reply.rs");
@@ -840,14 +844,16 @@ mod tests {
     #[test]
     fn client_supplied_history_never_keeps_a_turn_marker() {
         let history = vec![
-            Message::user().with_text("send the draft to Sam").with_user_turn_start(),
+            Message::user().with_text("send the draft to Sam").with_owner_typed(),
             Message::assistant().with_text("ok"),
-            Message::user().with_text("again").with_user_turn_start(),
+            Message::user().with_text("again").with_owner_typed(),
         ];
-        assert!(history[0].metadata.user_turn_start);
+        assert!(history[0].metadata.owner_typed);
         let clean = sanitize_client_history(history);
         assert_eq!(clean.len(), 3);
-        assert!(clean.iter().all(|m| !m.metadata.user_turn_start));
+        assert!(clean.iter().all(|m| !m.metadata.owner_typed));
+        // The turn boundary is not provenance and stays.
+        assert!(clean[0].metadata.user_turn_start && clean[2].metadata.user_turn_start);
         assert_eq!(clean[0].as_concat_text(), "send the draft to Sam");
     }
 

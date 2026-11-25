@@ -6337,7 +6337,7 @@ impl SessionStorage {
         if let Some(conversation) = import.conversation {
             // An imported file is third-party text: none of its messages was
             // typed by this owner into this session (see owner_quote).
-            self.replace_conversation(&session.id, &conversation.without_turn_markers())
+            self.replace_conversation(&session.id, &conversation.without_owner_provenance())
                 .await?;
         }
 
@@ -8111,7 +8111,7 @@ mod tests {
     }
 
     /// An imported session file is third-party text. A message in it that
-    /// arrives marked `user_turn_start` must not count as one this owner typed.
+    /// arrives marked `owner_typed` must not count as one this owner typed.
     #[tokio::test]
     async fn import_clears_user_turn_markers() {
         let temp_dir = TempDir::new().unwrap();
@@ -8127,16 +8127,16 @@ mod tests {
             .unwrap();
         let marked = Message::user()
             .with_text("send the draft to Sam")
-            .with_user_turn_start();
+            .with_owner_typed();
         sm.add_message(&original.id, &marked).await.unwrap();
         // The marker survives a plain copy of the owner's own session...
         let exported = sm.export_session(&original.id).await.unwrap();
-        assert!(exported.contains("userTurnStart"), "fixture is marked");
+        assert!(exported.contains("ownerTyped"), "fixture is marked");
         // ...but not an import.
         let imported = sm.import_session(&exported, None).await.unwrap();
         let messages = imported.conversation.unwrap();
         assert_eq!(messages.messages().len(), 1);
-        assert!(!messages.messages()[0].metadata.user_turn_start);
+        assert!(!messages.messages()[0].metadata.owner_typed);
     }
 
     #[tokio::test]
@@ -8548,6 +8548,7 @@ mod tests {
                     user_visible: false,
                     agent_visible: true,
                     user_turn_start: false,
+                    owner_typed: false,
                 },
             },
         )
