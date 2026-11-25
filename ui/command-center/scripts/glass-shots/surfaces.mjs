@@ -90,6 +90,11 @@ const chatConvo = (extra) => ({ id: extra.id, group: 'Chat', how: extra.how, url
 
 export const SURFACES = [
   finStub('Household'), finStub('Holdings'),
+  { id: 'finance-category-selected', group: 'Workspaces', how: 'Finance Household with fixture board, the first category chip selected', run: async (p) => {
+      await p.route('**/api/finance', (r) => r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(FIN_BOARD()) }) : r.continue());
+      await go(p, 'Finance'); await clickName(p, /^Refresh/); await p.waitForTimeout(900); await clickText(p, 'Household'); await p.waitForTimeout(1500);
+      await p.getByTestId('finance-category-groceries').click(); await p.waitForTimeout(1200);
+  } },
   // Boot / first run
   { id: 'boot-unpaired', group: 'Boot', how: 'Open /ui/ in a browser with no stored token (phone / remote pairing page)', mode: 'unpaired', run: async () => {} },
   { id: 'wizard-welcome', group: 'Boot', how: 'First run: /config/startup lacks wizard_complete (harness stubs the response)', mode: 'wizard', run: async () => {} },
@@ -130,14 +135,6 @@ export const SURFACES = [
   { id: 'world', group: 'Workspaces', how: 'Sidebar World (Solar Forum, WebGL; may render software-only)', run: async (p) => { await go(p, 'World'); await p.waitForTimeout(3500); } },
   { id: 'brain', group: 'Workspaces', how: 'Sidebar Brain', run: async (p) => { await go(p, 'Brain'); await p.waitForTimeout(1500); } },
   { id: 'meeting-start-popover', group: 'Overlays', how: 'Sidebar Meetings row (MeetingStartPopover: pick project, Start)', run: async (p) => { await clickName(p, /^Meetings/); await p.waitForTimeout(900); } },
-  { id: 'meeting-live', group: 'Overlays', how: 'Start a meeting (silent synthetic microphone, transcription readiness stubbed): the live panel floating, rail showing Recording', run: async (p) => {
-      await p.route('**/api/dictation/status', (r) => r.fulfill({ json: { status: 'available', reason: 'model_available', model: 'base', inference_verified: false } }));
-      await p.addInitScript(() => { Object.defineProperty(AudioContext.prototype, 'state', { get() { return 'running'; } }); AudioContext.prototype.resume = async () => {}; navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(); const d = c.createMediaStreamDestination(); const o = c.createOscillator(); const g = c.createGain(); g.gain.value = 0; o.connect(g); g.connect(d); o.start(); return d.stream; }; });
-      await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForTimeout(4000);
-      await clickName(p, /^Meetings/); await p.waitForTimeout(700);
-      const sel = p.getByLabel('Notes go to').first(); await sel.selectOption({ index: 1 }).catch(() => {});
-      await p.getByTestId('meeting-start').click(); await p.waitForTimeout(3500);
-  } },
   { id: 'meetings-library', group: 'Overlays', how: 'Sidebar, the list icon beside the Meetings row ("All meetings", activePanel=meetings)', run: async (p) => { await clickName(p, /^All meetings/); await p.waitForTimeout(1400); } },
   { id: 'meeting-page', group: 'Overlays', how: 'All meetings, open a meeting row (MeetingPage)', run: async (p) => { await clickName(p, /^All meetings/); await p.waitForTimeout(1000); await p.getByText('Weekly product sync').first().click(); await p.waitForTimeout(1500); } },
   history('Sessions'), history('Downloads'), history('Activity'), history('Spend'),
@@ -159,6 +156,15 @@ export const SURFACES = [
   chatConvo({ id: 'chat-window-conversation', how: 'Detached chat window with the fixture conversation', url: '?view=chat' }),
   { id: 'chat-window', group: 'Chat', how: 'Detached chat window: /ui/?view=chat', url: '?view=chat', run: async (p) => { await p.waitForTimeout(1500); } },
   { id: 'pane-window', group: 'Chat', how: 'Detached pane window: /ui/?view=pane (no pane payload; shows its empty state)', url: '?view=pane', run: async (p) => { await p.waitForTimeout(1200); } },
+  // Last: it leaves a meeting recording in the page, so nothing may be shot after it.
+  { id: 'meeting-live', group: 'Overlays', how: 'Start a meeting (silent synthetic microphone, transcription readiness stubbed): the live panel floating, rail showing Recording', run: async (p) => {
+      await p.route('**/api/dictation/status', (r) => r.fulfill({ json: { status: 'available', reason: 'model_available', model: 'base', inference_verified: false } }));
+      await p.addInitScript(() => { Object.defineProperty(AudioContext.prototype, 'state', { get() { return 'running'; } }); AudioContext.prototype.resume = async () => {}; navigator.mediaDevices.getUserMedia = async () => { const c = new AudioContext(); const d = c.createMediaStreamDestination(); const o = c.createOscillator(); const g = c.createGain(); g.gain.value = 0; o.connect(g); g.connect(d); o.start(); return d.stream; }; });
+      await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForTimeout(4000);
+      await clickName(p, /^Meetings/); await p.waitForTimeout(700);
+      const sel = p.getByLabel('Notes go to').first(); await sel.selectOption({ index: 1 }).catch(() => {});
+      await p.getByTestId('meeting-start').click(); await p.waitForTimeout(3500);
+  } },
 ];
 
 export const KNOWN_UNCAPTURED = [

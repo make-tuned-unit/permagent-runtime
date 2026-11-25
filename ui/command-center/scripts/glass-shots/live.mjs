@@ -439,7 +439,7 @@ Object.assign(SCENARIOS, {
   'meeting-record': {
     fx: () => makeFx({ dictation: true, mic: true }),
     run: async (page) => {
-      await page.waitForTimeout(800);
+      await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForTimeout(4000); await installMaterial(page, 'dark');
       page.on('console', m => console.log('  [console]', m.type(), m.text().slice(0, 160)));
       await startMeeting(page);               // recording starts: the rail dot settles in, the panel enters, a strip crosses its top
       await page.waitForTimeout(3600);

@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { FiExternalLink, FiVolume2, FiVolumeX, FiX } from 'react-icons/fi';
 import { Button } from '../common/Button';
-import { ViewHeader } from '../common/ViewHeader';
+import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
 import { ChatView } from './ChatView';
 import { useCommandCenter } from '../../lib/store';
 import { createChatWindow } from '../../lib/chatWindow';
@@ -18,7 +18,7 @@ import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_SYNC, applyFinalDraf
 import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIntentChange } from '../../lib/wizardIntent';
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
-import { duration, ease, focusRing, radius, space, z } from '../../styles/tokens';
+import { duration, ease, focusRing, font, radius, space, z, textSize } from '../../styles/tokens';
 import { animateSpring, releaseVelocity, rubberBandClamp, type SpringHandle } from '../../lib/motion';
 
 import { Tooltip } from '../common/Tooltip';
@@ -345,30 +345,43 @@ export function ChatDock() {
             isn't built from <ViewHeader> (no title/subtitle, just a label and
             controls), so it takes the mechanic as a standalone style fragment
             rather than the whole component. */}
-        <div className="pa-chat-dock-header" style={{ flexShrink: 0 }}>
-          <ViewHeader
-            title="Chat"
-            nowrap
-            actions={(
-              <>
-                {/* Speak replies (#18) — the agent voices completed replies; this is
-                    the mute. Voice-first onboarding flips it on; the pref persists. */}
-                <SpeakToggle />
-                {isTauri() && <DetachButton />}
-                <Tooltip content="Close chat">
-                  <Button size="legacy"
-                    colors={colors}
-                    onClick={closeChat}
-                    aria-label="Close chat"
-                    variant="ghost"
-                    flashSuccess={false}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}><FiX size={14} /> Close</span>
-                  </Button>
-                </Tooltip>
-              </>
-            )}
-          />
+        <div
+          className="pa-chat-dock-header"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: space.md,
+            // Same reserved height and vertical padding as <ViewHeader>, so the
+            // dock's bar lines up with the view header beside it instead of
+            // sitting a few pixels shorter (the two read as one bar).
+            padding: `${VIEW_HEADER_PADDING_Y}px ${space.xl}px`,
+            minHeight: VIEW_HEADER_MIN_HEIGHT,
+            boxSizing: 'border-box',
+            borderBottom: `1px solid ${colors.border}`,
+            flexShrink: 0,
+            ...hardScrollEdgeSurface(colors.surface),
+          }}
+        >
+          <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
+            Chat
+          </span>
+          <div style={{ flex: 1 }} />
+          {/* Speak replies (#18) — the agent voices completed replies; this is
+              the mute. Voice-first onboarding flips it on; the pref persists. */}
+          <SpeakToggle />
+          {isTauri() && <DetachButton />}
+          <Tooltip content="Close chat">
+            <Button size="legacy"
+              colors={colors}
+              onClick={closeChat}
+              aria-label="Close chat"
+              variant="ghost"
+              flashSuccess={false}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}><FiX size={14} /> Close</span>
+            </Button>
+          </Tooltip>
         </div>
 
         {/* The chat itself — same component as the detached window */}

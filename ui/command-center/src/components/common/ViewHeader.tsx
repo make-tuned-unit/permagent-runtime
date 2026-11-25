@@ -75,12 +75,9 @@ export interface ViewHeaderProps {
    *  Over the glass field (`html.native-vibrancy`) the header is otherwise
    *  TRANSPARENT (index.css), because nothing scrolls beneath it. */
   hardEdge?: boolean;
-  /** Keep title and actions on one row (a narrow pane such as the chat dock): the
-   *  title takes what is left and truncates instead of the actions wrapping below it. */
-  nowrap?: boolean;
 }
 
-export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface: surfaceProp, hardEdge, nowrap }: ViewHeaderProps) {
+export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
   const { colors, theme } = useTheme();
   const surface = surfaceProp ?? (hardEdge ? colors.bg : undefined);
   // "There is no liquid glass anywhere": the one bar every view wears was
@@ -133,7 +130,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
         // A docked chat pane can leave a top-level view only a few hundred
         // pixels wide. Let title/actions form a second row instead of
         // allowing controls to paint outside the workspace.
-        flexWrap: nowrap ? 'nowrap' : 'wrap',
+        flexWrap: 'wrap',
         padding: `${VIEW_HEADER_PADDING_Y}px ${pageInset.x}px`,
         // The bar is a fixed sibling ABOVE the scroll container, never inside
         // it — a header that scrolls away takes the view's identity with it.
@@ -156,7 +153,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
       <div
         data-testid="view-title-block"
         style={{
-          minWidth: 0, flex: afterTitle ? '0 1 auto' : nowrap ? '1 1 0' : '1 1 220px',
+          minWidth: 0, flex: afterTitle ? '0 1 auto' : '1 1 220px',
           // The subtitle line is RESERVED even when absent (as height, not as
           // an empty element): the title sits at the same y on every view and
           // the header is one height whether or not there is a subtitle.
