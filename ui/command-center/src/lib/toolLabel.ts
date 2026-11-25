@@ -34,6 +34,7 @@ const TOOL_LABELS: Record<string, string> = {
   project_delete: 'Delete a project',
   project_list: 'List projects',
   project_resolve: 'Find a project',
+  find_saved: 'Search saved items',
   project_notes_list: 'List project notes',
   project_note_read: 'Read project note',
   project_notes_search: 'Search project notes',

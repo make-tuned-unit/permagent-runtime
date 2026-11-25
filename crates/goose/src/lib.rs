@@ -21,6 +21,7 @@ pub mod brain_handle;
 pub mod briefings;
 pub mod builtin_extension;
 pub mod captures;
+pub mod find_saved;
 pub mod cards;
 pub mod check_cache;
 pub mod concierge;

@@ -972,8 +972,8 @@ pub async fn list_recent_notes(
 }
 
 /// Search notes by meaning-free text match: any search term in the title or
-/// body qualifies a note; the rank is relevance blended with recency. Returns
-/// at most `limit` notes, best first, each with its score.
+/// body qualifies a note; the order is relevance blended with recency. Returns
+/// at most `limit` notes, best first, each with its relevance (`0.0..=1.0`).
 pub async fn search_notes(
     pool: &Pool<Sqlite>,
     project_id: Option<&str>,
@@ -1006,7 +1006,7 @@ pub async fn search_notes(
     }
     let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
     let now = chrono::Utc::now();
-    let mut scored: Vec<(NoteWithProject, f64)> = rows
+    let mut scored: Vec<(NoteWithProject, f64, f64)> = rows
         .iter()
         .map(row_to_note_with_project)
         .map(|n| {
@@ -1016,17 +1016,16 @@ pub async fn search_notes(
                 &n.note.body,
             );
             let rec = crate::saved_search::recency(&n.note.created_at, now);
-            let score = crate::saved_search::blended(rel, rec);
-            (n, score)
+            (n, rel, crate::saved_search::blended(rel, rec))
         })
         .collect();
     scored.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
+        b.2.partial_cmp(&a.2)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.0.note.created_at.cmp(&a.0.note.created_at))
     });
     scored.truncate(limit);
-    Ok(scored)
+    Ok(scored.into_iter().map(|(n, rel, _)| (n, rel)).collect())
 }
 
 /// One note by exact id, or by a unique id prefix of at least 6 characters
