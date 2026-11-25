@@ -34,6 +34,7 @@ mod financier;
 mod forecaster;
 mod goal_engine;
 mod initiative;
+mod librarian;
 mod meetings;
 mod playbook;
 mod scheduler;

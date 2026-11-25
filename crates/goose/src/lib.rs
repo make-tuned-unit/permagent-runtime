@@ -161,3 +161,7 @@ pub use sqlx;
 
 #[cfg(test)]
 pub mod test_sigabrt_handler;
+
+/// Deterministic agent stress scenarios (crates/permagent-stress); test-only.
+#[cfg(test)]
+mod stress_scenarios;
