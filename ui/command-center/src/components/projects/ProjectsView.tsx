@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale, pageInset } from '../../styles/tokens';
 import { Button, sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { Menu, MenuItem } from '../common/Popover';
@@ -353,7 +353,7 @@ projects, onOpenProject, onStatusChange }: {
         </div>}
       />
 
-      <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${space.xl}px` }}>
+      <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${pageInset.x}px` }}>
         {layout === 'table' && (
           <ProjectTable projects={tableRows} signals={signals} onOpen={onOpenProject} />
         )}

@@ -12,7 +12,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize, alpha, transition } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, transition, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -161,7 +161,7 @@ export function PeopleGraph() {
         style={{
           position: 'absolute',
           top: space.xl,
-          left: space.huge,
+          left: pageInset.x,
           zIndex: 2,
           width: 'min(240px, calc(100% - 64px))',
         }}
@@ -188,7 +188,7 @@ export function PeopleGraph() {
       )}
       {status === 'ready' && filtered.length === 0 && query.trim() !== '' && (
         <div style={{
-          position: 'absolute', top: 48, left: space.huge, zIndex: 2,
+          position: 'absolute', top: 48, left: pageInset.x, zIndex: 2,
           color: colors.textDim, fontFamily: font.body, fontSize: textSize.caption,
         }}>
           No people match that search.
@@ -204,6 +204,7 @@ export function PeopleGraph() {
           // Open, the key covers ~45% of a 660x560 graph: start collapsed.
           defaultOpen={false}
           onElement={setLegendEl}
+          style={{ left: pageInset.x }}
           gestures={PEOPLE_GESTURES}
           vocabulary={PEOPLE_VOCABULARY}
         />

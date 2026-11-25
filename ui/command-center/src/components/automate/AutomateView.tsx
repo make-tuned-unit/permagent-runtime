@@ -2,7 +2,7 @@ import { humanizeId } from '../../lib/humanLabel';
 import { useEffect, useState, useCallback, useRef, useMemo, useId } from 'react';
 import type { CSSProperties } from 'react';
 import { FiChevronRight, FiFolder, FiMessageSquare, FiSearch } from 'react-icons/fi';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
@@ -834,7 +834,7 @@ export function AutomateView() {
           </>}
         />
 
-        <div ref={scrollRootRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 32px 40px' }}>
+        <div ref={scrollRootRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${pageInset.x}px 40px` }}>
 
         {/* The top inset is a spacer, not container padding: with padding the
             sticky jump bar stuck 32px below the header and rows scrolled

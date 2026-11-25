@@ -14,7 +14,7 @@
  * and every view follows.
  */
 import type { CSSProperties, ReactNode } from 'react';
-import { font, glassSeamShadow, space, type } from '../../styles/tokens';
+import { font, glassSeamShadow, pageInset, space, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from './Glass';
 
@@ -131,7 +131,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
         // pixels wide. Let title/actions form a second row instead of
         // allowing controls to paint outside the workspace.
         flexWrap: 'wrap',
-        padding: `${VIEW_HEADER_PADDING_Y}px ${space.huge}px`,
+        padding: `${VIEW_HEADER_PADDING_Y}px ${pageInset.x}px`,
         // The bar is a fixed sibling ABOVE the scroll container, never inside
         // it — a header that scrolls away takes the view's identity with it.
         flexShrink: 0,

@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { duration, ease, font, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -439,7 +439,7 @@ export function GrowView() {
           aria-label={`${lens} view`}
           aria-busy={swapping}
           style={{
-            flex: 1, overflowY: 'auto', padding: `${space.xxxl}px ${space.huge}px`,
+            flex: 1, overflowY: 'auto', padding: `${space.xxxl}px ${pageInset.x}px`,
             display: 'flex', flexDirection: 'column', gap: space.xxxl,
             minHeight: pinnedHeight,
             opacity: swapping ? 0 : 1,

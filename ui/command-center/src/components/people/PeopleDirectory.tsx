@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { FiSliders } from 'react-icons/fi';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { GlassView } from '../common/GlassView';
 import { SolidPlane } from '../common/SolidPlane';
@@ -248,7 +248,7 @@ export function PeopleDirectory() {
   };
 
   return (
-    <GlassView style={{ padding: `${space.xxxl}px ${space.huge}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <GlassView style={{ padding: `${space.xxxl}px ${pageInset.x}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.xl }}>
         <TextField
           value={query}

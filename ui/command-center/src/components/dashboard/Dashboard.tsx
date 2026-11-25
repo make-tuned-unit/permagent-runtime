@@ -1,7 +1,7 @@
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 import { FiEdit2, FiX, FiPlus, FiRotateCcw, FiCornerRightDown } from 'react-icons/fi';
 
-import { concentric, duration, ease, font, shape, space, textSize, alpha, transition } from '../../styles/tokens';
+import { concentric, duration, ease, font, shape, space, textSize, alpha, transition, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import { useDashboard } from './useDashboard';
@@ -476,7 +476,7 @@ export function Dashboard() {
         // chrome. This names both so "shape cards into columns or rows" is not
         // a hidden feature.
         <div style={{
-          flexShrink: 0, padding: `${space.md}px ${space.huge}px`,
+          flexShrink: 0, padding: `${space.md}px ${pageInset.x}px`,
           background: colors.cyanSoft, borderBottom: `1px solid ${colors.border}`,
           fontFamily: font.body, fontSize: textSize.caption, color: colors.accentText,
           display: 'flex', alignItems: 'center', gap: space.md,
@@ -492,7 +492,7 @@ export function Dashboard() {
       {/* 28/32/40 measured close to `huge` (24) but past its ceiling — the
           space scale caps at panel-scale padding, and this is exactly that:
           round to the ceiling rather than add a step for one caller. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px` }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px ${pageInset.x}px` }}>
 
       {/* The banner slot (C8): ONE of these is on screen at a time, never both.
           Echo resurfaces a dormant Brain thread; Learn next coaches an untried

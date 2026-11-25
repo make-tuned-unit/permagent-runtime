@@ -397,6 +397,15 @@ export const space = {
 } as const;
 
 /**
+ * The page inset: the left/right edge of a top-level view. `ViewHeader` pads
+ * its title by it and every view's body must pad its content by the same value,
+ * so the content's left edge lines up under the title (glass polish, 2026-11-24:
+ * Projects and People sat 12px left of the title, Automate 8px right). A view
+ * never hand-picks its own horizontal padding; it reads `pageInset.x`.
+ */
+export const pageInset = { x: space.huge } as const;
+
+/**
  * Corner radii, rebased to what this codebase actually reaches for.
  *
  * The old scale was 6/10/14/20, and the app's single most-used radius — 8px,

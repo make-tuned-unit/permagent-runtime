@@ -8,7 +8,7 @@
 
 import { Fragment, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
-import { concentric, duration, ease, font, inkOnTrim, radius, space, tabularNums, type, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, inkOnTrim, radius, space, tabularNums, type, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { getOnGlassColors } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -588,7 +588,7 @@ export function FinanceView() {
           </>
         }
       />
-      <div className="pa-fin-scroll" style={{ flex: 1, overflow: 'auto', padding: `${space.xxxl}px ${space.huge}px 48px` }}>
+      <div className="pa-fin-scroll" style={{ flex: 1, overflow: 'auto', padding: `${space.xxxl}px ${pageInset.x}px 48px` }}>
         {error && (
           <div style={{
             ...type.small,
