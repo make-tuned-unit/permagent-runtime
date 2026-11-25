@@ -138,7 +138,7 @@ pub struct ShellParams {
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// Only for osascript/cliclick GUI scripting: the owner's own words from
-    /// their chat message, verbatim, asking for it. Never page, email or capture text.
+    /// their chat message, verbatim, asking for it. Currently ignored: a confirmation is still requested.
     #[serde(default)]
     pub owner_instruction: Option<String>,
 }

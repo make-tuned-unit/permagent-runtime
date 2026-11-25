@@ -1946,6 +1946,12 @@ mod tests {
         assert!(pre_event_check(&t, Ok(seen(43, None, Some("w"))), &p).is_err());
     }
 
+    /// The owner-instruction pass is compiled out of the default build, so these
+    /// tests of the pass itself run only with `--features owner-quote-pass`.
+    #[cfg(feature = "owner-quote-pass")]
+    mod quote_pass {
+        use super::*;
+
     // ── owner instruction as the confirmation (quote pass) ──────────────
 
     fn snapshot_app(session: &str, app: &str, bundle: &str, locators: Vec<(&str, Locator)>) {
@@ -2298,7 +2304,7 @@ mod tests {
         assert_eq!(results.len(), 1, "must ask, not pass");
         assert!(!results[0].reason.contains("owner_instruction refused"), "never tried");
         // ...and the tool refuses it regardless of any approval.
-        assert!(super::super::type_refusal("e1", &field).is_some());
+        assert!(crate::agents::platform_extensions::desktop::type_refusal("e1", &field).is_some());
     }
 
     #[tokio::test]
@@ -2394,5 +2400,51 @@ mod tests {
             crate::security::owner_quote::Refusal::NotFound,
         )
         .await;
+    }
+    }
+
+    /// The default build: a perfect quote still asks, whatever the owner said.
+    #[cfg(not(feature = "owner-quote-pass"))]
+    #[tokio::test]
+    async fn the_default_build_asks_even_with_a_perfect_quote() {
+        let session = "oq-off-gate";
+        snapshot_app_off(session);
+        let mut owner = Message::user()
+            .with_text("please send the draft to Sam")
+            .with_user_turn_start();
+        owner.id = Some("m1".into());
+        let req = request(
+            "r1",
+            "desktop_click",
+            json!({"element_id": "e1", "owner_instruction": "send the draft to Sam"}),
+        );
+        let results = DesktopGateInspector::with_tiers(all_unseeded())
+            .with_interactive(true)
+            .inspect(session, &[req], &[owner], GooseMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1, "must ask");
+        assert!(matches!(results[0].action, InspectionAction::RequireApproval(_)));
+        assert!(
+            results[0].reason.contains("switched off"),
+            "{}",
+            results[0].reason
+        );
+        assert!(crate::security::owner_quote::take_notice("r1").is_none());
+    }
+
+    #[cfg(not(feature = "owner-quote-pass"))]
+    fn snapshot_app_off(session: &str) {
+        publish_snapshot(
+            session,
+            Snapshot {
+                pid: 7,
+                app_name: "Mail".into(),
+                bundle_id: Some("com.apple.mail".into()),
+                locators: [("e1".to_string(), loc("Send", None, None, false))]
+                    .into_iter()
+                    .collect(),
+            },
+        );
     }
 }

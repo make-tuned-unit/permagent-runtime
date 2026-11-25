@@ -16,6 +16,12 @@ telemetry = []
 # [dev-dependencies]; resolver 2 keeps dev-dependency features out of their
 # normal builds. Never enable it in a build that ships.
 test-side-effect-gate = []
+# The owner-instruction pass (`security::owner_quote`): lets the owner's own chat
+# message stand in for an approval prompt. OFF in every shipping build: the
+# Opus review (Q1-Q6) found the pass unsound, so every gate asks until those
+# are fixed. A compile-time switch on purpose: not a config key, env var or
+# anything else the agent's shell could change.
+owner-quote-pass = []
 # Spectral's recognition subsystem, consumer side. Gates the RecognitionSink
 # seam (recognize() alongside every recall), per-project wing rules, the v22
 # verdict-column migration, and tool-event feed writes. Requires NO Spectral

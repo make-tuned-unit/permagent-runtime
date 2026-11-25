@@ -411,6 +411,7 @@ mod tests {
         assert!(approved && !asks);
     }
 
+    #[cfg(feature = "owner-quote-pass")]
     #[tokio::test]
     async fn buy_now_passes_on_the_owners_own_words_without_a_prompt() {
         snapshot("bg-pass", SHOP, &[(0, "Buy now", Some("desktop_purchase"))]);
@@ -445,6 +446,7 @@ mod tests {
         assert!(asks && !approved);
     }
 
+    #[cfg(feature = "owner-quote-pass")]
     #[tokio::test]
     async fn a_quote_that_only_appears_in_page_text_does_not_pass() {
         snapshot("bg-page", SHOP, &[(0, "Buy now", Some("desktop_purchase"))]);
@@ -484,6 +486,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "owner-quote-pass")]
     #[tokio::test]
     async fn a_quote_for_another_site_or_class_does_not_pass() {
         snapshot(
@@ -518,6 +521,24 @@ mod tests {
             asks && !approved,
             "an amazon quote must not buy on shop.example.com"
         );
+    }
+
+    /// The default build: the browser gate asks even with a perfect quote.
+    #[cfg(not(feature = "owner-quote-pass"))]
+    #[tokio::test]
+    async fn the_default_build_asks_even_with_a_perfect_quote() {
+        snapshot("bg-off", SHOP, &[(0, "Buy now", Some("desktop_purchase"))]);
+        let msgs = vec![owner("buy the blue mug")];
+        let (approved, asks, denied) = mixed(
+            GooseMode::Auto,
+            "bg-off",
+            click("r1", 0, Some("buy the blue mug")),
+            &msgs,
+            true,
+        )
+        .await;
+        assert!(asks && !approved && !denied);
+        assert!(owner_quote::take_notice("r1").is_none());
     }
 
     #[test]

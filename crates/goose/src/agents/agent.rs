@@ -9068,6 +9068,7 @@ mod tests {
     /// "send the draft to Sam" is submitted, persisted, and then read back by
     /// the verifier. Typed by the owner, it counts. Composed by the app (an RSS
     /// item or CRM row folded into a prompt) it does not.
+    #[cfg(feature = "owner-quote-pass")]
     #[tokio::test]
     async fn an_rss_quoted_instruction_in_a_composed_prompt_does_not_pass_but_a_typed_one_does(
     ) -> anyhow::Result<()> {

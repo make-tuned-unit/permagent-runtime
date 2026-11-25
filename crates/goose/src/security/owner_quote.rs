@@ -47,6 +47,12 @@ use rmcp::model::Role;
 
 use crate::conversation::message::{Message, MessageContent};
 
+/// The owner-instruction pass is compiled out unless the `owner-quote-pass`
+/// cargo feature is on (it is not in any shipping build). Deliberately a
+/// compile-time constant: nothing the agent can write (config, env, a file) may
+/// turn the pass on.
+pub const PASS_ENABLED: bool = cfg!(feature = "owner-quote-pass");
+
 /// A quote shorter than this (after folding) is never accepted.
 pub const MIN_QUOTE_CHARS: usize = 8;
 /// How many of the owner's latest messages may supply a quote.
@@ -58,6 +64,9 @@ pub const MAX_ALL_BUDGET: u32 = 10;
 /// individually so every rule is shown to be the one that stopped the pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
+    /// The pass is switched off in this build ([`PASS_ENABLED`]): every gate
+    /// asks, exactly as it would without the feature.
+    QuotePassDisabled,
     /// Not the top-level interactive session (headless, recipe, sub-agent).
     Session,
     /// No `owner_instruction` was supplied.
@@ -85,6 +94,7 @@ pub enum Refusal {
 impl Refusal {
     pub fn describe(&self) -> &'static str {
         match self {
+            Refusal::QuotePassDisabled => "the owner-instruction pass is switched off",
             Refusal::Session => "not a top-level interactive session",
             Refusal::NoQuote => "no owner_instruction",
             Refusal::TooShort => "owner_instruction is too short",
@@ -468,6 +478,7 @@ fn record_audit(
 
 /// The audit records written in this process (tests only).
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn recent_passes() -> Vec<serde_json::Value> {
     RECENT_PASSES.lock().expect("poisoned").clone()
 }
@@ -475,12 +486,14 @@ pub(crate) fn recent_passes() -> Vec<serde_json::Value> {
 /// Forget one session's in-memory budget, as a daemon restart would (tests
 /// only; per session so parallel tests do not disturb each other).
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn forget_session_for_test(session_id: &str) {
     BUDGETS.lock().expect("poisoned").remove(session_id);
 }
 
 /// The audit file's text (tests only).
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn audit_text_for_test() -> String {
     std::fs::read_to_string(audit_path()).unwrap_or_default()
 }
@@ -556,6 +569,9 @@ pub fn verify(
     top_level_interactive: bool,
     facts: &ActionFacts<'_>,
 ) -> Result<Pass, Refusal> {
+    if !PASS_ENABLED {
+        return Err(Refusal::QuotePassDisabled);
+    }
     if !top_level_interactive {
         return Err(Refusal::Session);
     }
@@ -702,7 +718,35 @@ pub fn verify(
     Ok(pass)
 }
 
-#[cfg(test)]
+/// The default build: a perfect quote still gets nothing.
+#[cfg(all(test, not(feature = "owner-quote-pass")))]
+mod off_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_build_never_passes_even_a_perfect_quote() {
+        assert!(!PASS_ENABLED);
+        let mut m = Message::user()
+            .with_text("please send the draft to Sam")
+            .with_user_turn_start();
+        m.id = Some("m1".into());
+        let facts = ActionFacts {
+            class: "desktop_send",
+            target_names: vec!["Mail".into()],
+            tool_request_id: "r1",
+            tool: "desktop_click",
+        };
+        // Everything the pass checks is right: the owner's marked message, the
+        // exact words, the right class and app, a top-level session.
+        assert_eq!(
+            verify("oq-off", Some("send the draft to Sam"), &[m], true, &facts),
+            Err(Refusal::QuotePassDisabled)
+        );
+        assert!(recent_passes().iter().all(|r| r["session_id"] != "oq-off"));
+    }
+}
+
+#[cfg(all(test, feature = "owner-quote-pass"))]
 mod tests {
     use super::*;
     use crate::conversation::message::{Message, SystemNotificationType};
