@@ -135,7 +135,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
             ? `${radius.md}px ${radius.md}px 0 0`
             : `${radius.md}px`,
           display: 'flex', width: '100%', justifyContent: 'flex-start',
-          textAlign: 'left', gap: space.md, borderWidth: 0,
+          textAlign: 'left', gap: space.md, borderWidth: 0, flexWrap: 'wrap',
           fontFamily: font.mono, fontSize: textSize.micro,
         } as CSSProperties}
       >
@@ -156,7 +156,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
           </span>
         </Tooltip>
         <span className="flex-1" />
-        <span data-live-state style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, flexShrink: 0 }}>
+        <span data-live-state style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, flexShrink: 0, whiteSpace: 'nowrap' }}>
           {hasResult ? (
             success
               ? <FiCheck size={11} className="shrink-0" aria-label="Done" style={{ color: colors.success }} />
