@@ -5,6 +5,7 @@
  */
 
 import type {
+  AgentHealthFields,
   Availability,
   DispatchPersona,
   LiveState,
@@ -295,4 +296,90 @@ export function engineLabel(engine: string): string {
     default:
       return engine;
   }
+}
+
+// ── Agent health: "is this agent actually working?" ─────────────────────────
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "just now", "3 hours ago", "2 days ago". Plain words, unlike the compact
+ *  `timeAgo` used elsewhere: this sentence is the whole point of the row.
+ *  `now` is injected so the sentence is testable. Empty for an unparseable time. */
+export function agoLabel(iso: string | null | undefined, now: number): string {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return '';
+  const secs = Math.max(0, Math.floor((now - t) / 1000));
+  if (secs < 90) return 'just now';
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins} minutes ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs === 1 ? '1 hour ago' : `${hrs} hours ago`;
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
+
+function shortDate(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+export interface HealthLine extends StatusLabel {
+  state: NonNullable<AgentHealthFields['health_state']>;
+}
+
+/**
+ * The one plain sentence a row shows about whether the agent works.
+ *
+ *   healthy   -> "Last worked 2 days ago"
+ *   late      -> "Late — last worked 9 days ago"
+ *   failing   -> "Stopped 6 days ago — refused: over budget"
+ *   disabled  -> "Off"
+ *   paused    -> "Paused since Nov 12 after 3 failures"
+ *   never_run -> "Never run"
+ *
+ * `null` when the daemon sent no health at all (an older daemon): silence, not
+ * an invented state. Tones are the panel's existing three: healthy reads `ok`,
+ * a problem reads `error`, and off / never-run read `unknown`.
+ */
+export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine | null {
+  const state = h.health_state;
+  if (!state) return null;
+  switch (state) {
+    case 'healthy': {
+      const when = agoLabel(h.last_success_at, now);
+      return { state, tone: 'ok', text: when ? `Last worked ${when}` : 'Running — nothing to do yet' };
+    }
+    case 'late': {
+      const when = agoLabel(h.last_success_at, now);
+      return {
+        state,
+        tone: 'error',
+        text: when ? `Late — last worked ${when}` : 'Late — has not worked on its schedule',
+      };
+    }
+    case 'failing': {
+      const since = agoLabel(h.failing_since ?? h.last_attempt_at, now);
+      const why = h.last_error_label?.trim();
+      const head = since ? `Stopped ${since}` : 'Not working';
+      return { state, tone: 'error', text: why ? `${head} — ${why}` : head };
+    }
+    case 'disabled':
+      return { state, tone: 'unknown', text: 'Off' };
+    case 'paused': {
+      const on = shortDate(h.paused_at);
+      const n = h.consecutive_failures ?? 0;
+      const after = n > 0 ? ` after ${n} failure${n === 1 ? '' : 's'}` : '';
+      return { state, tone: 'error', text: `Paused${on ? ` since ${on}` : ''}${after}` };
+    }
+    case 'never_run':
+      return { state, tone: 'unknown', text: 'Never run' };
+  }
+}
+
+/** A row that needs the owner's eye (drives the row's `problem` tone). */
+export function healthNeedsAttention(h: AgentHealthFields): boolean {
+  return h.health_state === 'failing' || h.health_state === 'late' || h.health_state === 'paused';
 }

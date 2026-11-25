@@ -389,6 +389,27 @@ async function connect(): Promise<void> {
               kind?: string; message?: string; subject?: string;
               url?: string; link?: string; source_url?: string;
             };
+            // The daily "an agent stopped working" notice (daemon
+            // `agent_health_sweep`). `subject` is the first failing agent's id:
+            // clicking opens that agent's page in Settings → Agents, where the
+            // row says what stopped and why. Not an Echo nudge, so it follows
+            // the "System messages" preference, not the Watcher's.
+            if (p.kind === 'agent_health') {
+              if (prefs.system) {
+                const [headline, ...rest] = (p.message ?? 'An agent stopped working').split('\n');
+                const agentId = p.subject;
+                push({
+                  kind: 'system',
+                  title: headline,
+                  body: rest.join('\n') || 'Open Settings → Agents to see what stopped.',
+                  onActivate: () => {
+                    if (agentId) useCommandCenter.getState().openAgentSettings(agentId);
+                  },
+                  tone: 'danger',
+                });
+              }
+              break;
+            }
             if (p.kind === 'council_suggestion') {
               if (prefs.echo) {
                 push({

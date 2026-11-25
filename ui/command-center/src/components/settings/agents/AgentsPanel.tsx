@@ -20,6 +20,8 @@ import {
   EMPTY_SPEND_NOTE,
   engineLabel,
   gateRowHint,
+  healthNeedsAttention,
+  healthStatusLine,
   grantsNotEnforcedNote,
   grantsSummary,
   liveStatusChip,
@@ -48,7 +50,9 @@ import {
   saveGrants,
   saveSecret,
   type AgentDetail,
+  type AgentHealthFields,
   type BackgroundWorker,
+  type PipelineHealth,
   type LiveState,
   type Capability,
   type DispatchPersona,
@@ -776,6 +780,9 @@ export function AgentsPanel({ goto }: PanelProps) {
   const { colors } = useTheme();
   const [roster, setRoster] = useState<RosterResponse | null>(null);
   const rosterGeneration = useRef(0);
+  // Health sentences ("Last worked 2 days ago") are relative to this, refreshed
+  // each time the roster is read.
+  const [now, setNow] = useState(() => Date.now());
   const [query, setQuery] = useState('');
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
   const [error, setError] = useState<string | null>(null);
@@ -826,7 +833,9 @@ export function AgentsPanel({ goto }: PanelProps) {
           workers,
           dispatch_roster: Array.isArray(r?.dispatch_roster) ? r.dispatch_roster : [],
           capabilities: Array.isArray(r?.capabilities) ? r.capabilities : [],
+          pipelines: Array.isArray(r?.pipelines) ? r.pipelines : [],
         });
+        setNow(Date.now());
         setError(null);
         loadRecentActivity(workers);
       })
@@ -953,6 +962,7 @@ export function AgentsPanel({ goto }: PanelProps) {
               worker={worker}
               activity={recentActivity[worker.id]}
               onOpen={() => setSelectedId(worker.id)}
+              now={now}
             />
           ))}
           {roster.workers.length === 0 && (
@@ -960,6 +970,19 @@ export function AgentsPanel({ goto }: PanelProps) {
           )}
         </div>
       </Section>
+
+      {(roster.pipelines ?? []).length > 0 && (
+        <Section
+          title="Pipelines"
+          sub="Work that is not one agent but still has to arrive: transcripts, meeting write-ups and briefings."
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+            {(roster.pipelines ?? []).filter(p => matches(p.display_name)).map(p => (
+              <PipelineRow key={p.id} pipeline={p} now={now} />
+            ))}
+          </div>
+        </Section>
+      )}
 
       <Section
         title="Agents that take on goals"
@@ -1014,8 +1037,24 @@ export function AgentsPanel({ goto }: PanelProps) {
  *  place on/off is shown; the live-status chip beside it never repeats it
  *  (see `liveStatusChip`, which narrows a bare "on"/"off" daemon value to a
  *  different word — Running/Idle — for exactly that reason). */
-function GateChip({ id, gate }: { id: string; gate: AgentGate | null }) {
+function GateChip({ id, gate, healthOff = false }: { id: string; gate: AgentGate | null; healthOff?: boolean }) {
   const { colors } = useTheme();
+  // `healthOff`: the daemon says this agent is off through a switch that is not
+  // a boolean gate (the Librarian's schedule). "Always on" beside "Off" would
+  // be two contradictory facts on one row.
+  if (!gate && healthOff) {
+    return (
+      <span
+        data-testid={`gate-chip-${id}`}
+        style={{
+          ...type.label, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill,
+          border: `1px solid ${colors.border}`, color: colors.textDim, fontFamily: font.body,
+        }}
+      >
+        off
+      </span>
+    );
+  }
   if (!gate) {
     return (
       <span
@@ -1064,12 +1103,44 @@ function RecentActivityLine({ activity }: { activity: RecentActivityState | unde
   );
 }
 
-function WorkerRow({ worker, activity, onOpen }: {
+/** "Is this agent actually working?" as one plain line, in the panel's existing
+ *  tones. Renders nothing for a daemon that sends no health (an older one). */
+function HealthLine({ id, health, now }: { id: string; health: AgentHealthFields; now: number }) {
+  const { colors } = useTheme();
+  const line = healthStatusLine(health, now);
+  if (!line) return null;
+  return (
+    <div
+      data-testid={`health-line-${id}`}
+      data-health-state={line.state}
+      style={{
+        fontSize: textSize.micro, marginTop: space.xs, color: toneColor(line.tone, colors),
+        fontWeight: line.tone === 'error' ? 600 : 400,
+      }}
+    >
+      {line.text}
+    </div>
+  );
+}
+
+function PipelineRow({ pipeline, now }: { pipeline: PipelineHealth; now: number }) {
+  return (
+    <ListRow
+      testId={`pipeline-row-${pipeline.id}`}
+      tone={healthNeedsAttention(pipeline) ? 'problem' : 'default'}
+      title={pipeline.display_name}
+      detail={<HealthLine id={pipeline.id} health={pipeline} now={now} />}
+    />
+  );
+}
+
+function WorkerRow({ worker, activity, onOpen, now }: {
   worker: BackgroundWorker;
   activity: RecentActivityState | undefined;
   onOpen: () => void;
+  now: number;
 }) {
-  const problem = worker.live_state.status === 'unavailable';
+  const problem = worker.live_state.status === 'unavailable' || healthNeedsAttention(worker);
   const gate = readAgentGate(worker);
   return (
     <ListRow
@@ -1078,11 +1149,12 @@ function WorkerRow({ worker, activity, onOpen }: {
       tone={problem ? 'problem' : 'default'}
       icon={<AgentPortrait agentId={worker.id} size={28} />}
       title={worker.display_name}
-      chip={<GateChip id={worker.id} gate={gate} />}
+      chip={<GateChip id={worker.id} gate={gate} healthOff={worker.health_state === 'disabled'} />}
       status={<LiveStatusPill id={worker.id} live={worker.live_state} gate={gate} />}
       detail={
         <>
           <div>{workerSummary(worker)}</div>
+          <HealthLine id={worker.id} health={worker} now={now} />
           <div style={{ fontSize: textSize.micro, marginTop: space.xs }} data-testid={`worker-row-${worker.id}-activity`}>
             <RecentActivityLine activity={activity} />
           </div>

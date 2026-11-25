@@ -27,7 +27,41 @@ export interface AgentGateWire {
   enabled: boolean;
 }
 
-export interface BackgroundWorker {
+/** The derived health of one agent. `never_run` is distinct from `healthy`:
+ *  an agent that has produced nothing must not read as working. */
+export type AgentHealthState = 'healthy' | 'late' | 'failing' | 'disabled' | 'paused' | 'never_run';
+
+/**
+ * Health fields the daemon flattens onto every roster row and pipeline (see
+ * `agent_health.rs`). All optional: a daemon OLDER than this app sends none of
+ * them, and the row must then show no health line at all rather than a
+ * made-up "never run".
+ */
+export interface AgentHealthFields {
+  health_state?: AgentHealthState;
+  last_success_at?: string | null;
+  last_attempt_at?: string | null;
+  /** Closed vocabulary on the daemon (`refused`, `over_budget`, ...), never raw error text. */
+  last_error_class?: string | null;
+  /** Plain words for `last_error_class`, e.g. "refused: over budget". */
+  last_error_label?: string | null;
+  consecutive_failures?: number;
+  /** When the current failure streak began. */
+  failing_since?: string | null;
+  paused_at?: string | null;
+  paused_reason?: string | null;
+  /** "weekly", "daily", ... or null for an event-driven agent. */
+  expected_cadence?: string | null;
+  expected_cadence_secs?: number | null;
+}
+
+/** A pipeline that fails like an agent but is not a roster worker. */
+export interface PipelineHealth extends AgentHealthFields {
+  id: string;
+  display_name: string;
+}
+
+export interface BackgroundWorker extends AgentHealthFields {
   id: string;
   display_name: string;
   /** One plain sentence, what this does for the user — the roster row's
@@ -115,6 +149,8 @@ export interface RosterResponse {
   workers: BackgroundWorker[];
   dispatch_roster: DispatchPersona[];
   capabilities: Capability[];
+  /** Absent from a daemon older than agent health. */
+  pipelines?: PipelineHealth[];
 }
 
 export type AgentDetail =

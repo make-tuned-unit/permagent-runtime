@@ -20,6 +20,9 @@ import {
   firstSentence,
   workerSummary,
   liveStatusChip,
+  agoLabel,
+  healthStatusLine,
+  healthNeedsAttention,
 } from './agentsPanel';
 
 describe('liveStateLabel', () => {
@@ -351,5 +354,55 @@ describe('liveStatusChip', () => {
       const chip = liveStatusChip(s);
       expect(['Enabled', 'No live signal', 'Off', 'Unknown']).toContain(chip.label);
     }
+  });
+});
+
+
+describe('healthStatusLine', () => {
+  const NOW = Date.parse('2026-11-24T12:00:00Z');
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+  const DAY = 86_400_000;
+
+  it('says one plain sentence per state, in the panel tones', () => {
+    expect(healthStatusLine({ health_state: 'healthy', last_success_at: ago(2 * DAY) }, NOW)).toEqual({
+      state: 'healthy', tone: 'ok', text: 'Last worked 2 days ago',
+    });
+    expect(healthStatusLine({ health_state: 'late', last_success_at: ago(9 * DAY) }, NOW)).toEqual({
+      state: 'late', tone: 'error', text: 'Late — last worked 9 days ago',
+    });
+    expect(
+      healthStatusLine({ health_state: 'failing', failing_since: ago(6 * DAY), last_error_label: 'refused: over budget' }, NOW),
+    ).toEqual({ state: 'failing', tone: 'error', text: 'Stopped 6 days ago — refused: over budget' });
+    expect(healthStatusLine({ health_state: 'disabled' }, NOW)).toEqual({ state: 'disabled', tone: 'unknown', text: 'Off' });
+    expect(
+      healthStatusLine({ health_state: 'paused', paused_at: '2026-11-12T10:00:00Z', consecutive_failures: 3 }, NOW),
+    ).toEqual({ state: 'paused', tone: 'error', text: 'Paused since Nov 12 after 3 failures' });
+    expect(healthStatusLine({ health_state: 'never_run' }, NOW)).toEqual({ state: 'never_run', tone: 'unknown', text: 'Never run' });
+  });
+
+  it('is null for a daemon that sends no health, never an invented state', () => {
+    expect(healthStatusLine({}, NOW)).toBeNull();
+  });
+
+  it('degrades gracefully when a field is missing', () => {
+    expect(healthStatusLine({ health_state: 'failing' }, NOW)?.text).toBe('Not working');
+    expect(healthStatusLine({ health_state: 'failing', last_attempt_at: ago(3 * DAY) }, NOW)?.text).toBe('Stopped 3 days ago');
+    expect(healthStatusLine({ health_state: 'paused', consecutive_failures: 1 }, NOW)?.text).toBe('Paused after 1 failure');
+    expect(healthStatusLine({ health_state: 'healthy' }, NOW)?.text).toBe('Running — nothing to do yet');
+    expect(healthStatusLine({ health_state: 'late' }, NOW)?.text).toBe('Late — has not worked on its schedule');
+  });
+
+  it('flags only failing, late and paused as needing attention', () => {
+    for (const s of ['failing', 'late', 'paused'] as const) expect(healthNeedsAttention({ health_state: s })).toBe(true);
+    for (const s of ['healthy', 'disabled', 'never_run'] as const) expect(healthNeedsAttention({ health_state: s })).toBe(false);
+    expect(healthNeedsAttention({})).toBe(false);
+  });
+
+  it('agoLabel is plain words and tolerates bad input', () => {
+    expect(agoLabel(ago(10_000), NOW)).toBe('just now');
+    expect(agoLabel(ago(3 * 3_600_000), NOW)).toBe('3 hours ago');
+    expect(agoLabel(ago(DAY), NOW)).toBe('1 day ago');
+    expect(agoLabel('not a date', NOW)).toBe('');
+    expect(agoLabel(null, NOW)).toBe('');
   });
 });
