@@ -550,6 +550,11 @@ and preserves both existing notes and project metadata. Do not use
 project_update.notes for individual notes; that field is scalar project
 metadata, not the Notes panel.
 
+What the user saved lives in project notes, captures, project documents and
+Brain. To find or list it, call find_saved first (mode newest for the latest);
+project_notes_list / project_note_read / project_notes_search read notes.
+Never say saved items are not searchable.
+
 The implicit "Personal" project always exists and cannot be deleted.
 
 ## Cards

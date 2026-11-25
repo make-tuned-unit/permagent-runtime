@@ -792,6 +792,11 @@ impl ProjectManagerClient {
                 project_update.notes for individual notes; that field is scalar project
                 metadata, not the Notes panel.
 
+                What the user saved lives in project notes, captures, project documents and
+                Brain. To find or list it, call find_saved first (mode newest for the latest);
+                project_notes_list / project_note_read / project_notes_search read notes.
+                Never say saved items are not searchable.
+
                 The implicit "Personal" project always exists and cannot be deleted.
 
                 ## Cards
@@ -4447,6 +4452,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad.is_error, Some(true));
+    }
+
+    /// 2026-11-25: Henry told the owner project notes and Brain were "not
+    /// searchable by voice or chat" because nothing told him where saved things
+    /// live. The extension's instructions (in the chat prompt whenever the
+    /// project manager is loaded, and not in a scoped CLI prompt) must name the
+    /// four stores and the tool to start with, and forbid that answer.
+    #[tokio::test]
+    async fn the_instructions_say_where_saved_things_live_and_which_tool_to_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_project_manager_client(dir.path().to_path_buf());
+        let instructions = client
+            .get_info()
+            .and_then(|i| i.instructions.clone())
+            .unwrap_or_default();
+        for needle in [
+            "project notes, captures, project documents and",
+            "find_saved first",
+            "Never say saved items are not searchable",
+        ] {
+            assert!(instructions.contains(needle), "missing {needle:?}");
+        }
     }
 
     #[test]
