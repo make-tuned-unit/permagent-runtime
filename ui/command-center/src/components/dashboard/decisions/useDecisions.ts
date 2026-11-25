@@ -217,10 +217,14 @@ export function useDecisions() {
       };
       ws.onerror = () => ws?.close();
       ws.onclose = () => {
-        if (!closed) retry = setTimeout(connect, 3000);
+        if (!closed) retry = setTimeout(start, 3000);
       };
     };
-    connect();
+    // A failed token load or URL build is a retry, not an unhandled rejection.
+    const start = () => {
+      void connect().catch(() => { if (!closed) retry = setTimeout(start, 3000); });
+    };
+    start();
 
     return () => {
       closed = true;

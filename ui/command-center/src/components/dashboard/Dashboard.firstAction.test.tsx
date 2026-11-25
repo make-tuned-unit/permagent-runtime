@@ -9,7 +9,7 @@ import { useCommandCenter } from '../../lib/store';
 import { setTheme } from '../../styles/tokens';
 
 const fixture = vi.hoisted(() => ({ sessions: 0, memories: 0, layout: null as DashboardLayoutData | null, persist: vi.fn(), loaded: true }));
-vi.mock('../../lib/api', () => ({ api: { setActiveWorkspace: vi.fn(async () => {}) }, apiFetch: vi.fn(async () => ({
+vi.mock('../../lib/api', () => ({ eventsWsUrl: () => new Promise<string>(() => {}), api: { setActiveWorkspace: vi.fn(async () => {}) }, apiFetch: vi.fn(async () => ({
   learn_next: [{ id: 'brain', display_name: 'Brain', what_it_does: 'Recall your memories.', tab: 'brain' }],
   totals: { used: 0, teachable: 8 },
 })) }));
