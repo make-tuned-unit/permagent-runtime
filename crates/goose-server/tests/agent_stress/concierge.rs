@@ -176,7 +176,7 @@ fn c4_empty_inbox_and_the_ten_message_cap() {
         let ids: Vec<&'static str> = (0..25).map(|i| &*Box::leak(format!("m{i}").into_boxed_str())).collect();
         let many: Vec<M> = ids
             .iter()
-            .map(|id| m(id, "Pat <pat@x.example>", "Question", "can you help"))
+            .map(|id| m(*id, "Pat <pat@x.example>", "Question", "can you help"))
             .collect();
         let server = gmail(&many, None).await;
         let got = reader("tok", &server).fetch_unread(10).await.unwrap();
