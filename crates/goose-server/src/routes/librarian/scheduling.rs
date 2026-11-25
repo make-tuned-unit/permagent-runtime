@@ -143,11 +143,16 @@ fn parse_schedule_time(schedule: &LibrarianSchedule) -> Option<(u32, u32, u32)> 
 }
 
 fn is_in_window(schedule: &LibrarianSchedule) -> bool {
+    is_in_window_at(schedule, chrono::Local::now())
+}
+
+/// [`is_in_window`] with the clock injected (stress suite seam; production
+/// passes `Local::now()`).
+pub fn is_in_window_at(schedule: &LibrarianSchedule, now: chrono::DateTime<chrono::Local>) -> bool {
     let (sh, sm, dur) = match parse_schedule_time(schedule) {
         Some(v) => v,
         None => return false,
     };
-    let now = chrono::Local::now();
     let today = now.date_naive();
     let naive_start = today.and_hms_opt(sh, sm, 0).unwrap_or_default();
     let tz = now.timezone();

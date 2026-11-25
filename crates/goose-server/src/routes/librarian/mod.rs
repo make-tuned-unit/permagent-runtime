@@ -10,6 +10,7 @@ mod scheduling;
 
 // Re-export types used by external callers (state.rs, tests).
 pub use scheduling::librarian_scheduler_loop;
+pub use scheduling::{is_in_window_at, LibrarianSchedule};
 
 use std::sync::Arc;
 
