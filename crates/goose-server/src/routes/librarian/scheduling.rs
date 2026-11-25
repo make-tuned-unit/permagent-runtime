@@ -45,6 +45,12 @@ fn schedule_path() -> std::path::PathBuf {
     permagent::config::paths::Paths::in_data_dir("librarian_schedule.json")
 }
 
+/// Whether the Librarian's schedule is switched on. Read by the agent-health
+/// roster to derive `disabled` (the loop itself ticks either way).
+pub fn schedule_enabled() -> bool {
+    load_schedule().enabled
+}
+
 fn load_schedule() -> LibrarianSchedule {
     let path = schedule_path();
     match std::fs::read_to_string(&path) {
@@ -382,6 +388,16 @@ async fn warm_and_run(schedule: &LibrarianSchedule, keep_alive_secs: u64) -> Res
     .await
     {
         Ok(outcome) => {
+            // The agent-health record is written HERE, where the failed count
+            // is known: `Ok(described = 0)` hides an all-failed page.
+            permagent::agent_health::record_global(
+                "librarian",
+                batch_health_outcome(
+                    outcome.described,
+                    outcome.failed,
+                    outcome.last_error.as_deref(),
+                ),
+            );
             if outcome.more_pending {
                 tracing::info!(
                     described = outcome.described,
@@ -492,6 +508,40 @@ async fn resolve_atom_provider() -> Option<std::sync::Arc<dyn permagent::provide
         .ok()
 }
 
+/// How a batch ended, for the agent-health record. The record is written only
+/// when the window opens and a batch actually runs; the "off" state is derived
+/// from the schedule's `enabled` flag at read time, so a disabled Librarian
+/// (it ticks every 60 s) writes nothing.
+///
+/// A page in which every describe failed returns `Ok` with `described == 0`;
+/// that is a failure, not a clean pass, and it must not clear a failure streak.
+fn batch_health_outcome(
+    described: usize,
+    failed: usize,
+    last_error: Option<&str>,
+) -> permagent::agent_health::Outcome {
+    use permagent::agent_health::{classify_error, ErrorClass, Outcome};
+    if described > 0 {
+        Outcome::Produced {
+            artifact: "memory descriptions",
+        }
+    } else if failed > 0 {
+        Outcome::Failed {
+            class: match last_error.map(classify_error) {
+                Some(ErrorClass::Other) | None => ErrorClass::ProviderError,
+                Some(class) => class,
+            },
+        }
+    } else {
+        Outcome::CleanPass
+    }
+}
+
+/// A batch that could not start (warm-load or batch error).
+fn librarian_failure_outcome(error: &str) -> permagent::agent_health::Outcome {
+    permagent::agent_health::Outcome::failed_from(error)
+}
+
 /// Backoff after `n` consecutive failed Librarian batch runs.
 ///
 /// Doubles from one minute and caps at 30, so a window with a dead endpoint
@@ -573,6 +623,10 @@ pub async fn librarian_scheduler_loop() {
                     tracing::info!(described = n, "Librarian scheduled batch complete");
                 }
                 Err(e) => {
+                    permagent::agent_health::record_global(
+                        "librarian",
+                        librarian_failure_outcome(&e.to_string()),
+                    );
                     consecutive_failures = consecutive_failures.saturating_add(1);
                     let delay = librarian_retry_backoff(consecutive_failures);
                     next_attempt = Some(tokio::time::Instant::now() + delay);
@@ -857,6 +911,51 @@ mod backoff_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_is_produced_clean_or_failed_by_what_it_described_and_what_failed() {
+        use permagent::agent_health::{ErrorClass, Outcome};
+        assert_eq!(
+            batch_health_outcome(12, 3, None),
+            Outcome::Produced {
+                artifact: "memory descriptions"
+            }
+        );
+        assert_eq!(batch_health_outcome(0, 0, None), Outcome::CleanPass);
+        // Every describe on the page failed: Ok(0) from the batch, FAILED here.
+        assert_eq!(
+            batch_health_outcome(0, 20, Some("connection refused: 127.0.0.1:11434")),
+            Outcome::Failed {
+                class: ErrorClass::Unreachable
+            }
+        );
+        assert_eq!(
+            batch_health_outcome(0, 1, Some("malformed output")),
+            Outcome::Failed {
+                class: ErrorClass::ProviderError
+            }
+        );
+        assert_eq!(
+            librarian_failure_outcome("connection refused"),
+            Outcome::Failed {
+                class: ErrorClass::Unreachable
+            }
+        );
+    }
+
+    /// The live state: the Librarian's schedule is off (disabled in config) and
+    /// 3,500 memories sit undescribed. The state is derived from the switch, so
+    /// no row is written while the loop ticks every minute.
+    #[test]
+    fn a_disabled_librarian_reads_disabled_whatever_its_history() {
+        use permagent::agent_health::{build_view, HealthRow, HealthState, LiveFacts};
+        let live = LiveFacts {
+            enabled: Some(false),
+            paused: false,
+        };
+        let view = build_view("librarian", &HealthRow::default(), live, chrono::Utc::now());
+        assert_eq!(view.state, HealthState::Disabled);
+    }
 
     /// The keep_alive the batch asks Ollama for must NOT scale with the window.
     /// At `duration_minutes * 60` a 240-minute window pinned the model on the

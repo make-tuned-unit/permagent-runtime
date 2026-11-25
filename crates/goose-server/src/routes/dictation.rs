@@ -205,8 +205,66 @@ fn unavailable_provision_response() -> Json<ProvisionResponse> {
     })
 }
 
+/// Header the meeting pump sets so its transcription failures are recorded
+/// apart from push-to-talk dictation (one writer's success must not hide
+/// another's failure).
+const SOURCE_HEADER: &str = "x-permagent-source";
+
+fn health_id_for(headers: &axum::http::HeaderMap) -> &'static str {
+    if headers
+        .get(SOURCE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("meeting"))
+    {
+        permagent::agent_health::MEETING_TRANSCRIPTION_ID
+    } else {
+        permagent::agent_health::TRANSCRIPTION_ID
+    }
+}
+
 async fn transcribe_handler(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    multipart: Multipart,
+) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
+    let health_id = health_id_for(&headers);
+    let result = transcribe_request(multipart).await;
+    // The deliverable of dictation and of meeting recordings is a transcript.
+    // A request that came back 200 with no text, or never reached the model
+    // (bad multipart, no model), used to leave no trace anywhere.
+    // Spawned: the health write must never sit on the dictation path.
+    let outcome = transcribe_outcome(&result);
+    tokio::spawn(async move {
+        if let Ok(pool) = state.session_manager().pool_clone().await {
+            permagent::agent_health::record(&pool, health_id, outcome).await;
+        }
+    });
+    result
+}
+
+/// How a transcription request ended, for the agent-health record.
+fn transcribe_outcome(
+    result: &Result<Json<TranscribeResponse>, (StatusCode, String)>,
+) -> permagent::agent_health::Outcome {
+    use permagent::agent_health::{ErrorClass, Outcome};
+    match result {
+        // Exact digital silence returns `Ok("")` BEFORE the model runs, and that
+        // is what a missing mic or screen-capture permission looks like. It
+        // proves nothing about the model, so it must not clear a failure streak.
+        Ok(json) if json.0.text.trim().is_empty() => Outcome::NothingDue,
+        Ok(_) => Outcome::Produced {
+            artifact: "transcript",
+        },
+        Err((StatusCode::SERVICE_UNAVAILABLE, _)) => Outcome::Failed {
+            class: ErrorClass::NotConfigured,
+        },
+        Err(_) => Outcome::Failed {
+            class: ErrorClass::TranscriptionFailed,
+        },
+    }
+}
+
+async fn transcribe_request(
     mut multipart: Multipart,
 ) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
     // One clip per request — take the first multipart field.
@@ -326,5 +384,57 @@ mod tests {
             }
             Ok(_) => panic!("dictation must stay unavailable without local inference"),
         }
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use permagent::agent_health::{ErrorClass, Outcome};
+
+    #[test]
+    fn a_transcript_is_the_artifact_and_every_refusal_is_a_classified_failure() {
+        let ok = Ok(Json(TranscribeResponse {
+            text: "hello".into(),
+        }));
+        assert_eq!(
+            transcribe_outcome(&ok),
+            Outcome::Produced {
+                artifact: "transcript"
+            }
+        );
+        let silent = Ok(Json(TranscribeResponse { text: "  ".into() }));
+        assert_eq!(transcribe_outcome(&silent), Outcome::NothingDue);
+
+        // The pump and push-to-talk are recorded under different ids.
+        let mut meeting = axum::http::HeaderMap::new();
+        meeting.insert(SOURCE_HEADER, "meeting".parse().unwrap());
+        assert_eq!(
+            health_id_for(&meeting),
+            permagent::agent_health::MEETING_TRANSCRIPTION_ID
+        );
+        assert_eq!(
+            health_id_for(&axum::http::HeaderMap::new()),
+            permagent::agent_health::TRANSCRIPTION_ID
+        );
+        // The pump posts text parts before the audio, so the route reads a
+        // text field as the clip and the real audio never arrives (a decode
+        // failure, still a `TranscriptionFailed`).
+        let bad: Result<Json<TranscribeResponse>, _> =
+            Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
+        assert_eq!(
+            transcribe_outcome(&bad),
+            Outcome::Failed {
+                class: ErrorClass::TranscriptionFailed
+            }
+        );
+        let unconfigured: Result<Json<TranscribeResponse>, _> =
+            Err((StatusCode::SERVICE_UNAVAILABLE, "x".to_string()));
+        assert_eq!(
+            transcribe_outcome(&unconfigured),
+            Outcome::Failed {
+                class: ErrorClass::NotConfigured
+            }
+        );
     }
 }

@@ -10,7 +10,7 @@
 // always-works path.
 
 import { useSyncExternalStore } from 'react';
-import { eventsWsUrl } from './api';
+import { apiFetch, eventsWsUrl } from './api';
 import { wireEventType } from './wireEvent';
 import { navigateToTool, useCommandCenter } from './store';
 
@@ -260,6 +260,40 @@ export function ensureNotificationStream(): void {
   if (started) return;
   started = true;
   connect();
+  void surfacePendingAgentHealth();
+}
+
+/** The daily "an agent stopped working" notice is a transient event, so an app
+ *  that was closed when it fired never saw it. The daemon keeps it PENDING
+ *  until a client acknowledges it; ask on launch and show it, and acknowledge
+ *  when the owner opens it. The same notice from the live event is shown once. */
+let shownAgentHealth: string | null = null;
+
+function showAgentHealthNotice(headline: string, body: string, agentId: string | undefined): void {
+  const key = `${headline}\n${body}`;
+  if (shownAgentHealth === key) return;
+  shownAgentHealth = key;
+  push({
+    kind: 'system',
+    title: headline,
+    body: body || 'Open Settings → Agents to see what stopped.',
+    onActivate: () => {
+      void apiFetch('/api/agents/health/notice/ack', { method: 'POST' }).catch(() => {});
+      if (agentId) useCommandCenter.getState().openAgentSettings(agentId);
+    },
+    tone: 'danger',
+  });
+}
+
+export async function surfacePendingAgentHealth(): Promise<void> {
+  try {
+    const r = await apiFetch<{ pending: { title: string; body: string; subject: string } | null }>(
+      '/api/agents/health/notice',
+    );
+    if (r?.pending && getNotificationPrefs().system) {
+      showAgentHealthNotice(r.pending.title, r.pending.body, r.pending.subject || undefined);
+    }
+  } catch { /* unpaired or an older daemon: nothing pending to show */ }
 }
 
 async function connect(): Promise<void> {
@@ -389,6 +423,18 @@ async function connect(): Promise<void> {
               kind?: string; message?: string; subject?: string;
               url?: string; link?: string; source_url?: string;
             };
+            // The daily "an agent stopped working" notice (daemon
+            // `agent_health_sweep`). `subject` is the first failing agent's id:
+            // clicking opens that agent's page in Settings → Agents, where the
+            // row says what stopped and why. Not an Echo nudge, so it follows
+            // the "System messages" preference, not the Watcher's.
+            if (p.kind === 'agent_health') {
+              if (prefs.system) {
+                const [headline, ...rest] = (p.message ?? 'An agent stopped working').split('\n');
+                showAgentHealthNotice(headline, rest.join('\n'), p.subject);
+              }
+              break;
+            }
             if (p.kind === 'council_suggestion') {
               if (prefs.echo) {
                 push({

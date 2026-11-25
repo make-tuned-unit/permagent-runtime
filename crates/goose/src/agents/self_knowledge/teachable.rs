@@ -294,6 +294,15 @@ pub fn proactive_learn_next_hint() -> Option<String> {
         tracing::warn!(target: "onboarding", "failed to persist learn-next offer cursor: {e}");
     }
 
+    // The hint was offered to the model; whether the model raised it is not
+    // observable here, so the artifact is named for what it is.
+    crate::agent_health::record_global(
+        "onboarding_coach",
+        crate::agent_health::Outcome::Produced {
+            artifact: "feature hint offered",
+        },
+    );
+
     Some(format!(
         "Onboarding nudge (once — never nag): the user has not tried **{name}** yet. {what}. \
          {why}. If it fits naturally in this conversation and you have not already raised it, \

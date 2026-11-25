@@ -3690,6 +3690,10 @@ impl SessionStorage {
                     if version < 63 {
                         spectral_schema::migrate_v62_to_v63(&self.pool).await?;
                     }
+                    // v64: agent health records + daily notice dedupe state.
+                    if version < 64 {
+                        spectral_schema::migrate_v63_to_v64(&self.pool).await?;
+                    }
                     // Version-independent safety net for recognition columns.
                     // The always-on v23 above can stamp schema_version past the
                     // cfg-gated `version < 22` migration, leaving a feature-off DB
@@ -3717,6 +3721,10 @@ impl SessionStorage {
                     // columns above — a version gate is exactly how that one
                     // went missing in production.
                     spectral_schema::apply_briefings_schema(&self.pool).await?;
+                    // Version-independent for the same reason: agent health's
+                    // tables (v64) must exist on every boot, whatever the
+                    // recorded version, or `record` drops silently.
+                    crate::agent_health::apply_schema(&self.pool).await?;
 
                     // Version-independent: Council tables. Applied by table
                     // existence every boot so a DB already past v50 still

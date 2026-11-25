@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::state::AppState;
+use permagent::agent_health::Outcome as HealthOutcome;
 
 const TICK: Duration = Duration::from_secs(3 * 3600);
 const STARTUP_DELAY: Duration = Duration::from_secs(240);
@@ -78,6 +79,28 @@ impl Budget {
         if let (Some(p), Ok(s)) = (Self::path(), serde_json::to_string(self)) {
             let _ = std::fs::write(p, s);
         }
+    }
+}
+
+/// The Concierge's id on the roster (`CONCIERGE_FEATURE_ID`).
+const CONCIERGE_AGENT_ID: &str = "concierge";
+
+/// How a triage pass over a read inbox ended. A digest is the artifact (the
+/// draft cards were filed and the owner was told); an empty inbox is idle. A
+/// tick that never reads the inbox (off, quiet hours, no token) records
+/// nothing at all, so an enabled Concierge that was never connected reads
+/// "never run" instead of looking healthy.
+fn triage_outcome(counted: &Option<(String, usize)>) -> HealthOutcome {
+    match counted {
+        // A digest that filed no card at all (every sink write failed) is a
+        // storage failure, not a delivered triage.
+        Some((_, 0)) => HealthOutcome::Failed {
+            class: permagent::agent_health::ErrorClass::Storage,
+        },
+        Some(_) => HealthOutcome::Produced {
+            artifact: "triage digest",
+        },
+        None => HealthOutcome::CleanPass,
     }
 }
 
@@ -141,15 +164,19 @@ pub fn spawn(_state: Arc<AppState>) {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::debug!(target: "permagentd::concierge", "inbox read skipped: {e}");
+                    permagent::agent_health::record_global(
+                        CONCIERGE_AGENT_ID,
+                        HealthOutcome::failed_from(&e),
+                    );
                     continue;
                 }
             };
 
             let sink = permagent::decision_inbox::escalate::global_decision_sink();
-            if triage_once(&messages, sink.as_ref(), ComposeMode::LocalModel)
-                .await
-                .is_some()
-            {
+            let counted =
+                triage_once_counted(&messages, sink.as_ref(), ComposeMode::LocalModel).await;
+            permagent::agent_health::record_global(CONCIERGE_AGENT_ID, triage_outcome(&counted));
+            if counted.is_some() {
                 budget.last_delivered = Some(now.to_rfc3339());
                 budget.save();
             }
@@ -162,11 +189,25 @@ pub fn spawn(_state: Arc<AppState>) {
 /// the Notification Router. Returns the digest text when something surfaced, or
 /// `None` when nothing cleared the bar (stay silent). Split from the fetch so it
 /// is fully unit-testable with an in-memory sink and no network.
+#[cfg(test)]
 pub async fn triage_once(
     messages: &[InboxMessage],
     sink: &dyn DecisionSink,
     mode: ComposeMode,
 ) -> Option<String> {
+    triage_once_counted(messages, sink, mode)
+        .await
+        .map(|(digest, _filed)| digest)
+}
+
+/// [`triage_once`] plus how many draft cards were actually FILED. A digest
+/// that names N drafts while every card write failed is not a delivered
+/// triage, and the health record must be able to tell.
+pub async fn triage_once_counted(
+    messages: &[InboxMessage],
+    sink: &dyn DecisionSink,
+    mode: ComposeMode,
+) -> Option<(String, usize)> {
     let plans = plan_triage(messages);
     let mut proposals: Vec<TriageProposal> = Vec::new();
     for plan in &plans {
@@ -209,7 +250,7 @@ pub async fn triage_once(
         drafts = recorded.len(),
         "emitted inbox-triage digest"
     );
-    Some(digest)
+    Some((digest, recorded.len()))
 }
 
 /// Compose a reply body for a message. `LocalModel` drafts on the on-device model
@@ -396,6 +437,46 @@ fn parse_message_metadata(id: &str, thread_id: &str, json: &str) -> Option<Inbox
 
 #[cfg(test)]
 mod tests {
+    use permagent::agent_health::{build_view, ErrorClass, HealthRow, HealthState, LiveFacts};
+
+    /// The live state: enabled, never produced a card, never connected. No
+    /// tick that stops before reading the inbox records anything, so the
+    /// agent reads `never_run` rather than healthy.
+    #[test]
+    fn an_enabled_concierge_that_never_read_an_inbox_reads_never_run() {
+        let live = LiveFacts {
+            enabled: Some(true),
+            paused: false,
+        };
+        let view = build_view(CONCIERGE_AGENT_ID, &HealthRow::default(), live, chrono::Utc::now());
+        assert_eq!(view.state, HealthState::NeverRun);
+    }
+
+    #[test]
+    fn a_digest_is_the_artifact_and_an_empty_inbox_is_idle() {
+        assert_eq!(
+            triage_outcome(&Some(("2 drafts".into(), 2))),
+            HealthOutcome::Produced {
+                artifact: "triage digest"
+            }
+        );
+        // The digest was emitted but not one draft card was filed.
+        assert_eq!(
+            triage_outcome(&Some(("2 drafts".into(), 0))),
+            HealthOutcome::Failed {
+                class: ErrorClass::Storage
+            }
+        );
+        assert_eq!(triage_outcome(&None), HealthOutcome::CleanPass);
+        // The token-expiry shape the summary predicts (a silent 401 after ~1 h).
+        assert_eq!(
+            HealthOutcome::failed_from("gmail returned 401 Unauthorized"),
+            HealthOutcome::Failed {
+                class: ErrorClass::AuthExpired
+            }
+        );
+    }
+
     #[test]
     fn budget_state_uses_isolated_data_root() {
         let root = crate::test_support::test_root();

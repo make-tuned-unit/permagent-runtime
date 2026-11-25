@@ -1,3 +1,4 @@
+mod agent_health_sweep;
 mod agent_state_tick;
 mod analytics;
 mod analytics_drain;

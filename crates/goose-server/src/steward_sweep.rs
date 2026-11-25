@@ -17,6 +17,7 @@
 //! filler; `gh` being unavailable is a stated fact, not a pretend-clean CI.
 
 use crate::state::AppState;
+use permagent::agent_health::{ErrorClass, Outcome as HealthOutcome};
 use permagent::projects::{self, Project, UpdateProject};
 use permagent::steward::{self, git_health, hygiene};
 use sqlx::{Pool, Sqlite};
@@ -25,6 +26,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The Steward's id on the roster (`GIT_STEWARD_FEATURE_ID`).
+const STEWARD_AGENT_ID: &str = "git_steward";
 /// Config flag (`~/.permagent/config.yaml`). DEFAULT OFF — the sweep files
 /// approval items and runs `gh`, so it must be an explicit opt-in.
 pub const STEWARD_SCAN_ENABLED_KEY: &str = "steward_scan_enabled";
@@ -83,6 +86,10 @@ pub fn spawn(state: Arc<AppState>) {
                 last_sweep = Some(tokio::time::Instant::now());
                 if let Err(e) = sweep_once(&state).await {
                     tracing::debug!(target: "permagentd::steward", "sweep skipped: {e}");
+                    permagent::agent_health::record_global(
+                        STEWARD_AGENT_ID,
+                        HealthOutcome::failed_from(&e),
+                    );
                 }
             }
             tokio::time::sleep(CHECK_EVERY).await;
@@ -152,6 +159,14 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
             root = %root.display(),
             "root is not a readable git repository — nothing surveyed"
         );
+        permagent::agent_health::record(
+            &pool,
+            STEWARD_AGENT_ID,
+            HealthOutcome::Failed {
+                class: ErrorClass::SourceUnreadable,
+            },
+        )
+        .await;
         announce("available");
         return Ok(());
     };
@@ -286,6 +301,16 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
         proposed,
         "git-health sweep complete — next sweep takes the next least-recently-scanned project"
     );
+    // The survey ran end to end on a real repository: that is this agent's
+    // artifact, whether or not it had anything to propose.
+    permagent::agent_health::record(
+        &pool,
+        STEWARD_AGENT_ID,
+        HealthOutcome::Produced {
+            artifact: "repo survey",
+        },
+    )
+    .await;
     announce("available");
     Ok(())
 }

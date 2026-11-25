@@ -27,6 +27,7 @@ pub mod analytics_drain;
 pub mod analytics_sessions;
 pub mod app_catalog;
 pub mod auth;
+pub mod agent_health_sweep;
 pub mod automation;
 pub use permagent::backup;
 pub mod brain_bootstrap;

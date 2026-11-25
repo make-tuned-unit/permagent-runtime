@@ -1174,6 +1174,45 @@ fn record_failed_fire(job: &mut ScheduledJob, result: &anyhow::Result<String>) {
     }
 }
 
+/// The agent-health outcome of one finished fire. A scheduled run that ends
+/// `Ok` made its artifact (a session); anything else is classified, never
+/// copied: the error text can carry paths and tokens.
+fn health_outcome_for<T, E: std::fmt::Display>(
+    result: &std::result::Result<T, E>,
+) -> crate::agent_health::Outcome {
+    match result {
+        Ok(_) => crate::agent_health::Outcome::Produced {
+            artifact: "scheduled run",
+        },
+        Err(e) => crate::agent_health::Outcome::failed_from(&e.to_string()),
+    }
+}
+
+/// Record a finished fire against the Scheduler, and the circuit breaker's
+/// pause when this fire tripped it. Best-effort, no control flow: the pause is
+/// DERIVED at read time from live job state, this keeps its date.
+async fn record_scheduler_health(
+    session_manager: &SessionManager,
+    outcome: crate::agent_health::Outcome,
+    auto_paused_now: bool,
+) {
+    let Ok(pool) = session_manager.pool_clone().await else {
+        return;
+    };
+    crate::agent_health::record(&pool, SCHEDULER_AGENT_ID, outcome).await;
+    if auto_paused_now {
+        crate::agent_health::record_paused(
+            &pool,
+            SCHEDULER_AGENT_ID,
+            crate::agent_health::ErrorClass::AutoPaused,
+        )
+        .await;
+    }
+}
+
+/// The Scheduler's agent id on the roster (`SELF_KNOWLEDGE_FEATURE.id`).
+pub const SCHEDULER_AGENT_ID: &str = "scheduler";
+
 fn begin_pause_episode(job: &mut ScheduledJob) {
     let name = fs::read_to_string(&job.source)
         .ok()
@@ -1880,6 +1919,8 @@ impl Scheduler {
                 ));
 
                 // Record terminal outcome onto the job's reliability fields.
+                let health_outcome = health_outcome_for(&final_result);
+                let mut auto_paused_now = false;
                 let (max_retries, retry_spent) = {
                     let mut jobs_guard = current_jobs_arc.lock().await;
                     if let Some((_, job)) = jobs_guard.get_mut(&task_job_id) {
@@ -1910,6 +1951,7 @@ impl Scheduler {
                                 {
                                     job.paused = true;
                                     begin_pause_episode(job);
+                                    auto_paused_now = true;
                                     tracing::error!(
                                         target: "durability",
                                         job = %task_job_id,
@@ -1924,6 +1966,12 @@ impl Scheduler {
                         (0, 0)
                     }
                 };
+                record_scheduler_health(
+                    &session_manager_for_task,
+                    health_outcome,
+                    auto_paused_now,
+                )
+                .await;
 
                 // One-shot jobs are done the moment they fire — remove so they
                 // never re-run on restart (the durable "fire exactly once").
@@ -2814,6 +2862,8 @@ impl Scheduler {
 
         let duration_ms = job_start_instant.elapsed().as_millis() as u64;
 
+        let health_outcome = health_outcome_for(&result);
+        let mut auto_paused_now = false;
         {
             let mut jobs_guard = self.jobs.lock().await;
             if let Some((_, job)) = jobs_guard.get_mut(sched_id) {
@@ -2851,6 +2901,7 @@ impl Scheduler {
                         {
                             job.paused = true;
                             begin_pause_episode(job);
+                            auto_paused_now = true;
                             tracing::error!(
                                 target: "durability",
                                 job = %sched_id,
@@ -2862,6 +2913,8 @@ impl Scheduler {
                 }
             }
         }
+
+        record_scheduler_health(&self.session_manager, health_outcome, auto_paused_now).await;
 
         if let Err(error) = stage_pause_jobs(&self.session_manager, &self.jobs).await {
             tracing::error!(%error, "failed to stage pause intent; keeping in-memory pause");
@@ -7426,6 +7479,45 @@ mod fire_claim_tests {
             .iter()
             .all(|run| run.session_id.is_none()));
         assert_eq!(decision.detail, crate::decisions::AUTO_PAUSE_BODY);
+    }
+
+    /// The silent failure this exists for: four jobs auto-paused in November and
+    /// nothing told the owner. The third failure now lands in the agent-health
+    /// table as a failing Scheduler with a pause date, and the pause itself
+    /// reads as `paused` while the live job is held.
+    #[tokio::test]
+    async fn auto_pause_is_recorded_as_a_paused_scheduler_with_its_failure_class() {
+        use crate::agent_health as health;
+        let dir = tempfile::tempdir().unwrap();
+        let (scheduler, job, pool) = s2n_fixture(dir.path()).await;
+        s2n_fail_three(&scheduler, &job).await;
+        let rows = health::load_all(&pool).await;
+        let row = &rows[SCHEDULER_AGENT_ID];
+        assert_eq!(row.consecutive_failures, 3);
+        assert!(row.paused_at.is_some(), "the pause date is kept");
+        assert_eq!(row.paused_reason.as_deref(), Some("auto_paused"));
+        assert!(row.last_success_at.is_none(), "a failed run is no success");
+
+        let jobs: Vec<ScheduledJob> = scheduler
+            .jobs
+            .lock()
+            .await
+            .values()
+            .map(|(_, j)| j.clone())
+            .collect();
+        let roll = health::scheduler_rollup(&jobs);
+        assert_eq!(roll.auto_paused_jobs, 1);
+        let view = health::build_view(
+            SCHEDULER_AGENT_ID,
+            row,
+            health::LiveFacts {
+                enabled: None,
+                paused: roll.auto_paused_jobs > 0,
+            },
+            chrono::Utc::now(),
+        );
+        assert_eq!(view.state, health::HealthState::Paused);
+        assert_eq!(view.consecutive_failures, 3);
     }
 
     #[tokio::test]

@@ -6,6 +6,7 @@
 
 use crate::state::AppState;
 use chrono::{DateTime, Local};
+use permagent::agent_health::{classify_error, ErrorClass, Outcome as HealthOutcome};
 use permagent::council::preparation::{CODE_APPROVAL_REQUIRED, CODE_REFUSED};
 use permagent::council::{self, debate, due, store};
 use permagent::session::SessionManager;
@@ -57,11 +58,24 @@ async fn run_once(state: &AppState) {
         Ok(id) => id,
         Err(e) => {
             tracing::warn!(target: "permagentd::council", "weekly Council skipped; could not load attribution session: {e}");
+            permagent::agent_health::record(
+                &pool,
+                council::AGENT_ID,
+                HealthOutcome::Failed {
+                    class: ErrorClass::Storage,
+                },
+            )
+            .await;
             return;
         }
     };
     let caller = debate::LiveCaller::new(manager, session_id);
-    match council::convene(&pool, store::Trigger::Weekly, None, &caller).await {
+    let result = council::convene(&pool, store::Trigger::Weekly, None, &caller).await;
+    // Every outcome is recorded, including a block `classify` below calls a
+    // `Repeat`: the log goes quiet on an unchanged refusal, the owner's view
+    // of the agent must not.
+    permagent::agent_health::record(&pool, council::AGENT_ID, health_outcome(&result)).await;
+    match result {
         Ok(c) => tracing::info!(
             target: "permagentd::council",
             session = %c.session_id,
@@ -87,6 +101,51 @@ async fn run_once(state: &AppState) {
             }
         },
     }
+}
+
+/// How a weekly pass ended, for the agent-health record. A refusal over the
+/// budget ceiling and a card still waiting on the owner are failures here: in
+/// both the Council did not convene.
+fn health_outcome(result: &Result<council::Convened, String>) -> HealthOutcome {
+    match result {
+        Ok(c) => match c.status {
+            store::SessionStatus::Complete | store::SessionStatus::Partial => {
+                HealthOutcome::Produced {
+                    artifact: "council session",
+                }
+            }
+            _ => HealthOutcome::Failed {
+                class: c
+                    .error
+                    .as_deref()
+                    .map_or(ErrorClass::Other, classify_error),
+            },
+        },
+        // The owner's own choice (answering the approval card with cancel) makes
+        // every hourly retry that week return "already admitted or cancelled".
+        // That is not a failure of the Council and must not raise a notice.
+        Err(e) if owner_cancelled(e) => HealthOutcome::NothingDue,
+        Err(e) => {
+            let code = e.split(':').next().unwrap_or_default();
+            let class = if code == CODE_APPROVAL_REQUIRED {
+                ErrorClass::AwaitingApproval
+            } else if code == CODE_REFUSED {
+                match classify_error(e) {
+                    ErrorClass::OverBudget => ErrorClass::OverBudget,
+                    _ => ErrorClass::Refused,
+                }
+            } else {
+                classify_error(e)
+            };
+            HealthOutcome::Failed { class }
+        }
+    }
+}
+
+/// The two refusals that follow the owner cancelling the week's Council card.
+fn owner_cancelled(error: &str) -> bool {
+    error.contains("already admitted or cancelled")
+        || error.contains("authorization was cancelled")
 }
 
 /// The last blocked outcome this process logged. The sweep retries hourly for
@@ -152,5 +211,104 @@ mod tests {
         assert_eq!(classify(&a, &last), Outcome::Repeat);
         assert_eq!(classify(&b, &last), Outcome::Failed);
         assert_eq!(classify("council_enabled is off", &last), Outcome::Failed);
+    }
+
+    fn convened(status: store::SessionStatus, error: Option<&str>) -> council::Convened {
+        council::Convened {
+            session_id: "s".into(),
+            status,
+            headline: String::new(),
+            markdown: String::new(),
+            n_members: 3,
+            n_ok: 3,
+            n_actions: 0,
+            error: error.map(str::to_string),
+        }
+    }
+
+    /// The live failure: the weekly plan ($101) against the $6 ceiling, refused
+    /// every week for three weeks and never shown to the owner.
+    #[test]
+    fn a_hard_limit_refusal_is_recorded_as_over_budget() {
+        let refused: Result<council::Convened, String> = Err(format!(
+            "{CODE_REFUSED}: Council hard limit refused authorization: requested $101.00; ceiling $6.00."
+        ));
+        assert_eq!(
+            health_outcome(&refused),
+            HealthOutcome::Failed {
+                class: ErrorClass::OverBudget
+            }
+        );
+        let other: Result<council::Convened, String> =
+            Err(format!("{CODE_REFUSED}: a council session is already running"));
+        assert_eq!(
+            health_outcome(&other),
+            HealthOutcome::Failed {
+                class: ErrorClass::Refused
+            }
+        );
+    }
+
+    #[test]
+    fn the_owner_cancelling_the_card_is_not_a_council_failure() {
+        for msg in [
+            "This Council occurrence was already admitted or cancelled; it cannot run again",
+            "Council authorization was cancelled for this occurrence",
+        ] {
+            let r: Result<council::Convened, String> = Err(format!("{CODE_REFUSED}: {msg}"));
+            assert_eq!(health_outcome(&r), HealthOutcome::NothingDue, "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_card_waiting_on_the_owner_and_a_failed_session_are_not_a_success() {
+        let waiting: Result<council::Convened, String> =
+            Err(format!("{CODE_APPROVAL_REQUIRED}: approve the bounded convene"));
+        assert_eq!(
+            health_outcome(&waiting),
+            HealthOutcome::Failed {
+                class: ErrorClass::AwaitingApproval
+            }
+        );
+        let failed = Ok(convened(store::SessionStatus::Failed, Some("all seats errored")));
+        assert!(matches!(
+            health_outcome(&failed),
+            HealthOutcome::Failed { .. }
+        ));
+        let complete = Ok(convened(store::SessionStatus::Complete, None));
+        assert_eq!(
+            health_outcome(&complete),
+            HealthOutcome::Produced {
+                artifact: "council session"
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_lands_in_the_health_table_as_a_failing_council() {
+        use permagent::agent_health as health;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        health::apply_schema(&pool).await.unwrap();
+        let refused: Result<council::Convened, String> =
+            Err(format!("{CODE_REFUSED}: ceiling $6.00 exceeded"));
+        for _ in 0..3 {
+            health::record(&pool, council::AGENT_ID, health_outcome(&refused)).await;
+        }
+        let rows = health::load_all(&pool).await;
+        let view = health::build_view(
+            council::AGENT_ID,
+            &rows[council::AGENT_ID],
+            health::LiveFacts {
+                enabled: Some(true),
+                paused: false,
+            },
+            chrono::Utc::now(),
+        );
+        assert_eq!(view.state, health::HealthState::Failing);
+        assert_eq!(view.last_error_class.as_deref(), Some("over_budget"));
     }
 }

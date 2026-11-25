@@ -110,6 +110,11 @@ pub fn classify(event: &PermagentEvent) -> Option<Severity> {
             Some("complete" | "completed" | "deleted") => Some(Severity::Info),
             _ => None,
         },
+        // "An agent stopped working" is not ambient chatter: it must reach the
+        // in-app channel, not the digest alone.
+        PermagentEventType::ProactiveNudge if event.payload["kind"] == "agent_health" => {
+            Some(Severity::Warning)
+        }
         PermagentEventType::ProactiveNudge | PermagentEventType::TaskCompleted => {
             Some(Severity::Info)
         }
@@ -593,6 +598,24 @@ mod tests {
                 serde_json::json!({})
             )),
             None
+        );
+    }
+
+    #[test]
+    fn an_agent_health_nudge_is_a_warning_and_other_nudges_stay_info() {
+        assert_eq!(
+            classify(&event(
+                PermagentEventType::ProactiveNudge,
+                serde_json::json!({"kind": "agent_health"})
+            )),
+            Some(Severity::Warning)
+        );
+        assert_eq!(
+            classify(&event(
+                PermagentEventType::ProactiveNudge,
+                serde_json::json!({"kind": "dormant_thread"})
+            )),
+            Some(Severity::Info)
         );
     }
 

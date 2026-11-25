@@ -18,8 +18,9 @@ import { BUILT_U3 } from './built-u3';
 import { BUILT_C2B } from './built-c2b';
 import { BUILT_D1 } from './built-d1';
 import { BUILT_RAIL } from './built-rail';
+import { BUILT_AGENT_HEALTH } from './built-agent-health';
 
-const SCREENS = { ...STATIC, ...BUILT, ...REAL, ...BUILT_U3, ...BUILT_C2B, ...BUILT_D1, ...BUILT_RAIL };
+const SCREENS = { ...STATIC, ...BUILT, ...REAL, ...BUILT_U3, ...BUILT_C2B, ...BUILT_D1, ...BUILT_RAIL, ...BUILT_AGENT_HEALTH };
 
 function Index() {
   const { colors } = useTheme();

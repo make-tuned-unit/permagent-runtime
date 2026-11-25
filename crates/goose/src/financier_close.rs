@@ -554,9 +554,34 @@ pub fn rank_candidates(candidates: Vec<CloseCandidate>) -> Vec<CloseCandidate> {
 /// series is not a silent pass. A name whose *indicators* cannot be computed
 /// does NOT drop out: it reaches the judge with an evidence block that says so.
 pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
+    surviving_candidates_report().await.map(|(out, _)| out)
+}
+
+/// What the survivor pass saw besides the survivors: how many tickers it asked
+/// market data about and how many of those requests FAILED. "Nothing survived"
+/// because the loop gate said no is a working scanner; "nothing survived"
+/// because every price request failed is an outage, and the two must not look
+/// alike to the agent-health record.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SurvivorStats {
+    pub asked: usize,
+    pub market_failed: usize,
+}
+
+impl SurvivorStats {
+    /// Every price request failed.
+    pub fn market_down(&self) -> bool {
+        self.asked > 0 && self.market_failed == self.asked
+    }
+}
+
+/// [`surviving_candidates`] plus the [`SurvivorStats`].
+pub async fn surviving_candidates_report(
+) -> Result<(Vec<CloseCandidate>, SurvivorStats), String> {
+    let mut stats = SurvivorStats::default();
     let raw = picker::top_picks().await?;
     if raw.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), stats));
     }
     // The liquidity floor is a multiple of the size this book actually takes,
     // read from the trade journal rather than chosen (F0 §5.1 G2). A journal
@@ -581,9 +606,13 @@ pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
         else {
             continue;
         };
+        stats.asked += 1;
         let closes = match market_data::daily_closes(&ticker, "1y").await {
             Ok(c) => c,
-            Err(_) => continue,
+            Err(_) => {
+                stats.market_failed += 1;
+                continue;
+            }
         };
         let gate = pick_loop::validate_closes(&closes, batch);
         if !gate.passed {
@@ -632,7 +661,7 @@ pub async fn surviving_candidates() -> Result<Vec<CloseCandidate>, String> {
             evidence,
         });
     }
-    Ok(rank_candidates(out))
+    Ok((rank_candidates(out), stats))
 }
 
 pub fn none_pick(day: &str, why: impl Into<String>, candidates: usize) -> DailyPick {

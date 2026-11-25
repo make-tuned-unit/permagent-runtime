@@ -920,6 +920,12 @@ pub struct BatchOutcome {
     /// run again (the next scheduled window or run-now continues automatically,
     /// since the still-undescribed rows resurface in `list_undescribed`).
     pub more_pending: bool,
+    /// Describes that failed and were skipped. A run with `described == 0` and
+    /// `failed > 0` did NOT work, however quietly it returned `Ok`.
+    pub failed: usize,
+    /// The last describe failure's text (classified, never stored, by the
+    /// health record).
+    pub last_error: Option<String>,
 }
 
 /// The two Brain operations the batch loop needs, abstracted so the loop is
@@ -1047,6 +1053,8 @@ async fn run_batch_core(
     store.save(&cp);
 
     let mut described_this_run = 0usize;
+    let mut failed_this_run = 0usize;
+    let mut last_error: Option<String> = None;
     let mut since_checkpoint = 0usize;
     let mut stopped_at_cap = false;
 
@@ -1065,6 +1073,7 @@ async fn run_batch_core(
             break;
         }
         ops.on_page_started(ids.len());
+        let (described_before_page, failed_before_page) = (described_this_run, failed_this_run);
 
         for id in &ids {
             if config.max_per_run != 0 && described_this_run >= config.max_per_run {
@@ -1092,11 +1101,19 @@ async fn run_batch_core(
                 Err(e) => {
                     ops.on_describe_failed(&e);
                     tracing::warn!(memory_id = %id, error = %e, "Librarian failed to describe memory, skipping");
+                    failed_this_run += 1;
+                    last_error = Some(e);
                 }
             }
         }
 
         if ids.len() < config.page_size {
+            break;
+        }
+        // A whole page in which every describe failed would be listed again
+        // unchanged (the failing memories stay undescribed) and spin forever.
+        // Stop, and let the caller see `failed > 0` rather than a clean pass.
+        if described_this_run == described_before_page && failed_this_run > failed_before_page {
             break;
         }
     }
@@ -1127,6 +1144,8 @@ async fn run_batch_core(
         described: described_this_run,
         stopped_at_cap,
         more_pending,
+        failed: failed_this_run,
+        last_error,
     })
 }
 
@@ -4190,6 +4209,58 @@ CATEGORIES: code, style";
         async fn on_batch_start(&self) {
             self.batch_starts.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// Ops whose every describe fails, as an endpoint that answers with
+    /// garbage does. `FakeOps` can never fail, so no test covered this.
+    struct AlwaysFailingOps {
+        ids: Vec<String>,
+        pages: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl BatchOps for AlwaysFailingOps {
+        async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
+            self.pages.fetch_add(1, Ordering::SeqCst);
+            Ok(self.ids.iter().take(limit).cloned().collect())
+        }
+
+        async fn describe(&self, _id: &str) -> Result<bool, String> {
+            Err("connection refused".to_string())
+        }
+    }
+
+    /// A FULL page in which every describe fails used to re-list the same ids
+    /// forever (nothing recorded, nothing returned), and a partial page returned
+    /// `Ok(described = 0)` that read as a clean pass. Now the loop stops after
+    /// one unproductive page and says how many failed and why.
+    #[tokio::test]
+    async fn a_page_where_every_describe_fails_ends_the_run_and_reports_the_failures() {
+        let ops = AlwaysFailingOps {
+            ids: (0..4).map(|i| format!("m{i}")).collect(),
+            pages: AtomicUsize::new(0),
+        };
+        let config = BatchConfig {
+            page_size: 2,
+            ..BatchConfig::default()
+        };
+        let outcome = run_batch_core(&ops, config, &MemStore::new()).await.unwrap();
+        assert_eq!(outcome.described, 0);
+        assert_eq!(outcome.failed, 2, "one page of two, then it stops");
+        assert_eq!(outcome.last_error.as_deref(), Some("connection refused"));
+        assert!(outcome.more_pending);
+        // One page fetch plus the single-row pending probe, not an endless loop.
+        assert_eq!(ops.pages.load(Ordering::SeqCst), 2);
+
+        // A partial page (fewer ids than the page size) reports the same.
+        let partial = AlwaysFailingOps {
+            ids: vec!["m0".into()],
+            pages: AtomicUsize::new(0),
+        };
+        let outcome = run_batch_core(&partial, BatchConfig::default(), &MemStore::new())
+            .await
+            .unwrap();
+        assert_eq!((outcome.described, outcome.failed), (0, 1));
     }
 
     /// The readiness hook runs before EVERY page, not once for the window.

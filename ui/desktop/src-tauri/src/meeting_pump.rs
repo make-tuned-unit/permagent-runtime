@@ -337,6 +337,9 @@ impl ChunkPoster for DaemonPoster {
         let send = client
             .post(crate::runtime_target::target().url("/api/dictation/transcribe"))
             .bearer_auth(&token)
+            // Tells the daemon's agent-health record this is the meeting pump,
+            // not push-to-talk dictation: one must not hide the other's failures.
+            .header("x-permagent-source", "meeting")
             .header(
                 reqwest::header::CONTENT_TYPE,
                 format!("multipart/form-data; boundary={boundary}"),
