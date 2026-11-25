@@ -5246,7 +5246,12 @@ async fn stream_reply_with_tts(
 
     let t_reply = std::time::Instant::now();
     ctx.telemetry.log_stage("provider_started", t_reply);
-    let stream_result = agent.reply(user_msg, session_config, None).await;
+    // Voice proposes; a tap commits. A transcript is not the owner's own typed
+    // instruction (any voice in earshot, or a recording, can produce one), so it
+    // is never marked as a human submission.
+    let stream_result = agent
+        .reply_agent_authored(user_msg, session_config, None)
+        .await;
     let reply_setup_ms = t_reply.elapsed().as_millis();
     ctx.telemetry.log_stage("llm_stream_setup", t_reply);
     let mut stream = match stream_result {
@@ -7531,6 +7536,22 @@ mod tests {
     /// D5: the server never sends `teach` / `taught` any more, but an older
     /// client's `teach_skip` must still decode (and is ignored) rather than
     /// failing as an invalid message.
+    /// Voice proposes; a tap commits. A transcript must never be marked as the
+    /// owner's own typed words (the owner-instruction provenance).
+    #[test]
+    fn a_voice_turn_is_never_marked_as_a_human_submission() {
+        let src = include_str!("voice.rs");
+        let code = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(
+            code.contains(".reply_agent_authored(user_msg, session_config, None)"),
+            "the voice route must submit through reply_agent_authored"
+        );
+        assert!(
+            !code.contains("agent.reply(user_msg"),
+            "the voice route went back to reply(), which marks the message"
+        );
+    }
+
     #[test]
     fn legacy_teach_skip_still_decodes_and_teach_frames_are_gone() {
         let raw = r#"{"type":"teach_skip"}"#;
