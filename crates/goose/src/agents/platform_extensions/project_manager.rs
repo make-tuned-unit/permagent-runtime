@@ -188,6 +188,34 @@ struct ProjectDocumentReadParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct ProjectNotesListParams {
+    /// Project ID or slug. Omit to list the newest notes across every project.
+    id_or_slug: Option<String>,
+    /// Most notes to show (default 8, max 25).
+    limit: Option<i64>,
+    /// Only notes created at or after this RFC 3339 time.
+    since: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct ProjectNoteReadParams {
+    /// The note id, exactly as returned by project_notes_list or project_notes_search.
+    note_id: String,
+    /// Project ID or slug (optional; narrows the lookup).
+    id_or_slug: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct ProjectNotesSearchParams {
+    /// Words to look for in note titles and bodies (case-insensitive; any word matches, more matches rank higher).
+    query: String,
+    /// Project ID or slug. Omit to search every project.
+    id_or_slug: Option<String>,
+    /// Most notes to show (default 8, max 25).
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct ProjectNoteCreateParams {
     /// Exact project ID or slug to attach the new note to.
     id_or_slug: String,
@@ -690,6 +718,38 @@ pub const PROJECT_WORKSPACE_FEATURE: crate::agents::self_knowledge::FeatureDescr
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };
+
+const NOTES_DEFAULT_LIMIT: i64 = 8;
+const NOTES_MAX_LIMIT: i64 = 25;
+const NOTE_LIST_EXCERPT_CHARS: usize = 240;
+const NOTE_READ_MAX_CHARS: usize = 20_000;
+
+/// Compact, id-stable listing of notes. `score` is shown only for searches.
+fn render_notes_listing(
+    header: &str,
+    notes: &[(&crate::project_notes::NoteWithProject, Option<f64>)],
+) -> String {
+    if notes.is_empty() {
+        return format!("{header}: none.");
+    }
+    let mut out = vec![format!(
+        "{header}: {} note(s). Read one in full with project_note_read.",
+        notes.len()
+    )];
+    for (item, score) in notes {
+        let n = &item.note;
+        out.push(format!(
+            "- id {} · project \"{}\" · created {}{} · {}: {}",
+            n.id,
+            item.project_name,
+            n.created_at,
+            score.map(|s| format!(" · score {s:.2}")).unwrap_or_default(),
+            n.title.as_deref().unwrap_or("(untitled)"),
+            crate::saved_search::excerpt(&n.body, NOTE_LIST_EXCERPT_CHARS),
+        ));
+    }
+    out.join("\n")
+}
 
 pub struct ProjectManagerClient {
     info: InitializeResult,
@@ -1815,6 +1875,124 @@ impl ProjectManagerClient {
         ))])
     }
 
+    async fn notes_scope(
+        &self,
+        id_or_slug: Option<&str>,
+    ) -> Result<(Option<projects::Project>, sqlx::Pool<sqlx::Sqlite>), String> {
+        match id_or_slug.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(slug) => {
+                let (project, pool) = self.resolve_project(slug).await?;
+                Ok((Some(project), pool))
+            }
+            None => {
+                let pool = self
+                    .context
+                    .session_manager
+                    .pool_clone()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok((None, pool))
+            }
+        }
+    }
+
+    /// `project_notes_list` — newest notes first, read-only. The notes are the
+    /// owner's own words, so they are not framed as external content.
+    async fn handle_project_notes_list(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        let params: ProjectNotesListParams = serde_json::from_value(serde_json::Value::Object(
+            arguments.unwrap_or_default(),
+        ))
+        .map_err(|e| format!("Invalid arguments: {e}"))?;
+        let (project, pool) = self.notes_scope(params.id_or_slug.as_deref()).await?;
+        let limit = params.limit.unwrap_or(NOTES_DEFAULT_LIMIT).clamp(1, NOTES_MAX_LIMIT);
+        let notes = crate::project_notes::list_recent_notes(
+            &pool,
+            project.as_ref().map(|p| p.id.as_str()),
+            params.since.as_deref(),
+            limit,
+        )
+        .await?;
+        let scope = project
+            .as_ref()
+            .map(|p| format!("project \"{}\"", p.name))
+            .unwrap_or_else(|| "all projects".to_string());
+        Ok(vec![Content::text(render_notes_listing(
+            &format!("Newest notes in {scope}"),
+            &notes.iter().map(|n| (n, None)).collect::<Vec<_>>(),
+        ))])
+    }
+
+    /// `project_note_read` — one note in full.
+    async fn handle_project_note_read(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        let params: ProjectNoteReadParams = serde_json::from_value(serde_json::Value::Object(
+            arguments.unwrap_or_default(),
+        ))
+        .map_err(|e| format!("Invalid arguments: {e}"))?;
+        let (project, pool) = self.notes_scope(params.id_or_slug.as_deref()).await?;
+        let found = crate::project_notes::get_note_by_id_or_prefix(
+            &pool,
+            project.as_ref().map(|p| p.id.as_str()),
+            &params.note_id,
+        )
+        .await?
+        .ok_or_else(|| {
+            format!(
+                "No note with id {}. Use the id exactly as project_notes_list or project_notes_search returned it.",
+                params.note_id.trim()
+            )
+        })?;
+        let n = &found.note;
+        let body: String = n.body.chars().take(NOTE_READ_MAX_CHARS).collect();
+        let cut = n.body.chars().count() > NOTE_READ_MAX_CHARS;
+        Ok(vec![Content::text(format!(
+            "Note {} on project \"{}\" · created {} · updated {}\nTitle: {}\n\n{}{}",
+            n.id,
+            found.project_name,
+            n.created_at,
+            n.updated_at,
+            n.title.as_deref().unwrap_or("(untitled)"),
+            body,
+            if cut { "\n\n(note cut here for length)" } else { "" }
+        ))])
+    }
+
+    /// `project_notes_search` — ranked text search over note titles and bodies.
+    async fn handle_project_notes_search(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        let params: ProjectNotesSearchParams = serde_json::from_value(serde_json::Value::Object(
+            arguments.unwrap_or_default(),
+        ))
+        .map_err(|e| format!("Invalid arguments: {e}"))?;
+        if params.query.trim().is_empty() {
+            return Err("query is empty: say what to look for, or use project_notes_list.".into());
+        }
+        let (project, pool) = self.notes_scope(params.id_or_slug.as_deref()).await?;
+        let limit = params.limit.unwrap_or(NOTES_DEFAULT_LIMIT).clamp(1, NOTES_MAX_LIMIT);
+        let hits = crate::project_notes::search_notes(
+            &pool,
+            project.as_ref().map(|p| p.id.as_str()),
+            &params.query,
+            limit as usize,
+        )
+        .await?;
+        let header = format!(
+            "Notes matching \"{}\"",
+            crate::saved_search::excerpt(params.query.trim(), 80)
+        );
+        Ok(vec![Content::text(render_notes_listing(
+            &header,
+            &hits.iter().map(|(n, s)| (n, Some(*s))).collect::<Vec<_>>(),
+        ))])
+    }
+
     async fn handle_project_note_create(
         &self,
         arguments: Option<JsonObject>,
@@ -2581,6 +2759,11 @@ impl ProjectManagerClient {
         let resolve_schema = serde_json::to_value(schema_for!(ProjectResolveParams)).unwrap();
         let note_create_schema =
             serde_json::to_value(schema_for!(ProjectNoteCreateParams)).unwrap();
+        let notes_list_schema =
+            serde_json::to_value(schema_for!(ProjectNotesListParams)).unwrap();
+        let note_read_schema = serde_json::to_value(schema_for!(ProjectNoteReadParams)).unwrap();
+        let notes_search_schema =
+            serde_json::to_value(schema_for!(ProjectNotesSearchParams)).unwrap();
         let documents_list_schema =
             serde_json::to_value(schema_for!(ProjectDocumentsListParams)).unwrap();
         let document_read_schema =
@@ -2698,6 +2881,42 @@ impl ProjectManagerClient {
                 Some(false),
                 Some(false),
                 Some(false),
+                Some(false),
+            )),
+            Tool::new(
+                "project_notes_list".to_string(),
+                "List notes in the Notes panel, newest first (read-only). Omit the project for the newest across all projects; since limits to recent ones. Use for \"my newest note\" or \"what did I add lately\".",
+                notes_list_schema.as_object().unwrap().clone(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("List Project Notes".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
+                "project_note_read".to_string(),
+                "Read one project note in full by its id from project_notes_list or project_notes_search (read-only).",
+                note_read_schema.as_object().unwrap().clone(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Read Project Note".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
+                "project_notes_search".to_string(),
+                "Search project notes by words in the title or body (read-only), best match first with recency as a tie-break. Omit the project to search all.",
+                notes_search_schema.as_object().unwrap().clone(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Search Project Notes".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
                 Some(false),
             )),
             Tool::new(
@@ -3238,6 +3457,9 @@ impl McpClientTrait for ProjectManagerClient {
             "project_list" => self.handle_list(arguments).await,
             "project_resolve" => self.handle_resolve(arguments).await,
             "project_note_create" => self.handle_project_note_create(arguments).await,
+            "project_notes_list" => self.handle_project_notes_list(arguments).await,
+            "project_note_read" => self.handle_project_note_read(arguments).await,
+            "project_notes_search" => self.handle_project_notes_search(arguments).await,
             "project_documents_list" => self.handle_project_documents_list(arguments).await,
             "project_document_read" => self.handle_project_document_read(arguments).await,
             "card_create" => self.handle_card_create(arguments).await,
@@ -3926,6 +4148,120 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    async fn seed_note(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        project_id: &str,
+        title: &str,
+        body: &str,
+        created_at: &str,
+    ) -> String {
+        let note = crate::project_notes::create_note_indexed(pool, None, project_id, Some(title), body)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE project_notes SET created_at = ? WHERE id = ?")
+            .bind(created_at)
+            .bind(&note.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        note.id
+    }
+
+    fn text_of(result: &CallToolResult) -> String {
+        result
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The owner's report: notes written from the phone could not be found or
+    /// read by the agent at all (only `project_note_create` existed). The three
+    /// read tools list newest first across projects, search ranked, and read in
+    /// full; all are declared read-only.
+    #[tokio::test]
+    async fn project_notes_can_be_listed_searched_and_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_project_manager_client(dir.path().to_path_buf());
+        let pool = client.context.session_manager.pool_clone().await.unwrap();
+        let mk = |name: &str| projects::CreateProject {
+            name: name.to_string(),
+            ..Default::default()
+        };
+        let home = projects::create_project(&pool, mk("Home reno")).await.unwrap();
+        let work = projects::create_project(&pool, mk("Work")).await.unwrap();
+        let old = seed_note(&pool, &home.id, "Plumber", "Call the plumber about the leaking tap", "2026-11-01T10:00:00.000Z").await;
+        let mid = seed_note(&pool, &work.id, "Standup", "Talked about the release plan", "2026-11-20T10:00:00.000Z").await;
+        let newest = seed_note(&pool, &home.id, "Paint colours", "Pick the paint for the hall https://example.com/paint", "2026-11-24T10:00:00.000Z").await;
+        let ctx = ToolCallContext::new("notes-read".into(), None, None);
+        let call = |name: &'static str, args: serde_json::Value| {
+            let client = &client;
+            let ctx = &ctx;
+            async move {
+                client
+                    .call_tool(ctx, name, Some(json_args(args)), CancellationToken::new())
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Newest first across every project.
+        let listed = text_of(&call("project_notes_list", serde_json::json!({})).await);
+        let p_new = listed.find(&newest).expect("newest listed");
+        let p_mid = listed.find(&mid).expect("mid listed");
+        let p_old = listed.find(&old).expect("old listed");
+        assert!(p_new < p_mid && p_mid < p_old, "newest first: {listed}");
+        assert!(listed.contains("Home reno") && listed.contains("Work"));
+
+        // since + limit + project scope.
+        let scoped = text_of(
+            &call(
+                "project_notes_list",
+                serde_json::json!({"id_or_slug": home.slug, "since": "2026-11-10T00:00:00Z", "limit": 5}),
+            )
+            .await,
+        );
+        assert!(scoped.contains(&newest) && !scoped.contains(&old) && !scoped.contains(&mid));
+
+        // Search finds the link note by a body word and ranks it first.
+        let found = text_of(&call("project_notes_search", serde_json::json!({"query": "find the paint note"})).await);
+        assert!(found.contains(&newest), "{found}");
+        assert!(!found.contains(&mid));
+        // A title hit beats a body-only hit.
+        let ranked = text_of(&call("project_notes_search", serde_json::json!({"query": "plumber"})).await);
+        assert!(ranked.contains(&old));
+
+        // Read returns the whole body, and a unique id prefix works.
+        let read = text_of(&call("project_note_read", serde_json::json!({"note_id": newest})).await);
+        assert!(read.contains("https://example.com/paint") && read.contains("Paint colours"));
+        let by_prefix = text_of(
+            &call(
+                "project_note_read",
+                serde_json::json!({"note_id": &newest[..newest.len() - 2]}),
+            )
+            .await,
+        );
+        assert!(by_prefix.contains("https://example.com/paint"), "{by_prefix}");
+        let missing = call("project_note_read", serde_json::json!({"note_id": "nope-nope"})).await;
+        assert_eq!(missing.is_error, Some(true));
+    }
+
+    #[test]
+    fn the_notes_read_tools_are_registered_read_only_and_idempotent() {
+        let tools = ProjectManagerClient::get_tools();
+        for name in ["project_notes_list", "project_note_read", "project_notes_search"] {
+            let tool = tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} is registered"));
+            let a = tool.annotations.as_ref().expect("annotated");
+            assert_eq!(a.read_only_hint, Some(true), "{name}");
+            assert_eq!(a.destructive_hint, Some(false), "{name}");
+            assert_eq!(a.idempotent_hint, Some(true), "{name}");
+        }
     }
 
     #[test]

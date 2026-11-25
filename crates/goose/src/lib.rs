@@ -108,6 +108,7 @@ pub mod project_association;
 pub mod project_documents;
 pub mod project_graph;
 pub mod project_notes;
+pub mod saved_search;
 pub mod project_stack;
 pub mod projects;
 pub mod prompt_template;
