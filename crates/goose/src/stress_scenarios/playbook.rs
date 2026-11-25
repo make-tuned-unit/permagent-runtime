@@ -215,3 +215,49 @@ fn p2_a_missing_distiller_model_is_signalled_to_the_owner() {
         );
     });
 }
+
+/// P5: a daemon restart (empty in-memory `last_sig`) must not re-distil
+/// decisions that were already distilled.
+#[test]
+#[ignore = "known-broken: playbook/synthesis.rs:115 (last_sig is in-memory only; every restart re-distils every project)"]
+fn p5_a_restart_does_not_redistil_unchanged_decisions() {
+    scenario!(Spec::new("playbook", 3, 180), |sb| async move {
+        let pool = pool().await;
+        seed_answered(&pool, 2).await;
+        let brain = brain(&sb.work_dir());
+        let body = r#"[{"hint":"The user prefers small steps.","from":[1,2]}]"#.to_string();
+        let (p, calls) = provider(Ok(body));
+        let pp = p.clone();
+        run_pass_with(&pool, &brain, &mut HashMap::new(), move || async move { Some(pp) }).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "precondition: first pass distilled once");
+        let pp = p.clone();
+        // "restart": a brand new in-memory signature map
+        run_pass_with(&pool, &brain, &mut HashMap::new(), move || async move { Some(pp) }).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the distiller was called again for unchanged decisions after a restart");
+    });
+}
+
+/// P7: with 50 stored hints, recall returns at most 3 and the injected block stays small.
+#[test]
+fn p7_recall_returns_at_most_three_hints_and_a_bounded_block() {
+    scenario!(Spec::new("playbook", 3, 180), |sb| async move {
+        let brain = brain(&sb.work_dir());
+        for i in 0..50 {
+            let hint = format!("The user prefers option number {i} for deployment reviews.");
+            let prov = vec![format!("decision d{i}")];
+            let entry = super::super::PlaybookHint {
+                project_slug: "personal",
+                wing: "personal",
+                hint: &hint,
+                provenance: &prov,
+                episode_id: "playbook:personal:0000000000000001",
+            };
+            super::super::ingest_playbook_hint(&brain, &entry).await.unwrap();
+        }
+        let hits = super::super::recall_playbook_hints(&brain, "deployment reviews", "personal").await.unwrap();
+        assert!(hits.len() <= 3, "{} hints recalled", hits.len());
+        if let Some(block) = super::super::format_playbook_context_block(&hits) {
+            assert!(block.len() < 4_000, "block of {} bytes", block.len());
+        }
+    });
+}
