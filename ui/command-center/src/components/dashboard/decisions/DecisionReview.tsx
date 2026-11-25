@@ -65,7 +65,7 @@ interface ConfirmState { decision: Decision; action: VerdictAction; body: Answer
  * changes for goal evidence, and the review must keep identity, drafts and
  * held answers across that.
  */
-export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, agentName: string) {
+export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, agentName: string, focusId?: string | null) {
   const all = useMemo(() => inbox.data?.decisions ?? [], [inbox.data]);
   const [announcement, setAnnouncement] = useState('');
   const [refocus, setRefocus] = useState<string | null>(null);
@@ -136,8 +136,16 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   // window and is being sent for it now: not this queue's to offer again.
   const heldElsewhere = useHeldElsewhere();
   const visible = useMemo(() => all.filter(d => !hidden.has(d.id) && !heldElsewhere.has(d.id)), [all, hidden, heldElsewhere]);
-  const queue = useDecisionQueue({ decisions: visible });
+  const queue = useDecisionQueue({ decisions: visible, focusedId: focusId });
   const d = queue.ordered.find(item => item.id === queue.focusedId);
+  // `focusId` is where the inbox OPENS (a tile's Review). Honoured once, also
+  // when the decision arrives after the first render; later the reviewer is free.
+  const focusApplied = useRef(false);
+  useEffect(() => {
+    if (!focusId || focusApplied.current || !queue.ordered.some(item => item.id === focusId)) return;
+    focusApplied.current = true;
+    queue.focus(focusId);
+  }, [focusId, queue]);
   useEffect(() => {
     if (refocus && queue.ordered.some(item => item.id === refocus)) {
       queue.focus(refocus);

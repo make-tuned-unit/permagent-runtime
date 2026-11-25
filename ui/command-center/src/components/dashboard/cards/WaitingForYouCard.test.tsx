@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => ({
   answer: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('../decisions/useDecisions', () => ({ useDecisions: () => ({ ...fixture, loading: !fixture.data }) }));
-vi.mock('../decisions/DecisionInbox', () => ({ DecisionInbox: ({ onClose }: { onClose: () => void }) => <div role="dialog"><button onClick={onClose}>Close</button></div> }));
+vi.mock('../decisions/DecisionInbox', () => ({ DecisionInbox: ({ onClose, focusId }: { onClose: () => void; focusId?: string | null }) => <div role="dialog" data-focus-id={focusId ?? ''}><button onClick={onClose}>Close</button></div> }));
 vi.mock('../../settings/useSettings', () => ({ usePersona: () => ({ data: { display_name: 'Aria' } }) }));
 vi.mock('../../world/shared/useOrchestratorName', () => ({ useOrchestratorName: () => 'Aria' }));
 vi.mock('../../../lib/notifications', () => ({ toast: vi.fn() }));
@@ -65,6 +65,16 @@ it('Review and Review all open the inbox', () => {
   render();
   act(() => btn(/^Review: Review one/).click());
   expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+});
+
+it('a tile\'s Review opens the inbox on THAT decision; Review all opens it on the first', () => {
+  render();
+  act(() => btn(/^Review: Review two/).click());
+  expect(host.querySelector('[role="dialog"]')!.getAttribute('data-focus-id')).toBe('two');
+  act(() => btn(/^Close$/).click());
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  act(() => btn(/^Open the decision inbox$/).click());
+  expect(host.querySelector('[role="dialog"]')!.getAttribute('data-focus-id')).toBe('');
 });
 
 it('offers only Review when the verdict needs more than a click', () => {

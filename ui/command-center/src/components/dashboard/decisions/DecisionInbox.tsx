@@ -38,6 +38,8 @@ interface Props {
   inbox: ReturnType<typeof useDecisions>;
   onClose: () => void;
   placement?: 'center' | 'contained';
+  /** Open on this decision instead of the first in the queue (a tile's Review). */
+  focusId?: string | null;
 }
 
 /** Focusable controls, for trapping Tab inside a dialog stacked on this one. */
@@ -53,7 +55,7 @@ const quietLink = (colors: ReturnType<typeof useTheme>['colors']): CSSProperties
   fontFamily: font.body, fontSize: type.caption.fontSize,
 } as CSSProperties);
 
-export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
+export function DecisionInbox({ inbox, onClose, placement = 'center', focusId }: Props) {
   const { colors } = useTheme();
   const goalDetail = useCommandCenter(state => state.goalDetail);
   const { data, loading, error } = inbox;
@@ -61,7 +63,7 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
   // The persona seam, never a literal (identity_name_guard, #986).
   const configuredName = useOrchestratorName();
   const agentName = persona?.display_name ?? configuredName ?? 'Your agent';
-  const review = useDecisionReviewState(inbox, agentName);
+  const review = useDecisionReviewState(inbox, agentName, focusId);
   const [view, setView] = useState<'list' | 'history'>('list');
   const [historyFilter, setHistoryFilter] = useState<'agent' | 'all'>('all');
   const [history, setHistory] = useState<HistoryItem[] | null>(null);

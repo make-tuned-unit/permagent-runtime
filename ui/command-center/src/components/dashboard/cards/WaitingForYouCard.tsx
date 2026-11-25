@@ -53,6 +53,8 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
   const configured = useOrchestratorName();
   const agentName = persona?.display_name ?? configured ?? 'Your agent';
   const [open, setOpen] = useState(false);
+  // Which tile's Review opened the inbox, so it opens on THAT decision.
+  const [focusId, setFocusId] = useState<string | null>(null);
   const summary = summarizeDecisions(data, agentName, activeCount);
   const pendingOpen = useCommandCenter(s => s.pendingDecisionInbox);
   const clearPendingDecisionInbox = useCommandCenter(s => s.clearPendingDecisionInbox);
@@ -126,7 +128,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
               <Button colors={colors} type="button" size="regular" flashSuccess={false} onClick={() => void inbox.refresh()}>Retry</Button>
             ) : data ? (
               <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false}
-                aria-label="Open the decision inbox" onClick={() => setOpen(true)}>
+                aria-label="Open the decision inbox" onClick={() => { setFocusId(null); setOpen(true); }}>
                 {summary.count > 0 ? `Review all ${summary.count}` : 'Open inbox'}
               </Button>
             ) : null}
@@ -194,7 +196,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
                         )}
                         <Button colors={colors} type="button" size="regular"
                           variant={!action && isPrimary ? 'primary' : 'ghost'} flashSuccess={false}
-                          aria-label={`Review: ${d.headline}`} onClick={() => setOpen(true)}>
+                          aria-label={`Review: ${d.headline}`} onClick={() => { setFocusId(d.id); setOpen(true); }}>
                           Review
                         </Button>
                       </>
@@ -206,7 +208,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
           </div>
         )}
       </section>
-      {open && <DecisionInbox inbox={inbox} onClose={() => setOpen(false)} />}
+      {open && <DecisionInbox inbox={inbox} focusId={focusId} onClose={() => { setOpen(false); setFocusId(null); }} />}
     </>
   );
 }
