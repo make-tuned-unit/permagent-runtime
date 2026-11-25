@@ -388,6 +388,16 @@ async fn warm_and_run(schedule: &LibrarianSchedule, keep_alive_secs: u64) -> Res
     .await
     {
         Ok(outcome) => {
+            // The agent-health record is written HERE, where the failed count
+            // is known: `Ok(described = 0)` hides an all-failed page.
+            permagent::agent_health::record_global(
+                "librarian",
+                batch_health_outcome(
+                    outcome.described,
+                    outcome.failed,
+                    outcome.last_error.as_deref(),
+                ),
+            );
             if outcome.more_pending {
                 tracing::info!(
                     described = outcome.described,
@@ -498,21 +508,38 @@ async fn resolve_atom_provider() -> Option<std::sync::Arc<dyn permagent::provide
         .ok()
 }
 
-/// How a scheduled batch ended, for the agent-health record. The record is
-/// written only when the window opens and a batch actually runs; the "off"
-/// state is derived from the schedule's `enabled` flag at read time, so a
-/// disabled Librarian (it ticks every 60 s) writes nothing.
-fn librarian_health_outcome(
-    result: Result<usize, &str>,
+/// How a batch ended, for the agent-health record. The record is written only
+/// when the window opens and a batch actually runs; the "off" state is derived
+/// from the schedule's `enabled` flag at read time, so a disabled Librarian
+/// (it ticks every 60 s) writes nothing.
+///
+/// A page in which every describe failed returns `Ok` with `described == 0`;
+/// that is a failure, not a clean pass, and it must not clear a failure streak.
+fn batch_health_outcome(
+    described: usize,
+    failed: usize,
+    last_error: Option<&str>,
 ) -> permagent::agent_health::Outcome {
-    use permagent::agent_health::Outcome;
-    match result {
-        Ok(0) => Outcome::CleanPass,
-        Ok(_) => Outcome::Produced {
+    use permagent::agent_health::{classify_error, ErrorClass, Outcome};
+    if described > 0 {
+        Outcome::Produced {
             artifact: "memory descriptions",
-        },
-        Err(e) => Outcome::failed_from(e),
+        }
+    } else if failed > 0 {
+        Outcome::Failed {
+            class: match last_error.map(classify_error) {
+                Some(ErrorClass::Other) | None => ErrorClass::ProviderError,
+                Some(class) => class,
+            },
+        }
+    } else {
+        Outcome::CleanPass
     }
+}
+
+/// A batch that could not start (warm-load or batch error).
+fn librarian_failure_outcome(error: &str) -> permagent::agent_health::Outcome {
+    permagent::agent_health::Outcome::failed_from(error)
 }
 
 /// Backoff after `n` consecutive failed Librarian batch runs.
@@ -590,7 +617,6 @@ pub async fn librarian_scheduler_loop() {
             let _guard = BATCH_MUTEX.lock().await;
             match warm_and_run(&schedule, keep_alive_secs).await {
                 Ok(n) => {
-                    permagent::agent_health::record_global("librarian", librarian_health_outcome(Ok(n)));
                     mark_warmed_today();
                     consecutive_failures = 0;
                     next_attempt = None;
@@ -599,7 +625,7 @@ pub async fn librarian_scheduler_loop() {
                 Err(e) => {
                     permagent::agent_health::record_global(
                         "librarian",
-                        librarian_health_outcome(Err(&e.to_string())),
+                        librarian_failure_outcome(&e.to_string()),
                     );
                     consecutive_failures = consecutive_failures.saturating_add(1);
                     let delay = librarian_retry_backoff(consecutive_failures);
@@ -887,17 +913,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_batch_that_described_memories_produced_and_one_that_failed_is_classified() {
+    fn a_batch_is_produced_clean_or_failed_by_what_it_described_and_what_failed() {
         use permagent::agent_health::{ErrorClass, Outcome};
         assert_eq!(
-            librarian_health_outcome(Ok(12)),
+            batch_health_outcome(12, 3, None),
             Outcome::Produced {
                 artifact: "memory descriptions"
             }
         );
-        assert_eq!(librarian_health_outcome(Ok(0)), Outcome::CleanPass);
+        assert_eq!(batch_health_outcome(0, 0, None), Outcome::CleanPass);
+        // Every describe on the page failed: Ok(0) from the batch, FAILED here.
         assert_eq!(
-            librarian_health_outcome(Err("connection refused: 127.0.0.1:11434")),
+            batch_health_outcome(0, 20, Some("connection refused: 127.0.0.1:11434")),
+            Outcome::Failed {
+                class: ErrorClass::Unreachable
+            }
+        );
+        assert_eq!(
+            batch_health_outcome(0, 1, Some("malformed output")),
+            Outcome::Failed {
+                class: ErrorClass::ProviderError
+            }
+        );
+        assert_eq!(
+            librarian_failure_outcome("connection refused"),
             Outcome::Failed {
                 class: ErrorClass::Unreachable
             }

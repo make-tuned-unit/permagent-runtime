@@ -102,7 +102,7 @@ async fn resolve_recovered_preflight_briefings(
 ) -> Result<u64, String> {
     // Keep historical records; acknowledge only this service's old dependency
     // failure notices, never findings or a newer concurrently filed failure.
-    sqlx::query("UPDATE agent_briefings SET acknowledged_at=? WHERE acknowledged_at IS NULL AND from_agent=? AND kind='preflight_failed' AND julianday(created_at)<=julianday(?)")
+    sqlx::query("UPDATE agent_briefings SET acknowledged_at=?, ack_source='resolved' WHERE acknowledged_at IS NULL AND from_agent=? AND kind='preflight_failed' AND julianday(created_at)<=julianday(?)")
         .bind(chrono::Utc::now().to_rfc3339()).bind(strix::STRIX_FEATURE_ID).bind(before)
         .execute(pool).await.map(|result| result.rows_affected()).map_err(|e| e.to_string())
 }

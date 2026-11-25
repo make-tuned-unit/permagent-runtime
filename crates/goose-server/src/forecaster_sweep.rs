@@ -96,6 +96,11 @@ async fn run_once(state: &AppState) {
     // down model host cannot stop collection.
     let remote_cfg = permagent::forecaster::remote::RemoteConfig::load();
     let f = forecast_due(&pool, &remote_cfg, chrono::Utc::now()).await;
+    // The Forecaster's deliverable is the forecast, not the collection: record
+    // that step too, so a dead model host cannot hide behind collected data.
+    if let Some(outcome) = forecast_outcome(f.forecast, &f.errors) {
+        permagent::agent_health::record(&pool, FORECASTER_AGENT_ID, outcome).await;
+    }
     if f.forecast > 0 || !f.errors.is_empty() {
         tracing::info!(
             target: "permagentd::forecaster",
@@ -109,6 +114,21 @@ async fn run_once(state: &AppState) {
 }
 
 const FORECASTER_AGENT_ID: &str = "forecaster";
+
+/// How the forecasting step ended. `None` when nothing was due and nothing
+/// failed. Errors with no forecast produced are a failure (a refused series, a
+/// model host that is down).
+fn forecast_outcome(forecast: usize, errors: &[String]) -> Option<HealthOutcome> {
+    if forecast > 0 {
+        Some(HealthOutcome::Produced {
+            artifact: "forecasts",
+        })
+    } else {
+        errors.first().map(|first| HealthOutcome::Failed {
+            class: classify_error(first),
+        })
+    }
+}
 
 /// How a collection pass ended, for the agent-health record. `None` when there
 /// are no approved series at all: nothing was asked of the Forecaster, so the
@@ -395,6 +415,27 @@ pub struct ForecastReport {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_forecast_step_that_only_errored_is_a_failure_and_a_forecast_is_the_artifact() {
+        assert_eq!(forecast_outcome(0, &[]), None);
+        assert_eq!(
+            forecast_outcome(3, &["x: refused".into()]),
+            Some(HealthOutcome::Produced { artifact: "forecasts" })
+        );
+        assert_eq!(
+            forecast_outcome(0, &["model host unreachable: connection refused".into()]),
+            Some(HealthOutcome::Failed {
+                class: ErrorClass::Unreachable
+            })
+        );
+        assert_eq!(
+            forecast_outcome(0, &["series 1: too short".into()]),
+            Some(HealthOutcome::Failed {
+                class: ErrorClass::Other
+            })
+        );
+    }
+
     #[test]
     fn no_approved_series_records_nothing_so_the_forecaster_reads_never_run() {
         assert_eq!(collection_outcome(&CollectionReport::default()), None);

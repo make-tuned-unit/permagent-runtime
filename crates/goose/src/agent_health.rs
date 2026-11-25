@@ -35,12 +35,20 @@ use std::collections::HashMap;
 
 /// Pipelines that are not roster workers but fail the same way.
 pub const TRANSCRIPTION_ID: &str = "transcription";
+/// The meeting pump's transcription calls. Separate from dictation: one
+/// successful push-to-talk must not hide a pump that fails on every chunk.
+pub const MEETING_TRANSCRIPTION_ID: &str = "meeting_transcription";
+/// The Watcher's two loops record under their own ids; the roster row
+/// `watcher` shows the WORSE of the two (see [`worse_of`]).
+pub const WATCHER_INSIGHTS_ID: &str = "watcher_insights";
+pub const WATCHER_NUDGES_ID: &str = "watcher_nudges";
 pub const MEETING_WRITEUPS_ID: &str = "meeting_writeups";
 pub const BRIEFINGS_ID: &str = "briefings";
 
 /// `(id, display name)` of the non-worker pipelines shown beside the roster.
 pub const PIPELINES: &[(&str, &str)] = &[
-    (TRANSCRIPTION_ID, "Transcription"),
+    (TRANSCRIPTION_ID, "Dictation"),
+    (MEETING_TRANSCRIPTION_ID, "Meeting transcription"),
     (MEETING_WRITEUPS_ID, "Meeting write-ups"),
     (BRIEFINGS_ID, "Briefings"),
 ];
@@ -162,11 +170,25 @@ const ALL_CLASSES: &[ErrorClass] = &[
     ErrorClass::Other,
 ];
 
+/// `needle` in `haystack`, not as part of a longer number or word: a port or id
+/// like `:40130` must not read as an HTTP 401.
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let numeric = needle.chars().all(|c| c.is_ascii_digit());
+    haystack.match_indices(needle).any(|(i, _)| {
+        if !numeric {
+            return true;
+        }
+        let before = haystack[..i].chars().next_back();
+        let after = haystack[i + needle.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric()) && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
 /// Map raw error text to a class and DROP the text. Keyword based and
 /// deliberately coarse: the point is a safe, stable word, not a diagnosis.
 pub fn classify_error(raw: &str) -> ErrorClass {
     let t = raw.to_ascii_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|n| t.contains(n));
+    let has = |needles: &[&str]| needles.iter().any(|n| contains_word(&t, n));
     if has(&[
         "ceiling",
         "over budget",
@@ -249,8 +271,10 @@ pub enum Outcome {
     /// ("hints", "scan report", "pick"), never content.
     Produced { artifact: &'static str },
     /// The run ended before it needed its dependency (no work waiting, nothing
-    /// due). Does NOT clear a failure streak: it never exercised whatever was
-    /// failing, so it proves nothing about recovery.
+    /// due). Proves NOTHING: it does not clear a failure streak, does not count
+    /// as "ever worked", and only keeps an agent from reading `late` for the
+    /// few agents whose empty check cannot hide a failure
+    /// ([`checked_counts_for_liveness`]). It is stored in its own column.
     NothingDue,
     /// The run did exercise its dependency (read the inbox, called the model,
     /// opened the database) and found nothing worth producing. Proves the
@@ -308,7 +332,11 @@ impl HealthState {
 pub struct HealthRow {
     pub last_attempt_at: Option<String>,
     pub last_success_at: Option<String>,
+    /// A clean pass: the agent used its dependency and found nothing worth
+    /// producing. Proves the agent works.
     pub last_idle_at: Option<String>,
+    /// A `NothingDue` check: the run ended before it needed anything.
+    pub last_checked_at: Option<String>,
     pub last_artifact: Option<String>,
     pub last_error_class: Option<String>,
     pub last_error_at: Option<String>,
@@ -339,7 +367,7 @@ pub fn expected_cadence(agent_id: &str) -> Option<(i64, &'static str)> {
         "playbook" => Some((DAY, "daily")),
         "concierge" => Some((DAY, "daily")),
         "strix" => Some((DAY, "daily")),
-        "watcher" => Some((3 * DAY, "every few days")),
+        "watcher" | "watcher_insights" | "watcher_nudges" => Some((3 * DAY, "every few days")),
         "financier" => Some((4 * DAY, "each trading day")),
         "forecaster" => Some((7 * DAY, "weekly")),
         "council" => Some((7 * DAY, "weekly")),
@@ -355,12 +383,48 @@ fn parse_ts(s: &Option<String>) -> Option<DateTime<Utc>> {
         .map(|d| d.with_timezone(&Utc))
 }
 
+/// Agents whose `NothingDue` check cannot hide a failure, so a ticking no-op
+/// keeps them from reading `late`: the Playbook with no answered decisions, the
+/// Forecaster with every series still fresh, the Guard with nothing scannable.
+pub fn checked_counts_for_liveness(agent_id: &str) -> bool {
+    matches!(agent_id, "playbook" | "forecaster" | "strix")
+}
+
+/// What `derive_state_ctx` needs beyond the row and the live facts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeriveCtx {
+    pub cadence_secs: Option<i64>,
+    /// When health tracking began on this install. A cadence agent with no
+    /// record at all after two cadences of tracking is `late`, not "never run"
+    /// forever: an agent that died before the table existed must still alert.
+    pub tracking_started: Option<DateTime<Utc>>,
+    /// See [`checked_counts_for_liveness`].
+    pub checked_counts: bool,
+}
+
 /// The one derivation. Pure: the clock, the live facts and the cadence are all
 /// arguments, so every state is testable without a database.
 pub fn derive_state(
     row: &HealthRow,
     live: LiveFacts,
     cadence_secs: Option<i64>,
+    now: DateTime<Utc>,
+) -> HealthState {
+    derive_state_ctx(
+        row,
+        live,
+        &DeriveCtx {
+            cadence_secs,
+            ..Default::default()
+        },
+        now,
+    )
+}
+
+pub fn derive_state_ctx(
+    row: &HealthRow,
+    live: LiveFacts,
+    ctx: &DeriveCtx,
     now: DateTime<Utc>,
 ) -> HealthState {
     if live.enabled == Some(false) {
@@ -371,23 +435,34 @@ pub fn derive_state(
     }
     let success = parse_ts(&row.last_success_at);
     let idle = parse_ts(&row.last_idle_at);
-    let attempted = row.last_attempt_at.is_some() || success.is_some() || idle.is_some();
+    let checked = parse_ts(&row.last_checked_at);
     let ever_worked = success.is_some() || idle.is_some();
-    if !attempted && row.consecutive_failures == 0 {
-        return HealthState::NeverRun;
-    }
+    let attempted = row.last_attempt_at.is_some() || ever_worked || checked.is_some();
     let failing = row.consecutive_failures >= FAILING_AFTER
         || (row.consecutive_failures >= 1 && !ever_worked);
     if failing {
         return HealthState::Failing;
     }
-    if let (Some(secs), Some(last)) = (cadence_secs, success.max(idle)) {
-        if now - last > Duration::seconds(secs * LATE_AFTER_CADENCES) {
-            return HealthState::Late;
+    let liveness = success
+        .max(idle)
+        .max(if ctx.checked_counts { checked } else { None });
+    if let Some(secs) = ctx.cadence_secs {
+        let limit = Duration::seconds(secs * LATE_AFTER_CADENCES);
+        match liveness {
+            Some(last) if now - last > limit => return HealthState::Late,
+            None => {
+                if ctx.tracking_started.is_some_and(|t| now - t > limit) {
+                    return HealthState::Late;
+                }
+            }
+            _ => {}
         }
     }
-    if !ever_worked {
-        // Attempted, never a success or a clean pass, and not (yet) failing.
+    if !attempted && row.consecutive_failures == 0 {
+        return HealthState::NeverRun;
+    }
+    if !ever_worked && !(ctx.checked_counts && checked.is_some()) {
+        // Attempted but never produced or passed cleanly, and not (yet) failing.
         return HealthState::NeverRun;
     }
     HealthState::Healthy
@@ -411,6 +486,19 @@ pub struct HealthView {
     /// Plain label ("weekly"), or `None` for an event-driven agent.
     pub expected_cadence: Option<String>,
     pub expected_cadence_secs: Option<i64>,
+    /// What the last success produced ("hints", "feature hint offered"), so a
+    /// line can say "Last offered a hint" instead of "Last worked".
+    pub last_artifact: Option<String>,
+    /// Why a `disabled` agent is off when it is not a plain switch: "not set
+    /// up", "not connected", "sovereign mode". `None` is a plain "Off".
+    pub off_reason: Option<String>,
+}
+
+/// Facts for a view that are not in the stored row.
+#[derive(Debug, Clone, Default)]
+pub struct ViewExtras {
+    pub tracking_started: Option<DateTime<Utc>>,
+    pub off_reason: Option<&'static str>,
 }
 
 pub fn build_view(
@@ -419,12 +507,31 @@ pub fn build_view(
     live: LiveFacts,
     now: DateTime<Utc>,
 ) -> HealthView {
+    build_view_with(agent_id, row, live, &ViewExtras::default(), now)
+}
+
+pub fn build_view_with(
+    agent_id: &str,
+    row: &HealthRow,
+    live: LiveFacts,
+    extras: &ViewExtras,
+    now: DateTime<Utc>,
+) -> HealthView {
     let cadence = expected_cadence(agent_id);
     let class = row
         .last_error_class
         .as_deref()
         .and_then(ErrorClass::from_stored);
-    let state = derive_state(row, live, cadence.map(|c| c.0), now);
+    let state = derive_state_ctx(
+        row,
+        live,
+        &DeriveCtx {
+            cadence_secs: cadence.map(|c| c.0),
+            tracking_started: extras.tracking_started,
+            checked_counts: checked_counts_for_liveness(agent_id),
+        },
+        now,
+    );
     HealthView {
         state,
         last_success_at: row.last_success_at.clone(),
@@ -445,6 +552,33 @@ pub fn build_view(
         },
         expected_cadence: cadence.map(|c| c.1.to_string()),
         expected_cadence_secs: cadence.map(|c| c.0),
+        last_artifact: row.last_artifact.clone(),
+        off_reason: if state == HealthState::Disabled {
+            extras.off_reason.map(str::to_string)
+        } else {
+            None
+        },
+    }
+}
+
+/// The worse of two views, for a roster row fed by two loops (the Watcher).
+/// Failing beats paused beats late beats "no result yet" beats healthy beats
+/// off. Ties keep `a`.
+pub fn worse_of(a: HealthView, b: HealthView) -> HealthView {
+    fn rank(s: HealthState) -> u8 {
+        match s {
+            HealthState::Failing => 5,
+            HealthState::Paused => 4,
+            HealthState::Late => 3,
+            HealthState::NeverRun => 2,
+            HealthState::Healthy => 1,
+            HealthState::Disabled => 0,
+        }
+    }
+    if rank(b.state) > rank(a.state) {
+        b
+    } else {
+        a
     }
 }
 
@@ -487,7 +621,14 @@ pub fn overlay_briefing_backlog(
     }
     row.consecutive_failures = row.consecutive_failures.max(FAILING_AFTER);
     row.last_error_class = Some(ErrorClass::UnreadBacklog.as_str().to_string());
-    row.failing_since.get_or_insert_with(|| oldest.to_rfc3339());
+    // "Stopped N days ago" counts from when it stopped being read (the last
+    // read plus the grace week), not from the oldest unread row, which can
+    // predate a read by months.
+    row.failing_since = Some(
+        parse_ts(&row.last_success_at)
+            .map_or(oldest, |read| read + stale)
+            .to_rfc3339(),
+    );
     if row.last_attempt_at.is_none() {
         row.last_attempt_at = Some(oldest.to_rfc3339());
     }
@@ -504,6 +645,12 @@ pub struct SchedulerRollup {
     /// When the newest auto-pause began: the last failed run recorded in its
     /// pause episode. Lets a pause that predates this table still show a date.
     pub paused_since: Option<String>,
+    /// Jobs that are NOT paused but have failed [`FAILING_AFTER`] fires in a
+    /// row. One healthy job's success clears the agent row's streak, so a job
+    /// that keeps failing is surfaced from live job state instead.
+    pub failing_jobs: usize,
+    pub max_active_failures: u32,
+    pub failing_class: Option<ErrorClass>,
 }
 
 pub fn scheduler_rollup(jobs: &[crate::scheduler::ScheduledJob]) -> SchedulerRollup {
@@ -514,6 +661,11 @@ pub fn scheduler_rollup(jobs: &[crate::scheduler::ScheduledJob]) -> SchedulerRol
     for job in jobs {
         success = success.max(job.last_success);
         run = run.max(job.last_run);
+        if !job.paused && job.consecutive_failures >= FAILING_AFTER {
+            out.failing_jobs += 1;
+            out.max_active_failures = out.max_active_failures.max(job.consecutive_failures);
+            out.failing_class = job.last_error.as_deref().map(classify_error).or(out.failing_class);
+        }
         if job.paused && job.pause_episode.is_some() {
             out.auto_paused_jobs += 1;
             if let Some(ep) = &job.pause_episode {
@@ -542,6 +694,7 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             last_attempt_at      TEXT,
             last_success_at      TEXT,
             last_idle_at         TEXT,
+            last_checked_at      TEXT,
             last_artifact        TEXT,
             last_error_class     TEXT,
             last_error_at        TEXT,
@@ -559,11 +712,29 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             id          INTEGER PRIMARY KEY CHECK (id = 1),
             signature   TEXT NOT NULL,
             sent_on     TEXT NOT NULL,
-            sent_at     TEXT NOT NULL
+            sent_at     TEXT NOT NULL,
+            pending     INTEGER NOT NULL DEFAULT 0,
+            title       TEXT,
+            body        TEXT,
+            subject     TEXT,
+            resurfaced_on TEXT
         )",
     )
     .execute(pool)
     .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS agent_health_meta (
+            key   TEXT PRIMARY KEY NOT NULL,
+            value TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    // Stamped once, the first time the table exists: the start of tracking.
+    sqlx::query("INSERT OR IGNORE INTO agent_health_meta (key, value) VALUES ('tracking_started_at', ?)")
+        .bind(Utc::now().to_rfc3339())
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -595,10 +766,10 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
         }
         Outcome::NothingDue => {
             sqlx::query(
-                "INSERT INTO agent_health (agent_id, last_attempt_at, last_idle_at, updated_at)
+                "INSERT INTO agent_health (agent_id, last_attempt_at, last_checked_at, updated_at)
                  VALUES (?1, ?2, ?2, ?2)
                  ON CONFLICT(agent_id) DO UPDATE SET
-                    last_attempt_at = ?2, last_idle_at = ?2, updated_at = ?2",
+                    last_attempt_at = ?2, last_checked_at = ?2, updated_at = ?2",
             )
             .bind(agent_id)
             .bind(&ts)
@@ -701,9 +872,20 @@ pub fn record_global(agent_id: &'static str, outcome: Outcome) {
     });
 }
 
+/// When health tracking began on this install.
+pub async fn tracking_started_at(pool: &Pool<Sqlite>) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar::<_, String>("SELECT value FROM agent_health_meta WHERE key = 'tracking_started_at'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
+        .map(|d| d.with_timezone(&Utc))
+}
+
 pub async fn load_all(pool: &Pool<Sqlite>) -> HashMap<String, HealthRow> {
     let rows = sqlx::query(
-        "SELECT agent_id, last_attempt_at, last_success_at, last_idle_at, last_artifact,
+        "SELECT agent_id, last_attempt_at, last_success_at, last_idle_at, last_checked_at, last_artifact,
                 last_error_class, last_error_at, failing_since, consecutive_failures,
                 paused_at, paused_reason
          FROM agent_health",
@@ -721,6 +903,7 @@ pub async fn load_all(pool: &Pool<Sqlite>) -> HashMap<String, HealthRow> {
                     last_attempt_at: r.get("last_attempt_at"),
                     last_success_at: r.get("last_success_at"),
                     last_idle_at: r.get("last_idle_at"),
+                    last_checked_at: r.get("last_checked_at"),
                     last_artifact: r.get("last_artifact"),
                     last_error_class: r.get("last_error_class"),
                     last_error_at: r.get("last_error_at"),
@@ -764,6 +947,19 @@ pub struct Notice {
     /// Sorted, `|`-joined [`NoticeItem::key`]s. Deliberately excludes counts,
     /// ages and the reason text, which change every tick.
     pub signature: String,
+}
+
+impl Notice {
+    /// The agent the notice links to. A WORKER is preferred over a pipeline
+    /// (pipelines sort first alphabetically and are not agent pages), falling
+    /// back to the first item.
+    pub fn subject(&self) -> &str {
+        self.items
+            .iter()
+            .find(|i| !PIPELINES.iter().any(|(id, _)| *id == i.agent_id))
+            .or_else(|| self.items.first())
+            .map_or("", |i| i.agent_id.as_str())
+    }
 }
 
 /// Local-time quiet hours: the same 08:00-22:00 window the Concierge and the
@@ -873,16 +1069,111 @@ pub async fn should_send(
     sent_on.as_deref() != Some(local_day)
 }
 
+/// Record that a notice went out AND keep it pending until a client
+/// acknowledges it. A nudge is a transient event: with the app closed it is
+/// seen by nobody, so the notice stays pending and is re-surfaced (at most once
+/// a local day, see [`plan_tick`]) until [`ack_pending`].
 pub async fn mark_sent(pool: &Pool<Sqlite>, notice: &Notice, local_day: &str) {
     let _ = sqlx::query(
-        "INSERT INTO agent_health_notice (id, signature, sent_on, sent_at) VALUES (1, ?1, ?2, ?3)
-         ON CONFLICT(id) DO UPDATE SET signature = ?1, sent_on = ?2, sent_at = ?3",
+        "INSERT INTO agent_health_notice
+            (id, signature, sent_on, sent_at, pending, title, body, subject, resurfaced_on)
+         VALUES (1, ?1, ?2, ?3, 1, ?4, ?5, ?6, ?2)
+         ON CONFLICT(id) DO UPDATE SET
+            signature = ?1, sent_on = ?2, sent_at = ?3, pending = 1,
+            title = ?4, body = ?5, subject = ?6, resurfaced_on = ?2",
     )
     .bind(&notice.signature)
     .bind(local_day)
     .bind(Utc::now().to_rfc3339())
+    .bind(&notice.title)
+    .bind(&notice.body)
+    .bind(notice.subject())
     .execute(pool)
     .await;
+}
+
+/// A sent notice no client has acknowledged yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingNotice {
+    pub title: String,
+    pub body: String,
+    /// Agent (or pipeline) id the notice links to.
+    pub subject: String,
+}
+
+pub async fn pending_notice(pool: &Pool<Sqlite>) -> Option<PendingNotice> {
+    let r = sqlx::query(
+        "SELECT title, body, subject FROM agent_health_notice WHERE id = 1 AND pending = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    Some(PendingNotice {
+        title: r.get::<Option<String>, _>("title").unwrap_or_default(),
+        body: r.get::<Option<String>, _>("body").unwrap_or_default(),
+        subject: r.get::<Option<String>, _>("subject").unwrap_or_default(),
+    })
+}
+
+/// A client showed the notice and the owner acted on it.
+pub async fn ack_pending(pool: &Pool<Sqlite>) {
+    let _ = sqlx::query("UPDATE agent_health_notice SET pending = 0 WHERE id = 1")
+        .execute(pool)
+        .await;
+}
+
+/// What one tick of the notice loop should do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TickAction {
+    /// New content: store it pending, then deliver.
+    Send(Notice),
+    /// Nothing new, but the last notice is still unacknowledged and has not
+    /// been re-surfaced today: deliver it again.
+    Resurface(PendingNotice),
+    Idle,
+}
+
+/// The whole decision, over the database: quiet hours, once-a-day dedupe of NEW
+/// content, durable re-surfacing of an unacknowledged notice, and clearing a
+/// pending notice once every agent has recovered.
+pub async fn plan_tick(
+    pool: &Pool<Sqlite>,
+    notice: Option<Notice>,
+    local_hour: u32,
+    local_day: &str,
+) -> TickAction {
+    let Some(notice) = notice else {
+        ack_pending(pool).await;
+        should_send(pool, None, local_day).await; // shrinks the stored set
+        return TickAction::Idle;
+    };
+    // Quiet hours hold a notice, they do not consume it.
+    if !within_waking_hours(local_hour) {
+        return TickAction::Idle;
+    }
+    if should_send(pool, Some(&notice), local_day).await {
+        return TickAction::Send(notice);
+    }
+    let resurfaced_on: Option<String> =
+        sqlx::query_scalar("SELECT resurfaced_on FROM agent_health_notice WHERE id = 1 AND pending = 1")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    if resurfaced_on.is_some_and(|d| d != local_day) {
+        if let Some(p) = pending_notice(pool).await {
+            return TickAction::Resurface(p);
+        }
+    }
+    TickAction::Idle
+}
+
+pub async fn mark_resurfaced(pool: &Pool<Sqlite>, local_day: &str) {
+    let _ = sqlx::query("UPDATE agent_health_notice SET resurfaced_on = ? WHERE id = 1")
+        .bind(local_day)
+        .execute(pool)
+        .await;
 }
 
 #[cfg(test)]
@@ -1105,7 +1396,8 @@ mod tests {
         .await;
         let rows = load_all(&pool).await;
         assert_eq!(rows["forecaster"].consecutive_failures, 2);
-        assert!(rows["forecaster"].last_idle_at.is_some());
+        assert!(rows["forecaster"].last_checked_at.is_some());
+        assert!(rows["forecaster"].last_idle_at.is_none(), "a check is not a clean pass");
     }
 
     #[tokio::test]
@@ -1178,6 +1470,25 @@ mod tests {
     }
 
     #[test]
+    fn a_job_failing_but_not_yet_paused_is_surfaced_from_live_job_state() {
+        // H2: another job's success clears the agent row's streak.
+        let flaky = ScheduledJob {
+            id: "flaky".into(),
+            consecutive_failures: 2,
+            last_error: Some("provider returned 503".into()),
+            ..Default::default()
+        };
+        let fine = ScheduledJob {
+            id: "fine".into(),
+            ..Default::default()
+        };
+        let roll = scheduler_rollup(&[fine, flaky]);
+        assert_eq!(roll.failing_jobs, 1);
+        assert_eq!(roll.max_active_failures, 2);
+        assert_eq!(roll.failing_class, Some(ErrorClass::ProviderError));
+    }
+
+    #[test]
     fn the_scheduler_auto_pause_reads_paused_with_its_date_and_reason() {
         let row = HealthRow {
             paused_at: Some("2026-11-12T10:00:00Z".into()),
@@ -1236,6 +1547,8 @@ mod tests {
             paused_reason: None,
             expected_cadence: Some("weekly".into()),
             expected_cadence_secs: WEEK,
+            last_artifact: None,
+            off_reason: None,
         }
     }
 
@@ -1357,6 +1670,227 @@ mod tests {
         let mut read_lately = row_ok(2);
         overlay_briefing_backlog(&mut read_lately, Some(now - Duration::days(20)), now);
         assert_eq!(read_lately.consecutive_failures, 0);
+    }
+
+    // ── review fixes (2026-11-25) ───────────────────────────────────────────
+
+    #[test]
+    fn a_nothing_due_check_is_not_liveness_and_is_not_ever_worked() {
+        // H1: a ticking no-op used to keep a dead agent from reading late and to
+        // give a never-worked agent the "one blip" grace.
+        let row = HealthRow {
+            last_attempt_at: Some(NOW.to_string()),
+            last_checked_at: Some(NOW.to_string()),
+            ..Default::default()
+        };
+        // An agent whose empty check can hide a failure never reads healthy from it.
+        assert_eq!(derive_state(&row, ON, WEEK, at(NOW)), HealthState::NeverRun);
+        // ...and one failure is failing, not a blip, because it never worked.
+        let failed_once = HealthRow {
+            consecutive_failures: 1,
+            ..row.clone()
+        };
+        assert_eq!(derive_state(&failed_once, ON, WEEK, at(NOW)), HealthState::Failing);
+        // A check does not rescue an agent that produced long ago.
+        let stale = HealthRow {
+            last_checked_at: Some(NOW.to_string()),
+            ..row_ok(30)
+        };
+        assert_eq!(derive_state(&stale, ON, WEEK, at(NOW)), HealthState::Late);
+        // The three agents whose empty check cannot hide a failure may use it.
+        let ctx = DeriveCtx {
+            cadence_secs: WEEK,
+            checked_counts: true,
+            ..Default::default()
+        };
+        assert_eq!(derive_state_ctx(&stale, ON, &ctx, at(NOW)), HealthState::Healthy);
+        assert!(checked_counts_for_liveness("playbook"));
+        assert!(!checked_counts_for_liveness("watcher_nudges"));
+    }
+
+    #[test]
+    fn a_cadence_agent_with_no_record_after_two_cadences_of_tracking_is_late_not_never_run() {
+        // H3: an agent that died before the table existed must still alert.
+        let ctx = |started: &str| DeriveCtx {
+            cadence_secs: Some(86_400),
+            tracking_started: Some(at(started)),
+            ..Default::default()
+        };
+        let empty = HealthRow::default();
+        assert_eq!(
+            derive_state_ctx(&empty, ON, &ctx("2026-11-24T00:00:00Z"), at(NOW)),
+            HealthState::NeverRun,
+            "tracking only just began"
+        );
+        assert_eq!(
+            derive_state_ctx(&empty, ON, &ctx("2026-11-20T00:00:00Z"), at(NOW)),
+            HealthState::Late
+        );
+        // An event-driven agent has no cadence to miss.
+        let none = DeriveCtx {
+            tracking_started: Some(at("2026-01-01T00:00:00Z")),
+            ..Default::default()
+        };
+        assert_eq!(derive_state_ctx(&empty, ON, &none, at(NOW)), HealthState::NeverRun);
+        // Late is in the notice; never-run is not.
+        let late = build_view_with(
+            "librarian",
+            &empty,
+            ON,
+            &ViewExtras {
+                tracking_started: Some(at("2026-11-01T00:00:00Z")),
+                off_reason: None,
+            },
+            at(NOW),
+        );
+        assert_eq!(late.state, HealthState::Late);
+        assert!(notice_item("librarian", "Librarian", &late).is_some());
+    }
+
+    #[tokio::test]
+    async fn tracking_start_is_stamped_once_and_survives_a_second_apply() {
+        let pool = pool().await;
+        let first = tracking_started_at(&pool).await.unwrap();
+        apply_schema(&pool).await.unwrap();
+        assert_eq!(tracking_started_at(&pool).await.unwrap(), first);
+    }
+
+    #[test]
+    fn a_disabled_view_carries_why_it_is_off_and_an_enabled_one_does_not() {
+        let off = LiveFacts {
+            enabled: Some(false),
+            paused: false,
+        };
+        let extras = ViewExtras {
+            tracking_started: None,
+            off_reason: Some("sovereign mode"),
+        };
+        let v = build_view_with("strix", &HealthRow::default(), off, &extras, at(NOW));
+        assert_eq!(v.state, HealthState::Disabled);
+        assert_eq!(v.off_reason.as_deref(), Some("sovereign mode"));
+        let on = build_view_with("strix", &row_ok(1), ON, &extras, at(NOW));
+        assert_eq!(on.off_reason, None);
+    }
+
+    #[test]
+    fn the_watcher_row_shows_the_worse_of_its_two_loops() {
+        let healthy = build_view("watcher_insights", &row_ok(1), ON, at(NOW));
+        let failing = build_view(
+            "watcher_nudges",
+            &HealthRow {
+                last_attempt_at: Some(NOW.to_string()),
+                consecutive_failures: 3,
+                last_error_class: Some("unreachable".into()),
+                ..row_ok(52)
+            },
+            ON,
+            at(NOW),
+        );
+        assert_eq!(failing.state, HealthState::Failing);
+        let row = worse_of(healthy.clone(), failing.clone());
+        assert_eq!(row.state, HealthState::Failing, "insights placing a note must not hide dead nudges");
+        assert_eq!(worse_of(failing, healthy).state, HealthState::Failing);
+    }
+
+    #[test]
+    fn status_codes_match_as_words_not_as_substrings() {
+        assert_eq!(classify_error("listen on :40130 failed"), ErrorClass::Other);
+        assert_eq!(classify_error("gmail returned 401 Unauthorized"), ErrorClass::AuthExpired);
+        assert_eq!(classify_error("http 401"), ErrorClass::AuthExpired);
+        assert_eq!(classify_error("id 4010-aa"), ErrorClass::Other);
+    }
+
+    #[test]
+    fn a_briefing_backlog_counts_from_the_last_read_not_the_oldest_unread_row() {
+        let now = at(NOW);
+        let mut row = HealthRow {
+            last_success_at: Some((now - Duration::days(12)).to_rfc3339()),
+            ..Default::default()
+        };
+        overlay_briefing_backlog(&mut row, Some(now - Duration::days(111)), now);
+        let view = build_view(BRIEFINGS_ID, &row, ON, now);
+        assert_eq!(view.state, HealthState::Failing);
+        // read 12 days ago + 7 grace days = it stopped being read 5 days ago.
+        assert_eq!(
+            row.failing_since.as_deref(),
+            Some((now - Duration::days(5)).to_rfc3339().as_str())
+        );
+    }
+
+    #[test]
+    fn the_notice_links_to_a_worker_before_a_pipeline() {
+        // B1: "briefings" sorts before every worker id and used to be the link.
+        let items = vec![
+            notice_item("briefings", "Briefings", &view_with(HealthState::Failing, Some("x"), 3)).unwrap(),
+            notice_item("council", "Council", &view_with(HealthState::Failing, Some("y"), 3)).unwrap(),
+        ];
+        let n = build_notice(items).unwrap();
+        assert_eq!(n.items[0].agent_id, "briefings");
+        assert_eq!(n.subject(), "council");
+        let only = build_notice(vec![
+            notice_item("briefings", "Briefings", &view_with(HealthState::Failing, Some("x"), 3)).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(only.subject(), "briefings");
+    }
+
+    fn one_notice() -> Notice {
+        build_notice(vec![notice_item(
+            "council",
+            "Council",
+            &view_with(HealthState::Failing, Some("refused: over budget"), 3),
+        )
+        .unwrap()])
+        .unwrap()
+    }
+
+    /// B2: with no client connected the notice used to be marked sent on emit,
+    /// lost, and then suppressed by dedupe forever.
+    #[tokio::test]
+    async fn an_unacknowledged_notice_stays_pending_and_resurfaces_once_a_day() {
+        let pool = pool().await;
+        let n = one_notice();
+
+        // 03:00 local: quiet hours hold it, nothing is stored.
+        assert_eq!(plan_tick(&pool, Some(n.clone()), 3, "2026-11-24").await, TickAction::Idle);
+        assert!(pending_notice(&pool).await.is_none());
+
+        // 09:00: new content, send.
+        assert_eq!(
+            plan_tick(&pool, Some(n.clone()), 9, "2026-11-24").await,
+            TickAction::Send(n.clone())
+        );
+        mark_sent(&pool, &n, "2026-11-24").await;
+        let p = pending_notice(&pool).await.expect("pending until a client acknowledges");
+        assert_eq!(p.subject, "council");
+        assert!(p.body.contains("refused: over budget"));
+
+        // Same day, 10:00: nothing more.
+        assert_eq!(plan_tick(&pool, Some(n.clone()), 10, "2026-11-24").await, TickAction::Idle);
+
+        // The app was closed all day: next day the same notice is re-surfaced,
+        // not suppressed as "already announced".
+        assert_eq!(
+            plan_tick(&pool, Some(n.clone()), 9, "2026-11-25").await,
+            TickAction::Resurface(p.clone())
+        );
+        mark_resurfaced(&pool, "2026-11-25").await;
+        assert_eq!(plan_tick(&pool, Some(n.clone()), 11, "2026-11-25").await, TickAction::Idle);
+
+        // A client acknowledges: no more re-surfacing for the unchanged set.
+        ack_pending(&pool).await;
+        assert!(pending_notice(&pool).await.is_none());
+        assert_eq!(plan_tick(&pool, Some(n), 9, "2026-11-26").await, TickAction::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_pending_notice_clears_itself_when_every_agent_has_recovered() {
+        let pool = pool().await;
+        let n = one_notice();
+        mark_sent(&pool, &n, "2026-11-24").await;
+        assert!(pending_notice(&pool).await.is_some());
+        assert_eq!(plan_tick(&pool, None, 9, "2026-11-25").await, TickAction::Idle);
+        assert!(pending_notice(&pool).await.is_none());
     }
 
     #[test]

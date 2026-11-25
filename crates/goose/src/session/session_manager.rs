@@ -3721,6 +3721,10 @@ impl SessionStorage {
                     // columns above — a version gate is exactly how that one
                     // went missing in production.
                     spectral_schema::apply_briefings_schema(&self.pool).await?;
+                    // Version-independent for the same reason: agent health's
+                    // tables (v64) must exist on every boot, whatever the
+                    // recorded version, or `record` drops silently.
+                    crate::agent_health::apply_schema(&self.pool).await?;
 
                     // Version-independent: Council tables. Applied by table
                     // existence every boot so a DB already past v50 still

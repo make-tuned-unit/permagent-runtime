@@ -2696,6 +2696,15 @@ pub async fn apply_briefings_schema(pool: &Pool<Sqlite>) -> Result<()> {
     .execute(pool)
     .await?;
 
+    // How a row came to be acknowledged: 'read' (Henry saw it) or 'resolved'
+    // (the thing it points at was decided or fixed and it was auto-cleared).
+    // Agent health counts only reads as delivery. NULL (rows from before the
+    // column) is treated as 'read'. Additive and idempotent: the duplicate
+    // column error on a second run is the expected no-op.
+    let _ = sqlx::query("ALTER TABLE agent_briefings ADD COLUMN ack_source TEXT")
+        .execute(pool)
+        .await;
+
     // The read path is always "what has Henry not seen yet", so the index is
     // on the unacknowledged set rather than the whole table.
     sqlx::query(

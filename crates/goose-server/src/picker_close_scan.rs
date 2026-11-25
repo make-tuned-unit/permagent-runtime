@@ -131,34 +131,61 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
             financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
         }
         Ok(()) => {
-            let candidates = financier_close::surviving_candidates()
-                .await
-                .unwrap_or_default();
-            if candidates.is_empty() {
-                // The scanner ran and nothing cleared the gate: it works.
-                health = HealthOutcome::CleanPass;
-                financier_close::none_pick(
-                    &day,
-                    "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",
-                    0,
-                )
-            } else {
-                match financier_close::judge_with_opus(&day, &candidates).await {
-                    Ok(p) => {
-                        health = judged_outcome(&p);
-                        p
-                    }
-                    Err(e) => {
-                        health = HealthOutcome::failed_from(&e);
-                        financier_close::none_pick(&day, e, candidates.len())
+            // A read error and a market-data outage are NOT "no name cleared
+            // the gate": both used to collapse into an empty list and a clean
+            // pass.
+            match financier_close::surviving_candidates_report().await {
+                Err(e) => {
+                    health = scan_failure(&e);
+                    financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
+                }
+                Ok((_, stats)) if stats.market_down() => {
+                    health = HealthOutcome::Failed {
+                        class: ErrorClass::Unreachable,
+                    };
+                    financier_close::none_pick(
+                        &day,
+                        "Market data could not be read for any scanner name. No pick for tomorrow.",
+                        0,
+                    )
+                }
+                Ok((candidates, _)) if candidates.is_empty() => {
+                    // The scanner ran, prices were readable, and nothing cleared the gate.
+                    health = HealthOutcome::CleanPass;
+                    financier_close::none_pick(
+                        &day,
+                        "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",
+                        0,
+                    )
+                }
+                Ok((candidates, _)) => {
+                    match financier_close::judge_with_opus(&day, &candidates).await {
+                        Ok(p) => {
+                            health = judged_outcome(&p);
+                            p
+                        }
+                        Err(e) => {
+                            health = HealthOutcome::failed_from(&e);
+                            financier_close::none_pick(&day, e, candidates.len())
+                        }
                     }
                 }
             }
         }
     };
 
-    financier_close::save(&pool, &pick).await?;
+    // Recorded whether or not the save succeeds: a failed save is a failure
+    // too, and it used to return before anything was written.
+    let saved = financier_close::save(&pool, &pick).await;
+    let health = if saved.is_err() {
+        HealthOutcome::Failed {
+            class: ErrorClass::Storage,
+        }
+    } else {
+        health
+    };
     permagent::agent_health::record(&pool, "financier", health).await;
+    saved?;
     emit_pick(&pick);
 
     // The sell side, on the same closing bars. A failure here must not lose
@@ -240,6 +267,23 @@ fn emit_pick(pick: &DailyPick) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `unwrap_or_default()` on a read error and `continue` on every failed
+    /// price request both used to end as an empty list, recorded as a clean
+    /// pass. A total outage is now distinguishable from "nothing cleared the gate".
+    #[test]
+    fn a_total_market_data_outage_is_not_a_clean_pass() {
+        use permagent::financier_close::SurvivorStats;
+        assert!(SurvivorStats { asked: 5, market_failed: 5 }.market_down());
+        assert!(!SurvivorStats { asked: 5, market_failed: 4 }.market_down());
+        assert!(!SurvivorStats { asked: 0, market_failed: 0 }.market_down());
+        assert_eq!(
+            scan_failure("top_picks: connection refused"),
+            HealthOutcome::Failed {
+                class: ErrorClass::Unreachable
+            }
+        );
+    }
 
     #[test]
     fn a_judged_day_is_the_artifact_and_an_unfinished_scan_is_a_failure() {

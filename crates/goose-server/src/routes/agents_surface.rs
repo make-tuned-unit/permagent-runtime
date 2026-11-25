@@ -619,13 +619,41 @@ fn capabilities() -> Vec<Capability> {
 /// sources that predate the health table.
 struct HealthInputs {
     rows: HashMap<String, HealthRow>,
+    tracking_started: Option<chrono::DateTime<chrono::Utc>>,
     scheduler: agent_health::SchedulerRollup,
     librarian_enabled: bool,
+    pre: Preconditions,
     council_last_success: Option<String>,
     strix_last_success: Option<String>,
+    /// The worst per-project failure streak the Guard already keeps in each
+    /// project's metadata; rotation means one project's success would
+    /// otherwise clear another project's failures in the single agent row.
+    strix_streak: u32,
+    strix_streak_error: Option<String>,
     writeups_last_success: Option<String>,
     briefings_last_read: Option<String>,
     oldest_unread_briefing: Option<chrono::DateTime<chrono::Utc>>,
+    financier_last_pick: Option<String>,
+}
+
+/// Whether an agent's precondition is met. Live reads (config, the secret
+/// store), so they are gathered by the handler and passed in; a test passes a
+/// fixed value and never touches the host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Preconditions {
+    pub gmail_connected: bool,
+    pub picker_configured: bool,
+    pub sovereign_mode: bool,
+}
+
+impl Preconditions {
+    pub(crate) fn live() -> Self {
+        Self {
+            gmail_connected: permagent::config::gmail_oauth::load_token().is_some(),
+            picker_configured: permagent::picker::is_configured(),
+            sovereign_mode: permagent::sovereignty::global_sovereign_mode(),
+        }
+    }
 }
 
 async fn scalar_text(pool: &sqlx::Pool<sqlx::Sqlite>, sql: &'static str) -> Option<String> {
@@ -636,38 +664,59 @@ async fn scalar_text(pool: &sqlx::Pool<sqlx::Sqlite>, sql: &'static str) -> Opti
         .flatten()
 }
 
-async fn health_inputs(state: &AppState, jobs: &[permagent::scheduler::ScheduledJob]) -> HealthInputs {
+async fn health_inputs(
+    state: &AppState,
+    jobs: &[permagent::scheduler::ScheduledJob],
+    pre: Preconditions,
+) -> HealthInputs {
     let scheduler = agent_health::scheduler_rollup(jobs);
     let librarian_enabled = super::librarian::schedule_enabled();
     let Ok(pool) = state.session_manager().pool_clone().await else {
         return HealthInputs {
             rows: HashMap::new(),
+            tracking_started: None,
             scheduler,
             librarian_enabled,
+            pre,
             council_last_success: None,
             strix_last_success: None,
+            strix_streak: 0,
+            strix_streak_error: None,
             writeups_last_success: None,
             briefings_last_read: None,
             oldest_unread_briefing: None,
+            financier_last_pick: None,
         };
     };
     let rows = agent_health::load_all(&pool).await;
+    let tracking_started = agent_health::tracking_started_at(&pool).await;
     let council_last_success = permagent::council::store::last_success_started_at(&pool)
         .await
         .ok()
         .flatten();
-    let strix_last_success = permagent::job_health::guard_sweep_jobs(&pool)
-        .await
-        .into_iter()
-        .filter_map(|j| j.last_success)
-        .max();
+    let guard_rows = permagent::job_health::guard_sweep_jobs(&pool).await;
+    let strix_last_success = guard_rows.iter().filter_map(|j| j.last_success.clone()).max();
+    let worst = guard_rows.iter().max_by_key(|j| j.failure_streak);
+    let strix_streak = worst.map_or(0, |j| j.failure_streak as u32);
+    let strix_streak_error = worst.and_then(|j| j.detail.clone());
+    // Only a write-up whose summary actually landed counts: a row can complete
+    // with a NULL meeting summary (both live completions did).
     let writeups_last_success = scalar_text(
         &pool,
-        "SELECT MAX(completed_at) FROM meeting_triage WHERE status = 'completed'",
+        "SELECT MAX(t.completed_at) FROM meeting_triage t
+         LEFT JOIN meetings m ON m.id = t.recording_id AND m.project_id = t.project_id
+         WHERE t.status = 'completed'
+           AND (t.summary_kept = 1 OR m.id IS NULL OR COALESCE(m.summary_markdown, '') <> '')",
     )
     .await;
-    let briefings_last_read =
-        scalar_text(&pool, "SELECT MAX(acknowledged_at) FROM agent_briefings").await;
+    // Reads only: `resolve_for_ref` auto-clears briefings when a card resolves,
+    // which is not delivery.
+    let briefings_last_read = scalar_text(
+        &pool,
+        "SELECT MAX(acknowledged_at) FROM agent_briefings
+         WHERE COALESCE(ack_source, 'read') = 'read'",
+    )
+    .await;
     let oldest_unread_briefing = scalar_text(
         &pool,
         "SELECT MIN(created_at) FROM agent_briefings WHERE acknowledged_at IS NULL",
@@ -675,15 +724,25 @@ async fn health_inputs(state: &AppState, jobs: &[permagent::scheduler::Scheduled
     .await
     .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
     .map(|t| t.with_timezone(&chrono::Utc));
+    let financier_last_pick = permagent::financier_close::latest(&pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.as_of);
     HealthInputs {
         rows,
+        tracking_started,
         scheduler,
         librarian_enabled,
+        pre,
         council_last_success,
         strix_last_success,
+        strix_streak,
+        strix_streak_error,
         writeups_last_success,
         briefings_last_read,
         oldest_unread_briefing,
+        financier_last_pick,
     }
 }
 
@@ -696,11 +755,20 @@ fn health_for(
     flags: FeatureFlags,
     now: chrono::DateTime<chrono::Utc>,
 ) -> HealthView {
+    // The Watcher is two loops with two records; the row is the worse of them,
+    // so placed insights can never hide dead nudges.
+    if id == "watcher" {
+        return agent_health::worse_of(
+            health_for(agent_health::WATCHER_INSIGHTS_ID, inputs, flags, now),
+            health_for(agent_health::WATCHER_NUDGES_ID, inputs, flags, now),
+        );
+    }
     let mut row = inputs.rows.get(id).cloned().unwrap_or_default();
     let mut live = LiveFacts {
         enabled: gate_for(id, flags).map(|g| g.enabled),
         paused: false,
     };
+    let mut off_reason: Option<&'static str> = None;
     match id {
         "scheduler" => {
             live.paused = inputs.scheduler.auto_paused_jobs > 0;
@@ -712,12 +780,60 @@ fn health_for(
             if live.paused && row.consecutive_failures == 0 {
                 row.consecutive_failures = inputs.scheduler.max_failures_before_pause;
             }
+            // One healthy job's success clears the agent row's streak, so a job
+            // that keeps failing (and is not paused yet) is overlaid from live
+            // job state.
+            if inputs.scheduler.failing_jobs > 0 && row.consecutive_failures < agent_health::FAILING_AFTER {
+                row.consecutive_failures = inputs.scheduler.max_active_failures;
+                row.last_error_class = inputs
+                    .scheduler
+                    .failing_class
+                    .map(|c| c.as_str().to_string());
+            }
         }
         "librarian" => live.enabled = Some(inputs.librarian_enabled),
         "council" => {
             agent_health::seed_last_success(&mut row, inputs.council_last_success.clone())
         }
-        "strix" => agent_health::seed_last_success(&mut row, inputs.strix_last_success.clone()),
+        "strix" => {
+            agent_health::seed_last_success(&mut row, inputs.strix_last_success.clone());
+            if inputs.strix_streak >= agent_health::FAILING_AFTER
+                && row.consecutive_failures < agent_health::FAILING_AFTER
+            {
+                row.consecutive_failures = inputs.strix_streak;
+                row.last_error_class = Some(
+                    inputs
+                        .strix_streak_error
+                        .as_deref()
+                        .map_or(agent_health::ErrorClass::ScanFailed, |e| {
+                            match agent_health::classify_error(e) {
+                                agent_health::ErrorClass::Other => agent_health::ErrorClass::ScanFailed,
+                                class => class,
+                            }
+                        })
+                        .as_str()
+                        .to_string(),
+                );
+            }
+            // Sovereign mode stops the sweep on purpose: blocked, not late.
+            if inputs.pre.sovereign_mode {
+                live.enabled = Some(false);
+                off_reason = Some("sovereign mode");
+            }
+        }
+        "concierge" => {
+            if live.enabled == Some(true) && !inputs.pre.gmail_connected {
+                live.enabled = Some(false);
+                off_reason = Some("not connected");
+            }
+        }
+        "financier" => {
+            agent_health::seed_last_success(&mut row, inputs.financier_last_pick.clone());
+            if !inputs.pre.picker_configured {
+                live.enabled = Some(false);
+                off_reason = Some("not set up");
+            }
+        }
         MEETING_WRITEUPS_ID => {
             agent_health::seed_last_success(&mut row, inputs.writeups_last_success.clone())
         }
@@ -727,7 +843,16 @@ fn health_for(
         }
         _ => {}
     }
-    agent_health::build_view(id, &row, live, now)
+    agent_health::build_view_with(
+        id,
+        &row,
+        live,
+        &agent_health::ViewExtras {
+            tracking_started: inputs.tracking_started,
+            off_reason,
+        },
+        now,
+    )
 }
 
 fn attach_health(
@@ -761,7 +886,7 @@ fn pipelines_health(
 pub(crate) async fn health_snapshot(state: &AppState) -> Vec<(String, String, HealthView)> {
     let jobs = state.scheduler().list_scheduled_jobs().await;
     let flags = FeatureFlags::from_live_config();
-    let inputs = health_inputs(state, &jobs).await;
+    let inputs = health_inputs(state, &jobs, Preconditions::live()).await;
     let now = chrono::Utc::now();
     let mut out: Vec<(String, String, HealthView)> = WORKER_DESCRIPTORS
         .iter()
@@ -786,7 +911,7 @@ pub(crate) async fn health_snapshot(state: &AppState) -> Vec<(String, String, He
 async fn roster(State(state): State<Arc<AppState>>) -> Json<RosterResponse> {
     let jobs = state.scheduler().list_scheduled_jobs().await;
     let flags = FeatureFlags::from_live_config();
-    let inputs = health_inputs(&state, &jobs).await;
+    let inputs = health_inputs(&state, &jobs, Preconditions::live()).await;
     let now = chrono::Utc::now();
     let mut workers = background_workers(Some(jobs.len()), flags);
     attach_health(&mut workers, &inputs, flags, now);
@@ -796,6 +921,22 @@ async fn roster(State(state): State<Arc<AppState>>) -> Json<RosterResponse> {
         capabilities: capabilities(),
         pipelines: pipelines_health(&inputs, flags, now),
     })
+}
+
+/// The notice a client has not yet acknowledged, or `null`.
+async fn pending_health_notice(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let Ok(pool) = state.session_manager().pool_clone().await else {
+        return Json(json!({ "pending": null }));
+    };
+    Json(json!({ "pending": agent_health::pending_notice(&pool).await }))
+}
+
+/// The owner saw the notice and acted on it: stop re-surfacing it.
+async fn ack_health_notice(State(state): State<Arc<AppState>>) -> Json<Value> {
+    if let Ok(pool) = state.session_manager().pool_clone().await {
+        agent_health::ack_pending(&pool).await;
+    }
+    Json(json!({ "ok": true }))
 }
 
 async fn detail(
@@ -827,7 +968,7 @@ async fn detail(
     let flags = FeatureFlags::from_live_config();
     if let Some(d) = worker_descriptor(&id) {
         let mut worker = background_worker(d, Some(jobs.len()), flags);
-        let inputs = health_inputs(&state, &jobs).await;
+        let inputs = health_inputs(&state, &jobs, Preconditions::live()).await;
         worker.health = Some(health_for(&worker.id, &inputs, flags, chrono::Utc::now()));
         return Ok(Json(AgentDetail::Worker(worker)));
     }
@@ -1281,6 +1422,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         // matchit prefers this static segment over `{id}`. The write handlers
         // also reserve `roster`, preventing a persona from shadowing it.
         .route("/api/agents/roster", get(roster))
+        // The daily "an agent stopped working" notice, kept pending until a
+        // client acknowledges it (a nudge alone is lost when the app is closed).
+        .route("/api/agents/health/notice", get(pending_health_notice))
+        .route("/api/agents/health/notice/ack", post(ack_health_notice))
         .route("/api/agents/{id}", get(detail))
         .route("/api/agents/{id}/work", get(work))
         .route("/api/agents/{id}/grants", post(set_grants))
@@ -1383,12 +1528,22 @@ mod tests {
         );
         HealthInputs {
             rows,
+            tracking_started: Some(now - chrono::Duration::days(1)),
+            pre: Preconditions {
+                gmail_connected: true,
+                picker_configured: true,
+                sovereign_mode: false,
+            },
+            strix_streak: 0,
+            strix_streak_error: None,
+            financier_last_pick: None,
             scheduler: agent_health::SchedulerRollup {
                 last_success_at: Some(days(19)),
                 last_run_at: Some(days(1)),
                 auto_paused_jobs: 4,
                 max_failures_before_pause: 3,
                 paused_since: Some(days(12)),
+                ..Default::default()
             },
             librarian_enabled: false,
             council_last_success: None,
@@ -1419,6 +1574,104 @@ mod tests {
         };
         let view = health_for("council", &inputs, flags, health_now());
         assert_eq!(view.state, HealthState::Disabled);
+    }
+
+    #[test]
+    fn preconditions_and_sovereign_mode_read_off_with_a_reason_not_late() {
+        let mut inputs = health_fixture();
+        let flags = all_on();
+        inputs.pre = Preconditions {
+            gmail_connected: false,
+            picker_configured: false,
+            sovereign_mode: true,
+        };
+        let concierge = health_for("concierge", &inputs, flags, health_now());
+        assert_eq!(concierge.state, HealthState::Disabled);
+        assert_eq!(concierge.off_reason.as_deref(), Some("not connected"));
+        let financier = health_for("financier", &inputs, flags, health_now());
+        assert_eq!(financier.state, HealthState::Disabled);
+        assert_eq!(financier.off_reason.as_deref(), Some("not set up"));
+        // The Guard under sovereign mode was seeded 10 days ago: blocked, not late.
+        let strix = health_for("strix", &inputs, flags, health_now());
+        assert_eq!(strix.state, HealthState::Disabled);
+        assert_eq!(strix.off_reason.as_deref(), Some("sovereign mode"));
+    }
+
+    #[test]
+    fn a_cadence_agent_that_never_recorded_anything_goes_late_once_tracking_is_old() {
+        let mut inputs = health_fixture();
+        inputs.tracking_started = Some(health_now() - chrono::Duration::days(30));
+        let flags = all_on();
+        // Financier ticks daily but its loop died before the table existed.
+        let v = health_for("financier", &inputs, flags, health_now());
+        assert_eq!(v.state, HealthState::Late);
+        // The Watcher's two loops both silent: the row is late, not "never run".
+        let w = health_for("watcher", &inputs, flags, health_now());
+        assert_eq!(w.state, HealthState::Late);
+    }
+
+    #[test]
+    fn a_failing_job_and_a_failing_project_surface_even_when_another_succeeded() {
+        let mut inputs = health_fixture();
+        let flags = all_on();
+        inputs.scheduler.auto_paused_jobs = 0;
+        inputs.scheduler.failing_jobs = 1;
+        inputs.scheduler.max_active_failures = 2;
+        inputs.scheduler.failing_class = Some(agent_health::ErrorClass::ProviderError);
+        // The agent row itself looks healthy: some other job just succeeded.
+        inputs.rows.insert(
+            "scheduler".into(),
+            HealthRow {
+                last_attempt_at: Some(health_now().to_rfc3339()),
+                last_success_at: Some(health_now().to_rfc3339()),
+                ..Default::default()
+            },
+        );
+        let v = health_for("scheduler", &inputs, flags, health_now());
+        assert_eq!(v.state, HealthState::Failing);
+        assert_eq!(v.last_error_class.as_deref(), Some("provider_error"));
+
+        inputs.strix_last_success = Some(health_now().to_rfc3339());
+        inputs.strix_streak = 3;
+        inputs.strix_streak_error = Some("rsync to m1 timed out".into());
+        inputs.rows.insert(
+            "strix".into(),
+            HealthRow {
+                last_attempt_at: Some(health_now().to_rfc3339()),
+                last_success_at: Some(health_now().to_rfc3339()),
+                ..Default::default()
+            },
+        );
+        let g = health_for("strix", &inputs, flags, health_now());
+        assert_eq!(g.state, HealthState::Failing);
+        assert_eq!(g.last_error_class.as_deref(), Some("timeout"));
+    }
+
+    #[test]
+    fn the_watcher_row_is_the_worse_of_insights_and_nudges() {
+        let mut inputs = health_fixture();
+        let flags = all_on();
+        let now = health_now();
+        inputs.rows.insert(
+            agent_health::WATCHER_INSIGHTS_ID.into(),
+            HealthRow {
+                last_attempt_at: Some(now.to_rfc3339()),
+                last_success_at: Some(now.to_rfc3339()),
+                ..Default::default()
+            },
+        );
+        inputs.rows.insert(
+            agent_health::WATCHER_NUDGES_ID.into(),
+            HealthRow {
+                last_attempt_at: Some(now.to_rfc3339()),
+                last_error_class: Some("source_unreadable".into()),
+                consecutive_failures: 5,
+                ..Default::default()
+            },
+        );
+        let v = health_for("watcher", &inputs, flags, now);
+        assert_eq!(v.state, HealthState::Failing);
+        assert_eq!(v.last_error_class.as_deref(), Some("source_unreadable"));
     }
 
     fn health_now() -> chrono::DateTime<chrono::Utc> {
@@ -1485,8 +1738,11 @@ mod tests {
             .iter()
             .map(|p| p["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["transcription", "meeting_writeups", "briefings"]);
-        let briefings = &pipelines[2];
+        assert_eq!(
+            ids,
+            ["transcription", "meeting_transcription", "meeting_writeups", "briefings"]
+        );
+        let briefings = &pipelines[3];
         assert_eq!(briefings["health_state"], "failing");
         assert_eq!(briefings["last_error_class"], "unread_backlog");
         assert_eq!(pipelines[0]["health_state"], "never_run");
@@ -1530,7 +1786,7 @@ mod tests {
             )
             .await;
         }
-        let inputs = health_inputs(&state, &[]).await;
+        let inputs = health_inputs(&state, &[], Preconditions::default()).await;
         let flags = all_on();
         let mut workers = background_workers(Some(0), flags);
         attach_health(&mut workers, &inputs, flags, chrono::Utc::now());
@@ -1547,6 +1803,58 @@ mod tests {
         assert!(council["last_attempt_at"].is_string());
         assert!(council["last_success_at"].is_null());
         assert_eq!(pipelines_health(&inputs, flags, chrono::Utc::now()).len(), PIPELINES.len());
+    }
+
+    /// The durable notice over the real routes (no worker probes involved): a
+    /// sent notice is pending until a client acknowledges it.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn the_health_notice_routes_serve_a_pending_notice_until_it_is_acknowledged() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let call = |method: &'static str, uri: &'static str| {
+            let app = routes(state.clone());
+            async move {
+                let response = app
+                    .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{uri}");
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+        agent_health::ack_pending(&pool).await;
+        assert!(call("GET", "/api/agents/health/notice").await["pending"].is_null());
+
+        let view = HealthView {
+            state: HealthState::Failing,
+            last_success_at: None,
+            last_attempt_at: None,
+            last_error_class: Some("over_budget".into()),
+            last_error_label: Some("refused: over budget".into()),
+            consecutive_failures: 3,
+            failing_since: None,
+            paused_at: None,
+            paused_reason: None,
+            expected_cadence: Some("weekly".into()),
+            expected_cadence_secs: Some(604_800),
+            last_artifact: None,
+            off_reason: None,
+        };
+        let item = agent_health::notice_item("council", "Council", &view).unwrap();
+        let notice = agent_health::build_notice(vec![item]).unwrap();
+        agent_health::mark_sent(&pool, &notice, "2026-11-25").await;
+        let pending = call("GET", "/api/agents/health/notice").await;
+        assert_eq!(pending["pending"]["subject"], "council");
+        assert!(pending["pending"]["body"].as_str().unwrap().contains("refused: over budget"));
+
+        assert_eq!(call("POST", "/api/agents/health/notice/ack").await["ok"], true);
+        assert!(call("GET", "/api/agents/health/notice").await["pending"].is_null());
     }
 
     #[test]

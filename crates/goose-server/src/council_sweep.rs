@@ -121,6 +121,10 @@ fn health_outcome(result: &Result<council::Convened, String>) -> HealthOutcome {
                     .map_or(ErrorClass::Other, classify_error),
             },
         },
+        // The owner's own choice (answering the approval card with cancel) makes
+        // every hourly retry that week return "already admitted or cancelled".
+        // That is not a failure of the Council and must not raise a notice.
+        Err(e) if owner_cancelled(e) => HealthOutcome::NothingDue,
         Err(e) => {
             let code = e.split(':').next().unwrap_or_default();
             let class = if code == CODE_APPROVAL_REQUIRED {
@@ -136,6 +140,12 @@ fn health_outcome(result: &Result<council::Convened, String>) -> HealthOutcome {
             HealthOutcome::Failed { class }
         }
     }
+}
+
+/// The two refusals that follow the owner cancelling the week's Council card.
+fn owner_cancelled(error: &str) -> bool {
+    error.contains("already admitted or cancelled")
+        || error.contains("authorization was cancelled")
 }
 
 /// The last blocked outcome this process logged. The sweep retries hourly for
@@ -237,6 +247,17 @@ mod tests {
                 class: ErrorClass::Refused
             }
         );
+    }
+
+    #[test]
+    fn the_owner_cancelling_the_card_is_not_a_council_failure() {
+        for msg in [
+            "This Council occurrence was already admitted or cancelled; it cannot run again",
+            "Council authorization was cancelled for this occurrence",
+        ] {
+            let r: Result<council::Convened, String> = Err(format!("{CODE_REFUSED}: {msg}"));
+            assert_eq!(health_outcome(&r), HealthOutcome::NothingDue, "{msg}");
+        }
     }
 
     #[test]

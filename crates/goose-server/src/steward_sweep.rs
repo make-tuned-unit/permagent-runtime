@@ -26,10 +26,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Config flag (`~/.permagent/config.yaml`). DEFAULT OFF — the sweep files
-/// approval items and runs `gh`, so it must be an explicit opt-in.
 /// The Steward's id on the roster (`GIT_STEWARD_FEATURE_ID`).
 const STEWARD_AGENT_ID: &str = "git_steward";
+/// Config flag (`~/.permagent/config.yaml`). DEFAULT OFF — the sweep files
+/// approval items and runs `gh`, so it must be an explicit opt-in.
 pub const STEWARD_SCAN_ENABLED_KEY: &str = "steward_scan_enabled";
 /// When this project was last swept (ISO-8601), for the one-per-sweep
 /// rotation: the least-recently-scanned active project goes next.

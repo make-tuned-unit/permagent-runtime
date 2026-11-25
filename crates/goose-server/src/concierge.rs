@@ -90,8 +90,13 @@ const CONCIERGE_AGENT_ID: &str = "concierge";
 /// tick that never reads the inbox (off, quiet hours, no token) records
 /// nothing at all, so an enabled Concierge that was never connected reads
 /// "never run" instead of looking healthy.
-fn triage_outcome(digest: &Option<String>) -> HealthOutcome {
-    match digest {
+fn triage_outcome(counted: &Option<(String, usize)>) -> HealthOutcome {
+    match counted {
+        // A digest that filed no card at all (every sink write failed) is a
+        // storage failure, not a delivered triage.
+        Some((_, 0)) => HealthOutcome::Failed {
+            class: permagent::agent_health::ErrorClass::Storage,
+        },
         Some(_) => HealthOutcome::Produced {
             artifact: "triage digest",
         },
@@ -168,9 +173,10 @@ pub fn spawn(_state: Arc<AppState>) {
             };
 
             let sink = permagent::decision_inbox::escalate::global_decision_sink();
-            let digest = triage_once(&messages, sink.as_ref(), ComposeMode::LocalModel).await;
-            permagent::agent_health::record_global(CONCIERGE_AGENT_ID, triage_outcome(&digest));
-            if digest.is_some() {
+            let counted =
+                triage_once_counted(&messages, sink.as_ref(), ComposeMode::LocalModel).await;
+            permagent::agent_health::record_global(CONCIERGE_AGENT_ID, triage_outcome(&counted));
+            if counted.is_some() {
                 budget.last_delivered = Some(now.to_rfc3339());
                 budget.save();
             }
@@ -188,6 +194,19 @@ pub async fn triage_once(
     sink: &dyn DecisionSink,
     mode: ComposeMode,
 ) -> Option<String> {
+    triage_once_counted(messages, sink, mode)
+        .await
+        .map(|(digest, _filed)| digest)
+}
+
+/// [`triage_once`] plus how many draft cards were actually FILED. A digest
+/// that names N drafts while every card write failed is not a delivered
+/// triage, and the health record must be able to tell.
+pub async fn triage_once_counted(
+    messages: &[InboxMessage],
+    sink: &dyn DecisionSink,
+    mode: ComposeMode,
+) -> Option<(String, usize)> {
     let plans = plan_triage(messages);
     let mut proposals: Vec<TriageProposal> = Vec::new();
     for plan in &plans {
@@ -230,7 +249,7 @@ pub async fn triage_once(
         drafts = recorded.len(),
         "emitted inbox-triage digest"
     );
-    Some(digest)
+    Some((digest, recorded.len()))
 }
 
 /// Compose a reply body for a message. `LocalModel` drafts on the on-device model
@@ -435,9 +454,16 @@ mod tests {
     #[test]
     fn a_digest_is_the_artifact_and_an_empty_inbox_is_idle() {
         assert_eq!(
-            triage_outcome(&Some("2 drafts".into())),
+            triage_outcome(&Some(("2 drafts".into(), 2))),
             HealthOutcome::Produced {
                 artifact: "triage digest"
+            }
+        );
+        // The digest was emitted but not one draft card was filed.
+        assert_eq!(
+            triage_outcome(&Some(("2 drafts".into(), 0))),
+            HealthOutcome::Failed {
+                class: ErrorClass::Storage
             }
         );
         assert_eq!(triage_outcome(&None), HealthOutcome::CleanPass);

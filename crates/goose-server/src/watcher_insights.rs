@@ -115,7 +115,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
     }
     permagent::agent_health::record(
         &pool,
-        "watcher",
+        permagent::agent_health::WATCHER_INSIGHTS_ID,
         insight_outcome(placed, model_down, evidence_failed, composed_empty),
     )
     .await;

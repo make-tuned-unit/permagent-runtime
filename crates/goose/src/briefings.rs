@@ -279,7 +279,7 @@ pub async fn acknowledge(pool: &Pool<Sqlite>, ids: &[String]) -> Result<u64> {
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "UPDATE agent_briefings SET acknowledged_at = ?
+        "UPDATE agent_briefings SET acknowledged_at = ?, ack_source = 'read'
           WHERE acknowledged_at IS NULL AND id IN ({placeholders})"
     );
     // `sql` interpolates only "?" placeholders (count = ids.len()); values are bound.
@@ -314,7 +314,7 @@ pub async fn acknowledge(pool: &Pool<Sqlite>, ids: &[String]) -> Result<u64> {
 pub async fn resolve_for_ref(pool: &Pool<Sqlite>, ref_kind: &str, ref_id: &str) -> u64 {
     let now = chrono::Utc::now().to_rfc3339();
     match sqlx::query(
-        "UPDATE agent_briefings SET acknowledged_at = ?
+        "UPDATE agent_briefings SET acknowledged_at = ?, ack_source = 'resolved'
           WHERE acknowledged_at IS NULL AND ref_kind = ? AND ref_id = ?",
     )
     .bind(now)

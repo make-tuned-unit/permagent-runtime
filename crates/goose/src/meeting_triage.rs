@@ -4171,21 +4171,56 @@ async fn run_triage(
     Ok(())
 }
 
-/// The agent-health outcome of one drained row. `process_triage` returning
-/// `Ok` is not proof of a write-up (it also returns after marking a row
-/// `skipped`), so the row's final status decides: only `completed` is the
-/// artifact.
+/// What the finished triage row says about whether a write-up actually landed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TriageFacts {
+    status: Option<String>,
+    privacy_route: Option<String>,
+    /// The owner's edited summary was kept (a deliberate non-overwrite).
+    summary_kept: bool,
+    /// A meeting row exists for this recording.
+    has_meeting: bool,
+    /// ...and its `summary_markdown` is non-empty.
+    has_summary: bool,
+}
+
+/// The agent-health outcome of one drained row.
+///
+/// `process_triage` returning `Ok` and a `completed` status are NOT proof of a
+/// write-up: the row also completes when no meeting row matched under the
+/// write lock, leaving the meeting with a NULL summary. The artifact is a
+/// summary that is actually on the meeting (or kept by the owner, or a note
+/// body with no meeting row to put it on). A `skipped` row is a write-up that
+/// was refused for want of a local route under local-only: a missing
+/// dependency, so a failure, never "nothing due".
 fn triage_health_outcome(
     processed: &Result<(), String>,
-    final_status: Option<&str>,
+    facts: &TriageFacts,
 ) -> crate::agent_health::Outcome {
     use crate::agent_health::{ErrorClass, Outcome};
-    match (processed, final_status) {
-        (Err(e), _) => Outcome::failed_from(e),
-        (Ok(()), Some("completed")) => Outcome::Produced {
-            artifact: "meeting write-up",
+    let route_down = facts.privacy_route.as_deref() == Some(LOCAL_UNREACHABLE_ROUTE);
+    match (processed, facts.status.as_deref()) {
+        (Err(_), _) if route_down => Outcome::Failed {
+            class: ErrorClass::ModelUnavailable,
         },
-        (Ok(()), Some("skipped")) => Outcome::NothingDue,
+        (Err(e), _) => Outcome::failed_from(e),
+        (Ok(()), Some("completed")) => {
+            if facts.summary_kept || !facts.has_meeting || facts.has_summary {
+                Outcome::Produced {
+                    artifact: "meeting write-up",
+                }
+            } else {
+                Outcome::Failed {
+                    class: ErrorClass::PartialSave,
+                }
+            }
+        }
+        (Ok(()), Some("skipped")) => Outcome::Failed {
+            class: ErrorClass::NotConfigured,
+        },
+        (Ok(()), Some("failed")) if route_down => Outcome::Failed {
+            class: ErrorClass::ModelUnavailable,
+        },
         (Ok(()), _) => Outcome::Failed {
             class: ErrorClass::Other,
         },
@@ -4193,16 +4228,31 @@ fn triage_health_outcome(
 }
 
 async fn record_triage_health(pool: &Pool<Sqlite>, triage_id: &str, processed: &Result<(), String>) {
-    let status: Option<String> = sqlx::query_scalar("SELECT status FROM meeting_triage WHERE id = ?")
-        .bind(triage_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
+    let facts = sqlx::query(
+        "SELECT t.status, t.privacy_route, t.summary_kept,
+                (m.id IS NOT NULL) AS has_meeting,
+                (COALESCE(m.summary_markdown, '') <> '') AS has_summary
+         FROM meeting_triage t
+         LEFT JOIN meetings m ON m.id = t.recording_id AND m.project_id = t.project_id
+         WHERE t.id = ?",
+    )
+    .bind(triage_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|r| TriageFacts {
+        status: r.try_get("status").ok(),
+        privacy_route: r.try_get("privacy_route").ok().flatten(),
+        summary_kept: r.try_get::<i64, _>("summary_kept").unwrap_or(0) != 0,
+        has_meeting: r.try_get::<i64, _>("has_meeting").unwrap_or(0) != 0,
+        has_summary: r.try_get::<i64, _>("has_summary").unwrap_or(0) != 0,
+    })
+    .unwrap_or_default();
     crate::agent_health::record(
         pool,
         crate::agent_health::MEETING_WRITEUPS_ID,
-        triage_health_outcome(processed, status.as_deref()),
+        triage_health_outcome(processed, &facts),
     )
     .await;
 }
@@ -4406,32 +4456,111 @@ pub(crate) fn is_fixed_receipt_reason(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn facts(status: &str, has_meeting: bool, has_summary: bool) -> TriageFacts {
+        TriageFacts {
+            status: Some(status.to_string()),
+            has_meeting,
+            has_summary,
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn only_a_completed_row_is_a_write_up_and_a_skip_is_idle() {
+    fn a_completed_row_is_a_write_up_only_when_a_summary_actually_landed() {
         use crate::agent_health::{ErrorClass, Outcome};
+        let ok = Ok(());
         assert_eq!(
-            triage_health_outcome(&Ok(()), Some("completed")),
-            Outcome::Produced {
-                artifact: "meeting write-up"
-            }
+            triage_health_outcome(&ok, &facts("completed", true, true)),
+            Outcome::Produced { artifact: "meeting write-up" }
         );
+        // The live shape: completed, meeting row present, summary NULL.
         assert_eq!(
-            triage_health_outcome(&Ok(()), Some("skipped")),
-            Outcome::NothingDue
+            triage_health_outcome(&ok, &facts("completed", true, false)),
+            Outcome::Failed { class: ErrorClass::PartialSave }
         );
+        // No meeting row to put it on: the note body is the artifact.
         assert_eq!(
-            triage_health_outcome(&Ok(()), Some("running")),
-            Outcome::Failed {
-                class: ErrorClass::Other
-            },
-            "returned Ok but the row never reached a terminal status"
+            triage_health_outcome(&ok, &facts("completed", false, false)),
+            Outcome::Produced { artifact: "meeting write-up" }
+        );
+        // The owner's edited summary was deliberately kept.
+        let kept = TriageFacts {
+            summary_kept: true,
+            ..facts("completed", true, false)
+        };
+        assert_eq!(
+            triage_health_outcome(&ok, &kept),
+            Outcome::Produced { artifact: "meeting write-up" }
+        );
+        // A refused-for-no-local-route skip is a missing dependency.
+        assert_eq!(
+            triage_health_outcome(&ok, &facts("skipped", true, false)),
+            Outcome::Failed { class: ErrorClass::NotConfigured }
+        );
+        let down = TriageFacts {
+            privacy_route: Some(LOCAL_UNREACHABLE_ROUTE.to_string()),
+            ..facts("failed", true, false)
+        };
+        assert_eq!(
+            triage_health_outcome(&Err("local model unreachable".into()), &down),
+            Outcome::Failed { class: ErrorClass::ModelUnavailable }
         );
         assert!(matches!(
-            triage_health_outcome(&Err("model timed out".into()), Some("failed")),
-            Outcome::Failed {
-                class: ErrorClass::Timeout
-            }
+            triage_health_outcome(&Err("model timed out".into()), &facts("failed", true, false)),
+            Outcome::Failed { class: ErrorClass::Timeout }
         ));
+    }
+
+    /// Drives the REAL recording step against real rows, as `drain` does after
+    /// `process_triage`: deleting the record call would fail this.
+    #[tokio::test]
+    async fn the_drain_recording_step_reads_the_row_and_the_meeting_it_wrote_to() {
+        use crate::agent_health as health;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_schema(&pool).await.unwrap();
+        health::apply_schema(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE meetings (id TEXT, project_id TEXT, summary_markdown TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (tid, rec, status, summary) in [
+            ("t-empty", "rec-empty", "completed", None::<&str>),
+            ("t-full", "rec-full", "completed", Some("# Notes")),
+        ] {
+            sqlx::query(
+                "INSERT INTO meeting_triage (id, project_id, recording_id, note_id, body_hash, status)
+                 VALUES (?, 'p', ?, 'n', 'h', ?)",
+            )
+            .bind(tid)
+            .bind(rec)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO meetings (id, project_id, summary_markdown) VALUES (?, 'p', ?)")
+                .bind(rec)
+                .bind(summary)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        record_triage_health(&pool, "t-empty", &Ok(())).await;
+        let rows = health::load_all(&pool).await;
+        let row = &rows[health::MEETING_WRITEUPS_ID];
+        assert_eq!(row.last_error_class.as_deref(), Some("partial_save"));
+        assert!(row.last_success_at.is_none(), "a NULL summary is not a write-up");
+
+        record_triage_health(&pool, "t-full", &Ok(())).await;
+        let rows = health::load_all(&pool).await;
+        let row = &rows[health::MEETING_WRITEUPS_ID];
+        assert!(row.last_success_at.is_some());
+        assert_eq!(row.consecutive_failures, 0);
     }
 
     use crate::projects::{CreateProject, PERSONAL_PROJECT_ID};
