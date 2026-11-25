@@ -1476,7 +1476,14 @@ const FEEDBACK_CACHE_MAX_ENTRIES: usize = 16;
 const AUTOMATIC_FEEDBACK_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
 const QUALIFYING_EMPTY_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 const QUALIFYING_EMPTY_MIN_CAPTURE_MS: u64 = 5_000;
-const AUTOMATIC_CAPTURE_CAP_MS: u64 = 15_000;
+/// Hands-free (VAD, barge, wake) turns get the same 60 s as a held button: the
+/// owner dictates paragraphs, and 15 s threw the whole turn away (2026-11-24).
+/// The iOS client cap is raised to match.
+const AUTOMATIC_CAPTURE_CAP_MS: u64 = 60_000;
+/// Headroom on the SAMPLE budget only (not the wall-clock deadline): the client
+/// prepends ~0.6 s of pre-roll, so a client that honours its own 60 s cap sends
+/// slightly more than 60 s of audio and must not be truncated for it.
+const CAPTURE_PREROLL_SLACK_MS: u64 = 2_500;
 const USER_CAPTURE_CAP_MS: u64 = 60_000;
 const LEGACY_CAPTURE_CAP_MS: u64 = 60_000;
 const AUTOMATIC_REARM_QUIET_MS: u64 = 500;
@@ -1646,10 +1653,34 @@ fn next_capture_limit(trigger: Option<VoiceTurnTrigger>, sample_rate: u32) -> (u
     }
     let capped_sample_rate = u64::from(sample_rate);
     let sample_budget_u64 = capped_sample_rate
-        .saturating_mul(cap_ms)
+        .saturating_mul(cap_ms.saturating_add(CAPTURE_PREROLL_SLACK_MS))
         .saturating_div(1_000);
     let max_samples = sample_budget_u64.min(4_000_000) as usize;
     (cap_ms, max_samples)
+}
+
+/// Bytes of an incoming f32 PCM frame that still fit under the sample budget,
+/// always a whole number of samples. A frame that fits entirely returns its own
+/// length. This is what lets the hub KEEP the audio up to the cap and process it,
+/// instead of discarding the whole turn.
+fn frame_bytes_within_budget(samples: usize, incoming_bytes: usize, max_samples: usize) -> usize {
+    let room = max_samples.saturating_sub(samples).saturating_mul(4);
+    incoming_bytes.min(room) & !3
+}
+
+/// Tail appended to the transcript the model sees when the capture was cut at
+/// the cap, so the reply says so instead of silently answering half a thought.
+const CAPTURE_CUT_NOTE: &str = "[Voice system note: the recording reached the 60 second limit \
+and was cut, so the words above are only the first minute. Answer what you heard, then say in \
+one short sentence that you were cut off at a minute and they can carry on.]";
+
+/// The user text for the model: the transcript, plus the cut note if needed.
+fn transcript_for_model(transcript: &str, cut: bool) -> String {
+    if cut {
+        format!("{transcript}\n\n{CAPTURE_CUT_NOTE}")
+    } else {
+        transcript.to_string()
+    }
 }
 
 fn capture_exceeds_sample_budget(
@@ -2673,6 +2704,9 @@ async fn handle_voice_socket(
     let mut recording_started_at: Option<std::time::Instant> = None;
     let mut recording_deadline: Option<tokio::time::Instant> = None;
     let mut capture_sample_budget: usize = 4_000_000;
+    // Set when a frame crossed the sample budget: the turn is kept (truncated),
+    // ended by a synthetic stop, and the reply is told it was cut.
+    let mut capture_truncated = false;
     let mut capture_first_received_at: Option<std::time::Instant> = None;
     let mut capture_last_received_at: Option<std::time::Instant> = None;
     // Keep a turn clock from Start through Stop so a socket that disappears
@@ -2951,6 +2985,7 @@ async fn handle_voice_socket(
                             start.sample_rate.unwrap_or(16000).max(1),
                         );
                         capture_sample_budget = sample_budget;
+                        capture_truncated = false;
                         let deadline_ms = std::time::Duration::from_millis(cap_ms);
                         recording_deadline = Some(tokio::time::Instant::now() + deadline_ms);
                         if let Some(g) = &watch_gate {
@@ -3058,7 +3093,12 @@ async fn handle_voice_socket(
                             )
                         });
                         telemetry.set_client_stop(stop.clone());
-                        telemetry.set_stop_reason("client_stop");
+                        let capture_was_cut = std::mem::take(&mut capture_truncated);
+                        telemetry.set_stop_reason(if capture_was_cut {
+                            "capture_limit_truncated"
+                        } else {
+                            "client_stop"
+                        });
                         let completed_health = std::mem::take(&mut capture_health);
                         telemetry.record_capture_health(completed_health.clone());
                         tracing::info!(
@@ -3710,6 +3750,7 @@ async fn handle_voice_socket(
                             surface: VoiceSurface::parse(
                                 client_hello.as_ref().and_then(|h| h.surface.as_deref()),
                             ),
+                            capture_was_cut,
                         };
                         // Nothing is ever replayed from an earlier reply (D3);
                         // clear any stash an older build left behind.
@@ -3987,34 +4028,34 @@ async fn handle_voice_socket(
                 // Enforce the capture bound on the server, before allocating
                 // decoded PCM. A missing client stop must not grow memory or
                 // leave an arbitrarily expensive offline STT job behind.
-                if capture_exceeds_sample_budget(
+                // Past the cap the hub KEEPS what fits, then ends the turn as if
+                // the client had stopped (the same synthetic stop the wall-clock
+                // deadline uses). It used to clear the buffer and drop the whole
+                // turn, which threw away the one long paragraph the owner spoke.
+                let data: Vec<u8> = if capture_exceeds_sample_budget(
                     audio_buffer.len(),
                     data.len(),
                     capture_sample_budget,
                 ) {
-                    if let Some(mut telemetry) = active_telemetry.take() {
-                        telemetry.set_stop_reason("capture_limit");
-                        telemetry.record_capture_health(std::mem::take(&mut capture_health));
-                        telemetry.log_outcome("capture_rejected_limit");
-                    }
-                    recording = false;
-                    recording_deadline = None;
-                    cancel_streaming_stt_worker(
-                        &mut streaming_command_tx,
-                        &mut streaming_event_rx,
-                        &mut streaming_gate,
-                        &mut pending_stream_partial,
+                    capture_truncated = true;
+                    deferred_message = Some(Message::Text(
+                        r#"{"type":"stop","end_reason":"max_turn"}"#.into(),
+                    ));
+                    let keep =
+                        frame_bytes_within_budget(audio_buffer.len(), data.len(), capture_sample_budget);
+                    tracing::warn!(
+                        target: "permagentd::voice",
+                        event = "voice_capture_truncated",
+                        socket_epoch,
+                        session_id = session_id.as_deref().unwrap_or("voice-anon"),
+                        kept_samples = audio_buffer.len() + keep / 4,
+                        dropped_bytes = data.len() - keep,
+                        "voice capture reached the cap: keeping the audio so far and processing it"
                     );
-                    audio_buffer.clear();
-                    let _ = socket
-                        .send(send_json(&ServerMessage::Error {
-                            message: "Voice capture limit reached. Please start a shorter turn."
-                                .into(),
-                        }))
-                        .await;
-                    let _ = socket.send(send_json(&ServerMessage::Idle)).await;
-                    continue;
-                }
+                    data[..keep].to_vec()
+                } else {
+                    data.to_vec()
+                };
                 let chunk = capture_health.observe_frame(&data);
                 // A non-finite sample or partial f32 cannot be trusted by the
                 // speaker/STT models. Reject it at the protocol boundary rather
@@ -4918,6 +4959,8 @@ struct VoiceReplyCtx<'a> {
     origin: &'a permagent::events::voice_origin::VoiceOrigin,
     /// Declared visual surface (hello `surface`); picks surface copy (V-03).
     surface: VoiceSurface,
+    /// The capture hit the hub cap and was truncated, not discarded.
+    capture_was_cut: bool,
 }
 
 /// Outcome of a non-blocking drain of queued client messages mid-reply.
@@ -5134,7 +5177,8 @@ async fn stream_reply_with_tts(
     permagent::events::voice_origin::begin(&sid, ctx.origin.clone());
     let _origin_guard = VoiceOriginGuard(sid.clone());
 
-    let user_msg = ChatMessage::user().with_text(transcript);
+    let user_msg =
+        ChatMessage::user().with_text(transcript_for_model(transcript, ctx.capture_was_cut));
     let agent = match state.get_agent(sid.clone()).await {
         Ok(agent) => agent,
         Err(error) => {
@@ -6862,38 +6906,39 @@ mod tests {
 
     #[test]
     fn capture_limit_bounds_duration_memory_and_overflow_before_decode() {
+        // 60 s plus 2.5 s of pre-roll slack = 62.5 s of samples at 16 kHz.
         assert!(!super::capture_exceeds_limit(
-            239_999,
+            999_999,
             4,
             16_000,
             Some(super::VoiceTurnTrigger::Vad)
         ));
         assert!(super::capture_exceeds_limit(
-            240_000,
+            1_000_000,
             4,
             16_000,
             Some(super::VoiceTurnTrigger::Vad)
         ));
         assert!(!super::capture_exceeds_limit(
-            959_999,
+            999_999,
             4,
             16_000,
             Some(super::VoiceTurnTrigger::UserTap)
         ));
         assert!(super::capture_exceeds_limit(
-            960_000,
+            1_000_000,
             4,
             16_000,
             Some(super::VoiceTurnTrigger::UserTap)
         ));
         assert!(super::capture_exceeds_limit(
             0,
-            3_840_001,
+            4_000_001,
             16_000,
             Some(super::VoiceTurnTrigger::UserTap)
         ));
         assert!(!super::capture_exceeds_limit(
-            2_879_999,
+            2_999_999,
             4,
             48_000,
             Some(super::VoiceTurnTrigger::Unknown)
@@ -6916,6 +6961,60 @@ mod tests {
             0,
             Some(super::VoiceTurnTrigger::Vad)
         ));
+    }
+
+    /// 2026-11-24: a 15 s hands-free cap discarded the owner's only paragraph.
+    /// Hands-free now gets the same 60 s as a held button, wall-clock and samples.
+    #[test]
+    fn hands_free_turns_get_sixty_seconds_like_a_held_button() {
+        for trigger in [
+            super::VoiceTurnTrigger::Vad,
+            super::VoiceTurnTrigger::Barge,
+            super::VoiceTurnTrigger::Wake,
+            super::VoiceTurnTrigger::UserTap,
+        ] {
+            assert_eq!(super::capture_cap_ms_for_trigger(Some(trigger)), 60_000);
+            assert_eq!(
+                super::next_capture_limit(Some(trigger), 16_000),
+                (60_000, 1_000_000)
+            );
+        }
+    }
+
+    /// The truncation contract: past the cap the frame is cut to whole samples
+    /// that fit and the rest is dropped; nothing already captured is discarded.
+    #[test]
+    fn a_frame_over_the_cap_keeps_the_part_that_fits() {
+        // Room for 3 samples (12 bytes) in a 100-byte frame.
+        assert_eq!(super::frame_bytes_within_budget(997, 100, 1_000), 12);
+        // A frame that fits whole is returned whole.
+        assert_eq!(super::frame_bytes_within_budget(0, 4_000, 1_000), 4_000);
+        // Already full: nothing more is taken, but nothing panics.
+        assert_eq!(super::frame_bytes_within_budget(1_000, 400, 1_000), 0);
+        assert_eq!(super::frame_bytes_within_budget(2_000, 400, 1_000), 0);
+        // Never a partial sample.
+        assert_eq!(super::frame_bytes_within_budget(0, 7, 1_000), 4);
+        // Truncating a long capture frame by frame keeps exactly the budget.
+        let budget = 1_000usize;
+        let mut samples = 0usize;
+        for _ in 0..50 {
+            let incoming = 100 * 4;
+            let keep = if super::capture_exceeds_sample_budget(samples, incoming, budget) {
+                super::frame_bytes_within_budget(samples, incoming, budget)
+            } else {
+                incoming
+            };
+            samples += keep / 4;
+        }
+        assert_eq!(samples, budget, "audio up to the cap is kept, not cleared");
+    }
+
+    #[test]
+    fn a_cut_turn_tells_the_model_to_say_so() {
+        assert_eq!(super::transcript_for_model("hello there", false), "hello there");
+        let cut = super::transcript_for_model("hello there", true);
+        assert!(cut.starts_with("hello there\n\n"));
+        assert!(cut.contains("60 second limit") && cut.contains("cut off"));
     }
 
     fn finite_signal_health() -> super::CaptureHealth {
