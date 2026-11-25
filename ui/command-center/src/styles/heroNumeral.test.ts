@@ -29,8 +29,8 @@ describe('hero numeral', () => {
     expect(hero.fontVariantNumeric).toBe('tabular-nums');
     expect(hero.letterSpacing).toBe('-0.02em');
   });
-  it('is what the Home briefing stats, FinanceHero and GrowHero spread', () => {
-    for (const f of ['components/dashboard/HomeAgentTop.tsx', 'components/finance/FinanceHero.tsx', 'components/grow/GrowHero.tsx']) {
+  it('is what FinanceHero and GrowHero spread (Home\'s three stat plates became one count line)', () => {
+    for (const f of ['components/finance/FinanceHero.tsx', 'components/grow/GrowHero.tsx']) {
       expect(read(f), f).toMatch(/\.\.\.hero\b/);
     }
   });

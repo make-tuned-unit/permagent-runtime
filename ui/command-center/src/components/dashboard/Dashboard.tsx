@@ -522,7 +522,7 @@ export function Dashboard() {
           Waiting for you, Calendar, To-dos, goals, conversations — stay
           fully customizable. Hidden while a card is expanded and on the
           first-run screen above. */}
-      {!firstAction && !focusMode && <HomeAgentTop data={data} />}
+      {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt} />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div

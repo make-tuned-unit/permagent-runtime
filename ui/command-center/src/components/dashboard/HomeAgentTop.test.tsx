@@ -6,6 +6,8 @@ import type { DashboardData } from './useDashboard';
 import type { DashboardInsights } from './cards/useDashboardInsights';
 import { HomeAgentTopView, resetHomeReveal } from './HomeAgentTop';
 import { briefingCopy, greetingFor, todayLine, firstName, hasBriefing } from './homeBriefing';
+import { surfaceMotion } from '../../styles/tokens';
+import type { Decision } from './decisions/types';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -43,45 +45,119 @@ const render = (data: DashboardData, ins: DashboardInsights | null, extra: Parti
   ));
 const q = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
+const decision = (over: Partial<Decision> = {}): Decision => ({
+  id: 'd1', kind: 'tool_approval', goal_id: null, project_id: null, tier: 2, headline: 'Allow Aria to run a shell command',
+  detail: 'x', payload: { tool_name: 'developer__shell', input: { command: 'rm -rf build/cache && npm run build -- --production' } },
+  rank: 1, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+  created_at: ago(190), resolved_at: null,
+  summary: 'Aria wants to clear the build cache and rebuild so the export can be verified against a clean build, which is the only way to be sure the fix holds on a fresh machine.',
+  ...over,
+});
+
 describe('Home agent top: data present', () => {
-  it('greets, says one true line, and briefs from real counts', () => {
+  it('greets, gives ONE compact count line, and leads with the running task', () => {
     render(
       dash({ agent: { name: 'Aria', state: 'thinking', active_count: 2, summary: '' },
         in_flight: [{ id: 's1', title: 'Research POS systems', started_at: ago(7), state: 'thinking', progress: 0.5 }] }),
-      { ...insights({ finished: [{ id: 'f1', title: 'Weekly scan', projectId: null }], newMemories: 3, quiet: false }, 3),
-        todayFocus: { top: { kind: 'decision', refId: 'd1', projectId: null, title: 'Launch plan', reason: 'the oldest of 3 decisions waiting, from 2d ago' }, runnersUp: [] } },
+      { ...insights({ finished: [{ id: 'f1', title: 'Weekly scan', projectId: null }], newMemories: 3, quiet: false }, 0) },
       { spend: { totalUsd: 1.42, sessions: 5 } },
     );
     expect(host.textContent).toContain('Good morning, Ines');
-    expect(q('home-today-line')!.textContent).toBe('3 decisions are waiting for you. Aria is working on 2 things.');
-    expect(q('home-agents-running')!.textContent).toBe('2 agents running');
-    expect(q('home-briefing-headline')!.textContent).toBe('Start with “Launch plan”');
-    expect(q('home-briefing-detail')!.textContent).toBe('The oldest of 3 decisions waiting, from 2d ago.');
-    expect(q('home-running-now')!.textContent).toContain('Research POS systems');
-    expect(q('home-while-away')!.textContent).toContain('Weekly scan');
-    expect(q('home-while-away')!.textContent).toContain('3 new memories saved');
+    expect(q('home-counts')!.textContent).toBe('2 running · 1 finished lately');
+    expect(q('home-agents-running')).toBeNull();
+    expect(q('home-briefing-stats')).toBeNull();
+    expect(q('home-hero-headline')!.textContent).toBe('Research POS systems');
+    expect(q('home-also')!.textContent).toContain('Weekly scan');
     expect(q('home-spend')!.textContent).toContain('$1.42 across 5 sessions');
+  });
+
+  it('a running task claims no progress: the dashboard "progress" is elapsed-time arithmetic, so none is shown', () => {
+    render(dash({ agent: { name: 'Aria', state: 'thinking', active_count: 1, summary: '' },
+      in_flight: [{ id: 's1', title: 'Research POS systems', started_at: ago(7), state: 'thinking', progress: 0.9 }] }), insights());
+    expect(q('home-hero-progress')).toBeNull();
+    expect(q('home-briefing')!.textContent).not.toMatch(/%|\b90\b|almost done/i);
+    expect(q('home-hero-detail')!.textContent).toContain('Started 7m ago');
+    expect(q('home-hero-detail')!.textContent).toContain('active within the last 2 minutes');
+  });
+
+  it('a decision leads with its reason, scope and consequences in full, never cut', () => {
+    render(dash(), insights({}, 1), { decision: decision() });
+    const cause = q('home-hero-cause')!.textContent!;
+    expect(cause).toBe(decision().summary);
+    expect(cause.endsWith('on a fresh machine.')).toBe(true);
+    expect(q('home-hero-scope')!.textContent).toContain('Tool: shell');
+    expect(q('home-hero-scope')!.textContent).toContain('command: rm -rf build/cache && npm run build -- --production');
+    expect(q('home-hero-consequences')!.textContent!.length).toBeGreaterThan(20);
+    // nothing in the hero is clamped
+    expect(q('home-briefing')!.innerHTML).not.toMatch(/line-clamp|text-overflow/i);
+  });
+
+  it('says plainly when no check results are attached, and shows them when they are', () => {
+    render(dash(), insights({}, 1), { decision: decision({ goal_id: 'g', project_id: 'p', kind: 'approve_review', summary: null, payload: {} }) });
+    expect(q('home-hero-evidence-none')!.textContent).toBe('No check results are attached to this yet.');
+    render(dash(), insights({}, 1), {
+      decision: decision({ goal_id: 'g', project_id: 'p', kind: 'approve_review', summary: null, payload: {} }),
+      evidence: { dispatch: null, digest: { checks_summary: { passed_count: 4, total_count: 4, one_line: 'All 4 automated checks passed (412 tests)' }, verifier_summary: 'The verifier found the change matches the goal.', diff: { files_changed: 3, insertions: 40, deletions: 8, per_file: [] } } as never },
+    });
+    expect(q('home-hero-evidence')!.textContent).toContain('All 4 automated checks passed (412 tests)');
+    expect(q('home-hero-evidence')!.textContent).toContain('3 files changed (+40 / -8)');
+    const onReview = vi.fn();
+    render(dash(), insights({}, 1), { decision: decision(), onReviewDecision: onReview });
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="home-briefing"] button')!.click());
+    expect(onReview).toHaveBeenCalledWith('d1');
+  });
+
+  it('only names a recommendation when the data carries one', () => {
+    render(dash(), insights({}, 1), { decision: decision() });
+    expect(q('home-hero-recommended')).toBeNull();
+    render(dash(), insights({}, 1), { decision: decision({ kind: 'choice', payload: { options: [{ id: 'a', label: 'Use Stripe' }, { id: 'b', label: 'Use Square' }], default: 'b' } }) });
+    expect(q('home-hero-recommended')!.textContent).toBe('Recommended: Use Square');
+  });
+
+  it('when the hub stops answering the hero stops claiming: it says what it last confirmed', () => {
+    render(dash({ agent: { name: 'Aria', state: 'thinking', active_count: 1, summary: '' },
+      in_flight: [{ id: 's1', title: 'Research POS systems', started_at: ago(7), state: 'thinking', progress: 0.5 }] }), insights(),
+    { stale: true, lastOkAt: NOW - 3 * 60_000 });
+    expect(q('home-briefing')!.textContent).toContain("Can't confirm");
+    expect(q('home-hero-detail')!.textContent).toContain('Last confirmed 3m ago');
+    expect(q('home-hero-detail')!.textContent).toContain("can't say whether this is still running");
+    expect(q('home-hero-detail')!.textContent).not.toContain('active within');
+  });
+
+  it('a session that left the running list is "no longer active", never "done"', () => {
+    render(dash(), insights(), { stopped: { id: 's1', title: 'Research POS systems' } });
+    expect(q('home-briefing')!.textContent).toContain('No longer active');
+    expect(q('home-hero-detail')!.textContent).toContain('does not say it finished');
+    expect(q('home-briefing')!.textContent).not.toMatch(/\bdone\b|completed|success/i);
   });
 
   it('opens a running session and a finished one', () => {
     render(dash({ agent: { name: 'Aria', state: 'thinking', active_count: 1, summary: '' },
       in_flight: [{ id: 's1', title: 'Research POS systems', started_at: ago(7), state: 'thinking', progress: 0.5 }] }),
     insights({ finished: [{ id: 'f1', title: 'Weekly scan', projectId: null }], quiet: false }));
-    const rows = [...host.querySelectorAll<HTMLElement>('[role="button"]')];
-    act(() => rows.find(r => r.textContent!.includes('Research POS'))!.click());
+    act(() => [...host.querySelectorAll<HTMLButtonElement>('[data-testid="home-briefing"] button')].find(b => b.textContent === 'Open')!.click());
     expect(handlers.onOpenSession).toHaveBeenCalledWith('s1');
+    const rows = [...host.querySelectorAll<HTMLElement>('[role="button"]')];
     act(() => rows.find(r => r.textContent!.includes('Weekly scan'))!.click());
     expect(handlers.onOpenSession).toHaveBeenCalledWith('f1');
   });
 
   it('plays the entrance stagger on the first reveal only', () => {
-    const d = dash({ agent: { name: 'Aria', state: 'thinking', active_count: 1, summary: '' } });
+    const d = dash({ agent: { name: 'Aria', state: 'thinking', active_count: 1, summary: '' },
+      in_flight: [{ id: 's1', title: 'Fix export', started_at: ago(7), state: 'thinking', progress: 0.5 }] });
     render(d, insights({}, 1));
     expect(q('home-greeting')!.classList.contains('pa-enter')).toBe(true);
     act(() => root.unmount()); root = createRoot(host);
     render(d, insights({}, 1));
     expect(q('home-greeting')!.classList.contains('pa-enter')).toBe(false);
-    expect(q('home-briefing')!.querySelector('.pa-enter')).toBeNull();
+    expect(q('home-briefing')!.closest('.pa-enter')).toBeNull();
+  });
+
+  it('the stagger comes from the motion token, not a literal', () => {
+    render(dash({ in_flight: [{ id: 's1', title: 'Fix export', started_at: ago(7), state: 'thinking', progress: 0.5 }] }), insights({}, 0));
+    const delays = [...host.querySelectorAll<HTMLElement>('.pa-enter')].map(e => e.style.getPropertyValue('--pa-enter-delay'));
+    expect(delays.length).toBeGreaterThan(1);
+    expect(delays).toContain(`${surfaceMotion.enterStagger}ms`);
   });
 });
 
@@ -90,7 +166,7 @@ describe('Home agent top: empty', () => {
     render(dash(), insights());
     expect(q('home-briefing')).toBeNull();
     expect(q('home-agents-running')).toBeNull();
-    expect(q('home-today-line')!.textContent).toBe('Nothing needs you right now.');
+    expect(q('home-counts')!.textContent).toBe('Nothing needs you right now');
   });
 
   it('a new install gets one honest empty state with one action', () => {
@@ -107,17 +183,13 @@ describe('Home agent top: partly loaded', () => {
   it('with no insights it states only what /api/dashboard knows', () => {
     render(dash({ agent: { name: 'Aria', state: 'thinking', active_count: 1, summary: '' },
       in_flight: [{ id: 's1', title: 'Fix export', started_at: ago(3), state: 'thinking', progress: 0.2 }] }), null);
-    expect(q('home-today-line')!.textContent).toBe('Aria is working on 1 thing.');
-    expect(q('home-briefing-headline')!.textContent).toBe('Aria is working on 1 thing');
-    const stats = q('home-briefing-stats')!.textContent!;
-    expect(stats).toContain('Running now');
-    expect(stats).not.toContain('Need you');
-    expect(stats).not.toContain('Finished');
+    expect(q('home-counts')!.textContent).toBe('1 running');
+    expect(q('home-hero-headline')!.textContent).toBe('Fix export');
   });
 
   it('with nothing known it says nothing and invents no empty state', () => {
     render(dash(), null);
-    expect(q('home-today-line')).toBeNull();
+    expect(q('home-counts')).toBeNull();
     expect(q('home-briefing')).toBeNull();
     expect(q('home-empty')).toBeNull();
     expect(q('home-spend')).toBeNull();

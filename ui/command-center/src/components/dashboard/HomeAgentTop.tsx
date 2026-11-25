@@ -1,25 +1,30 @@
 /**
- * The agent-first top of Home (glass facelift, lane A).
+ * The agent-first top of Home (glass facelift, lane A; live containers 2026-11-24).
  *
- *   greeting row  -> a greeting, ONE honest line about today, "N agents running"
- *   briefing hero -> what the agents are doing and did, and what needs you
+ *   greeting row  -> a greeting and ONE compact count line (not three)
+ *   the hero      -> one task's story: what changed, why it matters, what the
+ *                    choices do, with the verified result (HomeHero.tsx)
+ *   also          -> flat rows for the other running / finished / stalled items
  *   (empty hero)  -> a new install's honest first screen
  *
  * "Waiting for you" is the Decisions card in the grid below (cards/
  * WaitingForYouCard.tsx), so it stays movable in Customize; this block is the
  * fixed part. Everything shown is a real row: `/api/dashboard` (running turns,
  * recent sessions, stats), `/api/dashboard/insights` (overnight digest, the
- * daemon's top pick, decision count), `/api/owner` (the name) and
+ * daemon's top pick, decision count), `/api/decisions` and the evidence the hub
+ * holds for the leading decision's goal, `/api/owner` (the name) and
  * `/api/governance/spend` (model spend). A source that has not answered adds
  * nothing; with nothing to brief the hero does not render.
  *
- * Motion: the entrance stagger plays on the first reveal in this window only
- * (module flag), never on a poll refresh or a return to Home. Reduce Motion
+ * Motion: the hero's work-start / stale / recovered signals are fed from the
+ * dashboard poll through the pure reducer (lib/surfaceActivity), so the first
+ * read, an identical poll and a remount are all silent. The entrance stagger
+ * plays on the first reveal in this window only (module flag). Reduce Motion
  * turns `.pa-enter` into a static state in index.css.
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FiMessageCircle } from 'react-icons/fi';
-import { font, hero, radius, shape, space, tabularNums, textSize, type } from '../../styles/tokens';
+import { font, radius, shape, space, surfaceMotion, tabularNums, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Slab } from '../common/Slab';
 import { Button } from '../common/Button';
@@ -29,13 +34,20 @@ import { useOwner } from '../settings/useOwner';
 import { usePersona } from '../settings/useSettings';
 import { useOrchestratorName } from '../world/shared/useOrchestratorName';
 import { useDashboardInsights } from './cards/useDashboardInsights';
+import { useDecisions } from './decisions/useDecisions';
+import { DecisionInbox } from './decisions/DecisionInbox';
+import { decisionsClient } from './decisions/client';
+import { feedActivity } from '../common/useSurfaceMotion';
 import { pressable } from '../common/pressable';
+import type { Decision } from './decisions/types';
 import type { DashboardData } from './useDashboard';
 import type { DashboardInsights } from './cards/useDashboardInsights';
 import {
-  briefingCopy, briefingFacts, elapsedShort, firstName, greetingFor, hasBriefing, todayLine, usableInsights,
+  briefingFacts, elapsedShort, firstName, greetingFor, hasBriefing, usableInsights,
   type BriefingInput,
 } from './homeBriefing';
+import { HomeHeroView } from './HomeHero';
+import { countSummary, leadOf, pickLeadDecision, type DecisionBrief, type HeroEvidence } from './heroFacts';
 
 /** Played once per window. Module state, so a remount (Home is revisited) is quiet. */
 let revealed = false;
@@ -49,7 +61,7 @@ function useFirstReveal(): boolean {
 }
 
 const enterStyle = (first: boolean, index: number): CSSProperties | undefined =>
-  first ? ({ '--pa-enter-delay': `${index * 60}ms` } as CSSProperties) : undefined;
+  first ? ({ '--pa-enter-delay': `${index * surfaceMotion.enterStagger}ms` } as CSSProperties) : undefined;
 const enterClass = (first: boolean) => (first ? 'pa-enter' : undefined);
 
 export interface HomeSpend { totalUsd: number; sessions: number }
@@ -63,8 +75,18 @@ export interface HomeAgentTopViewProps {
   /** Local hour 0-23; injectable for tests. */
   hour?: number;
   now?: number;
+  /** The open decision the hero leads with, when there is one. */
+  decision?: Decision | null;
+  evidence?: HeroEvidence | null;
+  evidenceLoading?: boolean;
+  /** The dashboard poll is failing: what is shown is the last thing confirmed. */
+  stale?: boolean;
+  lastOkAt?: number | null;
+  /** A session that left the running list and was not confirmed finished. */
+  stopped?: { id: string; title: string } | null;
   onOpenSession: (id: string) => void;
   onOpenGoal: (projectId: string, goalId: string) => void;
+  onReviewDecision?: (id: string) => void;
   onChat: () => void;
 }
 
@@ -75,33 +97,6 @@ function Dot({ live }: { live?: boolean }) {
       width: 7, height: 7, borderRadius: radius.pill, flexShrink: 0,
       background: live ? colors.cyan : colors.textDim,
     }} />
-  );
-}
-
-function RunningPill({ count }: { count: number }) {
-  const { colors } = useTheme();
-  return (
-    <span data-testid="home-agents-running" style={{
-      display: 'inline-flex', alignItems: 'center', gap: space.md, flexShrink: 0,
-      padding: `${space.sm}px ${space.xl}px`, borderRadius: radius.pill,
-      background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-      fontFamily: font.body, ...type.caption, fontWeight: 600, color: colors.text, ...tabularNums,
-    }}>
-      <Dot live />
-      {count} {count === 1 ? 'agent' : 'agents'} running
-    </span>
-  );
-}
-
-function StatPlate({ value, label }: { value: number; label: string }) {
-  const { colors } = useTheme();
-  return (
-    <div style={{ minWidth: 88, padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.lg, background: colors.fillSubtle }}>
-      <div style={{
-        fontFamily: font.display, ...hero, color: colors.text,
-      }}>{value}</div>
-      <div style={{ marginTop: space.xs, fontFamily: font.body, ...type.caption, color: colors.textMuted, whiteSpace: 'nowrap' }}>{label}</div>
-    </div>
   );
 }
 
@@ -137,13 +132,19 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   const now = props.now ?? Date.now();
   const input: BriefingInput = useMemo(() => ({ data, insights, agentName }), [data, insights, agentName]);
   const facts = briefingFacts(input);
-  const line = todayLine(input);
-  const copy = briefingCopy(input);
-  const showHero = hasBriefing(input);
+  const counts = countSummary({ needYou: facts.needYou, running: facts.running, finished: insights ? facts.finished : null });
+  const decision = props.decision ?? null;
+  const lead = leadOf({ decision, agentName, inFlight: data.in_flight, stopped: props.stopped ?? null, insights });
+  const showHero = lead !== null || hasBriefing(input);
   const digest = insights?.overnightDigest;
-  const away = [
-    ...(digest?.finished ?? []).slice(0, 2).map(i => ({ ...i, kind: 'Finished' as const })),
-    ...(digest?.stalledNew ?? []).slice(0, 1).map(i => ({ ...i, kind: 'Stalled' as const })),
+  // The other things going on, flat: whatever the hero is NOT about.
+  const also = [
+    ...(lead?.kind === 'working' ? data.in_flight.slice(1) : decision ? data.in_flight : []).slice(0, 2)
+      .map(s => ({ key: `run-${s.id}`, kind: 'Running' as const, id: s.id, title: s.title, projectId: null as string | null, extra: elapsedShort(s.started_at, now) })),
+    ...(lead?.kind === 'finished' ? (digest?.finished ?? []).slice(1) : digest?.finished ?? []).slice(0, 2)
+      .map(i => ({ key: `fin-${i.id}`, kind: 'Finished' as const, id: i.id, title: i.title, projectId: i.projectId, extra: null as string | null })),
+    ...(lead?.kind === 'stalled' ? [] : digest?.stalledNew ?? []).slice(0, 1)
+      .map(i => ({ key: `stl-${i.id}`, kind: 'Stalled' as const, id: i.id, title: i.title, projectId: i.projectId, extra: null as string | null })),
   ];
   const name = firstName(ownerName);
   // A new install: nothing running, nothing finished, nothing ever said.
@@ -153,127 +154,72 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   return (
     <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xxxl }}>
       <div data-testid="home-greeting" className={enterClass(first)} style={{
-        ...enterStyle(first, 0), display: 'flex', alignItems: 'flex-end', gap: space.xxl,
-        flexWrap: 'wrap', marginBottom: showHero || brandNew ? space.xxl : 0,
+        ...enterStyle(first, 0), marginBottom: showHero || brandNew ? space.xxl : 0,
       }}>
-        <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-          <h2 style={{
-            margin: 0, fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
-            letterSpacing: '-0.02em', lineHeight: 1.15, color: colors.text,
-          }}>
-            {greetingFor(hour)}{name ? `, ${name}` : ''}
-          </h2>
-          {line && (
-            <p data-testid="home-today-line" style={{
-              margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body,
-              lineHeight: 1.45, color: colors.textMuted,
-            }}>{line}</p>
-          )}
-        </div>
-        {facts.running > 0 && <RunningPill count={facts.running} />}
+        <h2 style={{
+          margin: 0, fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
+          letterSpacing: '-0.02em', lineHeight: 1.15, color: colors.text,
+        }}>
+          {greetingFor(hour)}{name ? `, ${name}` : ''}
+        </h2>
+        {counts && (
+          <p data-testid="home-counts" style={{
+            margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body,
+            lineHeight: 1.45, color: colors.textMuted, ...tabularNums,
+          }}>{counts}</p>
+        )}
       </div>
 
-      {showHero && (
-        <Slab
-          as="section"
-          aria-label="Agent briefing"
-          data-testid="home-briefing"
-          padding={space.huge}
-          style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}
-        >
-          <div className={enterClass(first)} style={{ ...enterStyle(first, 1), display: 'flex', gap: space.xxl, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-            <div style={{ flex: '1 1 380px', minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.md }}>
-              <Dot live={facts.running > 0} />
-              <span style={{ ...type.label, fontFamily: font.body, color: colors.textDim }}>Briefing</span>
-            </div>
-            {copy ? (
-              <>
-                <div data-testid="home-briefing-headline" style={{
-                  fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, lineHeight: 1.25,
-                  letterSpacing: '-0.015em', color: colors.text, overflowWrap: 'anywhere',
-                }}>{copy.headline}</div>
-                {copy.detail && (
-                  <p data-testid="home-briefing-detail" style={{
-                    margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body,
-                    lineHeight: 1.5, color: colors.textMuted, maxWidth: 760, overflowWrap: 'anywhere',
-                  }}>{copy.detail}</p>
-                )}
-              </>
-            ) : (
-              <div style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, color: colors.text }}>
-                {facts.newMemories === 1 ? 'One new memory' : `${facts.newMemories} new memories`}
-              </div>
-            )}
-            </div>
-            {(facts.needYou !== null || facts.running > 0 || facts.finished > 0) && (
-            <div data-testid="home-briefing-stats" style={{ display: 'flex', gap: space.lg, flexWrap: 'wrap', flexShrink: 0 }}>
-              {facts.needYou !== null && <StatPlate value={facts.needYou} label="Need you" />}
-              <StatPlate value={facts.running} label="Running now" />
-              {insights && <StatPlate value={facts.finished} label="Finished lately" />}
-            </div>
-          )}
+      {showHero && lead && (
+        <div className={enterClass(first)} style={enterStyle(first, 1)}>
+          <HomeHeroView
+            lead={lead}
+            agentName={agentName}
+            evidence={props.evidence ?? null}
+            evidenceLoading={props.evidenceLoading}
+            stale={props.stale ?? false}
+            lastOkAt={props.lastOkAt ?? null}
+            now={now}
+            onReview={props.onReviewDecision ?? (() => {})}
+            onOpenSession={onOpenSession}
+            onOpenGoal={onOpenGoal}
+          />
+        </div>
+      )}
 
-          </div>
-
-          {(data.in_flight.length > 0 || away.length > 0 || facts.newMemories > 0) && (
-            <div className={enterClass(first)} style={{
-              ...enterStyle(first, 3), display: 'grid', gap: space.xxl,
-              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-            }}>
-              {data.in_flight.length > 0 && (
-                <div data-testid="home-running-now">
-                  <ColumnTitle>Running now</ColumnTitle>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-                    {data.in_flight.slice(0, 2).map(s => (
-                      <Row key={s.id} onActivate={() => onOpenSession(s.id)} label={`Open ${s.title}`}>
-                        <Dot live />
-                        <span style={{ ...ellipsis, flex: 1 }}>{s.title}</span>
-                        <span style={{ color: colors.textMuted, ...type.caption, ...tabularNums, flexShrink: 0 }}>
-                          {elapsedShort(s.started_at, now)}
-                        </span>
-                      </Row>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {(away.length > 0 || facts.newMemories > 0) && (
-                <div data-testid="home-while-away">
-                  <ColumnTitle>While you were away</ColumnTitle>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-                    {away.map(item => (
-                      <Row
-                        key={`${item.kind}-${item.id}`}
-                        onActivate={() => (item.kind === 'Stalled' && item.projectId ? onOpenGoal(item.projectId, item.id) : item.kind === 'Finished' ? onOpenSession(item.id) : undefined)}
-                        label={`Open ${item.title}`}
-                      >
-                        <span style={{ ...type.caption, fontWeight: 600, color: item.kind === 'Stalled' ? colors.warning : colors.textMuted, flexShrink: 0 }}>
-                          {item.kind}
-                        </span>
-                        <span style={{ ...ellipsis, flex: 1 }}>{item.title}</span>
-                      </Row>
-                    ))}
-                    {facts.newMemories > 0 && (
-                      <Row>
-                        <span style={{ color: colors.textMuted }}>
-                          {facts.newMemories === 1 ? '1 new memory saved' : `${facts.newMemories} new memories saved`}
-                        </span>
-                      </Row>
+      {showHero && (also.length > 0 || (spend && spend.totalUsd > 0)) && (
+        <div className={enterClass(first)} style={{ ...enterStyle(first, 2), marginTop: space.xl }}>
+          {also.length > 0 && (
+            <div data-testid="home-also">
+              <ColumnTitle>Also</ColumnTitle>
+              <div style={{ display: 'grid', gap: space.md, gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
+                {also.map(item => (
+                  <Row
+                    key={item.key}
+                    onActivate={() => (item.kind === 'Stalled' && item.projectId ? onOpenGoal(item.projectId, item.id) : item.kind === 'Stalled' ? undefined : onOpenSession(item.id))}
+                    label={`Open ${item.title}`}
+                  >
+                    {item.kind === 'Running' ? <Dot live /> : (
+                      <span style={{ ...type.caption, fontWeight: 600, color: item.kind === 'Stalled' ? colors.warning : colors.textMuted, flexShrink: 0 }}>
+                        {item.kind}
+                      </span>
                     )}
-                  </div>
-                </div>
-              )}
+                    <span style={{ ...ellipsis, flex: 1 }}>{item.title}</span>
+                    {item.extra && <span style={{ color: colors.textMuted, ...type.caption, ...tabularNums, flexShrink: 0 }}>{item.extra}</span>}
+                  </Row>
+                ))}
+              </div>
             </div>
           )}
-
           {spend && spend.totalUsd > 0 && (
             <div data-testid="home-spend" style={{
+              marginTop: also.length > 0 ? space.lg : 0,
               fontFamily: font.body, ...type.caption, color: colors.textMuted, ...tabularNums,
             }}>
               Model spend to date: ${spend.totalUsd.toFixed(2)} across {spend.sessions} {spend.sessions === 1 ? 'session' : 'sessions'}
             </div>
           )}
-        </Slab>
+        </div>
       )}
 
       {brandNew && (
@@ -305,14 +251,43 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   );
 }
 
+/** The evidence the hub holds for a decision's goal, read once per decision. */
+const evidenceCache = new Map<string, HeroEvidence>();
+export function useHeroEvidence(brief: DecisionBrief | null): { evidence: HeroEvidence | null; loading: boolean } {
+  const key = brief?.goalId && brief.projectId ? `${brief.projectId}/${brief.goalId}` : null;
+  const [state, setState] = useState<{ key: string | null; evidence: HeroEvidence | null; loading: boolean }>({ key: null, evidence: null, loading: false });
+  useEffect(() => {
+    if (!key || !brief?.goalId || !brief.projectId) { setState({ key: null, evidence: null, loading: false }); return; }
+    const cached = evidenceCache.get(key);
+    if (cached) { setState({ key, evidence: cached, loading: false }); return; }
+    let live = true;
+    setState({ key, evidence: null, loading: true });
+    void Promise.all([
+      decisionsClient.evidence(brief.projectId, brief.goalId),
+      decisionsClient.dispatchEvidence(brief.projectId, brief.goalId),
+    ]).then(([digest, dispatch]) => {
+      const evidence: HeroEvidence = { digest, dispatch };
+      if (evidenceCache.size > 20) evidenceCache.clear();
+      evidenceCache.set(key, evidence);
+      if (live) setState({ key, evidence, loading: false });
+    }).catch(() => { if (live) setState({ key, evidence: null, loading: false }); });
+    return () => { live = false; };
+  }, [key, brief?.goalId, brief?.projectId]);
+  return { evidence: state.key === key ? state.evidence : null, loading: key !== null && (state.key !== key || state.loading) };
+}
+
 /** The wired block: owns the reads the view needs beyond `/api/dashboard`. */
-export function HomeAgentTop({ data }: { data: DashboardData }) {
+export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null }) {
   const { data: rawInsights } = useDashboardInsights();
   const insights = usableInsights(rawInsights);
   const { data: owner } = useOwner();
   const { data: persona } = usePersona();
   const configured = useOrchestratorName();
   const agentName = persona?.display_name ?? configured ?? 'Your agent';
+  const decisions = useDecisions();
+  const decision = pickLeadDecision(decisions.data?.decisions, insights);
+  const brief = useMemo(() => (decision ? { id: decision.id, goalId: decision.goal_id, projectId: decision.project_id } as DecisionBrief : null), [decision?.id, decision?.goal_id, decision?.project_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { evidence, loading: evidenceLoading } = useHeroEvidence(brief);
   const [spend, setSpend] = useState<HomeSpend | null>(null);
   useEffect(() => {
     let live = true;
@@ -326,22 +301,54 @@ export function HomeAgentTop({ data }: { data: DashboardData }) {
     const id = setInterval(read, 60_000);
     return () => { live = false; clearInterval(id); };
   }, []);
+
+  // Work starts / goes stale / comes back: the dashboard poll, through the
+  // pure reducer. The first read is a silent baseline; an identical poll is
+  // nothing. A running session has no real progress figure (the dashboard's
+  // `progress` is elapsed-time arithmetic), so none is passed.
+  const known = useRef(new Map<string, string>());
+  const [stopped, setStopped] = useState<{ id: string; title: string } | null>(null);
+  const sessionsKey = data.in_flight.map(s => `${s.id}:${s.state}`).join('|');
+  useEffect(() => {
+    for (const s of data.in_flight) known.current.set(s.id, s.title);
+    const transitions = feedActivity({
+      source: 'sessions',
+      entities: data.in_flight.map(s => ({ id: s.id, revision: s.state })),
+      ok: !failing,
+    });
+    for (const t of transitions) {
+      if (t.type === 'stop' && !t.confirmed) setStopped({ id: t.id, title: known.current.get(t.id) ?? 'A session' });
+      if (t.type === 'start' && t.source === 'sessions') setStopped(null);
+    }
+  }, [sessionsKey, failing]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
   const openGoalDetail = useCommandCenter(s => s.openGoalDetail);
+  const [reviewId, setReviewId] = useState<string | null>(null);
   return (
+    <>
     <HomeAgentTopView
       data={data}
       insights={insights}
       ownerName={owner?.linked_person_name ?? owner?.display_name ?? null}
       agentName={agentName}
       spend={spend}
+      decision={decision}
+      evidence={evidence}
+      evidenceLoading={evidenceLoading}
+      stale={failing}
+      lastOkAt={lastOkAt}
+      stopped={stopped}
       onOpenSession={id => {
         switchToSession(id).catch(err => console.error('[home] open session failed:', err));
         openChatDock();
       }}
       onOpenGoal={(projectId, goalId) => openGoalDetail(projectId, goalId)}
+      onReviewDecision={id => setReviewId(id)}
       onChat={() => openChatDock()}
     />
+    {reviewId && <DecisionInbox inbox={decisions} focusId={reviewId} onClose={() => setReviewId(null)} />}
+    </>
   );
 }
