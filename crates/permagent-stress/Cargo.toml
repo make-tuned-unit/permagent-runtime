@@ -1,0 +1,14 @@
+[package]
+name = "permagent-stress"
+description = "Deterministic, stubbed agent stress harness: per-scenario sandbox processes, isolation guard, recording shims. No model calls."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "macros"] }
