@@ -42,6 +42,9 @@ let container: HTMLDivElement;
 let root: Root;
 let captured: AppNotification[] = [];
 let realWebSocket: typeof WebSocket | undefined;
+// The stream is a process-wide singleton: it opens ONE socket, on the first
+// test that asks, so later tests reuse that socket.
+let streamWs: FakeWebSocket | undefined;
 
 function Probe() {
   const { items } = useNotifications();
@@ -83,6 +86,7 @@ describe('inbox_file_received → download notification', () => {
 
     const ws = FakeWebSocket.instances[0];
     expect(ws, 'ensureNotificationStream must open a WebSocket').toBeTruthy();
+    streamWs = ws;
 
     await act(async () => {
       ws.onmessage?.({
@@ -103,6 +107,35 @@ describe('inbox_file_received → download notification', () => {
     const found = captured.find((n) => n.kind === 'download');
     expect(found, `expected a download notification, got: ${JSON.stringify(captured)}`).toBeTruthy();
     expect(found?.body).toContain('invoice.pdf');
+  });
+});
+
+describe('agent_health nudge → "an agent stopped working" notification', () => {
+  it('shows the headline and the agents, and keeps the first agent id as its link', async () => {
+    await act(async () => { root.render(<Probe />); });
+    ensureNotificationStream();
+    await flush();
+    const ws = streamWs ?? FakeWebSocket.instances[0];
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          type: 'proactive_nudge',
+          timestamp: new Date().toISOString(),
+          payload: {
+            kind: 'agent_health',
+            subject: 'council',
+            message: '2 agents stopped working\nCouncil: refused: over budget\nScheduler: paused after 3 failures',
+          },
+        }),
+      });
+    });
+    await flush();
+    const found = captured.find((n) => n.title === '2 agents stopped working');
+    expect(found, JSON.stringify(captured)).toBeTruthy();
+    expect(found?.body).toContain('Council: refused: over budget');
+    expect(found?.onActivate, 'clicking must open that agent').toBeTypeOf('function');
+    // Not an Echo nudge: it must not borrow the Watcher's title.
+    expect(captured.some((n) => n.title.includes('Watcher noticed'))).toBe(false);
   });
 });
 
