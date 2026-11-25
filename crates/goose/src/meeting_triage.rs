@@ -4521,6 +4521,15 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
+        // The triage table references projects (foreign keys are enforced).
+        sqlx::query("CREATE TABLE projects (id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO projects (id) VALUES ('p')")
+            .execute(&pool)
+            .await
+            .unwrap();
         apply_schema(&pool).await.unwrap();
         health::apply_schema(&pool).await.unwrap();
         sqlx::query(

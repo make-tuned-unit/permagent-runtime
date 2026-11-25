@@ -189,6 +189,7 @@ pub fn spawn(_state: Arc<AppState>) {
 /// the Notification Router. Returns the digest text when something surfaced, or
 /// `None` when nothing cleared the bar (stay silent). Split from the fetch so it
 /// is fully unit-testable with an in-memory sink and no network.
+#[cfg(test)]
 pub async fn triage_once(
     messages: &[InboxMessage],
     sink: &dyn DecisionSink,

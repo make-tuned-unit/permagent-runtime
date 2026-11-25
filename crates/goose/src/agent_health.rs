@@ -174,13 +174,14 @@ const ALL_CLASSES: &[ErrorClass] = &[
 /// like `:40130` must not read as an HTTP 401.
 fn contains_word(haystack: &str, needle: &str) -> bool {
     let numeric = needle.chars().all(|c| c.is_ascii_digit());
+    let bytes = haystack.as_bytes();
     haystack.match_indices(needle).any(|(i, _)| {
         if !numeric {
             return true;
         }
-        let before = haystack[..i].chars().next_back();
-        let after = haystack[i + needle.len()..].chars().next();
-        !before.is_some_and(|c| c.is_ascii_alphanumeric()) && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+        let before = i.checked_sub(1).and_then(|j| bytes.get(j));
+        let after = bytes.get(i + needle.len());
+        !before.is_some_and(u8::is_ascii_alphanumeric) && !after.is_some_and(u8::is_ascii_alphanumeric)
     })
 }
 
@@ -450,10 +451,8 @@ pub fn derive_state_ctx(
         let limit = Duration::seconds(secs * LATE_AFTER_CADENCES);
         match liveness {
             Some(last) if now - last > limit => return HealthState::Late,
-            None => {
-                if ctx.tracking_started.is_some_and(|t| now - t > limit) {
-                    return HealthState::Late;
-                }
+            None if ctx.tracking_started.is_some_and(|t| now - t > limit) => {
+                return HealthState::Late;
             }
             _ => {}
         }
