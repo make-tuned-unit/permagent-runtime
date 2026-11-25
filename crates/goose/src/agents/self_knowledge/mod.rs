@@ -3013,6 +3013,58 @@ mod tests {
         );
     }
 
+    /// Review L3 (2026-11-25): the voice allowlist must hold read-only tools by
+    /// their DECLARED metadata, not only by a hand-kept list of names. Walks every
+    /// registered platform tool; any tool the voice lane allows that was not on
+    /// the list before the 2026-11-25 widening must be annotated read-only and
+    /// must not be classed as a side effect. A new write-capable tool added to the
+    /// allowlist (or a bare name that collides with one) fails here.
+    #[test]
+    fn every_voice_allowed_tool_added_since_1125_is_declared_read_only() {
+        use crate::events::voice_origin::{
+            is_side_effecting, pattern_matches, voice_slim_tool_allowed,
+        };
+        // The allowlist as it stood before the widening. These keep their
+        // existing, individually reviewed behaviour (people writes pass the
+        // on-screen confirm gate; the rest are reads or view moves).
+        const BEFORE_1125: &[&str] = &[
+            "chatrecall", "search_memory", "get_memory", "list_pending_decisions",
+            "read_dashboard", "project_list", "card_list", "card_due_list", "board_summary",
+            "goal_list", "goal_status", "check_worker", "create_person", "enrich_person",
+            "log_person_meeting", "associate_person_with_project", "todo_write",
+            "read_webpage", "navigate_app", "open_item", "copy_to_clipboard",
+            "calendar__*", "notes__*", "note__*",
+        ];
+        let mut checked = 0;
+        for (ext, tools) in extension_tool_inventories() {
+            for tool in tools {
+                let name = tool.name.as_ref();
+                let prefixed = format!("{ext}__{name}");
+                if !(voice_slim_tool_allowed(name) || voice_slim_tool_allowed(&prefixed)) {
+                    continue;
+                }
+                if BEFORE_1125
+                    .iter()
+                    .any(|b| pattern_matches(b, name) || pattern_matches(b, &prefixed))
+                {
+                    continue;
+                }
+                checked += 1;
+                let hints = tool.annotations.as_ref();
+                assert_eq!(
+                    hints.and_then(|a| a.read_only_hint),
+                    Some(true),
+                    "{prefixed} is voice-allowed but is not declared read-only"
+                );
+                assert!(
+                    !is_side_effecting(name) && !is_side_effecting(&prefixed),
+                    "{prefixed} is voice-allowed but is classed as a side effect"
+                );
+            }
+        }
+        assert!(checked >= 12, "walked only {checked} newly allowed tools: the registry shrank?");
+    }
+
     /// **RED-build proof for round 2's headline case.** The r1 guard held its
     /// "no undescribed tool ships" property for only 3 extensions — proven when
     /// App Conductor's `open_item` shipped undescribed with everything green.

@@ -248,7 +248,8 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "note__*",
     // what the owner saved, read-only (2026-11-25: "it could not reach my notes
     // or captures"). find_saved is the one call that spans all four stores;
-    // the rest open a single item. Nothing here writes.
+    // the rest open a single item. Nothing here changes what the owner sees
+    // (get_meeting only backfills its own index row, idempotently).
     "find_saved",
     "project_notes_list",
     "project_note_read",
