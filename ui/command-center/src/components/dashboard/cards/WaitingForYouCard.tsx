@@ -49,7 +49,7 @@ import { feedActivity, useSurfaceMotion } from '../../common/useSurfaceMotion';
 import { useDecisions, type AnswerResult } from '../decisions/useDecisions';
 import { useHeroDecisionId } from '../heroDecision';
 import { DecisionInbox } from '../decisions/DecisionInbox';
-import { decisionPlan, type VerdictAction } from '../decisions/decisionEffects';
+import { decisionPlan, toolArgumentsText, type VerdictAction } from '../decisions/decisionEffects';
 import { ageLabel, kindLabel, plainCause } from '../decisions/decisionEvidence';
 import { summarizeDecisions } from '../decisions/summary';
 import type { Decision } from '../decisions/types';
@@ -64,9 +64,20 @@ export const INLINE_HOLD_MS = 5000;
 export const RECEIPT_MS = 6000;
 const MAX_TILES = 3;
 
-/** The verdict a tile may send itself: a plain, reversible primary. */
+/** Kinds that grant a permission. The tile cannot show what they would run, so it never sends them. */
+const PERMISSION_KINDS: ReadonlySet<string> = new Set(['tool_approval', 'session_gate', 'risk_gate']);
+
+/** The verdict a tile may send itself: a plain, reversible primary on a
+ *  decision whose whole consequence the tile can state. A permission request
+ *  (a tool call, a session gate, a risk gate), anything carrying a security
+ *  note, and anything with tool arguments is Review only: the owner reads the
+ *  command before allowing it. */
 export function inlineAction(d: Decision, agentName: string): VerdictAction | null {
   if (d.approveStartsReview) return null;
+  if (PERMISSION_KINDS.has(d.kind)) return null;
+  const payload = d.payload as { security_message?: unknown } | null;
+  if (payload && payload.security_message !== undefined && payload.security_message !== null && payload.security_message !== '') return null;
+  if (toolArgumentsText(d) !== null) return null;
   const plan = decisionPlan(d, agentName);
   if (!plan.answerable) return null;
   const primary = plan.actions.find(a => a.role === 'primary');

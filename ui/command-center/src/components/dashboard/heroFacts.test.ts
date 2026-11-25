@@ -32,6 +32,14 @@ describe('decisionScope', () => {
     expect(lines[0]).toBe('Tool: shell');
     expect(lines.join('\n')).toContain(long);
   });
+  it('shows a tool approval\'s arguments (payload.arguments) and security note, whole', () => {
+    const long = 'y'.repeat(900);
+    const lines = decisionScope(dec('a', { kind: 'tool_approval', payload: { tool_name: 'developer__shell', arguments: { command: long }, security_message: 'Possible prompt injection: ' + long } }));
+    const all = lines.join('\n');
+    expect(all).toContain(long);
+    expect(all).toContain('Security note: Possible prompt injection');
+    expect(all.split(long).length - 1).toBe(2);
+  });
   it('is empty when the payload says nothing', () => {
     expect(decisionScope(dec('a'))).toEqual([]);
   });

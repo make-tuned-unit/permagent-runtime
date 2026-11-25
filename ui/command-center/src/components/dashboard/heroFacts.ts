@@ -12,7 +12,7 @@ import type { InFlightSession } from './useDashboard';
 import type { DashboardInsights, DigestItem } from './cards/useDashboardInsights';
 import type { Decision, DispatchEvidenceData, EvidenceDigestData } from './decisions/types';
 import { checkApprovalOf, choiceOptions, recommendedChoiceId } from './decisions/types';
-import { decisionPlan } from './decisions/decisionEffects';
+import { decisionPlan, toolArgumentsText } from './decisions/decisionEffects';
 import { humanToolName, kindLabel, plainCause } from './decisions/decisionEvidence';
 
 export interface HeroEvidence {
@@ -45,7 +45,13 @@ export function decisionScope(d: Decision): string[] {
   if (what) lines.push(what);
   const check = checkApprovalOf(d);
   if (check?.command) lines.push(`Command: ${check.command}`);
-  const input = obj(payload?.input);
+  // A permission request: the command it would run (`payload.arguments`, or a
+  // session gate's `input`) and the hub's security note, whole.
+  const args = toolArgumentsText(d);
+  if (args) lines.push(`Arguments:\n${args}`);
+  const security = text(payload?.security_message);
+  if (security) lines.push(`Security note: ${security}`);
+  const input = args ? null : obj(payload?.input);
   if (input) {
     for (const key of ['command', 'path', 'file_path', 'url', 'query']) {
       const v = text(input[key]);

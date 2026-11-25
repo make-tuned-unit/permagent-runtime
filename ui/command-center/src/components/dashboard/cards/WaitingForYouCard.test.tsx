@@ -89,6 +89,24 @@ it('offers only Review when the verdict needs more than a click', () => {
   expect(host.querySelector('[data-testid="waiting-tile-x"] .pa-btn--primary')!.textContent).toBe('Review');
 });
 
+describe('permission requests are never one-click', () => {
+  const kinds = ['tool_approval', 'session_gate', 'risk_gate'] as const;
+  it.each(kinds)('%s offers Review only: no inline Allow', kind => {
+    fixture.data!.decisions = [dec('p', { kind, payload: { tool_name: 'developer__shell' } })];
+    render();
+    expect(inlineAction(fixture.data!.decisions[0], 'Aria')).toBeNull();
+    const t = host.querySelector('[data-testid="waiting-tile-p"]')!;
+    expect([...t.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Review']);
+  });
+  it('a security note on ANY kind, or tool arguments, also forces Review', () => {
+    expect(inlineAction(dec('s', { payload: { security_message: 'Possible prompt injection' } }), 'Aria')).toBeNull();
+    expect(inlineAction(dec('a', { kind: 'tool_approval', payload: { arguments: { command: 'rm -rf /' } } }), 'Aria')).toBeNull();
+    expect(inlineAction(dec('a2', { kind: 'session_gate', payload: { input: { command: 'ls' } } }), 'Aria')).toBeNull();
+    // and a plain one with neither still can
+    expect(inlineAction(dec('plain'), 'Aria')).toBeTruthy();
+  });
+});
+
 it('says so when nothing waits, and separates loading and failure from zero', () => {
   fixture.data!.total_pending = 0; fixture.data!.decisions = [];
   render();
