@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use sqlx::{Pool, Sqlite};
 
+use crate::agent_health::{classify_error, ErrorClass, Outcome as HealthOutcome};
 use crate::agents::reply_parts::AccountedFastCompletion;
 use crate::brain_handle::SafeBrain;
 use crate::config::Config;
@@ -144,6 +145,8 @@ async fn run_pass(
         .map_err(anyhow::Error::msg)?;
     let groups = group_answered_by_project(history.into_iter().map(|h| h.decision).collect());
     if groups.is_empty() {
+        crate::agent_health::record(pool, super::PLAYBOOK_FEATURE_ID, HealthOutcome::NothingDue)
+            .await;
         return Ok(());
     }
 
@@ -154,6 +157,8 @@ async fn run_pass(
             && last_sig.get(key) != Some(&project_signature(decisions))
     });
     if !has_candidate {
+        crate::agent_health::record(pool, super::PLAYBOOK_FEATURE_ID, HealthOutcome::NothingDue)
+            .await;
         return Ok(());
     }
 
@@ -164,9 +169,20 @@ async fn run_pass(
                 target: "playbook",
                 "no local distiller configured/reachable — synthesis skipped this pass (never fabricated)"
             );
+            // Work was waiting and the model to do it is gone: a failure, not
+            // "nothing due".
+            crate::agent_health::record(
+                pool,
+                super::PLAYBOOK_FEATURE_ID,
+                pass_outcome(Some(ErrorClass::ModelUnavailable), 0),
+            )
+            .await;
             return Ok(());
         }
     };
+
+    let mut failed: Option<ErrorClass> = None;
+    let mut stored_total = 0usize;
 
     for (project_key, decisions) in groups {
         if decisions.len() < MIN_DECISIONS_FOR_SYNTHESIS {
@@ -185,16 +201,35 @@ async fn run_pass(
                     hints = n,
                     "distilled playbook hints from answered decisions"
                 );
+                stored_total += n;
                 // Only mark clean once the pass for this project completed, so a
                 // failed pass retries next tick.
                 last_sig.insert(project_key, sig);
             }
             Err(e) => {
                 tracing::warn!(target: "playbook", project = %slug, "synthesis failed: {e}");
+                failed.get_or_insert_with(|| classify_error(&e.to_string()));
             }
         }
     }
+    crate::agent_health::record(
+        pool,
+        super::PLAYBOOK_FEATURE_ID,
+        pass_outcome(failed, stored_total),
+    )
+    .await;
     Ok(())
+}
+
+/// How a pass that had work to do ended. Any failed project makes the pass a
+/// failure; hints stored with no failure is the artifact; a clean pass that
+/// distilled nothing is `NothingDue`.
+fn pass_outcome(failed: Option<ErrorClass>, stored: usize) -> HealthOutcome {
+    match (failed, stored) {
+        (Some(class), _) => HealthOutcome::Failed { class },
+        (None, n) if n > 0 => HealthOutcome::Produced { artifact: "hints" },
+        (None, _) => HealthOutcome::NothingDue,
+    }
 }
 
 /// Distill + store hints for one project. Builds numbered refs from the
@@ -469,6 +504,52 @@ fn project_signature(decisions: &[Decision]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// The live failure (161 times since 2026-11-18): the local distiller model
+    /// is missing. The error reaches the pass as text; the owner sees a class.
+    #[tokio::test]
+    async fn a_missing_model_fails_the_pass_and_the_playbook_reads_failing() {
+        use crate::agent_health as health;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        health::apply_schema(&pool).await.unwrap();
+        let class = classify_error("model 'qwen2.5-coder:7b' not found, try pulling it first");
+        assert_eq!(class, ErrorClass::ModelMissing);
+        for _ in 0..2 {
+            health::record(&pool, super::super::PLAYBOOK_FEATURE_ID, pass_outcome(Some(class), 0))
+                .await;
+        }
+        let rows = health::load_all(&pool).await;
+        let view = health::build_view(
+            super::super::PLAYBOOK_FEATURE_ID,
+            &rows["playbook"],
+            health::LiveFacts {
+                enabled: Some(true),
+                paused: false,
+            },
+            chrono::Utc::now(),
+        );
+        assert_eq!(view.state, health::HealthState::Failing);
+        assert_eq!(view.last_error_label.as_deref(), Some("its model is missing"));
+    }
+
+    #[test]
+    fn a_pass_outcome_prefers_failure_then_artifact_then_nothing_due() {
+        assert_eq!(
+            pass_outcome(Some(ErrorClass::Timeout), 3),
+            HealthOutcome::Failed {
+                class: ErrorClass::Timeout
+            }
+        );
+        assert_eq!(
+            pass_outcome(None, 2),
+            HealthOutcome::Produced { artifact: "hints" }
+        );
+        assert_eq!(pass_outcome(None, 0), HealthOutcome::NothingDue);
+    }
+
     use super::*;
 
     #[test]

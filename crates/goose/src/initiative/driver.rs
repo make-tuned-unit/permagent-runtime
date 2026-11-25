@@ -307,12 +307,26 @@ async fn run_enabled_session(
                                 "initiative surfaced — automation proposal card in Triage"
                             ),
                         }
+                        crate::agent_health::record(
+                            pool,
+                            crate::agents::self_knowledge::INITIATIVE_FEATURE_ID,
+                            crate::agent_health::Outcome::Produced {
+                                artifact: "automation proposal",
+                            },
+                        )
+                        .await;
                         pending_pattern = None;
                         last_proposal_at = Some(inputs.now);
                         store_cursor(LAST_PROPOSAL_KEY, inputs.now);
                     }
                     Err(e) => {
                         tracing::warn!(target: "initiative", "tick failed: {e}");
+                        crate::agent_health::record(
+                            pool,
+                            crate::agents::self_knowledge::INITIATIVE_FEATURE_ID,
+                            crate::agent_health::Outcome::failed_from(&e.to_string()),
+                        )
+                        .await;
                     }
                 }
                 // Advance the delta cursor to what this tick observed (W2

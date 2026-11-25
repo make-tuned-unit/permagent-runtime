@@ -171,6 +171,12 @@ pub async fn file_briefing(pool: &Pool<Sqlite>, briefing: NewBriefing) -> Option
                 target: "permagent::briefings",
                 "Failed to file briefing from {}: {}", briefing.from_agent, e
             );
+            crate::agent_health::record(
+                pool,
+                crate::agent_health::BRIEFINGS_ID,
+                crate::agent_health::Outcome::failed_from(&e.to_string()),
+            )
+            .await;
             None
         }
     }
@@ -281,7 +287,20 @@ pub async fn acknowledge(pool: &Pool<Sqlite>, ids: &[String]) -> Result<u64> {
     for id in ids {
         q = q.bind(id);
     }
-    Ok(q.execute(pool).await?.rows_affected())
+    let read = q.execute(pool).await?.rows_affected();
+    if read > 0 {
+        // Filing proves nothing about delivery: 203 stale rows were filed and
+        // none reached the owner. A briefing READ is the artifact.
+        crate::agent_health::record(
+            pool,
+            crate::agent_health::BRIEFINGS_ID,
+            crate::agent_health::Outcome::Produced {
+                artifact: "briefing read",
+            },
+        )
+        .await;
+    }
+    Ok(read)
 }
 
 /// Clear briefings that point at a thing which has now been resolved — a card

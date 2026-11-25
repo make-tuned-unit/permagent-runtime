@@ -858,6 +858,10 @@ pub fn spawn(state: Arc<AppState>) {
             last_sweep = Some(tokio::time::Instant::now());
             if let Err(e) = sweep_once(&state).await {
                 tracing::warn!(target: "permagentd::strix", "first sweep skipped: {e}");
+                permagent::agent_health::record_global(
+                    permagent::strix::STRIX_FEATURE_ID,
+                    permagent::agent_health::Outcome::failed_from(&e),
+                );
             }
         } else {
             tokio::time::sleep(STARTUP_DELAY).await;
@@ -880,6 +884,10 @@ pub fn spawn(state: Arc<AppState>) {
                 }
                 if let Err(e) = sweep_once(&state).await {
                     tracing::warn!(target: "permagentd::strix", "sweep skipped: {e}");
+                    permagent::agent_health::record_global(
+                        permagent::strix::STRIX_FEATURE_ID,
+                        permagent::agent_health::Outcome::failed_from(&e),
+                    );
                 }
             }
             tokio::select! {
@@ -1044,6 +1052,7 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
     }
 
     announce("working");
+    let mut failure_text = String::new();
     let outcome = scan_project(&target).await;
     // Rotation advances on every attempt so one broken project cannot starve
     // the rest. last_scan is success-only — Overview honesty.
@@ -1145,6 +1154,7 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
                 project = %project.name,
                 "scan did not run: {e}"
             );
+            failure_text = e.to_string();
             if record_scan_failure(&pool, project, &e).await {
                 brief_scan_failure(&pool, project, &e).await;
             }
@@ -1154,8 +1164,37 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
     };
     // Completed, skipped or failed: the request has been served.
     clear_rescan_request(&pool, project, rescan_requested).await;
+    permagent::agent_health::record(
+        &pool,
+        permagent::strix::STRIX_FEATURE_ID,
+        sweep_health(sweep, &failure_text),
+    )
+    .await;
     log_sweep_outcome(&project.name, sweep);
     Ok(())
+}
+
+/// How one sweep ended, for the agent-health record. The security report and
+/// the stored findings are the Guard's artifact: a scan whose findings were
+/// not saved is a failure, and so is one that did not run. A tree with nothing
+/// scannable is idle, not a fault. The failure text is classified and dropped.
+fn sweep_health(sweep: SweepOutcome, failure_text: &str) -> permagent::agent_health::Outcome {
+    use permagent::agent_health::{classify_error, ErrorClass, Outcome};
+    match sweep {
+        SweepOutcome::Completed => Outcome::Produced {
+            artifact: "scan report",
+        },
+        SweepOutcome::PartiallyFailed => Outcome::Failed {
+            class: ErrorClass::PartialSave,
+        },
+        SweepOutcome::Skipped => Outcome::NothingDue,
+        SweepOutcome::DidNotRun => Outcome::Failed {
+            class: match classify_error(failure_text) {
+                ErrorClass::Other => ErrorClass::ScanFailed,
+                class => class,
+            },
+        },
+    }
 }
 
 /// How one sweep ended, for its closing log line. That line used to read
@@ -2834,6 +2873,37 @@ fn finding_titles(findings: &[Finding]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sweep_is_a_report_idle_or_a_classified_failure() {
+        use permagent::agent_health::{ErrorClass, Outcome};
+        assert_eq!(
+            sweep_health(SweepOutcome::Completed, ""),
+            Outcome::Produced {
+                artifact: "scan report"
+            }
+        );
+        assert_eq!(sweep_health(SweepOutcome::Skipped, ""), Outcome::NothingDue);
+        assert_eq!(
+            sweep_health(SweepOutcome::PartiallyFailed, ""),
+            Outcome::Failed {
+                class: ErrorClass::PartialSave
+            }
+        );
+        // The 11-13..11-16 shape: rsync timed out and the sweep scanned nothing.
+        assert_eq!(
+            sweep_health(SweepOutcome::DidNotRun, "rsync to m1 timed out after 600s"),
+            Outcome::Failed {
+                class: ErrorClass::Timeout
+            }
+        );
+        assert_eq!(
+            sweep_health(SweepOutcome::DidNotRun, "scanner exited 2"),
+            Outcome::Failed {
+                class: ErrorClass::ScanFailed
+            }
+        );
+    }
+
     use super::*;
 
     #[test]

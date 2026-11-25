@@ -13,6 +13,7 @@
 //! ever filing the same card twice.
 
 use crate::state::AppState;
+use permagent::agent_health::{ErrorClass, Outcome as HealthOutcome};
 use permagent::financier_close::{self, DailyPick};
 use permagent::overbought;
 use permagent::picker;
@@ -66,6 +67,32 @@ where
     body().await
 }
 
+/// A scanner that did not finish is a failure with a stable class, never the
+/// scanner's own text.
+fn scan_failure(raw: &str) -> HealthOutcome {
+    match HealthOutcome::failed_from(raw) {
+        HealthOutcome::Failed {
+            class: ErrorClass::Other,
+        } => HealthOutcome::Failed {
+            class: ErrorClass::ScanFailed,
+        },
+        other => other,
+    }
+}
+
+/// The judge ran and answered: the day's verdict row is the artifact, whether
+/// it named a ticker or judged that none was good enough. (The judge failing
+/// is handled above; an unjudged day is never recorded as a success.)
+fn judged_outcome(pick: &financier_close::DailyPick) -> HealthOutcome {
+    HealthOutcome::Produced {
+        artifact: if pick.ticker.is_some() {
+            "pick"
+        } else {
+            "no-pick verdict"
+        },
+    }
+}
+
 async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
     run_when_configured(picker::is_configured(), || run_scan_pass(state)).await
 }
@@ -97,8 +124,12 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
     // From here it IS the Financier: Opus reads the survivors, one pick or
     // none, then the exit check on open holdings.
     announce_judgement("working");
+    let mut health = HealthOutcome::NothingDue;
     let pick = match started {
-        Err(e) => financier_close::none_pick(&day, format!("{e} No pick invented."), 0),
+        Err(e) => {
+            health = scan_failure(&e.to_string());
+            financier_close::none_pick(&day, format!("{e} No pick invented."), 0)
+        }
         Ok(()) => {
             let candidates = financier_close::surviving_candidates()
                 .await
@@ -111,14 +142,21 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
                 )
             } else {
                 match financier_close::judge_with_opus(&day, &candidates).await {
-                    Ok(p) => p,
-                    Err(e) => financier_close::none_pick(&day, e, candidates.len()),
+                    Ok(p) => {
+                        health = judged_outcome(&p);
+                        p
+                    }
+                    Err(e) => {
+                        health = HealthOutcome::failed_from(&e);
+                        financier_close::none_pick(&day, e, candidates.len())
+                    }
                 }
             }
         }
     };
 
     financier_close::save(&pool, &pick).await?;
+    permagent::agent_health::record(&pool, "financier", health).await;
     emit_pick(&pick);
 
     // The sell side, on the same closing bars. A failure here must not lose
@@ -200,6 +238,31 @@ fn emit_pick(pick: &DailyPick) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_judged_day_is_the_artifact_and_an_unfinished_scan_is_a_failure() {
+        let named = financier_close::none_pick("2026-11-24", "x", 3);
+        assert_eq!(
+            judged_outcome(&named),
+            HealthOutcome::Produced {
+                artifact: "no-pick verdict"
+            }
+        );
+        let picked = DailyPick {
+            ticker: Some("ABC".into()),
+            ..named
+        };
+        assert_eq!(
+            judged_outcome(&picked),
+            HealthOutcome::Produced { artifact: "pick" }
+        );
+        assert_eq!(
+            scan_failure("scanner output was not valid json"),
+            HealthOutcome::Failed {
+                class: ErrorClass::ScanFailed
+            }
+        );
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// F1 (native smoke 2026-10-12): a blank profile got a Financier

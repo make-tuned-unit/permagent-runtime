@@ -19,6 +19,7 @@
 
 use crate::state::AppState;
 use chrono::{Datelike, Timelike};
+use permagent::agent_health::{classify_error, ErrorClass, Outcome as HealthOutcome};
 use permagent::forecaster::collect::{self, Fetcher};
 use permagent::forecaster::store;
 use permagent::forecaster::{CollectionCadence, Knobs, SourceKind};
@@ -59,10 +60,21 @@ async fn run_once(state: &AppState) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(target: "permagentd::forecaster", "no HTTP client: {e}");
+            permagent::agent_health::record(
+                &pool,
+                FORECASTER_AGENT_ID,
+                HealthOutcome::Failed {
+                    class: ErrorClass::Unreachable,
+                },
+            )
+            .await;
             return;
         }
     };
     let report = collect_due(&pool, &fetcher, &knobs, chrono::Local::now()).await;
+    if let Some(outcome) = collection_outcome(&report) {
+        permagent::agent_health::record(&pool, FORECASTER_AGENT_ID, outcome).await;
+    }
     if report.collected == 0 && report.errors.is_empty() {
         // Most passes find nothing due. A log line per tick would bury the
         // ones that actually collected something.
@@ -93,6 +105,32 @@ async fn run_once(state: &AppState) {
             methods = ?f.method_mix,
             "market forecasting pass"
         );
+    }
+}
+
+const FORECASTER_AGENT_ID: &str = "forecaster";
+
+/// How a collection pass ended, for the agent-health record. `None` when there
+/// are no approved series at all: nothing was asked of the Forecaster, so the
+/// honest state is "never run", not a pass or a failure. A pass where every
+/// due series failed is a failure; one where all series were fresh is idle.
+fn collection_outcome(report: &CollectionReport) -> Option<HealthOutcome> {
+    if report.considered == 0 && report.errors.is_empty() {
+        return None;
+    }
+    if report.collected > 0 {
+        return Some(HealthOutcome::Produced {
+            artifact: "market data",
+        });
+    }
+    match report.errors.first() {
+        Some(first) => Some(HealthOutcome::Failed {
+            class: match classify_error(first) {
+                ErrorClass::Other => ErrorClass::NothingCollected,
+                class => class,
+            },
+        }),
+        None => Some(HealthOutcome::NothingDue),
     }
 }
 
@@ -357,6 +395,43 @@ pub struct ForecastReport {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_approved_series_records_nothing_so_the_forecaster_reads_never_run() {
+        assert_eq!(collection_outcome(&CollectionReport::default()), None);
+    }
+
+    #[test]
+    fn a_pass_is_produced_idle_or_failed_by_what_it_collected() {
+        let fresh = CollectionReport {
+            considered: 4,
+            skipped_not_due: 4,
+            ..Default::default()
+        };
+        assert_eq!(collection_outcome(&fresh), Some(HealthOutcome::NothingDue));
+        let got = CollectionReport {
+            considered: 4,
+            collected: 2,
+            points_added: 30,
+            errors: vec!["x: timed out".into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            collection_outcome(&got),
+            Some(HealthOutcome::Produced { .. })
+        ));
+        let dead = CollectionReport {
+            considered: 4,
+            errors: vec!["a: parse error".into(), "b: parse error".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            collection_outcome(&dead),
+            Some(HealthOutcome::Failed {
+                class: ErrorClass::NothingCollected
+            })
+        );
+    }
+
     use super::*;
     use chrono::TimeZone;
     use permagent::forecaster::collect::FixtureFetcher;

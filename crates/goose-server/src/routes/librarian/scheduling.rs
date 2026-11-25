@@ -45,6 +45,12 @@ fn schedule_path() -> std::path::PathBuf {
     permagent::config::paths::Paths::in_data_dir("librarian_schedule.json")
 }
 
+/// Whether the Librarian's schedule is switched on. Read by the agent-health
+/// roster to derive `disabled` (the loop itself ticks either way).
+pub fn schedule_enabled() -> bool {
+    load_schedule().enabled
+}
+
 fn load_schedule() -> LibrarianSchedule {
     let path = schedule_path();
     match std::fs::read_to_string(&path) {
@@ -492,6 +498,23 @@ async fn resolve_atom_provider() -> Option<std::sync::Arc<dyn permagent::provide
         .ok()
 }
 
+/// How a scheduled batch ended, for the agent-health record. The record is
+/// written only when the window opens and a batch actually runs; the "off"
+/// state is derived from the schedule's `enabled` flag at read time, so a
+/// disabled Librarian (it ticks every 60 s) writes nothing.
+fn librarian_health_outcome(
+    result: Result<usize, &str>,
+) -> permagent::agent_health::Outcome {
+    use permagent::agent_health::Outcome;
+    match result {
+        Ok(0) => Outcome::NothingDue,
+        Ok(_) => Outcome::Produced {
+            artifact: "memory descriptions",
+        },
+        Err(e) => Outcome::failed_from(e),
+    }
+}
+
 /// Backoff after `n` consecutive failed Librarian batch runs.
 ///
 /// Doubles from one minute and caps at 30, so a window with a dead endpoint
@@ -567,12 +590,17 @@ pub async fn librarian_scheduler_loop() {
             let _guard = BATCH_MUTEX.lock().await;
             match warm_and_run(&schedule, keep_alive_secs).await {
                 Ok(n) => {
+                    permagent::agent_health::record_global("librarian", librarian_health_outcome(Ok(n)));
                     mark_warmed_today();
                     consecutive_failures = 0;
                     next_attempt = None;
                     tracing::info!(described = n, "Librarian scheduled batch complete");
                 }
                 Err(e) => {
+                    permagent::agent_health::record_global(
+                        "librarian",
+                        librarian_health_outcome(Err(&e.to_string())),
+                    );
                     consecutive_failures = consecutive_failures.saturating_add(1);
                     let delay = librarian_retry_backoff(consecutive_failures);
                     next_attempt = Some(tokio::time::Instant::now() + delay);
@@ -857,6 +885,38 @@ mod backoff_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_that_described_memories_produced_and_one_that_failed_is_classified() {
+        use permagent::agent_health::{ErrorClass, Outcome};
+        assert_eq!(
+            librarian_health_outcome(Ok(12)),
+            Outcome::Produced {
+                artifact: "memory descriptions"
+            }
+        );
+        assert_eq!(librarian_health_outcome(Ok(0)), Outcome::NothingDue);
+        assert_eq!(
+            librarian_health_outcome(Err("connection refused: 127.0.0.1:11434")),
+            Outcome::Failed {
+                class: ErrorClass::Unreachable
+            }
+        );
+    }
+
+    /// The live state: the Librarian's schedule is off (disabled in config) and
+    /// 3,500 memories sit undescribed. The state is derived from the switch, so
+    /// no row is written while the loop ticks every minute.
+    #[test]
+    fn a_disabled_librarian_reads_disabled_whatever_its_history() {
+        use permagent::agent_health::{build_view, HealthRow, HealthState, LiveFacts};
+        let live = LiveFacts {
+            enabled: Some(false),
+            paused: false,
+        };
+        let view = build_view("librarian", &HealthRow::default(), live, chrono::Utc::now());
+        assert_eq!(view.state, HealthState::Disabled);
+    }
 
     /// The keep_alive the batch asks Ollama for must NOT scale with the window.
     /// At `duration_minutes * 60` a 240-minute window pinned the model on the

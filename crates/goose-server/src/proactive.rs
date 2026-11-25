@@ -26,6 +26,7 @@
 //! restarts.
 
 use crate::state::AppState;
+use permagent::agent_health::Outcome as HealthOutcome;
 use chrono::{DateTime, Local, Timelike, Utc};
 use permagent::conversation::message::Message;
 use permagent::providers::base::Provider;
@@ -170,6 +171,7 @@ pub fn spawn(state: Arc<AppState>) {
                 }
             }
             if candidates.is_empty() {
+                permagent::agent_health::record_global("watcher", HealthOutcome::NothingDue);
                 continue;
             }
 
@@ -222,6 +224,10 @@ pub fn spawn(state: Arc<AppState>) {
                 kind = nudge.kind,
                 subject = %nudge.subject,
                 "emitted proactive nudge"
+            );
+            permagent::agent_health::record_global(
+                "watcher",
+                HealthOutcome::Produced { artifact: "nudge" },
             );
             budget.last_delivered = Some(now.to_rfc3339());
             budget.last_subject = Some(nudge.subject.clone());

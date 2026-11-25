@@ -206,7 +206,44 @@ fn unavailable_provision_response() -> Json<ProvisionResponse> {
 }
 
 async fn transcribe_handler(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
+    multipart: Multipart,
+) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
+    let result = transcribe_request(multipart).await;
+    // The deliverable of dictation and of meeting recordings is a transcript.
+    // A request that came back 200 with no text, or never reached the model
+    // (bad multipart, no model), used to leave no trace anywhere.
+    if let Ok(pool) = state.session_manager().pool_clone().await {
+        permagent::agent_health::record(
+            &pool,
+            permagent::agent_health::TRANSCRIPTION_ID,
+            transcribe_outcome(&result),
+        )
+        .await;
+    }
+    result
+}
+
+/// How a transcription request ended, for the agent-health record.
+fn transcribe_outcome(
+    result: &Result<Json<TranscribeResponse>, (StatusCode, String)>,
+) -> permagent::agent_health::Outcome {
+    use permagent::agent_health::{ErrorClass, Outcome};
+    match result {
+        Ok(json) if json.0.text.trim().is_empty() => Outcome::NothingDue,
+        Ok(_) => Outcome::Produced {
+            artifact: "transcript",
+        },
+        Err((StatusCode::SERVICE_UNAVAILABLE, _)) => Outcome::Failed {
+            class: ErrorClass::NotConfigured,
+        },
+        Err(_) => Outcome::Failed {
+            class: ErrorClass::TranscriptionFailed,
+        },
+    }
+}
+
+async fn transcribe_request(
     mut multipart: Multipart,
 ) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
     // One clip per request — take the first multipart field.
@@ -326,5 +363,44 @@ mod tests {
             }
             Ok(_) => panic!("dictation must stay unavailable without local inference"),
         }
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use permagent::agent_health::{ErrorClass, Outcome};
+
+    #[test]
+    fn a_transcript_is_the_artifact_and_every_refusal_is_a_classified_failure() {
+        let ok = Ok(Json(TranscribeResponse {
+            text: "hello".into(),
+        }));
+        assert_eq!(
+            transcribe_outcome(&ok),
+            Outcome::Produced {
+                artifact: "transcript"
+            }
+        );
+        let silent = Ok(Json(TranscribeResponse { text: "  ".into() }));
+        assert_eq!(transcribe_outcome(&silent), Outcome::NothingDue);
+        // The pump posts text parts before the audio, so the route reads a
+        // text field as the clip and the real audio never arrives.
+        let bad: Result<Json<TranscribeResponse>, _> =
+            Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
+        assert_eq!(
+            transcribe_outcome(&bad),
+            Outcome::Failed {
+                class: ErrorClass::TranscriptionFailed
+            }
+        );
+        let unconfigured: Result<Json<TranscribeResponse>, _> =
+            Err((StatusCode::SERVICE_UNAVAILABLE, "x".to_string()));
+        assert_eq!(
+            transcribe_outcome(&unconfigured),
+            Outcome::Failed {
+                class: ErrorClass::NotConfigured
+            }
+        );
     }
 }

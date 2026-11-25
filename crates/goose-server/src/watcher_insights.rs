@@ -9,6 +9,7 @@
 //! schema migration; the Overview card reads it straight off ProjectResponse.
 
 use crate::state::AppState;
+use permagent::agent_health::{ErrorClass, Outcome as HealthOutcome};
 use permagent::conversation::message::Message;
 use permagent::projects::{self, Project};
 use sha2::{Digest, Sha256};
@@ -42,6 +43,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let projects = projects::list_projects(&pool, Some("active")).await?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let (mut placed, mut model_down, mut evidence_failed) = (0usize, 0usize, 0usize);
 
     for project in projects {
         // The default Personal bucket isn't a project the Watcher reports on.
@@ -54,6 +56,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         let (signals, card_refs) = match gather_signals(&pool, &project.id).await {
             Ok(evidence) => evidence,
             Err(e) => {
+                evidence_failed += 1;
                 record_check(&pool, &project.id, "failed").await?;
                 tracing::debug!(project_id = %project.id, "watcher evidence unavailable: {e}");
                 continue;
@@ -65,6 +68,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
             continue; // no model call, memory entry or briefing for unchanged evidence
         }
         let Some(text) = compose(&project.name, &signals).await else {
+            model_down += 1;
             record_check(&pool, &project.id, "unavailable").await?;
             continue;
         };
@@ -77,6 +81,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         if let Err(e) = append_insight(&pool, &project, &text, &card_refs, &evidence_key).await {
             tracing::debug!(project = %project.name, "watcher insight write failed: {e}");
         } else {
+            placed += 1;
             tracing::info!(
                 target: "permagentd::watcher",
                 project = %project.name,
@@ -106,7 +111,35 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
             .await;
         }
     }
+    permagent::agent_health::record(
+        &pool,
+        "watcher",
+        insight_outcome(placed, model_down, evidence_failed),
+    )
+    .await;
     Ok(())
+}
+
+/// How one insights pass ended. An insight placed is the artifact. A pass that
+/// wanted to write one and had no model, or could not read its evidence, is a
+/// failure: before this, both were `debug` lines and the Watcher simply went
+/// quiet. A pass over unchanged evidence is idle.
+fn insight_outcome(placed: usize, model_down: usize, evidence_failed: usize) -> HealthOutcome {
+    if placed > 0 {
+        HealthOutcome::Produced {
+            artifact: "project insight",
+        }
+    } else if model_down > 0 {
+        HealthOutcome::Failed {
+            class: ErrorClass::ModelUnavailable,
+        }
+    } else if evidence_failed > 0 {
+        HealthOutcome::Failed {
+            class: ErrorClass::SourceUnreadable,
+        }
+    } else {
+        HealthOutcome::NothingDue
+    }
 }
 
 fn insights_on_day(project: &Project, day: &str) -> usize {
@@ -333,6 +366,27 @@ async fn append_insight(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_insight_pass_is_produced_failed_or_idle() {
+        assert!(matches!(
+            insight_outcome(1, 3, 0),
+            HealthOutcome::Produced { .. }
+        ));
+        assert_eq!(
+            insight_outcome(0, 2, 0),
+            HealthOutcome::Failed {
+                class: ErrorClass::ModelUnavailable
+            }
+        );
+        assert_eq!(
+            insight_outcome(0, 0, 1),
+            HealthOutcome::Failed {
+                class: ErrorClass::SourceUnreadable
+            }
+        );
+        assert_eq!(insight_outcome(0, 0, 0), HealthOutcome::NothingDue);
+    }
 
     fn card(id: &str, title: &str) -> (String, String) {
         (id.to_string(), title.to_string())

@@ -4171,11 +4171,49 @@ async fn run_triage(
     Ok(())
 }
 
+/// The agent-health outcome of one drained row. `process_triage` returning
+/// `Ok` is not proof of a write-up (it also returns after marking a row
+/// `skipped`), so the row's final status decides: only `completed` is the
+/// artifact.
+fn triage_health_outcome(
+    processed: &Result<(), String>,
+    final_status: Option<&str>,
+) -> crate::agent_health::Outcome {
+    use crate::agent_health::{ErrorClass, Outcome};
+    match (processed, final_status) {
+        (Err(e), _) => Outcome::failed_from(e),
+        (Ok(()), Some("completed")) => Outcome::Produced {
+            artifact: "meeting write-up",
+        },
+        (Ok(()), Some("skipped")) => Outcome::NothingDue,
+        (Ok(()), _) => Outcome::Failed {
+            class: ErrorClass::Other,
+        },
+    }
+}
+
+async fn record_triage_health(pool: &Pool<Sqlite>, triage_id: &str, processed: &Result<(), String>) {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM meeting_triage WHERE id = ?")
+        .bind(triage_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    crate::agent_health::record(
+        pool,
+        crate::agent_health::MEETING_WRITEUPS_ID,
+        triage_health_outcome(processed, status.as_deref()),
+    )
+    .await;
+}
+
 pub async fn drain(pool: &Pool<Sqlite>, brain: Option<&crate::brain_handle::SafeBrain>) {
     // Coalesce overlapping spawn_drain / periodic passes — one drain at a time.
     let _guard = drain_coalesce().lock().await;
     while let Ok(Some(id)) = claim_next(pool).await {
-        if let Err(e) = process_triage(pool, brain, &id).await {
+        let processed = process_triage(pool, brain, &id).await;
+        record_triage_health(pool, &id, &processed).await;
+        if let Err(e) = processed {
             tracing::warn!(triage = %id, "meeting triage failed: {e}");
             let _ = mark_status(
                 pool,
@@ -4368,6 +4406,34 @@ pub(crate) fn is_fixed_receipt_reason(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_completed_row_is_a_write_up_and_a_skip_is_idle() {
+        use crate::agent_health::{ErrorClass, Outcome};
+        assert_eq!(
+            triage_health_outcome(&Ok(()), Some("completed")),
+            Outcome::Produced {
+                artifact: "meeting write-up"
+            }
+        );
+        assert_eq!(
+            triage_health_outcome(&Ok(()), Some("skipped")),
+            Outcome::NothingDue
+        );
+        assert_eq!(
+            triage_health_outcome(&Ok(()), Some("running")),
+            Outcome::Failed {
+                class: ErrorClass::Other
+            },
+            "returned Ok but the row never reached a terminal status"
+        );
+        assert!(matches!(
+            triage_health_outcome(&Err("model timed out".into()), Some("failed")),
+            Outcome::Failed {
+                class: ErrorClass::Timeout
+            }
+        ));
+    }
+
     use crate::projects::{CreateProject, PERSONAL_PROJECT_ID};
     use crate::providers::base::{
         stream_from_single_message, MessageStream, Provider, ProviderUsage, Usage,
