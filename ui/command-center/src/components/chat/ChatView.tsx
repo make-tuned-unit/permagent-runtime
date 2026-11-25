@@ -11,7 +11,6 @@ import { ModelPicker } from './ModelPicker';
 import { SessionPicker } from './SessionPicker';
 import { VoiceOrb } from '../voice/VoiceOrb';
 import { DiscussNotice } from './DiscussNotice';
-import { useTheme } from '../../styles/useTheme';
 import { DropZone } from './DropZone';
 import { ChatSetupCard } from './ChatSetupCard';
 import { chatSetupState, modelSetupReadiness } from './chatSetupState';
@@ -19,7 +18,6 @@ import { OnGlassContext } from '../../styles/onGlass';
 import { SolidPlane } from '../common/SolidPlane';
 
 export function ChatView() {
-  const { colors } = useTheme();
   const loadSessionMessages = useCommandCenter(s => s.loadSessionMessages);
   const ensureSession = useCommandCenter(s => s.ensureSession);
   const connectSession = useCommandCenter(s => s.connectSession);
@@ -101,10 +99,9 @@ export function ChatView() {
   return (
     <DropZone zoneId="chat-dock-drop" priority={20} onDrop={(files) => chatInputRef.current?.addFiles(files)}>
       <OnGlassContext.Provider value>
-      <div className="pa-chat-view relative flex h-full min-h-0 flex-col" style={{ backgroundColor: colors.bg }}>
+      <div className="pa-chat-view relative flex h-full min-h-0 flex-col">
       <div
-        className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-        style={{ borderBottom: `1px solid ${colors.border}` }}
+        className="pa-chat-pickers flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
       >
         {/* Keep this row unclipped: SessionPicker's panel opens below it. */}
         <SessionPicker />

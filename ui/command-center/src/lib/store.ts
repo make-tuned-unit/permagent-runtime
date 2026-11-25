@@ -2509,6 +2509,38 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
         if (toolActivity) set({ _textBreakPending: true, _thinkingBreakPending: true });
+        // A tool call is shown the moment it starts and gets its result when the
+        // response frame lands (the Finish rehydrate below replaces both with the
+        // authoritative copy). Requests ride the streaming assistant message;
+        // responses ride user-role frames and are joined by tool-request id.
+        if (toolActivity) {
+          const requests = msg.content.filter(c => c.type === 'toolRequest') as Array<{ type: string; id?: string; toolCall?: unknown }>;
+          const responses = msg.content.filter(c => c.type === 'toolResponse') as Array<{ type: string; id?: string; toolResult?: unknown }>;
+          if (requests.length > 0 || responses.length > 0) {
+            const liveId = get()._streamingMessageId;
+            set(st => ({
+              chatMessages: st.chatMessages.map(m => {
+                let calls = m.tool_calls;
+                if (msg.role === 'assistant' && liveId && m.id === liveId) {
+                  for (const r of requests) {
+                    if (r.id && (calls ?? []).some(c => c.id === r.id)) continue;
+                    const { name, arguments: args } = readToolCallInner(r.toolCall);
+                    calls = [...(calls ?? []), { id: r.id, name, arguments: args }];
+                  }
+                }
+                if (calls && responses.length > 0) {
+                  calls = calls.map(c => {
+                    const resp = responses.find(r => r.id && r.id === c.id);
+                    if (!resp || c.result !== undefined) return c;
+                    const view = readToolResult(resp.toolResult);
+                    return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}) };
+                  });
+                }
+                return calls === m.tool_calls ? m : { ...m, tool_calls: calls };
+              }),
+            }));
+          }
+        }
 
         // Trace recording moved to the connectSession funnel (es.onmessage →
         // sessionFrameToRecord): every frame type is recorded there with its

@@ -12,6 +12,10 @@ import { hasSpokenKey, markReplySpoken, replyDedupeKey } from '../../lib/speakRe
 import type { ChatMessage } from '../../lib/store';
 
 import { Tooltip } from '../common/Tooltip';
+import { useEnteringIds } from '../common/useEnteringIds';
+import { resetActivitySource, useFeedActivity } from '../common/useSurfaceMotion';
+import { toolActivityId } from '../tool-results/ToolResult';
+import type { ActivitySnapshot } from '../../lib/surfaceActivity';
 /** A contentless assistant message renders as a bare name-and-time bubble —
  *  which is exactly what the streaming placeholder is before its first token,
  *  sitting above the StreamingIndicator as a second empty bubble (reported
@@ -182,6 +186,31 @@ export function MessageList() {
       new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime()
     );
   }, [chatMessages]);
+  const renderable = useMemo(() => timeline.filter(isRenderableChatMessage), [timeline]);
+  // A message that arrives after the conversation has loaded enters once; the
+  // loaded history, a remount or another session's history never animates.
+  // Keyed by position and role, not message id: the Finish rehydrate swaps a
+  // streamed reply's client id for the daemon's, which must not replay it.
+  const slotKey = (i: number, m: ChatMessage) => `${i}:${m.role}`;
+  const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? renderable.map((m, i) => slotKey(i, m)) : null);
+
+  // Tool calls: a call without a result is running; when its result lands it is
+  // a confirmed finish. The first loaded list is a silent baseline, and a
+  // different conversation starts a new one.
+  useEffect(() => { resetActivitySource('tools'); }, [chatSessionId]);
+  const toolSnap = useMemo<ActivitySnapshot | null>(() => {
+    if (!chatHistoryLoaded) return null;
+    const entities: { id: string; revision: string }[] = [];
+    const terminalIds: string[] = [];
+    for (const m of renderable) {
+      (m.tool_calls ?? []).forEach((tc, i) => {
+        const id = toolActivityId(m.id, tc, i);
+        if (tc.result === undefined) entities.push({ id, revision: 'running' }); else terminalIds.push(id);
+      });
+    }
+    return { source: 'tools', entities, ok: true, terminalIds };
+  }, [renderable, chatHistoryLoaded]);
+  useFeedActivity(toolSnap);
 
   // Keep the live end in view while the reply streams.
   //
@@ -347,8 +376,8 @@ export function MessageList() {
           )
         )}
 
-        {timeline.filter(isRenderableChatMessage).map((msg) => (
-          <MessageBubble key={msg.id} message={msg} />
+        {renderable.map((msg, i) => (
+          <MessageBubble key={msg.id} message={msg} entering={entering.has(slotKey(i, msg))} />
         ))}
 
         {showStreamingIndicator && <StreamingIndicator />}
