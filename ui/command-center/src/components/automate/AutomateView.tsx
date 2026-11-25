@@ -2,7 +2,7 @@ import { humanizeId } from '../../lib/humanLabel';
 import { useEffect, useState, useCallback, useRef, useMemo, useId } from 'react';
 import type { CSSProperties } from 'react';
 import { FiChevronRight, FiFolder, FiMessageSquare, FiSearch } from 'react-icons/fi';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
@@ -58,8 +58,11 @@ import { JobHealthStrip } from './JobHealthStrip';
 import { summarizeHealth, type JobHealthDigest } from './jobHealthModel';
 import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
+import { cardAttrs } from '../common/Card';
+import { slabAttrs } from '../common/Slab';
 import { StateBlock } from '../common/StateBlock';
 import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
 // ── Types ────────────────────────────────────────────────────────────
 
 
@@ -463,7 +466,7 @@ export function AutomateView() {
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
   const jobsRequestGeneration = useRef(0);
-  const { gradient, colors } = useTheme();
+  const { colors } = useTheme();
 
   const skills = useCommandCenter(s => s.skills);
   const skillsLoading = useCommandCenter(s => s.skillsLoading);
@@ -779,7 +782,7 @@ export function AutomateView() {
 
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView style={{ width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
 
       {/* ── Main column: fixed header + scrolling content ──
           The header used to live INSIDE the scroll container and slid out of
@@ -831,7 +834,7 @@ export function AutomateView() {
           </>}
         />
 
-        <div ref={scrollRootRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 32px 40px' }}>
+        <div ref={scrollRootRef} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${pageInset.x}px 40px` }}>
 
         {/* The top inset is a spacer, not container padding: with padding the
             sticky jump bar stuck 32px below the header and rows scrolled
@@ -919,7 +922,7 @@ export function AutomateView() {
 
         {/* Truly-empty invitation */}
         {area === 'automations' && trulyEmpty && jobs.length === 0 && (
-          <div style={{
+          <div {...slabAttrs} style={{
             padding: '32px 28px', borderRadius: radius.lg, marginBottom: space.huge,
             background: colors.surface, border: `1px solid ${colors.border}`, textAlign: 'center',
           }}>
@@ -1059,9 +1062,9 @@ export function AutomateView() {
             // 2026-10-07 Q23: "Loading…" forever on the second visit).
             <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Loading...</div>
           ) : filteredSkills.length === 0 && filteredProposals.length === 0 ? (
-            <div style={{
+            <div {...slabAttrs} style={{
               padding: `${space.xxxl}px ${space.huge}px`, borderRadius: radius.lg,
-              background: withAlpha(colors.purple, 0.04), border: `1px solid ${withAlpha(colors.purple, 0.12)}`,
+              background: colors.surface, border: `1px solid ${colors.border}`,
             }}>
               <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6 }}>
                 When you repeat tasks, {agentName} notices patterns and offers to save them.
@@ -1196,7 +1199,7 @@ export function AutomateView() {
       )}
 
       {showModal && <NewAutomationModal onClose={() => setShowModal(false)} onCreated={() => { setShowModal(false); fetchJobs(); }} />}
-    </div>
+    </GlassView>
   );
 }
 
@@ -1307,6 +1310,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       // inside the card in place of the 2px cyanGlow halo that stood in for
       // it (the ring was suppressed inline).
       className="pa-row"
+      {...cardAttrs}
       data-interactive="true"
       style={{
       padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg, cursor: 'pointer',
@@ -1383,8 +1387,8 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
         ) : (
           <>
             {approvalPending
-              ? <Button colors={colors} variant="primary" onClick={onSelect} size="regular" style={PRIMARY_ACTION_VARS}>Review to enable</Button>
-              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="regular" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
+              ? <Button colors={colors} onClick={onSelect} size="regular" style={actionVars(colors)}>Review to enable</Button>
+              : <Button colors={colors} onClick={() => onRunNow(job.id)} size="regular" style={actionVars(colors)}>Run Now</Button>}
             {approvalPending ? null : job.paused
               ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Resume</Button>
               : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Pause</Button>}
@@ -1512,7 +1516,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
         {job.version && <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim }}>v{job.version}</span>}
       </div>
       {job.description && <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xxl }}>{job.description}</div>}
-      {approvalPending && <div data-testid="automation-approval-detail" style={{ marginBottom: space.xxl, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: colors.surface, border: `1px solid ${colors.border}`, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}>
+      {approvalPending && <div data-testid="automation-approval-detail" style={{ marginBottom: space.xxl, padding: `${space.lg}px ${space.xxl}px`, borderRadius: radius.md, background: colors.fillSubtle, border: `1px solid ${colors.border}`, fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5 }}>
         Review this automation and its schedule before enabling it. It is paused and will not run until you choose Enable schedule.
       </div>}
       {hasUpdate && (
@@ -1564,7 +1568,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
         </div>
       )}
       {detailFailure.kind === 'historical' && (
-        <div data-testid="automation-failure-history" style={{ marginBottom: space.xxxl, padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface, border: `1px solid ${colors.border}`, fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.5, wordBreak: 'break-word' }}>
+        <div data-testid="automation-failure-history" style={{ marginBottom: space.xxxl, padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.5, wordBreak: 'break-word' }}>
           <div>{historicalFailureNote(detailFailure, job, scheduleSummary(job))}</div>
           <div style={{ fontFamily: font.mono, color: colors.textDim, marginTop: space.xs }}>That run's error: {detailFailure.cause}</div>
           <Button size="legacy"
@@ -1601,7 +1605,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
           <>
             {approvalPending
               ? <Button colors={colors} variant="primary" onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={PRIMARY_ACTION_VARS}>Enable schedule</Button>
-              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="regular" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
+              : <Button colors={colors} onClick={() => onRunNow(job.id)} size="regular" style={actionVars(colors)}>Run Now</Button>}
             {approvalPending ? null : job.paused
               ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Resume</Button>
               : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Pause</Button>}
@@ -2623,7 +2627,7 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
       : null);
   if (held) {
     return (
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.surface, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
             <div style={{ fontSize: textSize.caption, fontWeight: 500, color: colors.text }}>{fileName}</div>
@@ -2643,7 +2647,7 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.surface, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`, marginTop: space.xs }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>

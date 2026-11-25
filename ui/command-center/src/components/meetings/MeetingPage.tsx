@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FiChevronLeft, FiChevronRight, FiCopy, FiEdit2, FiMoreHorizontal, FiPlus, FiTrash2, FiType } from 'react-icons/fi';
 import { api, type MeetingAttendee, type MeetingAttendeeWrite, type MeetingCard, type MeetingDetail } from '../../lib/api';
-import { font, space, textSize, transition, type } from '../../styles/tokens';
+import { font, pageInset, radius, space, textSize, transition, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { toast } from '../../lib/notifications';
 import { Button } from '../common/Button';
@@ -24,7 +24,9 @@ import { TextField } from '../common/Field';
 import { Menu, MenuItem, MenuSeparator, isPopoverOpen, Popover } from '../common/Popover';
 import { Skeleton, SkeletonText } from '../common/Skeleton';
 import { StateBlock } from '../common/StateBlock';
-import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
+import { ViewHeader } from '../common/ViewHeader';
+import { GlassView } from '../common/GlassView';
+import { SolidPlane } from '../common/SolidPlane';
 import { MarkdownContent } from '../chat/MarkdownContent';
 import { clearDraft, peekDraft } from './drafts';
 import { notifyMeetingDeleted, notifyMeetingPatched } from './meetingsBus';
@@ -305,31 +307,37 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
   // ── header ─────────────────────────────────────────────────────────────────
   const ready = load.kind === 'ready' && !!m;
   const header = (
-    <div style={{
-      display: 'flex', alignItems: 'center', gap: space.md, padding: `${VIEW_HEADER_PADDING_Y}px ${space.huge}px`, minHeight: VIEW_HEADER_MIN_HEIGHT,
-      boxSizing: 'border-box', flexShrink: 0, borderBottom: `1px solid ${colors.border}`, ...hardScrollEdgeSurface(colors.bg),
-    }}>
-      <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => leave(onBack)}
-        style={{ '--pa-btn-fg': colors.textMuted, gap: space.xs, marginLeft: -space.sm } as CSSProperties}>
-        <FiChevronLeft size={14} /> Meetings
-      </Button>
-      <span style={{ flex: 1 }} />
-      {ready && m!.summaryMarkdown != null && (
-        <Button ref={writeRef} colors={colors} variant="ghost" size="regular" flashSuccess={false}
-          pending={wa.phase === 'running'} disabled={editing} aria-haspopup="dialog" aria-expanded={writeOpen}
-          onClick={() => setWriteOpen(o => !o)}>
-          {wa.phase !== 'idle' ? 'Writing again…' : 'Write again'}
+    <ViewHeader
+      title="Meeting notes"
+      leading={(
+        <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => leave(onBack)}
+          style={{ '--pa-btn-fg': colors.textMuted, gap: space.xs } as CSSProperties}>
+          <FiChevronLeft size={14} /> Meetings
         </Button>
       )}
-      {ready && <IconButton ref={moreRef} colors={colors} size="regular" label="More" disabled={editing} onClick={() => setMoreOpen(o => !o)}><FiMoreHorizontal size={14} /></IconButton>}
-    </div>
+      actions={(
+        <>
+          {ready && m!.summaryMarkdown != null && (
+            <Button ref={writeRef} colors={colors} variant="ghost" size="regular" flashSuccess={false}
+              pending={wa.phase === 'running'} disabled={editing} aria-haspopup="dialog" aria-expanded={writeOpen}
+              onClick={() => setWriteOpen(o => !o)}>
+              {wa.phase !== 'idle' ? 'Writing again…' : 'Write again'}
+            </Button>
+          )}
+          {ready && <IconButton ref={moreRef} colors={colors} size="regular" label="More" disabled={editing} onClick={() => setMoreOpen(o => !o)}><FiMoreHorizontal size={14} /></IconButton>}
+        </>
+      )}
+    />
   );
 
   const shell = (body: ReactNode) => (
-    <div ref={rootRef} data-testid="meeting-page" style={{ ...motionVars, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: colors.bg, color: colors.text, fontFamily: font.body }}>
+    <GlassView ref={rootRef} data-testid="meeting-page" style={{ ...motionVars, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, fontFamily: font.body }}>
       {header}
-      {body}
-    </div>
+      {/* The notes and transcript are what people read: a solid plane on the glass view. */}
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: `${space.xxl}px ${pageInset.x}px ${space.xxxl}px`, boxSizing: 'border-box' }}>
+        <SolidPlane radius={radius.lg} style={{ flex: 1, minHeight: 0 }}>{body}</SolidPlane>
+      </div>
+    </GlassView>
   );
 
   if (load.kind === 'loading') {

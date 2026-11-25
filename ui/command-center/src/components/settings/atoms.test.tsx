@@ -8,7 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import { Details, ListRow, Row, Section } from './atoms';
+import { Details, Row, Section } from './atoms';
+import { ListRow } from '../common/ListRow';
 import { Toggle } from '../common/Toggle';
 
 let container: HTMLDivElement;
@@ -70,9 +71,9 @@ describe('Details', () => {
 
 describe('ListRow', () => {
   it('renders as a button when onOpen is given, and a plain row otherwise', async () => {
-    await act(async () => { root.render(<ListRow title="Alpha" onOpen={() => {}} />); });
+    await act(async () => { root.render(<ListRow variant="glass" title="Alpha" onOpen={() => {}} />); });
     expect(container.querySelector('button')).toBeTruthy();
-    await act(async () => { root.render(<ListRow title="Beta" />); });
+    await act(async () => { root.render(<ListRow variant="glass" title="Beta" />); });
     expect(container.querySelector('button')).toBeNull();
     expect(container.textContent).toContain('Beta');
   });

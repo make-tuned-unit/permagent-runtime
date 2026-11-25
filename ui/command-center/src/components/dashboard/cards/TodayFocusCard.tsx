@@ -20,7 +20,7 @@ import { useState } from 'react';
 import { ListRow } from '../../common/ListRow';
 import { ShapeInsetContext } from '../../common/Glass';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 export function TodayFocusCard() {
   const { colors } = useTheme();
   const { data, loading, error, refresh } = useDashboardInsights();
@@ -37,7 +37,7 @@ export function TodayFocusCard() {
   };
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: space.xxl,

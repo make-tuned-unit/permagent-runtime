@@ -314,10 +314,10 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             pending={busyGenerating}
             size="regular"
             style={{
-              '--pa-btn-bg': colors.surface,
+              '--pa-btn-bg': colors.fillSubtle,
               '--pa-btn-fg': colors.text,
               '--pa-btn-border': colors.border,
-              '--pa-btn-bg-hover': colors.surfaceHi,
+              '--pa-btn-bg-hover': colors.fillHover,
               '--pa-btn-border-hover': colors.borderHi,
               fontFamily: font.body, gap: space.sm,
             } as CSSProperties}
@@ -472,7 +472,7 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             from breakage, and this panel is allowed to have nothing to say. */}
         {actionsState === 'ready' && !hasActions && !busyGenerating && (
           <div style={{
-            fontSize: textSize.caption, color: colors.textMuted, background: colors.bgDeeper,
+            fontSize: textSize.caption, color: colors.textMuted, background: colors.fillSubtle,
             border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: CARD_PAD,
           }}>
             {/* An empty Actions list with a full Tracking list is not "nothing

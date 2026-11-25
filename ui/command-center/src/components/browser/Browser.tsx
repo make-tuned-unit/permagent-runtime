@@ -5,6 +5,8 @@ import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplat
 import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { GlassView } from '../common/GlassView';
+import { OnGlassContext } from '../../styles/onGlass';
 import { useGlass } from '../common/Glass';
 import { acknowledgeNavigation, isNavigationPending, useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
 import { useBrowserActBridge } from '../../hooks/useBrowserActBridge';
@@ -1467,7 +1469,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [detached]);
 
   return (
-    <div ref={rootRef} data-browser-pane onFocusCapture={selectPane} className="flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
+    <GlassView ref={rootRef} data-browser-pane onFocusCapture={selectPane} className="flex h-full flex-col">
       {/* Top chrome — ONE glass plane (D1/D3). Tabs + URL + bookmarks share it;
           children use fillHover/fillActive, never a second backdrop-filter (D2).
           Geometry is frozen in CHROME_GEOM so containerRef's leftover (the
@@ -1656,6 +1658,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       {/* Content area — opaque (D1). The child webview overlays this div;
           its getBoundingClientRect is what syncBounds hands to native — do
           not insert chrome or padding here. */}
+      <OnGlassContext.Provider value={false}>
       <div ref={containerRef} className="flex-1 min-h-0 relative" style={{ backgroundColor: colors.bg }}>
         {!api ? (
           <div className="flex items-center justify-center h-full">
@@ -1688,6 +1691,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           </div>
         ) : null /* Child webview renders natively over this area */}
       </div>
+      </OnGlassContext.Provider>
 
       {/* Status bar — separate glass plane below the opaque content (D1). */}
       <div
@@ -1731,6 +1735,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           {tabs.length} tab{tabs.length !== 1 ? 's' : ''}
         </span>
       </div>
-    </div>
+    </GlassView>
   );
 });

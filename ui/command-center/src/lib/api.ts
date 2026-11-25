@@ -1443,7 +1443,8 @@ export function extractThinking(msg: DaemonMessage): string {
  *  instead of snapping into shape on Finish. */
 export function hasToolActivity(msg: DaemonMessage): boolean {
   return msg.content.some(c =>
-    c.type === 'toolRequest' || c.type === 'toolResponse' || c.type === 'toolConfirmationRequest');
+    c.type === 'toolRequest' || c.type === 'toolResponse' || c.type === 'toolConfirmationRequest'
+    || (c.type === 'actionRequired' && (c as { data?: { actionType?: string } }).data?.actionType === 'toolConfirmation'));
 }
 
 /**

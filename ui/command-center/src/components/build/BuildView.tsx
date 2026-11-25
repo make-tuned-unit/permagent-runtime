@@ -22,6 +22,7 @@ import { CouncilEscalation } from './CouncilEscalation';
 import { RecentRunsPanel } from './RecentRunsPanel';
 
 import { Tooltip } from '../common/Tooltip';
+import { GlassView } from '../common/GlassView';
 // Ensure a project site_url has a scheme so the in-app browser navigates
 // instead of treating it as a search query (e.g. www.reckonize.org → https://…).
 function ensureScheme(url: string): string {
@@ -78,7 +79,7 @@ function ToggleChip({
 }
 
 export function BuildView() {
-  const { gradient, colors } = useTheme();
+  const { colors } = useTheme();
 
   const { data } = useDashboard();
   const terminalRef = useRef<TerminalManagerHandle>(null);
@@ -161,9 +162,8 @@ export function BuildView() {
   }, [openInBrowser]);
 
   return (
-    <div style={{
+    <GlassView style={{
       width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-      background: gradient.workspace,
       color: colors.text, fontFamily: font.body,
     }}>
       <ViewHeader
@@ -311,6 +311,6 @@ export function BuildView() {
 
       {/* Always-on cost meter: live, single-sourced session $ from the SSE ledger. */}
       <CostStatusline />
-    </div>
+    </GlassView>
   );
 }

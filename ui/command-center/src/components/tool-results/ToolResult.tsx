@@ -6,6 +6,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { SectionLabel } from '../common/Card';
 import { Tooltip } from '../common/Tooltip';
+import { useCommandCenter } from '../../lib/store';
 import { toolLabel } from '../../lib/toolLabel';
 import { GmailSearchResult } from './GmailSearchResult';
 import { GmailReadResult } from './GmailReadResult';
@@ -14,6 +15,13 @@ import { BashOutputResult } from './BashOutputResult';
 import { JsonResult } from './JsonResult';
 import { ToolResultImages } from './ToolResultImages';
 import { Expand } from '../common/Expand';
+import { SurfaceSignal } from '../common/SurfaceSignal';
+import { useSurfaceMotion } from '../common/useSurfaceMotion';
+
+/** The id the motion layer knows a tool call by (one per call, stable across polls). */
+export function toolActivityId(messageId: string, call: ToolCall, index: number): string {
+  return `${messageId}:${call.id ?? index}`;
+}
 
 function parseResult(result: string | undefined): unknown {
   if (!result) return undefined;
@@ -68,12 +76,23 @@ function TypedResultBody({ name, data }: { name: string; data: unknown }) {
   );
 }
 
-export function ToolResult({ call }: { call: ToolCall }) {
+export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: string }) {
   const { colors } = useTheme();
+  // Start and finish are signalled by the motion layer (fed from MessageList
+  // when a call really starts or gets its result); a call loaded from history
+  // never animates.
+  const signalRef = useSurfaceMotion(`tool:${activityId ?? 'none'}`, t => activityId !== undefined && t.source === 'tools' && t.id === activityId);
   const bodyId = useId();
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const hasResult = call.result !== undefined;
+  // "Running" is claimed only for a call that arrived on the live stream of the
+  // turn in flight (`live`). A call from history with no result says nothing,
+  // and one parked for the owner's approval says so in words that stay true after the owner answers (the stream carries no "approved" signal, so it never claims Running or Waiting).
+  const streaming = useCommandCenter(s => !!s.isStreaming);
+  const liveCall = !hasResult && streaming && call.live === true && activityId !== undefined;
+  const awaiting = liveCall && call.awaitingApproval === true;
+  const running = liveCall && !awaiting;
   const success = call.success !== false;
   const parsedResult = parseResult(call.result);
 
@@ -87,9 +106,13 @@ export function ToolResult({ call }: { call: ToolCall }) {
 
   return (
     <div
+      ref={signalRef as (el: HTMLDivElement | null) => void}
+      data-testid="tool-call"
+      data-tool-state={hasResult ? (success ? 'done' : 'failed') : awaiting ? 'awaiting-approval' : running ? 'running' : 'unknown'}
       className="mt-1.5 rounded-lg"
-      style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}
+      style={{ position: 'relative', backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}
     >
+      {activityId !== undefined && <SurfaceSignal radius={`${radius.lg}px`} />}
       {/* A disclosure toggle, not an action: it opens the result body below and
           there is nothing to await, so the pending floor and the success tick
           are both the wrong signal. It takes the shared `.pa-btn` interaction
@@ -112,7 +135,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
             ? `${radius.md}px ${radius.md}px 0 0`
             : `${radius.md}px`,
           display: 'flex', width: '100%', justifyContent: 'flex-start',
-          textAlign: 'left', gap: space.md, borderWidth: 0,
+          textAlign: 'left', gap: space.md, borderWidth: 0, flexWrap: 'wrap',
           fontFamily: font.mono, fontSize: textSize.micro,
         } as CSSProperties}
       >
@@ -133,11 +156,20 @@ export function ToolResult({ call }: { call: ToolCall }) {
           </span>
         </Tooltip>
         <span className="flex-1" />
-        {hasResult && (
-          success
-            ? <FiCheck size={11} className="shrink-0" style={{ color: colors.success }} />
-            : <FiX size={11} className="shrink-0" style={{ color: colors.danger }} />
-        )}
+        <span data-live-state style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, flexShrink: 0, whiteSpace: 'nowrap' }}>
+          {hasResult ? (
+            success
+              ? <FiCheck size={11} className="shrink-0" aria-label="Done" style={{ color: colors.success }} />
+              : <FiX size={11} className="shrink-0" aria-label="Failed" style={{ color: colors.danger }} />
+          ) : awaiting ? (
+            <span className="text-pa-micro" style={{ color: colors.textMuted }}>Approval requested</span>
+          ) : running ? (
+            <>
+              <span data-live-dot aria-hidden style={{ width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan, display: 'inline-block' }} />
+              <span className="text-pa-micro" style={{ color: colors.textMuted }}>Running</span>
+            </>
+          ) : null}
+        </span>
       </button>
 
       {call.images && call.images.length > 0 && (

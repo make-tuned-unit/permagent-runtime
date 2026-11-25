@@ -17,6 +17,18 @@
  *                                    that must stay its own element (a grid
  *                                    cell, a <section> with its own layout)
  *
+ * GLASS (facelift 2a). Under `html.native-vibrancy` a Card wears the glass
+ * card tier (styles/glassPlanes.ts `PLANES.card`): a translucent fill over the
+ * app's glass field, specular rim, soft shadow, NO backdrop-filter. It does so
+ * through the `data-pa-card` marker (index.css), because `cardSurface()` stays
+ * the opaque style object (a phone or remote browser still gets the solid card,
+ * and `Card.test` pins that). Text inside is on glass (`OnGlassContext`), so
+ * `useTheme().colors.textMuted` is the on-glass ink. An interactive Card
+ * (`onClick`) also lifts on hover. A card that must stay its own element
+ * (a grid cell) spreads `{...cardAttrs}` next to `cardSurface(colors)`.
+ * Reading content (a table, a transcript) does NOT go in a Card: use a
+ * <SolidPlane>. Grouped rows (a settings group) use <Slab>.
+ *
  * Children in the card's corner read their radius from
  * `useConcentricRadius()` (r − padding, floored at 4 — spec §2.3); `StatRow`
  * does.
@@ -26,6 +38,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { CONCENTRIC_MIN, concentric, font, shape, space, textSize, type } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { OnGlassContext } from '../../styles/onGlass';
 import { ShapeInsetContext, useConcentricRadius } from './Glass';
 import { pressable } from './pressable';
 
@@ -44,6 +57,11 @@ export function cardSurface(colors: ThemeColors): CSSProperties {
     boxShadow: [colors.cardShadow, colors.cardHighlight].filter(Boolean).join(', '),
   };
 }
+
+/** Spread onto an element that wears `cardSurface()` so it becomes a glass
+ *  card under `html.native-vibrancy` (index.css `[data-pa-card]`). A <Card>
+ *  already carries it. */
+export const cardAttrs = { 'data-pa-card': '' } as const;
 
 export interface CardProps {
   children: ReactNode;
@@ -67,9 +85,11 @@ export function Card({
   const { colors } = useTheme();
   const control = onClick ? pressable(onClick, { enabled: !disabled, label }) : undefined;
   return (
+    <OnGlassContext.Provider value>
     <ShapeInsetContext.Provider value={{ radius: shape.card, padding }}>
       <Tag
         {...control}
+        {...cardAttrs}
         data-testid={rest['data-testid']}
         aria-label={rest['aria-label'] ?? control?.['aria-label']}
         aria-pressed={onClick && selected !== undefined ? selected : undefined}
@@ -84,6 +104,7 @@ export function Card({
         {children}
       </Tag>
     </ShapeInsetContext.Provider>
+    </OnGlassContext.Provider>
   );
 }
 

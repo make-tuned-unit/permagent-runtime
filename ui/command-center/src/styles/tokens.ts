@@ -1,5 +1,9 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
 import { switchThemeInstantly } from '../lib/themeFlip';
+import {
+  CANVAS, GLASS_INK, LIFT, PLANE_RADIUS, SIGNAL, canvasCss, cursorLightCss, signalEdgeCss, signalStripCss, canvasTintCss, controlRim, fieldFor, fieldOverNativeCss, modalVeil, planeFill, planeShadow,
+  type PlaneState,
+} from './glassPlanes';
 
 /**
  * THE canonical Permagent neon accent (issue #193, ruled 2026-06-23:
@@ -232,6 +236,27 @@ export const textSize = {
   get caption2() { return type.caption2.fontSize; },
 };
 
+/**
+ * The hero numeral: the one size ABOVE the ramp, for a big number that is the
+ * point of its card (the Home briefing stats, the Finance and Grow heroes).
+ *
+ * It is deliberately NOT a row of `type`, `textStyle` or `textSize`. Those are
+ * Apple's macOS text-style table and `textScale.test.ts` pins them exactly (the
+ * HIG table, the size list, "every role is a table row"); macOS has no 32pt
+ * text style, so a role here would be a lie in that table. `hero` is a numeral
+ * style that sits beside the ramp: it follows the Larger Text scale like every
+ * role, is bold, tabular (digits never reflow as a figure ticks) and tight.
+ * Use it for NUMBERS only, never for a heading; `styles/heroNumeral.test.ts`
+ * holds that it stays outside the ramp and that its three users spread it.
+ */
+export const hero = {
+  get fontSize(): number { return _txt(32); },
+  get lineHeight(): string { return `${_txt(36)}px`; },
+  fontWeight: 700,
+  letterSpacing: '-0.02em',
+  fontVariantNumeric: 'tabular-nums',
+} as const;
+
 /** Tabular figures — aligned numerals for metrics/counts/timers (never prose),
  *  so digits don't reflow as values change. Spread onto any numeric display. */
 export const tabularNums = { fontVariantNumeric: 'tabular-nums' } as const;
@@ -341,6 +366,44 @@ export const tooltipSkip = 300;
 export const releaseSpring = { stiffness: 400, damping: 35 } as const;
 export const rubberBandC = 0.55;
 
+/**
+ * Live containers (2026-11-24, docs/design/LIVE_CONTAINERS_SPEC): semantic
+ * names over the durations above, plus the scheduler's constants. A signal is
+ * decoration on a state the data already proved; none of these ever delays an
+ * action or a data update. Bridged to CSS by `cssScaleVars()` as `--pa-sm-*`.
+ *
+ *   workStart       a confirmed session starts: the edge strip travels once
+ *   progress        a real progress value or milestone moves the fill
+ *   attentionEnter  a newly confirmed decision arrives (0.97 -> 1)
+ *   attentionEdge   ... and its edge emphasis settles
+ *   resultChange    a changed value crossfades
+ *   receiptFade     the receipt replaces the held Undo row
+ *   receiptExit     the settled tile leaves (opacity + 0.98)
+ *   disclosure      a summary opens into its evidence
+ *   stateFade       work stops or goes stale: the decoration fades, the reason shows
+ *   pointerIn/Out   the cursor light enters / leaves
+ *   enterStagger    the first-reveal stagger of Home's blocks (was a literal 60)
+ *   signalCooldown  admission control per surface, never a delay to data
+ *   maxActiveSurfaces / maxAnimatedElements   the concurrency budget
+ */
+export const surfaceMotion = {
+  workStart: duration.smooth,
+  progress: duration.smooth,
+  attentionEnter: duration.enter,
+  attentionEdge: duration.smooth,
+  resultChange: duration.fade,
+  receiptFade: duration.fade,
+  receiptExit: duration.exit,
+  disclosure: duration.snappy,
+  stateFade: duration.fade,
+  pointerIn: duration.fast,
+  pointerOut: duration.exit,
+  enterStagger: 60,
+  signalCooldown: 2000,
+  maxActiveSurfaces: 2,
+  maxAnimatedElements: 6,
+} as const;
+
 /** What an interaction is, and therefore how it moves (spec §4.2). */
 export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' | 'exit' | 'bounce';
 
@@ -391,6 +454,15 @@ export function transition(kind: MotionKind, ...props: string[]): string {
 export const space = {
   xxs: 2, xs: 4, sm: 6, md: 8, lg: 10, xl: 12, xxl: 16, xxxl: 20, huge: 24,
 } as const;
+
+/**
+ * The page inset: the left/right edge of a top-level view. `ViewHeader` pads
+ * its title by it and every view's body must pad its content by the same value,
+ * so the content's left edge lines up under the title (glass polish, 2026-11-24:
+ * Projects and People sat 12px left of the title, Automate 8px right). A view
+ * never hand-picks its own horizontal padding; it reads `pageInset.x`.
+ */
+export const pageInset = { x: space.huge } as const;
 
 /**
  * Corner radii, rebased to what this codebase actually reaches for.
@@ -1325,8 +1397,11 @@ export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi' | 
  * GPU re-measurement that gates the transparent window itself.
  */
 export const RAIL_FILL_OVER_VIBRANCY: Record<ThemeId, string> = {
-  dark: _rgba(DARK_COLORS.surface, 0.5),
-  aurora: _rgba(AURORA_COLORS.surface, 0.5),
+  // 0.5 -> 0.62 (facelift phase 1): over a bright wallpaper the rail's labels
+  // lost contrast. A thicker tint only raises the frozen M4 floor; the rail
+  // still shows the material through 38% of itself.
+  dark: _rgba(DARK_COLORS.surface, 0.62),
+  aurora: _rgba(AURORA_COLORS.surface, 0.62),
   silver: _rgba(SILVER_COLORS.surface, 0.62),
 };
 
@@ -1425,6 +1500,23 @@ export const CAPTION_INKS = [
 
 export function getThemedColors(): ThemeColors {
   return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];
+}
+
+/**
+ * The theme's colours for text printed ON GLASS: the same palette with the
+ * secondary inks swapped for `GLASS_INK` (styles/glassPlanes.ts), which hold
+ * 4.5:1 over the glass cards at the field's worst case. `useTheme()` returns
+ * these inside an `OnGlassContext`. Increase Contrast keeps its own inks (its
+ * planes are 0.94 opaque, so its tuned colours already hold).
+ */
+const _glassInk: Record<string, ThemeColors> = {};
+export function getOnGlassColors(): ThemeColors {
+  const base = getThemedColors();
+  if (getIncreaseContrast()) return base;
+  const hit = _glassInk[_activeTheme];
+  if (hit && hit.surface === base.surface && hit.text === base.text) return hit;
+  const ink = GLASS_INK[_activeTheme];
+  return (_glassInk[_activeTheme] = { ...base, textMuted: ink.muted, textDim: ink.dim, accentText: ink.accent });
 }
 
 // ── Reactive appearance prefs ────────────────────────────────────────
@@ -1558,6 +1650,10 @@ export function cssScaleVars(): Record<string, string> {
   out['--pa-shake-ms'] = `${shake.ms}ms`;
   out['--pa-shake-px'] = `${shake.px}px`;
   out['--pa-slide-distance'] = `${slideDistance}px`;
+  for (const [k, v] of Object.entries(surfaceMotion)) {
+    if (k.startsWith('max') || k === 'signalCooldown') continue;
+    out[`--pa-sm-${_kebab(k)}`] = `${v}ms`;
+  }
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
   out['--pa-ease-in'] = ease.in;
@@ -1624,6 +1720,34 @@ function _syncCssVars() {
   // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
   // already collapsed to the flat surface with no filter under Reduce
   // Transparency — a CSS file cannot call getReduceTransparency().
+  // The glass look's tokens (styles/glassPlanes.ts), as CSS variables. Only
+  // read by rules gated on `html.native-vibrancy`, so a browser never sees
+  // them. Reduce Transparency wins over Increase Contrast: both turn the field
+  // off, but only RT also drops the translucent fill.
+  const planeState: PlaneState = getReduceTransparency() ? 'opaque' : getIncreaseContrast() ? 'contrast' : 'glass';
+  root.setProperty('--pa-canvas-inset', `${GLASS_INSET}px`);
+  root.setProperty('--pa-canvas-radius', `${concentric(WINDOW_RADIUS, GLASS_INSET)}px`);
+  root.setProperty('--pa-titlebar-h', `${shell.titlebar}px`);
+  root.setProperty('--pa-canvas-bg', canvasCss(_activeTheme));
+  root.setProperty('--pa-canvas-shadow', planeState === 'glass' ? CANVAS[_activeTheme].edge : 'none');
+  root.setProperty('--field', fieldFor(_activeTheme, planeState));
+  for (const tier of ['card', 'slab'] as const) {
+    root.setProperty(`--glass-${tier}`, planeFill(tier, _activeTheme, planeState));
+    root.setProperty(`--glass-${tier}-shadow`, planeShadow(tier, _activeTheme, planeState));
+  }
+  root.setProperty('--glass-control-rim', controlRim(_activeTheme, planeState));
+  root.setProperty('--glass-modal-veil', modalVeil(_activeTheme, planeState));
+  root.setProperty('--pa-lift', `-${LIFT.rise}px`);
+  root.setProperty('--pa-signal-strip', signalStripCss(_activeTheme, planeState));
+  root.setProperty('--pa-signal-edge', signalEdgeCss(_activeTheme, planeState));
+  root.setProperty('--pa-signal-strip-h', `${SIGNAL.stripHeight}px`);
+  root.setProperty('--pa-cursor-light', cursorLightCss(_activeTheme, planeState));
+  root.setProperty('--pa-cursor-light-size', `${SIGNAL.lightSize}px`);
+  root.setProperty('--pa-glass-card-radius', `${PLANE_RADIUS.card}px`);
+  root.setProperty('--pa-glass-slab-radius', `${PLANE_RADIUS.slab}px`);
+  // Ready for a canvas that sits over native window glass (not used yet).
+  root.setProperty('--pa-canvas-tint', canvasTintCss(_activeTheme));
+  root.setProperty('--field-over-native', planeState === 'glass' ? fieldOverNativeCss(_activeTheme) : canvasTintCss(_activeTheme));
   const glass = getThemedGlass();
   const flat = getReduceTransparency();
   for (const tier of ['control', 'bar', 'panel'] as const) {
@@ -1655,7 +1779,7 @@ export function setMobiusGlow(v: number) { _set('permagent-mobius-glow', String(
 
 // Möbius idle animation: 'still' | 'breathing' | 'drifting'
 export type IdleAnim = 'still' | 'breathing' | 'drifting';
-export function getIdleAnim(): IdleAnim { return _get('permagent-idle-anim', 'breathing') as IdleAnim; }
+export function getIdleAnim(): IdleAnim { return _get('permagent-idle-anim', 'still') as IdleAnim; }
 export function setIdleAnim(v: IdleAnim) { _set('permagent-idle-anim', v); }
 
 // UI density: 'comfortable' | 'default' | 'compact'

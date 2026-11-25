@@ -10,6 +10,18 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
   role="group"
   style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: 16px;"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -18,6 +30,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
@@ -148,10 +161,23 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
   aria-label="Meeting in progress"
   class="pa-mtg-in"
   data-docked="true"
+  data-pa-card=""
   data-surface=""
   role="group"
-  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; position: relative; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: var(--pa-glass-card-radius, 12px);"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -160,6 +186,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
@@ -295,6 +322,18 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
   role="group"
   style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: 16px;"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -303,6 +342,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
@@ -433,10 +473,23 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
   aria-label="Meeting in progress"
   class="pa-mtg-in"
   data-docked="true"
+  data-pa-card=""
   data-surface=""
   role="group"
-  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; position: relative; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: var(--pa-glass-card-radius, 12px);"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -445,6 +498,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
@@ -580,6 +634,18 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
   role="group"
   style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: 16px;"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -588,6 +654,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
@@ -718,10 +785,23 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
   aria-label="Meeting in progress"
   class="pa-mtg-in"
   data-docked="true"
+  data-pa-card=""
   data-surface=""
   role="group"
-  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); --pa-mtg-origin: left bottom; position: relative; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: var(--pa-glass-card-radius, 12px);"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -730,6 +810,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(239, 68, 68);"
       />
       <button
@@ -865,6 +946,18 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
   role="group"
   style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: fixed; right: 16px; bottom: 16px; z-index: 999; width: 360px; max-width: calc(100vw - 32px); padding: 16px; border-radius: 16px;"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: 16px;"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -873,6 +966,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button
@@ -1003,10 +1097,23 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
   aria-label="Meeting in progress"
   class="pa-mtg-in"
   data-docked="true"
+  data-pa-card=""
   data-surface=""
   role="group"
-  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
+  style="box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); --pa-mtg-origin: left bottom; position: relative; margin: 0px 12px 12px; padding: 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
 >
+  <span
+    aria-hidden="true"
+    class="pa-signal"
+    style="border-radius: var(--pa-glass-card-radius, 12px);"
+  >
+    <span
+      class="pa-signal__strip"
+    />
+    <span
+      class="pa-signal__edge"
+    />
+  </span>
   <div
     style="display: flex; flex-direction: column; gap: 12px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
   >
@@ -1015,6 +1122,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     >
       <span
         aria-hidden="true"
+        data-live-dot="true"
         style="width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; background: rgb(220, 38, 38);"
       />
       <button

@@ -5,6 +5,7 @@ import { summarizeTraceEvent } from '../../lib/traceEvents';
 import { font, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { SolidPlane } from '../common/SolidPlane';
 import { Select } from '../common/Field';
 
 import { Tooltip } from '../common/Tooltip';
@@ -41,7 +42,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
   }, [onClose]);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden" style={{ backgroundColor: colors.bg }}>
+    <SolidPlane radius={0} className="h-full" style={{ border: 'none' }}>
       <div className="px-4 py-2 flex items-center justify-between" style={{ borderBottom: `1px solid ${colors.border}` }}>
         <h2 className="text-xs" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{scope === 'work' ? 'Work Activity' : 'Event Trace'}</h2>
         {onClose && (
@@ -101,6 +102,6 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
           })
         )}
       </div>
-    </div>
+    </SolidPlane>
   );
 }

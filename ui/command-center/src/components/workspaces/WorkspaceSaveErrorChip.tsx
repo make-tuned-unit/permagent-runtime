@@ -3,6 +3,7 @@ import { useCommandCenter } from '../../lib/store';
 import { font, radius, space, textSize, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { useGlass } from '../common/Glass';
 
 import { Tooltip } from '../common/Tooltip';
 /**
@@ -15,6 +16,7 @@ import { Tooltip } from '../common/Tooltip';
  */
 export function WorkspaceSaveErrorChip() {
   const { colors } = useTheme();
+  const panelGlass = useGlass('panel');
   const failure = useCommandCenter(s => s.workspaceSaveFailure);
   const retry = useCommandCenter(s => s.retryWorkspaceSave);
   const dismiss = useCommandCenter(s => s.dismissWorkspaceSaveFailure);
@@ -39,8 +41,7 @@ export function WorkspaceSaveErrorChip() {
           style={{
             display: 'flex', alignItems: 'center', gap: space.lg,
             padding: `${space.sm}px ${space.xl}px`, borderRadius: radius.md,
-            background: colors.surface, border: `1px solid ${colors.border}`,
-            boxShadow: colors.elevationRaised, fontFamily: font.body, fontSize: textSize.micro,
+            ...panelGlass, border: `1px solid ${colors.border}`, fontFamily: font.body, fontSize: textSize.micro,
           }}
         >
           <span style={{ color: colors.danger, fontWeight: 500 }}>{label}</span>

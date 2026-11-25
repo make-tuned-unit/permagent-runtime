@@ -8,7 +8,7 @@ import type { RecentSession } from '../useDashboard';
 import { Tooltip } from '../../common/Tooltip';
 import { classifySession, labelSource, sessionDisplayLabel } from '../../../lib/sessionLabel';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 import { ListRow } from '../../common/ListRow';
 import { ShapeInsetContext } from '../../common/Glass';
 /** Home shows conversations — the same default History opens on. Probes,
@@ -54,7 +54,7 @@ export function RecentCard({ items: all }: Props) {
   }, [switchToSession, openChatDock]);
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: space.xxl,

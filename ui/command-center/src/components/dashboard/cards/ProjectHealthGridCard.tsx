@@ -14,7 +14,7 @@ import { SectionTitle, EmptyNote, CardScrollBody } from '../atoms';
 import { useCommandCenter, navigateToTool } from '../../../lib/store';
 import { useDashboardInsights, type ProjectHealthRow } from './useDashboardInsights';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 const STATUS_LABEL: Record<ProjectHealthRow['status'], string> = {
   active: 'Active',
   stalled: 'Stalled',
@@ -32,7 +32,7 @@ export function ProjectHealthGridCard() {
   };
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: space.xxl,

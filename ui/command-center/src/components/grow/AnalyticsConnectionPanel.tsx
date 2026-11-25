@@ -7,6 +7,8 @@
  * sent on save, never read back.
  */
 
+import { slabAttrs } from '../common/Slab';
+import { cardAttrs } from '../common/Card';
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { font, space, textSize } from '../../styles/tokens';
@@ -100,8 +102,8 @@ export function AnalyticsConnectionPanel({
 
   if (!conn?.connected) {
     return (
-      <div style={{
-        border: `1px dashed ${colors.border}`, borderRadius: CARD_R, padding: CARD_PAD,
+      <div {...slabAttrs} style={{
+        border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: CARD_PAD,
         display: 'flex', alignItems: 'center', gap: space.xxl, flexWrap: 'wrap',
       }}>
         <div style={{ flex: 1, minWidth: 220 }}>
@@ -137,7 +139,7 @@ export function AnalyticsConnectionPanel({
   const statsFailed = statsState === 'error' || !!stats?.error;
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
       display: 'flex', flexDirection: 'column', gap: space.md,
     }}>
@@ -230,7 +232,7 @@ function AnalyticsConnectForm({
   };
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
       display: 'flex', flexDirection: 'column', gap: space.xl,
     }}>

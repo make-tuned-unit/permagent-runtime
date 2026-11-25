@@ -65,7 +65,7 @@ interface ConfirmState { decision: Decision; action: VerdictAction; body: Answer
  * changes for goal evidence, and the review must keep identity, drafts and
  * held answers across that.
  */
-export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, agentName: string) {
+export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, agentName: string, focusId?: string | null) {
   const all = useMemo(() => inbox.data?.decisions ?? [], [inbox.data]);
   const [announcement, setAnnouncement] = useState('');
   const [refocus, setRefocus] = useState<string | null>(null);
@@ -136,8 +136,16 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   // window and is being sent for it now: not this queue's to offer again.
   const heldElsewhere = useHeldElsewhere();
   const visible = useMemo(() => all.filter(d => !hidden.has(d.id) && !heldElsewhere.has(d.id)), [all, hidden, heldElsewhere]);
-  const queue = useDecisionQueue({ decisions: visible });
+  const queue = useDecisionQueue({ decisions: visible, focusedId: focusId });
   const d = queue.ordered.find(item => item.id === queue.focusedId);
+  // `focusId` is where the inbox OPENS (a tile's Review). Honoured once, also
+  // when the decision arrives after the first render; later the reviewer is free.
+  const focusApplied = useRef(false);
+  useEffect(() => {
+    if (!focusId || focusApplied.current || !queue.ordered.some(item => item.id === focusId)) return;
+    focusApplied.current = true;
+    queue.focus(focusId);
+  }, [focusId, queue]);
   useEffect(() => {
     if (refocus && queue.ordered.some(item => item.id === refocus)) {
       queue.focus(refocus);
@@ -618,6 +626,8 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   const suggestion = recommendedLabel(d);
   const check = checkApprovalOf(d);
   const toolArgs = toolArgumentsText(d);
+  // The hub's own note on a request (e.g. a prompt-injection finding): the owner reads it before allowing.
+  const securityNote = typeof d.payload?.security_message === 'string' && d.payload.security_message.trim() ? d.payload.security_message.trim() : null;
   const technical = technicalDetails(d);
   const staged = d.staged_answer ?? null;
   // A spoken "approve" is not offered for commit while the review rules
@@ -635,7 +645,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   if (unblockReason(d) === 'attempt_cap' && spent !== null) leadFacts.attempts = spent;
 
   const hasEvidence = target.kind === 'dispatch' || target.kind === 'council_report' || target.kind === 'budget'
-    || !!check || !!toolArgs || intelItems.length > 0;
+    || !!check || !!toolArgs || !!securityNote || intelItems.length > 0;
   const titleEl = (
     <h2
       ref={titleRef}
@@ -767,6 +777,9 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
               </div>
               {check.reason && <div style={{ ...type.small, color: colors.textMuted }}>{check.reason}</div>}
             </div>
+          )}
+          {securityNote && (
+            <div role="note" aria-label="Security note" data-testid="security-note" style={{ ...type.small, color: colors.warning, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{securityNote}</div>
           )}
           {toolArgs && <pre aria-label="Tool arguments" style={pre}>{toolArgs}</pre>}
           {intelItems.map((item, index) => (

@@ -1,3 +1,4 @@
+import { installCursorLight } from './components/common/cursorLight';
 import { installDetailsFallback } from './lib/detailsFallback';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
@@ -195,6 +196,7 @@ function App() {
   useEffect(() => { initReduceTransparencyBridge(); }, []);
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
+  useEffect(() => installCursorLight(), []);
   // ⌘+ / ⌘− / ⌘0: text size (C7). The browser pane keeps the keys for its
   // own page zoom only while focus is in it (M2) — not merely while visible.
   useTextSizeShortcuts(() => Boolean((document.activeElement as Element | null)?.closest?.('[data-browser-pane]')));
@@ -393,11 +395,18 @@ function App() {
           do — the rect they publish simply arrives correct. That is why this
           change does not touch the bounds pump, which lane R14 is restyling. */}
       <Sidebar />
-      {/* Over a transparent window the gradient lives here, not on the shell:
-          only the rail shows the native sidebar material, the content stays
-          opaque. */}
-      <div className="flex flex-col flex-1 min-w-0" style={NATIVE_WINDOW_IS_OPAQUE ? undefined : { background: gradient.shell }}>
-        <div data-tauri-drag-region style={{ height: TITLEBAR_HEIGHT, flexShrink: 0 }} />
+      {/* THE INSET CANVAS (Liquid Glass facelift, phase 1). Over the native
+          material the column is TRANSPARENT and the content sits as a rounded
+          plane inset `GLASS_INSET` from the right, top and bottom window edges
+          (index.css `.pa-canvas-col` / `.pa-canvas`), so the material frames
+          the content instead of hiding behind it. Without `html.native-vibrancy`
+          (a phone or a remote browser loading this same bundle) the column
+          paints the opaque canvas colour and nothing is inset. The top gutter
+          is the drag strip; the 40px band the content used to start below is
+          gone while the window is transparent. */}
+      <div className="pa-canvas-col flex flex-col flex-1 min-w-0">
+        <div className="pa-titlebar-spacer" data-tauri-drag-region />
+        <div className="pa-canvas flex flex-col flex-1 min-h-0">
         <VersionSkewBanner skew={versionSkew} />
         {(dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
           <div role="status" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
@@ -414,6 +423,7 @@ function App() {
           </main>
           <ChatLauncher />
           <ChatDock />
+        </div>
         </div>
       </div>
       <GoalDetailModalHost />
@@ -445,5 +455,6 @@ function hasToolType(node: LayoutNode, tool: string): boolean {
   if (node.type === 'split') return (node as { children: LayoutNode[] }).children.some(c => hasToolType(c, tool));
   return false;
 }
+
 
 export default App;

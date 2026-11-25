@@ -3,7 +3,7 @@ import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, StatCompact } from '../atoms';
 import type { DashboardStats } from '../useDashboard';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 interface Props {
   stats: DashboardStats;
 }
@@ -17,7 +17,7 @@ interface Props {
 export function StatsCard({ stats }: Props) {
   const { colors } = useTheme();
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       padding: space.xxl,
       ...cardSurface(colors),
       height: '100%', boxSizing: 'border-box',

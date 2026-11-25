@@ -2,7 +2,7 @@ import type { ChatMessage } from '../../lib/store';
 import { MarkdownContent } from './MarkdownContent';
 import { ImageMessage } from './ImageMessage';
 import { ReasoningBlock } from './ReasoningBlock';
-import { ToolResult } from '../tool-results/ToolResult';
+import { ToolResult, toolActivityId } from '../tool-results/ToolResult';
 import { font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
@@ -82,7 +82,7 @@ export function MessageRenderer({ message }: MessageRendererProps) {
       {message.tool_calls && message.tool_calls.length > 0 && (
         <div className="mt-2 space-y-1">
           {message.tool_calls.map((tc, i) => (
-            <ToolResult key={`${message.id}-tc-${i}`} call={tc} />
+            <ToolResult key={`${message.id}-tc-${i}`} call={tc} activityId={toolActivityId(message.id, tc, i)} />
           ))}
         </div>
       )}

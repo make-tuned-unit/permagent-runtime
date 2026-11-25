@@ -26,6 +26,7 @@ import { PeopleGraph } from './PeopleGraphCanvas';
 import { matchPendingPerson } from './personNavigation';
 
 import { Tooltip } from '../common/Tooltip';
+import { GlassView } from '../common/GlassView';
 type PeopleMode = 'graph' | 'list';
 
 /** One calendar import per mount. A dev double-invoked effect (StrictMode) or a
@@ -45,7 +46,7 @@ function importCalendarOnce(force: boolean): Promise<{ imported: number }> {
 }
 
 export function PeopleView() {
-  const { gradient } = useTheme();
+  useTheme();
   // The network is the entry view. List is a temporary working view, so a
   // previous visit (including the legacy saved List choice) cannot hide it.
   const [mode, setMode] = useState<PeopleMode>('graph');
@@ -122,13 +123,12 @@ export function PeopleView() {
   };
 
   return (
-    <div className="pa-people-view" style={{
+    <GlassView className="pa-people-view" style={{
       containerType: 'inline-size',
       width: '100%',
       height: '100%',
       display: 'flex',
       flexDirection: 'column',
-      background: gradient.workspace,
     }}>
       <ViewHeader
         title="People"
@@ -151,7 +151,7 @@ export function PeopleView() {
           />
         )}
       </div>
-    </div>
+    </GlassView>
   );
 }
 

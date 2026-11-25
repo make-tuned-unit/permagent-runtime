@@ -10,7 +10,6 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
-import { AnimatedNumber } from '../common/AnimatedNumber';
 import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import type { Project } from '../projects/types';
@@ -18,6 +17,8 @@ import { FunnelPanel } from './FunnelPanel';
 import { growCard, growLabel } from './growChrome';
 import { CARD_PAD, CARD_R, magnitudeBarPct } from './growGeometry';
 import { readPostMeta, type SocialCard } from './calendarPosts';
+import { cardAttrs } from '../common/Card';
+import { GrowHero } from './GrowHero';
 import { FirstPartyAnalyticsPanel } from './FirstPartyAnalyticsPanel';
 import { AnalyticsConnectionPanel } from './AnalyticsConnectionPanel';
 import { NETWORKS, useConnectedChannels } from './PublisherSettings';
@@ -303,22 +304,13 @@ export function GrowAnalytics({
       projectId={project.id}
       stats={fpStats}
       onRefresh={() => loadFpStats(project.id)}
-      deltaBadge={fpLive ? (
-        <Chip
-          kind="count"
-          tone={deltaChipTone(reachDelta)}
-          quiet={reachDelta.direction === 'unknown'}
-          data-testid="reach-delta"
-          title={periodDays ? `vs the prior ${periodDays}-day period` : undefined}
-        >{deltaChipText(reachDelta)}</Chip>
-      ) : undefined}
     />
   );
 
   return (
     <>
       <div style={{
-        fontSize: textSize.micro, color: colors.textDim, background: colors.bgDeeper,
+        fontSize: textSize.micro, color: colors.textDim, background: colors.fillSubtle,
         border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: `${space.md}px ${space.xl}px`,
         marginBottom: space.xs,
       }}>
@@ -330,45 +322,45 @@ export function GrowAnalytics({
 
       {/* When live, the chart leads. Until then the source setup stays below
           the available project metrics. */}
-      {fpLive && firstPartyPanel}
 
       {/* Metric tiles — Reach leads, on its own row and at a larger size, so
           the one number backed by a live source is what the eye lands on
           first (UX_BENCHMARK_RESEARCH §8). The setup/config tiles follow at
           the previous size. */}
-      {!fpLive && <div data-testid="metric-tile-lead" style={{ ...growCard(colors, { r: CARD_R, pad: CARD_PAD }), marginBottom: space.xl }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md, flexWrap: 'wrap' }}>
-          <div style={{ fontFamily: font.display, fontSize: textSize.heading, fontWeight: 700, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>
-            {leadTile.value != null ? <AnimatedNumber value={leadTile.value} /> : '—'}
-          </div>
-          {/* R8/R6: the one live number gets a delta, honestly — "no prior
-              period" muted rather than a fabricated flat 0% (dagK grow-deltas,
-              2026-09-26). */}
-          {leadTile.value != null && (
-            <Chip
-              kind="count"
-              tone={deltaChipTone(reachDelta)}
-              quiet={reachDelta.direction === 'unknown'}
-              data-testid="reach-delta"
-              title={periodDays ? `vs the prior ${periodDays}-day period` : undefined}
-            >
-              {deltaChipText(reachDelta)}
-            </Chip>
-          )}
-        </div>
-        <div style={{ ...growLabel(colors), marginTop: space.xs }}>{leadTile.label}</div>
-        <div style={{ fontSize: textSize.caption, color: colors.textDim, marginTop: space.xs / 2 }}>{leadTile.sub}</div>
-      </div>}
+      {/* The hero: the one live number, its delta and the real daily series
+          behind it. With no source yet it carries the next step instead. */}
+      <GrowHero
+        id={`analytics-pageviews:${project.id}`}
+        data-testid={fpLive ? 'analytics-hero' : 'metric-tile-lead'}
+        label={leadTile.label}
+        value={leadTile.value}
+        delta={leadTile.value != null ? (
+          <Chip
+            kind="count"
+            tone={deltaChipTone(reachDelta)}
+            quiet={reachDelta.direction === 'unknown'}
+            data-testid="reach-delta"
+            title={periodDays ? `vs the prior ${periodDays}-day period` : undefined}
+          >{deltaChipText(reachDelta)}</Chip>
+        ) : undefined}
+        series={fpLive ? fpStats!.byDay.map((d) => d.pageviews) : undefined}
+        seriesLabel={`Daily pageviews, last ${fpStats?.byDay.length ?? 0} days`}
+        caption={leadTile.sub}
+        action={leadTile.value == null && !connected && connState !== 'loading' && fpState !== 'loading' && !providersOpen ? (
+          <Button size="regular" colors={colors} onClick={() => setShowProviders(true)}>Connect a source</Button>
+        ) : undefined}
+        colors={colors}
+      />
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: space.xl }}>
         {tiles.map((t) => (
-          <div key={t.label} data-testid="metric-tile" style={growCard(colors, { r: CARD_R, pad: CARD_PAD })}>
+          <div key={t.label} {...cardAttrs} data-testid="metric-tile" style={growCard(colors, { r: CARD_R, pad: CARD_PAD })}>
             <div style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 700, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>{t.value}</div>
             <div style={{ ...growLabel(colors), marginTop: space.xs }}>{t.label}</div>
             <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs / 2 }}>{t.sub}</div>
           </div>
         ))}
       </div>
-      {!fpLive && firstPartyPanel}
+      {firstPartyPanel}
 
       {/* Funnel */}
       <details style={{ marginTop: space.md }}>
@@ -378,7 +370,7 @@ export function GrowAnalytics({
           {funnel.map((f) => (
             <div key={f.stage} style={{ display: 'flex', alignItems: 'center', gap: space.xl }}>
               <div style={{ width: 96, fontSize: textSize.caption, color: colors.textMuted, textAlign: 'right', flexShrink: 0 }}>{f.stage}</div>
-              <div style={{ flex: 1, height: 26, background: colors.bgDeeper, borderRadius: radius.sm, overflow: 'hidden', position: 'relative' }}>
+              <div style={{ flex: 1, height: 26, background: colors.fillSubtle, borderRadius: radius.sm, overflow: 'hidden', position: 'relative' }}>
                 {f.source ? (
                   // One tint, not two. The bar was a cyan-to-purple gradient,
                   // which reads as a second dimension the number does not have —

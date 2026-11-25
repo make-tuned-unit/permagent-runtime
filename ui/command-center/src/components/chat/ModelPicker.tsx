@@ -3,6 +3,7 @@ import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
 import { textSize } from '../../styles/tokens';
+import { useTheme } from '../../styles/useTheme';
 
 export type PickerModel = {
   providerName: string;
@@ -37,6 +38,7 @@ export function ModelPicker() {
   /** The model the daemon refused. `setDefaultProvider` used to swallow the
    *  error, so the menu closed and the label stayed on the old model with
    *  nothing on screen saying the switch had not happened. */
+  const { colors } = useTheme();
   const [switchError, setSwitchError] = useState<{ provider: string; model: string } | null>(null);
 
   // Keep retrying while empty: opening chat during daemon boot left the
@@ -61,6 +63,6 @@ export function ModelPicker() {
 
   return <div>
     <ProviderModelPicker value={{ provider: selectedProvider, model: displayModel }} compact onChange={v => void handleSelect(v.provider, v.model)} aria-label="Choose chat provider and model" />
-    {switchError && <div role="alert" className="text-right" style={{ fontSize: textSize.micro, color: '#ef6b73' }}>Couldn't switch to {switchError.provider}/{switchError.model}. Current: {selectedProvider ?? 'default'}/{displayModel ?? 'no model'}.</div>}
+    {switchError && <div role="alert" className="text-right" style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't switch to {switchError.provider}/{switchError.model}. Current: {selectedProvider ?? 'default'}/{displayModel ?? 'no model'}.</div>}
   </div>;
 }
