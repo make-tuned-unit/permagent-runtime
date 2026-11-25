@@ -1659,6 +1659,76 @@ fn next_capture_limit(trigger: Option<VoiceTurnTrigger>, sample_rate: u32) -> (u
     (cap_ms, max_samples)
 }
 
+// ── "Still talking" grace ────────────────────────────────────────────────────
+//
+// The client decides end of turn from silence. A breath after the first clause
+// closes the turn and the hub starts STT, recall and the model at once, so the
+// owner is cut off one sentence in. With the opt-in `stop_grace` capability the
+// hub holds a silence-ended `vad` stop for STOP_GRACE_MS before it starts any
+// work. If the client sends `start` or more audio inside that window the turn
+// simply continues (audio appends to the same buffer and the same streaming
+// STT session), and the held stop is dropped. Otherwise the held stop is
+// replayed unchanged and the turn proceeds exactly as before.
+
+/// How long a silence-ended turn waits for the owner to carry on.
+const STOP_GRACE_MS: u64 = 700;
+/// Hello capability a client sends to opt in to the grace (older clients would
+/// otherwise pay 700 ms of latency on every turn for nothing).
+const STOP_GRACE_CAPABILITY: &str = "stop_grace";
+const MAX_TURN_STOP_TEXT: &str = r#"{"type":"stop","end_reason":"max_turn"}"#;
+
+/// A `stop` the hub is holding while it waits to see if the owner carries on.
+struct StopGrace {
+    /// The client's original stop frame, replayed verbatim if the grace lapses.
+    text: String,
+    /// The capture deadline to restore if the turn resumes.
+    prior_deadline: Option<tokio::time::Instant>,
+}
+
+/// Whether a stop earns the grace: opted-in client, an ordinary hands-free turn
+/// that ended on silence (not a held button, a cap, a noise abort, a barge-in
+/// or a route change), and not an enrollment clip.
+fn stop_grace_applies(
+    stop: &VoiceClientStop,
+    hello: Option<&VoiceClientHello>,
+    enrolling: bool,
+) -> bool {
+    !enrolling
+        && stop.end_reason == Some(VoiceTurnEndReason::Silence)
+        && stop.trigger == Some(VoiceTurnTrigger::Vad)
+        && stop.client_discard != Some(true)
+        && hello
+            .and_then(|h| h.capabilities.as_ref())
+            .is_some_and(|caps| caps.iter().any(|c| c == STOP_GRACE_CAPABILITY))
+}
+
+/// The turn carries on: drop the held stop and give back the deadline to
+/// restore. `None` when nothing was held (an ordinary start or frame).
+fn resume_from_grace(grace: &mut Option<StopGrace>) -> Option<Option<tokio::time::Instant>> {
+    grace.take().map(|g| g.prior_deadline)
+}
+
+/// What the idle tick sends when the capture deadline passes: the held stop if
+/// there is one, else the synthetic max-turn stop.
+fn deadline_stop_text(grace: &Option<StopGrace>) -> String {
+    grace
+        .as_ref()
+        .map(|g| g.text.clone())
+        .unwrap_or_else(|| MAX_TURN_STOP_TEXT.to_string())
+}
+
+/// How long to wait for the next frame while recording: 200 ms, shortened so a
+/// near deadline (the grace especially) is honoured to the millisecond.
+fn recv_poll_interval(deadline: Option<tokio::time::Instant>) -> std::time::Duration {
+    let max = std::time::Duration::from_millis(200);
+    match deadline {
+        Some(d) => d
+            .saturating_duration_since(tokio::time::Instant::now())
+            .clamp(std::time::Duration::from_millis(1), max),
+        None => max,
+    }
+}
+
 /// Bytes of an incoming f32 PCM frame that still fit under the sample budget,
 /// always a whole number of samples. A frame that fits entirely returns its own
 /// length. This is what lets the hub KEEP the audio up to the cap and process it,
@@ -2707,6 +2777,8 @@ async fn handle_voice_socket(
     // Set when a frame crossed the sample budget: the turn is kept (truncated),
     // ended by a synthetic stop, and the reply is told it was cut.
     let mut capture_truncated = false;
+    // A silence-ended stop held for STOP_GRACE_MS (see `StopGrace`).
+    let mut stop_grace: Option<StopGrace> = None;
     let mut capture_first_received_at: Option<std::time::Instant> = None;
     let mut capture_last_received_at: Option<std::time::Instant> = None;
     // Keep a turn clock from Start through Stop so a socket that disappears
@@ -2780,7 +2852,7 @@ async fn handle_voice_socket(
                         streaming_output_closed = true;
                         if recording {
                             match tokio::time::timeout(
-                                std::time::Duration::from_millis(200),
+                                recv_poll_interval(recording_deadline),
                                 socket.recv(),
                             )
                             .await
@@ -2790,9 +2862,7 @@ async fn handle_voice_socket(
                                     if recording_deadline
                                         .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
                                     {
-                                        Some(Ok(Message::Text(
-                                            r#"{"type":"stop","end_reason":"max_turn"}"#.into(),
-                                        )))
+                                        Some(Ok(Message::Text(deadline_stop_text(&stop_grace).into())))
                                     } else {
                                         continue 'voice_loop;
                                     }
@@ -2810,7 +2880,7 @@ async fn handle_voice_socket(
                 // must keep meaning that, so the two are kept apart here.
                 if recording {
                     match tokio::time::timeout(
-                        std::time::Duration::from_millis(200),
+                        recv_poll_interval(recording_deadline),
                         socket.recv(),
                     )
                     .await
@@ -2821,7 +2891,7 @@ async fn handle_voice_socket(
                                 .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
                             {
                                 RecvPoll::Received(Some(Ok(Message::Text(
-                                    r#"{"type":"stop","end_reason":"max_turn"}"#.into(),
+                                    deadline_stop_text(&stop_grace).into(),
                                 ))))
                             } else {
                                 RecvPoll::Tick
@@ -2840,15 +2910,15 @@ async fn handle_voice_socket(
         }
     } else {
         if recording {
-            match tokio::time::timeout(std::time::Duration::from_millis(200), socket.recv()).await {
+            match tokio::time::timeout(recv_poll_interval(recording_deadline), socket.recv())
+                .await
+            {
                 Ok(result) => result,
                 Err(_) => {
                     if recording_deadline
                         .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
                     {
-                        Some(Ok(Message::Text(
-                            r#"{"type":"stop","end_reason":"max_turn"}"#.into(),
-                        )))
+                        Some(Ok(Message::Text(deadline_stop_text(&stop_grace).into())))
                     } else {
                         continue 'voice_loop;
                     }
@@ -2940,6 +3010,26 @@ async fn handle_voice_socket(
                         }
                         client_hello = Some(hello);
                     }
+                    Ok(ClientMessage::Start { payload: start_raw })
+                        if recording && stop_grace.is_some() =>
+                    {
+                        // The owner started talking again inside the grace: this
+                        // is the same turn, not a new one. Keep the buffer and the
+                        // streaming STT session; the next frames append to them.
+                        let _ = start_raw;
+                        if let Some(prior) = resume_from_grace(&mut stop_grace) {
+                            recording_deadline = prior;
+                        }
+                        tracing::info!(
+                            target: "permagentd::voice",
+                            event = "voice_stop_grace_resumed",
+                            socket_epoch,
+                            session_id = session_id.as_deref().unwrap_or("voice-anon"),
+                            via = "start",
+                            samples = audio_buffer.len(),
+                            "owner carried on inside the stop grace: same turn continues"
+                        );
+                    }
                     Ok(ClientMessage::Start { payload: start_raw }) => {
                         if let Some(g) = &watch_gate {
                             if let Err(reason) = g.allow_turn() {
@@ -2986,6 +3076,7 @@ async fn handle_voice_socket(
                         );
                         capture_sample_budget = sample_budget;
                         capture_truncated = false;
+                        stop_grace = None;
                         let deadline_ms = std::time::Duration::from_millis(cap_ms);
                         recording_deadline = Some(tokio::time::Instant::now() + deadline_ms);
                         if let Some(g) = &watch_gate {
@@ -3074,7 +3165,38 @@ async fn handle_voice_socket(
                             "voice capture started"
                         );
                     }
+                    Ok(ClientMessage::Stop { payload: stop_raw })
+                        if recording
+                            && stop_grace.is_none()
+                            && stop_grace_applies(
+                                &stop_raw,
+                                client_hello.as_ref(),
+                                enroll.is_some(),
+                            ) =>
+                    {
+                        // Hold the stop for the grace. Nothing starts yet: no STT
+                        // finish, no recall, no model. The idle tick replays this
+                        // exact frame once the window passes.
+                        let until = tokio::time::Instant::now()
+                            + std::time::Duration::from_millis(STOP_GRACE_MS);
+                        stop_grace = Some(StopGrace {
+                            text: text_str.to_string(),
+                            prior_deadline: recording_deadline,
+                        });
+                        recording_deadline = Some(until);
+                        tracing::info!(
+                            target: "permagentd::voice",
+                            event = "voice_stop_grace_started",
+                            socket_epoch,
+                            session_id = session_id.as_deref().unwrap_or("voice-anon"),
+                            grace_ms = STOP_GRACE_MS,
+                            samples = audio_buffer.len(),
+                            "holding a silence stop in case the owner carries on"
+                        );
+                    }
                     Ok(ClientMessage::Stop { payload: stop_raw }) if recording => {
+                        // Either no grace applied or it just lapsed: stop is final.
+                        stop_grace = None;
                         let stop = sanitize_stop(stop_raw);
                         recording = false;
                         recording_deadline = None;
@@ -4025,6 +4147,20 @@ async fn handle_voice_socket(
                 continue;
             }
             Message::Binary(data) if recording => {
+                // More audio inside the grace: the owner carried on without a new
+                // `start`. Same turn; the held stop is dropped.
+                if let Some(prior) = resume_from_grace(&mut stop_grace) {
+                    recording_deadline = prior;
+                    tracing::info!(
+                        target: "permagentd::voice",
+                        event = "voice_stop_grace_resumed",
+                        socket_epoch,
+                        session_id = session_id.as_deref().unwrap_or("voice-anon"),
+                        via = "audio",
+                        samples = audio_buffer.len(),
+                        "owner carried on inside the stop grace: same turn continues"
+                    );
+                }
                 // Enforce the capture bound on the server, before allocating
                 // decoded PCM. A missing client stop must not grow memory or
                 // leave an arbitrarily expensive offline STT job behind.
@@ -6979,6 +7115,84 @@ mod tests {
                 (60_000, 1_000_000)
             );
         }
+    }
+
+    fn hello_with(capabilities: &[&str]) -> super::VoiceClientHello {
+        serde_json::from_value(serde_json::json!({ "capabilities": capabilities })).unwrap()
+    }
+
+    /// The grace is opt-in and only for an ordinary hands-free silence stop. A
+    /// client that never says `stop_grace` must see no added latency.
+    #[test]
+    fn stop_grace_is_opt_in_and_only_for_silence_ended_hands_free_turns() {
+        use super::{VoiceTurnEndReason as End, VoiceTurnTrigger as Trig};
+        let opted = hello_with(&["feedback_playback", "stop_grace"]);
+        let plain = hello_with(&["feedback_playback"]);
+        let silence = automatic_stop_with_reason(2_000, true, End::Silence);
+        assert!(super::stop_grace_applies(&silence, Some(&opted), false));
+        assert!(!super::stop_grace_applies(&silence, Some(&plain), false));
+        assert!(!super::stop_grace_applies(&silence, None, false));
+        assert!(!super::stop_grace_applies(&silence, Some(&opted), true), "enrollment");
+        for end in [End::MaxTurn, End::UserTap, End::NoiseAbort, End::Barge, End::RouteChange] {
+            let stop = automatic_stop_with_reason(2_000, true, end);
+            assert!(!super::stop_grace_applies(&stop, Some(&opted), false), "{end:?}");
+        }
+        let mut tap = automatic_stop_with_reason(2_000, true, End::Silence);
+        tap.trigger = Some(Trig::UserTap);
+        assert!(!super::stop_grace_applies(&tap, Some(&opted), false), "held button is final");
+        let mut discard = automatic_stop_with_reason(2_000, true, End::Silence);
+        discard.client_discard = Some(true);
+        assert!(!super::stop_grace_applies(&discard, Some(&opted), false));
+    }
+
+    /// The merge: audio (or a `start`) inside the window drops the held stop and
+    /// restores the capture deadline, so the turn continues; otherwise the tick
+    /// replays the client's own stop frame untouched.
+    #[test]
+    fn more_audio_inside_the_grace_continues_the_same_turn() {
+        let stop_text = r#"{"type":"stop","turn_id":"t1","end_reason":"silence","trigger":"vad"}"#;
+        let prior = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(40));
+        let mut grace = Some(super::StopGrace {
+            text: stop_text.to_string(),
+            prior_deadline: prior,
+        });
+
+        // While held and untouched, the tick replays the exact stop frame, which
+        // decodes as the same stop the client sent.
+        assert_eq!(super::deadline_stop_text(&grace), stop_text);
+        let replayed: super::ClientMessage =
+            serde_json::from_str(&super::deadline_stop_text(&grace)).unwrap();
+        assert!(matches!(
+            replayed,
+            super::ClientMessage::Stop { payload } if payload.turn_id.as_deref() == Some("t1")
+        ));
+
+        // More audio arrives: resume. The held stop is gone, the old deadline is
+        // restored, and the tick no longer produces the stop.
+        assert_eq!(super::resume_from_grace(&mut grace), Some(prior));
+        assert!(grace.is_none());
+        assert_eq!(super::deadline_stop_text(&grace), super::MAX_TURN_STOP_TEXT);
+
+        // Ordinary frames and starts with nothing held are not a resume.
+        assert_eq!(super::resume_from_grace(&mut grace), None);
+    }
+
+    #[test]
+    fn the_poll_wakes_in_time_for_a_near_deadline() {
+        use std::time::Duration;
+        let now = tokio::time::Instant::now();
+        assert_eq!(super::recv_poll_interval(None), Duration::from_millis(200));
+        assert_eq!(
+            super::recv_poll_interval(Some(now + Duration::from_secs(30))),
+            Duration::from_millis(200)
+        );
+        let near = super::recv_poll_interval(Some(now + Duration::from_millis(80)));
+        assert!(near <= Duration::from_millis(80) && near >= Duration::from_millis(1), "{near:?}");
+        assert_eq!(
+            super::recv_poll_interval(Some(now - Duration::from_secs(1))),
+            Duration::from_millis(1)
+        );
+        assert_eq!(super::STOP_GRACE_MS, 700);
     }
 
     /// The truncation contract: past the cap the frame is cut to whole samples
