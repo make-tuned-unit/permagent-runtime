@@ -920,6 +920,68 @@ fn explicit_search_text(
     }
 }
 
+/// Ids and keys `search_memory` has shown recently, newest last. A model that
+/// shortens a long id when it repeats it (voice prompts say "no ids", and a
+/// 16-hex id is easy to clip) gets `get_memory` -> "not found" even though the
+/// memory exists. Remembering what a search printed lets `get_memory` resolve a
+/// unique prefix back to the full id instead of failing.
+fn recent_memory_ids() -> &'static std::sync::Mutex<std::collections::VecDeque<(String, String)>> {
+    static RECENT: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::VecDeque<(String, String)>>,
+    > = std::sync::OnceLock::new();
+    RECENT.get_or_init(Default::default)
+}
+
+const RECENT_MEMORY_IDS_MAX: usize = 400;
+/// A prefix shorter than this is too likely to collide to resolve.
+const MIN_MEMORY_ID_PREFIX: usize = 6;
+
+fn note_shown_memory(id: &str, key: &str) {
+    if let Ok(mut recent) = recent_memory_ids().lock() {
+        recent.retain(|(i, _)| i != id);
+        recent.push_back((id.to_string(), key.to_string()));
+        while recent.len() > RECENT_MEMORY_IDS_MAX {
+            recent.pop_front();
+        }
+    }
+}
+
+/// Strip the decoration a model may copy along with an id: `[id: ...]`, an
+/// `id:` label, quotes, backticks, angle brackets and a trailing ellipsis.
+fn normalise_memory_ref(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let before = s;
+        s = s.trim_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '[' | ']' | '`' | '"' | '\'' | '<' | '>' | '(' | ')')
+        });
+        s = s.trim_end_matches(['…', '.']);
+        for label in ["id:", "id=", "ID:", "Id:"] {
+            if let Some(rest) = s.strip_prefix(label) {
+                s = rest.trim_start();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s.to_string()
+}
+
+/// The single recently-shown id that starts with `prefix`, if exactly one does.
+fn resolve_memory_prefix(prefix: &str) -> Option<String> {
+    if prefix.chars().count() < MIN_MEMORY_ID_PREFIX {
+        return None;
+    }
+    let recent = recent_memory_ids().lock().ok()?;
+    let mut matches = recent.iter().filter(|(id, _)| id.starts_with(prefix));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first.0.clone())
+}
+
 fn format_search_memory_hit(
     index: usize,
     hit: &spectral::ingest::MemoryHit,
@@ -928,6 +990,7 @@ fn format_search_memory_hit(
     query: &str,
 ) -> String {
     let (matched, excerpt) = exact_search_excerpt(&hit.content, query);
+    note_shown_memory(&hit.id, &hit.key);
     format!(
         "{}. [id: {}] [key: {}] [source: {}] [score: {:.2}] [layer: {}]\n   rendered {}: {}\n   matched: {}\n   exact excerpt: {}",
         index,
@@ -1038,6 +1101,7 @@ async fn handle_search_memory(
                                     continue;
                                 }
                                 seen.insert(neighbor.id.clone());
+                                note_shown_memory(&neighbor.id, &neighbor.key);
                                 output.push_str(&format!(
                                     "   neighbor [id: {}] [key: {}] [source: {}] [episode: {}] [created_at: {}]\n   exact excerpt: {}\n",
                                     neighbor.id,
@@ -1129,19 +1193,35 @@ async fn handle_get_memory(
         super::get_global_brain().ok_or_else(|| ExtensionManagerToolError::OperationFailed {
             message: "Memory lookup unavailable — Brain not loaded.".to_string(),
         })?;
+    let lookup_failed = |e: anyhow::Error| ExtensionManagerToolError::OperationFailed {
+        message: format!("Memory lookup failed: {}", e),
+    };
     let memory = if let Some(id) = id {
-        brain.get_memory(id).await
+        let id = normalise_memory_ref(id);
+        let mut found = brain.get_memory(&id).await.map_err(lookup_failed)?;
+        if found.is_none() {
+            // A shortened id: resolve it against what search_memory just showed.
+            if let Some(full) = resolve_memory_prefix(&id) {
+                found = brain.get_memory(&full).await.map_err(lookup_failed)?;
+            }
+        }
+        if found.is_none() {
+            // A key pasted into the id field.
+            found = brain.get_memory_by_key(&id).await.map_err(lookup_failed)?;
+        }
+        found
     } else {
         brain
             .get_memory_by_key(key.expect("key checked above"))
             .await
-    }
-    .map_err(|e| ExtensionManagerToolError::OperationFailed {
-        message: format!("Memory lookup failed: {}", e),
-    })?;
+            .map_err(lookup_failed)?
+    };
 
     let Some(memory) = memory else {
-        return Ok(vec![Content::text("Memory not found.".to_string())]);
+        return Ok(vec![Content::text(
+            "Memory not found. Pass the id or key exactly as search_memory printed it, in full."
+                .to_string(),
+        )]);
     };
     let source = memory.source.as_deref().unwrap_or("unknown");
     let output = format!(
@@ -1376,6 +1456,58 @@ mod tests {
         assert!(rendered.contains("[score: 0.88]"));
         assert!(rendered.contains("rendered abstract: A concise budget rendering."));
         assert!(rendered.contains("exact excerpt: Alpha beat"));
+    }
+
+    /// 2026-11-25: `get_memory` answered "not found" for an id taken from a
+    /// `search_memory` result. The printed id must be the full stored id, the
+    /// decoration a model copies with it must be stripped, and a clipped id must
+    /// resolve back to the full one rather than miss.
+    #[test]
+    fn a_search_result_id_round_trips_into_get_memory() {
+        let mut hit = synthetic_hit();
+        hit.id = "3f9a1c07b2d84e55".to_string();
+        hit.key = "note:round-trip:1".to_string();
+        let rendered = format_search_memory_hit(1, &hit, "text", "overview", "round trip");
+        // The id is printed whole, on the first line, in a stable `[id: ...]` slot.
+        let first = rendered.lines().next().unwrap();
+        assert!(first.contains("[id: 3f9a1c07b2d84e55]"), "{first}");
+        let printed = first
+            .split("[id: ")
+            .nth(1)
+            .and_then(|r| r.split(']').next())
+            .unwrap();
+        assert_eq!(printed, hit.id);
+
+        // Copied with its decoration, it still normalises to the stored id.
+        for decorated in [
+            "[id: 3f9a1c07b2d84e55]",
+            "id: 3f9a1c07b2d84e55",
+            "`3f9a1c07b2d84e55`",
+            "\"3f9a1c07b2d84e55\"",
+            "  3f9a1c07b2d84e55.  ",
+        ] {
+            assert_eq!(normalise_memory_ref(decorated), hit.id, "{decorated}");
+        }
+
+        // A clipped id (any length from 6) resolves to the full id once shown.
+        for clipped in ["3f9a1c", "3f9a1c07", "3f9a1c07b2d8", "3f9a1c07…"] {
+            let n = normalise_memory_ref(clipped);
+            assert_eq!(resolve_memory_prefix(&n).as_deref(), Some(hit.id.as_str()), "{clipped}");
+        }
+        // Too short to be safe, or not a prefix of anything shown: no guess.
+        assert_eq!(resolve_memory_prefix("3f9a1"), None);
+        assert_eq!(resolve_memory_prefix("ffffffffffff"), None);
+    }
+
+    #[test]
+    fn an_ambiguous_clipped_id_is_not_guessed() {
+        note_shown_memory("aa11bb22cc33dd01", "k1");
+        note_shown_memory("aa11bb22cc33dd02", "k2");
+        assert_eq!(resolve_memory_prefix("aa11bb22cc33"), None);
+        assert_eq!(
+            resolve_memory_prefix("aa11bb22cc33dd02").as_deref(),
+            Some("aa11bb22cc33dd02")
+        );
     }
 
     #[test]
