@@ -27,6 +27,7 @@ interface SnapshotElement {
     selected: boolean;
   }>;
   options_truncated?: boolean;
+  consequence?: string;
 }
 interface Snapshot {
   url: string;
@@ -470,5 +471,50 @@ describe('snapshot generation (#939 cross-session ref stomping)', () => {
     const snap = grounding.snapshot();
     const ref = refOf(snap, (e) => e.tag === 'button');
     expect(grounding.act({ ref, action: 'click' }).ok).toBe(true);
+  });
+});
+
+describe('consequential controls (the browser gate)', () => {
+  it('tags a Buy now button, a Delete link and a checkout submit in the snapshot; Next stays plain', () => {
+    document.body.innerHTML =
+      '<button>Buy now</button><a href="/x">Delete account</a><button>Next</button>' +
+      '<form action="/cart/checkout"><button type="submit">Continue</button></form>';
+    const snap = grounding.snapshot(50, 'g1');
+    const byName = (n: string) => snap.elements.find((e) => e.name === n)!;
+    expect(byName('Buy now').consequence).toBe('desktop_purchase');
+    expect(byName('Delete account').consequence).toBe('desktop_delete');
+    expect(byName('Next').consequence).toBeUndefined();
+    expect(byName('Continue').consequence).toBe('desktop_purchase');
+  });
+
+  it('refuses a click on a control that became consequential after the snapshot', () => {
+    document.body.innerHTML = '<button>Next</button>';
+    const snap = grounding.snapshot(50, 'g1');
+    const ref = refOf(snap, (e) => e.name === 'Next');
+    // The page flips the label before the click lands.
+    document.querySelector('button')!.textContent = 'Place order';
+    let clicked = 0;
+    document.querySelector('button')!.addEventListener('click', () => clicked++);
+    const r = grounding.act({ ref, action: 'click' }, 50, 'g1', 'g2');
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/changed since the snapshot/);
+    expect(clicked).toBe(0);
+  });
+
+  it('lets a consequential click run when the snapshot already carried its class', () => {
+    document.body.innerHTML = '<button>Buy now</button>';
+    const snap = grounding.snapshot(50, 'g1');
+    const ref = refOf(snap, (e) => e.name === 'Buy now');
+    let clicked = 0;
+    document.querySelector('button')!.addEventListener('click', () => clicked++);
+    const r = grounding.act({ ref, action: 'click' }, 50, 'g1', 'g2');
+    expect(r.ok).toBe(true);
+    expect(clicked).toBe(1);
+  });
+
+  it('does not treat a cookie "Accept all" button as a form commit', () => {
+    document.body.innerHTML = '<button type="button">Accept all</button>';
+    const snap = grounding.snapshot(50, 'g1');
+    expect(snap.elements[0].consequence).toBeUndefined();
   });
 });

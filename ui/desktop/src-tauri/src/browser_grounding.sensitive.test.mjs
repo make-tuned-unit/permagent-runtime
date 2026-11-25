@@ -292,3 +292,85 @@ test('a PIN code needs real address context, not one country field (S8)', () => 
     'a payment form is never an address form',
   );
 });
+
+// ── consequential controls (the browser's copy of the desktop gate) ─────────
+
+const vectors = JSON.parse(fs.readFileSync(path.join(here, 'consequence_vectors.json'), 'utf8'));
+
+test('the page vocabulary matches the shared vectors the Rust classifier asserts', () => {
+  const ctx = load(field('button'));
+  for (const [label, cls] of vectors) {
+    assert.equal(ctx.__permagentLabelClass(label) || null, cls, label);
+  }
+});
+
+function control(tag, attrs = {}, text = '', extra = {}) {
+  const el = field(tag, attrs);
+  el.textContent = text;
+  return Object.assign(el, extra);
+}
+
+test('a Buy now button, a Delete link and a form submit are consequential; Next is not', () => {
+  const ctx = load(field('button'));
+  assert.equal(ctx.__permagentConsequence(control('button', {}, 'Buy now')), 'desktop_purchase');
+  assert.equal(ctx.__permagentConsequence(control('a', { href: '/x' }, 'Delete account')), 'desktop_delete');
+  assert.equal(ctx.__permagentConsequence(control('button', { 'aria-label': 'Place order' }, '')), 'desktop_purchase');
+  assert.equal(ctx.__permagentConsequence(control('input', { type: 'submit' }, '', { value: 'Pay now' })), 'desktop_purchase');
+  assert.equal(ctx.__permagentConsequence(control('button', { role: 'button' }, 'Next')), '');
+  // Text fields are never consequential, whatever they are called.
+  assert.equal(ctx.__permagentConsequence(control('input', { type: 'text', 'aria-label': 'Send to' })), '');
+});
+
+test('form action and role: a plain submit to /checkout is a purchase', () => {
+  const ctx = load(field('button'));
+  const form = { getAttribute: (k) => (k === 'action' ? '/cart/checkout' : null) };
+  const submit = control('button', { type: 'submit' }, 'Continue', { form });
+  assert.equal(ctx.__permagentConsequence(submit), 'desktop_purchase');
+  const other = { getAttribute: (k) => (k === 'action' ? '/search' : null) };
+  assert.equal(ctx.__permagentConsequence(control('button', { type: 'submit' }, 'Continue', { form: other })), '');
+});
+
+test('a cookie "Accept" is not a commit, but a form submit named Accept is', () => {
+  const ctx = load(field('button'));
+  assert.equal(ctx.__permagentConsequence(control('button', { type: 'button' }, 'Accept all')), '');
+  const form = { getAttribute: () => null };
+  assert.equal(ctx.__permagentConsequence(control('button', { type: 'submit' }, 'Accept', { form })), 'desktop_submit');
+});
+
+test('a control that BECAME consequential after the snapshot refuses the click', () => {
+  // Snapshot time: benign. Click time: the page flipped it to "Place order".
+  const el = control('button', { 'data-permagent-ref': '0' }, 'Place order');
+  const ctx = load(el);
+  const r = ctx.__permagentAct({ ref: 0, action: 'click' }, 50, undefined, undefined);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /^refused: this control changed since the snapshot/);
+  // The gate judged it at snapshot time (same class stamped): the click runs.
+  const judged = control('button', { 'data-permagent-ref': '0', 'data-permagent-cq': 'desktop_purchase' }, 'Place order');
+  const r2 = load(judged).__permagentAct({ ref: 0, action: 'click' }, 50, undefined, undefined);
+  assert.equal(r2.ok, true);
+});
+
+test('a consequential element carries its class in the snapshot', () => {
+  const buy = control('button', {}, 'Buy now');
+  const plain = control('button', {}, 'Details');
+  const doc = {
+    body: { getClientRects: () => [] },
+    documentElement: { getAttribute: () => '', setAttribute() {} },
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel.includes('data-permagent') ? [] : [buy, plain]),
+  };
+  const ctx = {
+    document: doc,
+    location: { protocol: 'https:', href: 'https://shop.test/' },
+    window: { HTMLInputElement: { prototype: {} }, HTMLTextAreaElement: { prototype: {} }, Event: class {}, MouseEvent: class {}, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  // Visibility needs real geometry in this fake: stub it.
+  vm.runInContext('__permagentVisible = function () { return true; };', ctx);
+  const snap = ctx.__permagentSnapshot(50, 'g1');
+  assert.equal(snap.elements.length, 2);
+  assert.equal(snap.elements[0].consequence, 'desktop_purchase');
+  assert.equal(snap.elements[1].consequence, undefined);
+});

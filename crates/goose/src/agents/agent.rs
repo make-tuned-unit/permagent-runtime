@@ -2341,6 +2341,14 @@ impl Agent {
             )),
         ));
 
+        // The same gate for the in-app browser: a consequential click on a
+        // page asks in every mode, or passes on the owner's own instruction.
+        tool_inspection_manager.add_inspector(Box::new(
+            crate::agents::platform_extensions::browser_gate::BrowserGateInspector::new(Some(
+                session_manager.clone(),
+            )),
+        ));
+
         // Coding harness roots are planners/orchestrators. They may inspect,
         // research, and build the graph, but mutation belongs to a dispatched
         // DAG node so verification and approval cannot be bypassed.

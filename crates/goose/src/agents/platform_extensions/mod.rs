@@ -8,6 +8,7 @@ pub mod baseline_tests;
 pub mod best_of_attempts;
 pub mod best_of_n_adapter;
 pub mod browser;
+pub mod browser_gate;
 pub mod captures_tools;
 pub mod change_consumers;
 pub mod chatrecall;
