@@ -1707,6 +1707,10 @@ fn scanner_env() -> Vec<(&'static str, String)> {
 /// (pipx → ~/.local/bin, Homebrew → /opt/homebrew/bin). Falling back to those
 /// turns "silently never scans" into "works after `pipx install strix-agent`".
 fn resolve_strix_bin() -> PathBuf {
+    // Stress-harness seam: absent in production, so behaviour is unchanged.
+    if let Some(p) = std::env::var_os("PERMAGENT_STRIX_BIN") {
+        return PathBuf::from(p);
+    }
     if let Some(home) = dirs::home_dir() {
         let pipx = home.join(".local/bin/strix");
         if pipx.is_file() {
@@ -1723,6 +1727,10 @@ fn resolve_strix_bin() -> PathBuf {
 /// Locate the `docker` CLI the same way `resolve_strix_bin` locates strix:
 /// launchd's bare PATH misses the places Docker Desktop actually installs it.
 fn resolve_docker_bin() -> PathBuf {
+    // Stress-harness seam: absent in production, so behaviour is unchanged.
+    if let Some(p) = std::env::var_os("PERMAGENT_DOCKER_BIN") {
+        return PathBuf::from(p);
+    }
     for candidate in ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"] {
         let p = PathBuf::from(candidate);
         if p.is_file() {
@@ -4128,3 +4136,7 @@ impl permagent::agents::platform_extensions::guard_status::GuardStatusService fo
         Ok(serde_json::json!({"preflight": check, "service": service_status(), "scan_started": false}))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/agent_stress/strix_bin.rs"]
+mod stress_d;
