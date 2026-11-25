@@ -20,6 +20,7 @@ vi.mock('../../../lib/store', () => ({ useCommandCenter: (select: (s: Record<str
 import { WaitingForYouCard, INLINE_HOLD_MS, RECEIPT_MS, inlineAction, outcomeOf } from './WaitingForYouCard';
 import { motionCoordinator, resetSurfaceActivity } from '../../common/useSurfaceMotion';
 import { setReduceMotion } from '../../../styles/tokens';
+import { resetHeroDecision, usePublishHeroDecision } from '../heroDecision';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const dec = (id: string, over: Partial<Decision> = {}): Decision => ({
@@ -302,5 +303,34 @@ describe('a decision arrives', () => {
     fixture.data = null; fixture.error = true; render();
     fixture.error = false; withDecisions(['one', 'two']); render();
     expect(host.querySelectorAll('[data-signal-last]')).toHaveLength(0);
+  });
+});
+
+describe('the hero\'s decision is not repeated', () => {
+  const Hero = ({ id }: { id: string | null }) => { usePublishHeroDecision(id); return null; };
+  afterEach(() => resetHeroDecision());
+  const renderWith = (id: string | null) => act(() => root.render(<><Hero id={id} /><WaitingForYouCard /></>));
+
+  it('leaves the hero decision out of the tiles and says how many more are waiting', () => {
+    fixture.data!.decisions = [dec('one'), dec('two', { kind: 'choice' }), dec('three')];
+    renderWith('one');
+    expect(host.querySelector('[data-testid="waiting-tile-one"]')).toBeNull();
+    expect(host.querySelectorAll('[data-testid^="waiting-tile-"]')).toHaveLength(2);
+    expect(host.textContent).toContain('2 more waiting');
+    // Review all still covers every decision
+    expect(host.textContent).toContain('Review all 3');
+  });
+
+  it('says so when the hero decision is the only one', () => {
+    fixture.data!.decisions = [dec('one')];
+    renderWith('one');
+    expect(host.querySelector('[data-testid="waiting-empty"]')?.textContent).toContain('only one');
+    expect(host.textContent).toContain('No others waiting');
+  });
+
+  it('lists everything when no hero is above it', () => {
+    renderWith(null);
+    expect(host.querySelectorAll('[data-testid^="waiting-tile-"]')).toHaveLength(2);
+    expect(host.textContent).toContain('2 decisions');
   });
 });

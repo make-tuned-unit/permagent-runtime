@@ -46,6 +46,7 @@ import { ShakeAlert } from '../../common/ShakeAlert';
 import { SurfaceSignal } from '../../common/SurfaceSignal';
 import { feedActivity, useSurfaceMotion } from '../../common/useSurfaceMotion';
 import { useDecisions, type AnswerResult } from '../decisions/useDecisions';
+import { useHeroDecisionId } from '../heroDecision';
 import { DecisionInbox } from '../decisions/DecisionInbox';
 import { decisionPlan, type VerdictAction } from '../decisions/decisionEffects';
 import { ageLabel, kindLabel, plainCause } from '../decisions/decisionEvidence';
@@ -214,6 +215,11 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
   }, [send]);
 
   const open_ = useMemo(() => (data?.decisions ?? []).filter(d => d.status === 'open'), [data]);
+  // The hero already tells one decision in full: it is not repeated as a tile.
+  // (One the owner already answered from a tile stays until its receipt leaves.)
+  const heroId = useHeroDecisionId();
+  const heroOpen = heroId !== null && open_.some(d => d.id === heroId) && !tiles[heroId];
+  const listed = useMemo(() => (heroOpen ? open_.filter(d => d.id !== heroId) : open_), [open_, heroOpen, heroId]);
 
   // A decision the hub confirms as open is the only thing that arrives. The
   // first read is the silent baseline; identical polls, reconnects and
@@ -232,7 +238,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
   // Rows: the open decisions, with each confirmed receipt (or failed effect)
   // standing where its tile was.
   const rows = useMemo(() => {
-    const live = open_.slice(0, MAX_TILES).map(d => ({ d, ghost: false }));
+    const live = listed.slice(0, MAX_TILES).map(d => ({ d, ghost: false }));
     const ghosts = Object.values(tiles).filter(t => t.phase === 'done' && t.outcome
       && (t.outcome.kind === 'receipt' || t.outcome.kind === 'effect_error')
       && !live.some(r => r.d.id === t.snapshot.id));
@@ -240,7 +246,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
       live.splice(Math.min(g.index, live.length), 0, { d: g.snapshot, ghost: true });
     }
     return live.slice(0, Math.max(MAX_TILES, ghosts.length));
-  }, [open_, tiles]);
+  }, [listed, tiles]);
   // One primary in the card: the first tile's inline verdict, else its Review.
   const primaryId = rows.find(r => !r.ghost)?.d.id;
 
@@ -257,7 +263,9 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
           </h3>
           {data && summary.count > 0 && (
             <span style={{ fontFamily: font.body, ...type.caption, color: colors.textMuted, ...tabularNums }}>
-              {summary.count} {summary.count === 1 ? 'decision' : 'decisions'}{summary.oldestLabel ? ` · ${summary.oldestLabel}` : ''}
+              {heroOpen
+                ? (listed.length > 0 ? `${listed.length} more waiting` : 'No others waiting')
+                : `${summary.count} ${summary.count === 1 ? 'decision' : 'decisions'}`}{summary.oldestLabel ? ` · ${summary.oldestLabel}` : ''}
             </span>
           )}
           <span style={{ marginLeft: 'auto' }}>
@@ -266,7 +274,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
             ) : data ? (
               <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false}
                 aria-label="Open the decision inbox" onClick={() => { setFocusId(null); setOpen(true); }}>
-                {summary.count > 0 ? `Review all ${summary.count}` : 'Open inbox'}
+                {summary.count > 1 ? `Review all ${summary.count}` : 'Open inbox'}
               </Button>
             ) : null}
           </span>
@@ -278,7 +286,9 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
           <EmptyNote>Checking decisions…</EmptyNote>
         ) : rows.length === 0 ? (
           <div data-testid="waiting-empty" style={{ paddingInline: space.xs }}>
-            <div style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.text }}>Nothing is waiting for you.</div>
+            <div style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.text }}>
+              {heroOpen ? 'Nothing else is waiting. The decision above is the only one.' : 'Nothing is waiting for you.'}
+            </div>
             <div style={{ marginTop: space.sm, fontFamily: font.body, ...type.caption, color: summary.attention > 0 ? colors.warning : colors.textMuted }}>
               {summary.attention > 0
                 ? `${summary.attention} ${summary.attention === 1 ? 'goal needs' : 'goals need'} your attention. Details are in the inbox.`

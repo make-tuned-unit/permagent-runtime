@@ -47,6 +47,7 @@ import {
   type BriefingInput,
 } from './homeBriefing';
 import { HomeHeroView } from './HomeHero';
+import { usePublishHeroDecision } from './heroDecision';
 import { countSummary, leadOf, pickLeadDecision, type DecisionBrief, type HeroEvidence } from './heroFacts';
 
 /** Played once per window. Module state, so a remount (Home is revisited) is quiet. */
@@ -286,6 +287,7 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   const agentName = persona?.display_name ?? configured ?? 'Your agent';
   const decisions = useDecisions();
   const decision = pickLeadDecision(decisions.data?.decisions, insights);
+  usePublishHeroDecision(decision?.id ?? null);
   const brief = useMemo(() => (decision ? { id: decision.id, goalId: decision.goal_id, projectId: decision.project_id } as DecisionBrief : null), [decision?.id, decision?.goal_id, decision?.project_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const { evidence, loading: evidenceLoading } = useHeroEvidence(brief);
   const [spend, setSpend] = useState<HomeSpend | null>(null);
