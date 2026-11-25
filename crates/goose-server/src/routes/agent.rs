@@ -382,6 +382,36 @@ async fn resume_agent(
             }
         })?;
 
+    // An old session's stored extension set is a snapshot from the day it was
+    // created. Bring it up to date with the global config on every resume so a
+    // tool that shipped since (captures, the notes readers) reaches a long-lived
+    // chat, and the session the client receives already shows it.
+    let session = match EnabledExtensionsState::refresh_session_from_config(
+        state.session_manager(),
+        &payload.session_id,
+        permagent::config::Config::global(),
+    )
+    .await
+    {
+        Ok(added) if !added.is_empty() => {
+            tracing::info!(
+                session_id = %payload.session_id,
+                added = %added.join(", "),
+                "resume: added newly enabled extensions to an old session"
+            );
+            state
+                .session_manager()
+                .get_session(&payload.session_id, true)
+                .await
+                .unwrap_or(session)
+        }
+        Ok(_) => session,
+        Err(e) => {
+            tracing::warn!(session_id = %payload.session_id, "resume: extension refresh failed: {e}");
+            session
+        }
+    };
+
     let (extension_results, session) = if payload.load_model_and_extensions {
         let agent = state
             .get_agent_for_route(payload.session_id.clone())

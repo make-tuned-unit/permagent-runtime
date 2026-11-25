@@ -166,6 +166,64 @@ impl EnabledExtensionsState {
             })
     }
 
+    /// Write config-enabled extensions that a session's stored snapshot lacks
+    /// back into that snapshot. Additive only: nothing stored is removed or
+    /// reordered. A session with no snapshot (it follows config live) and a
+    /// scoped session (a scheduled recipe run) are left alone. Returns the names
+    /// added.
+    ///
+    /// `extensions_or_default` already MERGES at load time, but the stored
+    /// snapshot stayed old, and anything that reads the snapshot directly (the
+    /// session JSON the client receives, diagnostics, the gateway diff) kept
+    /// seeing a months-old set. The owner's 2026-11-25 report: a long-lived chat
+    /// kept saying it had no `captures` tools after they shipped.
+    pub fn refresh_data_from_config(
+        extension_data: &mut ExtensionData,
+        config: &Config,
+    ) -> Result<Vec<String>> {
+        if ExtensionScopeState::is_scoped(extension_data) {
+            return Ok(Vec::new());
+        }
+        let Some(mut stored) = <Self as ExtensionState>::from_extension_data(extension_data) else {
+            return Ok(Vec::new());
+        };
+        let known: std::collections::HashSet<String> = stored
+            .extensions
+            .iter()
+            .map(|e| e.name().to_string())
+            .collect();
+        let mut added = Vec::new();
+        for cfg in crate::config::extensions::get_enabled_extensions_with_config(config) {
+            if !known.contains(&cfg.name().to_string()) {
+                added.push(cfg.name().to_string());
+                stored.extensions.push(cfg);
+            }
+        }
+        if !added.is_empty() {
+            stored.to_extension_data(extension_data)?;
+        }
+        Ok(added)
+    }
+
+    /// [`Self::refresh_data_from_config`] on a stored session, persisted.
+    pub async fn refresh_session_from_config(
+        session_manager: &SessionManager,
+        session_id: &str,
+        config: &Config,
+    ) -> Result<Vec<String>> {
+        let session = session_manager.get_session(session_id, false).await?;
+        let mut data = session.extension_data.clone();
+        let added = Self::refresh_data_from_config(&mut data, config)?;
+        if !added.is_empty() {
+            session_manager
+                .update(session_id)
+                .extension_data(data)
+                .apply()
+                .await?;
+        }
+        Ok(added)
+    }
+
     pub async fn for_session(
         session_manager: &SessionManager,
         session_id: &str,
@@ -276,6 +334,117 @@ mod tests {
     /// The stored session set is preserved (and stays first), and every
     /// config-enabled extension missing from the snapshot is merged in
     /// additively — the fix for old sessions never gaining newly enabled tools.
+    fn config_with_enabled_platform(name: &str) -> Config {
+        let config = test_config();
+        let mut map = serde_json::Map::new();
+        map.insert(
+            name.to_string(),
+            serde_json::to_value(crate::config::extensions::ExtensionEntry {
+                enabled: true,
+                config: ExtensionConfig::Platform {
+                    name: name.to_string(),
+                    description: "test".into(),
+                    display_name: None,
+                    bundled: None,
+                    available_tools: vec![],
+                },
+            })
+            .unwrap(),
+        );
+        config
+            .set_param("extensions", serde_json::Value::Object(map))
+            .unwrap();
+        config
+    }
+
+    /// An old session's STORED snapshot gains an extension that shipped after it
+    /// was created, without losing or reordering what it had.
+    #[test]
+    fn refresh_adds_a_newly_enabled_extension_to_the_stored_snapshot() {
+        let config = config_with_enabled_platform("captures");
+        let stored = vec![test_extension()];
+        let mut data = extension_data_with(stored.clone());
+        let before = EnabledExtensionsState::from_extension_data(&data)
+            .unwrap()
+            .extensions;
+        assert!(!before.iter().any(|e| e.name() == "captures"));
+
+        let added = EnabledExtensionsState::refresh_data_from_config(&mut data, &config).unwrap();
+        assert!(added.contains(&"captures".to_string()), "{added:?}");
+
+        let after = EnabledExtensionsState::from_extension_data(&data)
+            .unwrap()
+            .extensions;
+        assert_eq!(after[0], stored[0], "stored entries stay first");
+        assert!(after.iter().any(|e| e.name() == "captures"));
+        // Idempotent: a second refresh finds nothing to add.
+        assert!(EnabledExtensionsState::refresh_data_from_config(&mut data, &config)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn refresh_leaves_scoped_and_snapshotless_sessions_alone() {
+        let config = config_with_enabled_platform("captures");
+        // A scheduled recipe run is held to what it declared.
+        let mut scoped = ExtensionData::new();
+        ExtensionScopeState::write_scope(&mut scoped, vec![test_extension()], "scheduled_recipe")
+            .unwrap();
+        assert!(EnabledExtensionsState::refresh_data_from_config(&mut scoped, &config)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            EnabledExtensionsState::from_extension_data(&scoped)
+                .unwrap()
+                .extensions
+                .len(),
+            1
+        );
+        // No snapshot: it follows config live; nothing to write.
+        let mut empty = ExtensionData::new();
+        assert!(EnabledExtensionsState::refresh_data_from_config(&mut empty, &config)
+            .unwrap()
+            .is_empty());
+        assert!(EnabledExtensionsState::from_extension_data(&empty).is_none());
+    }
+
+    /// The persisted path the resume route uses: the stored session row changes.
+    #[tokio::test]
+    async fn refresh_session_persists_the_added_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(dir.path().to_path_buf());
+        let session = manager
+            .create_session(
+                dir.path().to_path_buf(),
+                "old chat".to_string(),
+                crate::session::SessionType::User,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        manager
+            .update(&session.id)
+            .extension_data(extension_data_with(vec![test_extension()]))
+            .apply()
+            .await
+            .unwrap();
+        let config = config_with_enabled_platform("captures");
+
+        let added =
+            EnabledExtensionsState::refresh_session_from_config(&manager, &session.id, &config)
+                .await
+                .unwrap();
+        assert!(added.contains(&"captures".to_string()), "{added:?}");
+        let reloaded = manager.get_session(&session.id, false).await.unwrap();
+        let names: Vec<String> = EnabledExtensionsState::from_extension_data(&reloaded.extension_data)
+            .unwrap()
+            .extensions
+            .iter()
+            .map(|e| e.name().to_string())
+            .collect();
+        assert!(names.contains(&"captures".to_string()), "{names:?}");
+    }
+
     #[test]
     fn session_data_keeps_stored_set_and_merges_missing_enabled_extensions() {
         let config = test_config();
