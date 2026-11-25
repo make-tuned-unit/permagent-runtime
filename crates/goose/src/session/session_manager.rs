@@ -3690,6 +3690,10 @@ impl SessionStorage {
                     if version < 63 {
                         spectral_schema::migrate_v62_to_v63(&self.pool).await?;
                     }
+                    // v64: agent health records + daily notice dedupe state.
+                    if version < 64 {
+                        spectral_schema::migrate_v63_to_v64(&self.pool).await?;
+                    }
                     // Version-independent safety net for recognition columns.
                     // The always-on v23 above can stamp schema_version past the
                     // cfg-gated `version < 22` migration, leaving a feature-off DB

@@ -802,6 +802,8 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     apply_model_review_states_schema(pool).await?;
     // v63: captures synced from the phone's Share Extension.
     apply_captures_schema(pool).await?;
+    // v64: per-agent health records and the daily notice's dedupe state.
+    crate::agent_health::apply_schema(pool).await?;
 
     // Egress audit log (schema v29, sovereignty). Idempotent; shared with
     // migrate_v28_to_v29. Append-only, purely additive, base-independent.
@@ -2214,6 +2216,18 @@ pub async fn apply_captures_schema(pool: &Pool<Sqlite>) -> Result<()> {
         .execute(pool)
         .await?;
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_captures_intent ON captures(intent)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// v64: agent health (`agent_health`, `agent_health_notice`). Additive and
+/// idempotent; the tables start empty and are filled at each agent's
+/// completion point.
+pub async fn migrate_v63_to_v64(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v63 -> v64 (agent health)");
+    crate::agent_health::apply_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (64)")
         .execute(pool)
         .await?;
     Ok(())
@@ -8754,6 +8768,41 @@ mod provider_inventory_model_columns_tests {
         .execute(&pool)
         .await
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod agent_health_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_v63_to_v64_adds_the_health_tables_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v63_to_v64(&pool).await.unwrap();
+        migrate_v63_to_v64(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 64);
+        for table in ["agent_health", "agent_health_notice"] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1, "{table}");
+        }
     }
 }
 
