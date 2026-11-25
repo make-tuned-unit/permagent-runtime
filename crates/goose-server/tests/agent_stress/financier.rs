@@ -264,3 +264,34 @@ fn f12_some_realistic_series_clear_the_loop_gate() {
         assert!(total_pass >= 1, "no simulated series (even with a planted momentum edge) cleared the loop gate:\n{report}");
     });
 }
+
+#[test]
+#[ignore = "known-broken: goose/src/overbought.rs:70,480 (MAX_SYMBOLS=10 silently truncates open holdings, no notice)"]
+fn f10_twelve_open_holdings_are_all_assessed() {
+    scenario!(Spec::new("financier", 5, 90), |_sb| async move {
+        use permagent::finance_ledger::{add_position, NewPosition};
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().connect("sqlite::memory:").await.unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool).await.unwrap();
+        for sym in ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "III", "JJJ", "KKK", "LLL"] {
+            add_position(
+                &pool,
+                NewPosition {
+                    symbol: sym.into(),
+                    company_name: format!("{sym} Inc"),
+                    entry_date: "2026-10-01".into(),
+                    entry_price: 20.0,
+                    shares: 10,
+                    exit_date: None,
+                    exit_price: None,
+                    notes: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let held = permagent::finance_ledger::list_positions(&pool).await.unwrap();
+        assert_eq!(held.iter().filter(|p| p.exit_date.is_none()).count(), 12, "precondition: 12 open positions stored");
+        let lots = permagent::overbought::open_lots(&pool).await.unwrap();
+        assert_eq!(lots.len(), 12, "12 holdings, but only {} are assessed and nothing says so", lots.len());
+    });
+}
