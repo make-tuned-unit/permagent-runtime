@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => ({
   answer: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('../decisions/useDecisions', () => ({ useDecisions: () => ({ ...fixture, loading: !fixture.data }) }));
-vi.mock('../decisions/DecisionInbox', () => ({ DecisionInbox: ({ onClose, focusId }: { onClose: () => void; focusId?: string | null }) => <div role="dialog" data-focus-id={focusId ?? ''}><button onClick={onClose}>Close</button></div> }));
+vi.mock('../decisions/DecisionInbox', () => ({ DecisionInbox: ({ onClose, focusId, startInHistory }: { onClose: () => void; focusId?: string | null; startInHistory?: boolean }) => <div role="dialog" data-focus-id={focusId ?? ''} data-history={String(!!startInHistory)}><button onClick={onClose}>Close</button></div> }));
 vi.mock('../../settings/useSettings', () => ({ usePersona: () => ({ data: { display_name: 'Aria' } }) }));
 vi.mock('../../world/shared/useOrchestratorName', () => ({ useOrchestratorName: () => 'Aria' }));
 const toastMock = vi.hoisted(() => vi.fn());
@@ -58,7 +58,7 @@ it('holds an inline approval for Undo, then sends it once', async () => {
   render();
   act(() => btn(approve).click());
   expect(fixture.answer).not.toHaveBeenCalled();
-  act(() => btn(/^Undo$/).click());
+  act(() => btn(/^Undo\b/).click());
   await act(async () => { vi.advanceTimersByTime(INLINE_HOLD_MS + 50); });
   expect(fixture.answer).not.toHaveBeenCalled();
   act(() => btn(approve).click());
@@ -160,7 +160,7 @@ describe('approve -> Undo hold -> receipt', () => {
   it('Undo cancels: nothing is ever sent and the tile is open again', async () => {
     render();
     act(() => approve().click());
-    act(() => btn(/^Undo$/).click());
+    act(() => btn(/^Undo\b/).click());
     await settle(INLINE_HOLD_MS * 2);
     expect(fixture.answer).not.toHaveBeenCalled();
     expect(tile('one').dataset.outcome).toBe('open');
@@ -174,7 +174,7 @@ describe('approve -> Undo hold -> receipt', () => {
     expect(host.querySelectorAll('[data-testid="waiting-tile-one"] .pa-btn').length).toBe(1); // only Undo remains
     await settle(INLINE_HOLD_MS + 10);
     expect(fixture.answer).toHaveBeenCalledTimes(1);
-    act(() => { btn(/^Undo$/)?.click?.(); });
+    act(() => { btn(/^Undo\b/)?.click?.(); });
     await settle(INLINE_HOLD_MS * 2);
     expect(fixture.answer).toHaveBeenCalledTimes(1);
   });
@@ -222,7 +222,14 @@ describe('the honest branches', () => {
     expect(status('one')!.textContent).toBe('Approved, but the follow-up failed: Export failed: disk full');
     expect(host.querySelector('.pa-receipt-in')).toBeNull();
     expect(host.textContent).not.toMatch(/confirmed it/);
-    expect(btn(/^Review: Review one/)).toBeTruthy();
+    // the decision is resolved: Review would open a DIFFERENT one, so the way on is its history
+    expect(btn(/^Open history: Review one/)).toBeTruthy();
+    expect(btn(/^Dismiss: Review one/)).toBeTruthy();
+    expect(host.querySelector('button[aria-label^="Review:"][aria-label$="Review one"]')).toBeNull();
+    // and it opens the handled history, not the queue
+    act(() => btn(/^Open history: Review one/).click());
+    expect(host.querySelector('[role="dialog"]')!.getAttribute('data-history')).toBe('true');
+    act(() => btn(/^Close$/).click());
     await settle(RECEIPT_MS * 3); // it does not leave on its own: a failure stays until the owner has seen it
     expect(tile('one')).toBeTruthy();
   });
@@ -250,38 +257,80 @@ describe('the honest branches', () => {
     expect(host.querySelector('.pa-receipt-in')).toBeNull();
   });
 
-  it('a failed request is "Not sent", not a receipt, and can be tried again', async () => {
+  it('a failed request is "Couldn\'t confirm", never "Not sent": the outcome is unknown, so it re-reads and offers no blind second send', async () => {
     fixture.answer.mockRejectedValue(new Error('network'));
     render();
     act(() => approve().click());
     await settle(INLINE_HOLD_MS + 10);
     expect(tile('one').dataset.outcome).toBe('failed');
-    expect(status('one')!.textContent).toContain('Not sent');
-    fixture.answer.mockResolvedValue({ ok: true } as never);
+    expect(status('one')!.textContent).toContain("Couldn't confirm");
+    expect(status('one')!.textContent).not.toContain('Not sent');
+    expect(fixture.refresh).toHaveBeenCalled();
+    // Review only: Approve is not offered again
+    expect([...tile('one').querySelectorAll('button')].map(b => b.textContent)).toEqual(['Review']);
+    expect(fixture.answer).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed send whose decision then leaves the list says it may have gone through, not that it was not sent', async () => {
+    fixture.answer.mockRejectedValue(new Error('timeout'));
+    render();
     act(() => approve().click());
     await settle(INLINE_HOLD_MS + 10);
-    expect(fixture.answer).toHaveBeenCalledTimes(2);
+    resolveOne();
+    expect(tile('one')).toBeTruthy();
+    expect(status('one')!.textContent).toMatch(/may have gone through/);
+    expect(status('one')!.textContent).not.toContain('Not sent');
+  });
+
+  it('after a 202 (review started) Approve is not offered again', async () => {
+    await approveOne({ ok: false, reviewing: true, decision: dec('one'), review: null });
+    expect([...tile('one').querySelectorAll('button')].map(b => b.textContent)).toEqual(['Review']);
   });
 });
 
 describe('focus', () => {
-  it('focus on the approve button follows to the status line, never to <body>', async () => {
+  it('focus on the approve button follows to Undo during the hold, never to <body>', async () => {
     render();
     const b = approve();
     act(() => { b.focus(); });
     expect(document.activeElement).toBe(b);
     act(() => b.click());
     expect(document.activeElement).not.toBe(document.body);
-    expect(host.querySelector('[data-testid="waiting-tile-one"]')!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(btn(/^Undo\b/));
   });
   it('after Undo, focus returns to a control in the tile', () => {
     render();
     act(() => { approve().focus(); });
     act(() => approve().click());
-    act(() => { btn(/^Undo$/).focus(); });
-    act(() => btn(/^Undo$/).click());
+    act(() => btn(/^Undo\b/).click());
     expect(document.activeElement).not.toBe(document.body);
     expect(tile('one').contains(document.activeElement)).toBe(true);
+  });
+  it('a poll never steals focus after the owner clicked away (blur to <body>)', async () => {
+    render();
+    const b = approve();
+    act(() => { b.focus(); });
+    act(() => { b.blur(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(document.activeElement).toBe(document.body);
+    const scroll = vi.spyOn(HTMLElement.prototype, 'focus');
+    fixture.data = { ...fixture.data! } as DecisionsResponse; // a poll: new data, same decisions
+    render(); render();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    scroll.mockRestore();
+  });
+  it('when the focused tile leaves, focus goes to the next tile without scrolling', async () => {
+    await approveOne({ ok: true, decision: dec('one'), effect: null, effect_error: null });
+    resolveOne();
+    act(() => { btn(/^Open the decision inbox$/).focus(); });
+    const target = tile('one').querySelector<HTMLElement>('button') ?? tile('two').querySelector<HTMLElement>('button')!;
+    act(() => { target.focus(); });
+    const spy = vi.spyOn(HTMLElement.prototype, 'focus');
+    await settle(RECEIPT_MS + 400);
+    expect(host.querySelector('[data-testid="waiting-tile-one"]')).toBeNull();
+    for (const call of spy.mock.calls) expect(call[0]).toMatchObject({ preventScroll: true });
+    spy.mockRestore();
   });
 });
 
@@ -340,8 +389,16 @@ describe('the hero\'s decision is not repeated', () => {
     expect(host.textContent).toContain('Review all 3');
   });
 
+  it('counts from total_pending, not the capped list: 25 pending with 10 listed says 24 more', () => {
+    fixture.data = { ...fixture.data!, total_pending: 25, decisions: Array.from({ length: 10 }, (_, i) => dec(`d${i}`)) } as DecisionsResponse;
+    renderWith('d0');
+    expect(host.textContent).toContain('24 more waiting');
+    expect(host.textContent).toContain('Review all 25');
+  });
+
   it('says so when the hero decision is the only one', () => {
     fixture.data!.decisions = [dec('one')];
+    (fixture.data as unknown as { total_pending: number }).total_pending = 1;
     renderWith('one');
     expect(host.querySelector('[data-testid="waiting-empty"]')?.textContent).toContain('only one');
     expect(host.textContent).toContain('No others waiting');

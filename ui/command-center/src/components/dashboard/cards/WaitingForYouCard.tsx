@@ -22,7 +22,19 @@
  *              landed, the decision stays open.
  *   refused    the hub refused it (422) with its reason; open again.
  *   conflict   resolved elsewhere or changed (409); open again, list re-read.
- *   failed     the request itself failed; open again.
+ *   failed     the request threw: whether the hub has it is UNKNOWN, so the tile
+ *              says "Couldn't confirm", re-reads the list, and offers Review
+ *              only (no blind second send).
+ *   elsewhere  the decision was resolved elsewhere during the hold: the hold is
+ *              cancelled, nothing is sent, and the tile says so until dismissed.
+ *
+ * Holds are shared with the page. A tile's hold is stored (`rememberHold`) and
+ * marked page-wide (`markTileHold`), so the inbox, the hero and its Review
+ * hide the decision while it is held and cannot send a contrary answer. A
+ * tile that has any state is pinned on screen, so Undo never scrolls away.
+ * On `pagehide` a held answer is SENT as a keepalive request, exactly as the
+ * inbox does (leaving the page is a commit, not a cancel); a quit inside the
+ * window is recovered by the next page from the stored hold.
  *
  * Repeated clicks send ONE answer (a second click on a held or sending tile
  * is ignored before any state exists). Focus that was inside a tile follows
@@ -52,6 +64,8 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { decisionPlan, toolArgumentsText, type VerdictAction } from '../decisions/decisionEffects';
 import { ageLabel, kindLabel, plainCause } from '../decisions/decisionEvidence';
 import { summarizeDecisions } from '../decisions/summary';
+import { forgetHold, markTileHold, releaseTileHold, rememberHold } from '../decisions/DecisionReview.heldStore';
+import { KEEPALIVE_BUDGET } from '../decisions/DecisionReview.undo';
 import type { Decision } from '../decisions/types';
 import { usePersona } from '../../settings/useSettings';
 import { useOrchestratorName } from '../../world/shared/useOrchestratorName';
@@ -92,7 +106,10 @@ export type TileOutcome =
   | { kind: 'reviewing' }
   | { kind: 'refused'; reason: string | null }
   | { kind: 'conflict'; reason: string | null }
-  | { kind: 'failed' };
+  /** The send threw (timeout, dropped connection, a 5xx): the hub may or may not have it. */
+  | { kind: 'failed' }
+  /** The decision was resolved elsewhere while the answer was still held: nothing was sent. */
+  | { kind: 'elsewhere'; label: string };
 
 /** Map the answer's result to a tile outcome. Pure: the one place the branches are decided. */
 export function outcomeOf(r: AnswerResult): TileOutcome {
@@ -128,6 +145,8 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
   const [open, setOpen] = useState(false);
   // Which tile's Review opened the inbox, so it opens on THAT decision.
   const [focusId, setFocusId] = useState<string | null>(null);
+  // A resolved decision's receipt opens the handled history, not the queue.
+  const [historyOpen, setHistoryOpen] = useState(false);
   const summary = summarizeDecisions(data, agentName, activeCount);
   const pendingOpen = useCommandCenter(s => s.pendingDecisionInbox);
   const clearPendingDecisionInbox = useCommandCenter(s => s.clearPendingDecisionInbox);
@@ -180,6 +199,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
     if (mounted.current) patch(id, { phase: 'sending' });
     try {
       const r = await answerRef.current(id, action.body!, keepalive ? { keepalive: true } : undefined);
+      forgetHold(id);
       const outcome = outcomeOf(r);
       if (!mounted.current) {
         // Leaving with an approval held: the page is gone, so say how it went by toast.
@@ -194,10 +214,14 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
       patch(id, { phase: 'done', outcome });
       if (outcome.kind === 'receipt') scheduleExit(id);
     } catch {
-      if (!mounted.current) toast('Not sent', 'The answer could not be sent. Try again from Review.', undefined, { force: true });
-      else patch(id, { phase: 'done', outcome: { kind: 'failed' } });
+      // A throw is a timeout, a dropped connection or a 5xx after the hub may
+      // have committed: not knowing is not "not sent".
+      forgetHold(id);
+      if (!mounted.current) toast("Couldn't confirm your answer", 'The hub may or may not have received it. Check the inbox before answering again.', undefined, { force: true });
+      else { patch(id, { phase: 'done', outcome: { kind: 'failed' } }); void refreshRef.current(); }
     } finally {
       sending.current.delete(id);
+      releaseTileHold(id);
     }
   }, [patch, scheduleExit]);
 
@@ -208,6 +232,10 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
     if (cur && cur.phase !== 'done') return;
     if (cur?.outcome && (cur.outcome.kind === 'receipt' || cur.outcome.kind === 'effect_error')) return;
     setTiles(t => ({ ...t, [d.id]: { snapshot: d, index, action, phase: 'held' } }));
+    // Stored (a quit inside the window is recovered) and marked page-wide (the
+    // inbox and the hero cannot send a contrary answer meanwhile).
+    rememberHold(d.id, action.body!, action.doneLabel, d.headline);
+    markTileHold(d.id);
     holds.current.set(d.id, { action, timer: setTimeout(() => { void send(d.id, action); }, INLINE_HOLD_MS) });
   }, [send]);
 
@@ -216,8 +244,27 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
     if (!h) return;
     clearTimeout(h.timer);
     holds.current.delete(id);
+    forgetHold(id);
+    releaseTileHold(id);
     patch(id, null);
   }, [patch]);
+
+  // Leaving the page (reload, navigation) sends what is held as requests that
+  // outlive it: the same contract as the inbox's `pagehide` flush.
+  useEffect(() => {
+    const flush = () => {
+      let budget = KEEPALIVE_BUDGET;
+      for (const [id, h] of [...holds.current]) {
+        const size = new TextEncoder().encode(JSON.stringify(h.action.body)).length;
+        if (size > budget) continue; // stays held and stored: its timer, or the next page, sends it
+        budget -= size;
+        clearTimeout(h.timer);
+        void send(id, h.action, true);
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    return () => window.removeEventListener('pagehide', flush);
+  }, [send]);
 
   // Leaving with an approval still held sends it now rather than dropping it.
   useEffect(() => () => {
@@ -233,6 +280,23 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
   const heroOpen = heroId !== null && open_.some(d => d.id === heroId) && !tiles[heroId];
   const listed = useMemo(() => (heroOpen ? open_.filter(d => d.id !== heroId) : open_), [open_, heroOpen, heroId]);
 
+  // A held answer whose decision has left the open list was answered elsewhere:
+  // cancel the hold (nothing is sent) and say so. Only when the list is the
+  // WHOLE queue: the hub caps the list at 10, so a decision pushed out of a
+  // truncated list is not evidence that it was resolved.
+  const complete = data !== null && data.decisions.length >= data.total_pending;
+  useEffect(() => {
+    if (!data || error || !complete) return;
+    for (const [id, h] of [...holds.current]) {
+      if (open_.some(d => d.id === id)) continue;
+      clearTimeout(h.timer);
+      holds.current.delete(id);
+      forgetHold(id);
+      releaseTileHold(id);
+      patch(id, { phase: 'done', outcome: { kind: 'elsewhere', label: h.action.label } });
+    }
+  }, [open_, data, error, complete, patch]);
+
   // A decision the hub confirms as open is the only thing that arrives. The
   // first read is the silent baseline; identical polls, reconnects and
   // remounts yield nothing. `ok` is false only when the card has nothing to
@@ -247,18 +311,32 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
     feedActivity({ source: 'decisions', entities, ok: !error });
   }, [feedKey, error, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Rows: the open decisions, with each confirmed receipt (or failed effect)
-  // standing where its tile was.
+  // Rows. A tile with any state (held, sending, a receipt, an outcome) is
+  // PINNED: it stays on screen whatever its rank, so Undo never scrolls away
+  // and an outcome is never lost. Pinned tiles come first (in the order they
+  // were answered from); the rest fill what is left of the three slots. A
+  // tile whose decision has left the list stands as a "ghost" with its outcome.
   const rows = useMemo(() => {
-    const live = listed.slice(0, MAX_TILES).map(d => ({ d, ghost: false }));
-    const ghosts = Object.values(tiles).filter(t => t.phase === 'done' && t.outcome
-      && (t.outcome.kind === 'receipt' || t.outcome.kind === 'effect_error')
-      && !live.some(r => r.d.id === t.snapshot.id));
-    for (const g of ghosts.sort((a, b) => a.index - b.index)) {
-      live.splice(Math.min(g.index, live.length), 0, { d: g.snapshot, ghost: true });
-    }
-    return live.slice(0, Math.max(MAX_TILES, ghosts.length));
+    const pinned = listed.filter(d => tiles[d.id]);
+    const free = Math.max(0, MAX_TILES - pinned.length);
+    const rest = listed.filter(d => !tiles[d.id]).slice(0, free);
+    // Off the list: a decision still held or sending (a capped list may simply not
+    // carry it now) stays as itself; a finished one stands as its outcome.
+    const offList = Object.values(tiles).filter(t => !listed.some(d => d.id === t.snapshot.id) && (t.phase !== 'done' || t.outcome));
+    const stateful = [
+      ...pinned.map(d => ({ d, ghost: false, index: tiles[d.id].index })),
+      ...offList.map(g => ({ d: g.snapshot, ghost: g.phase === 'done', index: g.index })),
+    ].sort((a, b) => a.index - b.index).map(({ d, ghost }) => ({ d, ghost }));
+    return [...stateful, ...rest.map(d => ({ d, ghost: false }))];
   }, [listed, tiles]);
+  // Focus that was on a tile that has gone moves to the next tile's first control
+  // (its verdict or Review), else to the card, and never scrolls the page.
+  const focusNextTile = useCallback(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+    const next = el.querySelector<HTMLElement>('[data-testid^="waiting-tile-"] button:not([disabled])');
+    (next ?? el).focus({ preventScroll: true });
+  }, []);
   // One primary in the card: the first tile's inline verdict, else its Review.
   const primaryId = rows.find(r => !r.ghost)?.d.id;
 
@@ -276,7 +354,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
           {data && summary.count > 0 && (
             <span style={{ fontFamily: font.body, ...type.caption, color: colors.textMuted, ...tabularNums }}>
               {heroOpen
-                ? (listed.length > 0 ? `${listed.length} more waiting` : 'No others waiting')
+                ? (summary.count - 1 > 0 ? `${summary.count - 1} more waiting` : 'No others waiting')
                 : `${summary.count} ${summary.count === 1 ? 'decision' : 'decisions'}`}{!heroOpen && summary.oldestLabel ? ` · ${summary.oldestLabel}` : ''}
             </span>
           )}
@@ -285,7 +363,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
               <Button colors={colors} type="button" size="regular" flashSuccess={false} onClick={() => void inbox.refresh()}>Retry</Button>
             ) : data ? (
               <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false}
-                aria-label="Open the decision inbox" onClick={() => { setFocusId(null); setOpen(true); }}>
+                aria-label="Open the decision inbox" onClick={() => { setFocusId(null); setHistoryOpen(false); setOpen(true); }}>
                 {summary.count > 1 ? `Review all ${summary.count}` : 'Open inbox'}
               </Button>
             ) : null}
@@ -299,7 +377,9 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
         ) : rows.length === 0 ? (
           <div data-testid="waiting-empty" style={{ paddingInline: space.xs }}>
             <div style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.text }}>
-              {heroOpen ? 'Nothing else is waiting. The decision above is the only one.' : 'Nothing is waiting for you.'}
+              {heroOpen
+                ? (summary.count - 1 > 0 ? `${summary.count - 1} more ${summary.count - 1 === 1 ? 'is' : 'are'} waiting. Open the inbox to see them.` : 'Nothing else is waiting. The decision above is the only one.')
+                : 'Nothing is waiting for you.'}
             </div>
             <div style={{ marginTop: space.sm, fontFamily: font.body, ...type.caption, color: summary.attention > 0 ? colors.warning : colors.textMuted }}>
               {summary.attention > 0
@@ -315,27 +395,30 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
             gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
             gridTemplateRows: 'minmax(0, 1fr)', gridAutoRows: 0,
           }}>
-            {rows.map(({ d }) => (
+            {rows.map(({ d, ghost }, i) => (
               <DecisionTile
                 key={d.id}
                 d={d}
                 agentName={agentName}
                 state={tiles[d.id]}
+                gone={ghost}
                 isPrimary={d.id === primaryId}
                 onHold={(action, index) => hold(d, action, index)}
-                index={rows.findIndex(r => r.d.id === d.id)}
+                index={i}
                 onUndo={() => undo(d.id)}
-                onReview={() => runViewTransition(() => { setFocusId(d.id); setOpen(true); }, { shared: {
+                onDismiss={() => patch(d.id, null)}
+                onReview={() => runViewTransition(() => { setFocusId(d.id); setHistoryOpen(false); setOpen(true); }, { shared: {
                   from: sectionRef.current?.querySelector<HTMLElement>(`[data-testid="waiting-tile-${d.id}"]`),
                   to: () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Decisions that need you"]'),
                 } })}
-                onFocusLost={() => sectionRef.current?.focus()}
+                onHistory={() => { setFocusId(null); setHistoryOpen(true); setOpen(true); }}
+                onFocusLost={focusNextTile}
               />
             ))}
           </div>
         )}
       </section>
-      {open && <DecisionInbox inbox={inbox} focusId={focusId} onClose={() => { setOpen(false); setFocusId(null); }} />}
+      {open && <DecisionInbox inbox={inbox} focusId={focusId} startInHistory={historyOpen} onClose={() => { setOpen(false); setFocusId(null); setHistoryOpen(false); }} />}
     </>
   );
 }
@@ -345,16 +428,22 @@ interface TileProps {
   index: number;
   agentName: string;
   state: TileState | undefined;
+  /** The decision has left the open list: this tile is a receipt or an outcome, not a decision. */
+  gone: boolean;
   isPrimary: boolean;
   onHold: (action: VerdictAction, index: number) => void;
   onUndo: () => void;
+  onDismiss: () => void;
   onReview: () => void;
+  onHistory: () => void;
   onFocusLost: () => void;
 }
 
 const decisionArrives = (id: string) => (t: ActivityTransition) => t.source === 'decisions' && t.type === 'start' && t.id === id;
+/** What makes a decision "the same one" again after a review started on it. */
+const revisionOf = (d: Decision) => `${d.status}|${d.staged_answer?.staged_at ?? ''}`;
 
-function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, onReview, onFocusLost }: TileProps) {
+function DecisionTile({ d, index, agentName, state, gone, isPrimary, onHold, onUndo, onDismiss, onReview, onHistory, onFocusLost }: TileProps) {
   const { colors } = useTheme();
   const accepts = useMemo(() => decisionArrives(d.id), [d.id]);
   const ref = useSurfaceMotion(`waiting-tile-${d.id}`, accepts);
@@ -365,19 +454,23 @@ function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, o
   const phase = state?.phase;
   const outcome = state?.outcome;
   const settled = outcome?.kind === 'receipt' || outcome?.kind === 'effect_error';
+  // Kept in a ref so the unmount effect below runs once, not on every card render.
+  const focusLost = useRef(onFocusLost);
+  focusLost.current = onFocusLost;
 
-  // Focus that was inside the tile follows it to the status line when the
-  // control it was on is replaced, so keyboard users are never dropped on <body>.
+  // Focus that was inside the tile follows it when the control it was on is
+  // replaced, so keyboard users are never dropped on <body>: to Undo during the
+  // hold (the one control that matters within 5 s), else to the status line.
   useLayoutEffect(() => {
     if (!hadFocus.current) return;
     const active = document.activeElement;
-    if (!root.current?.contains(active) || active === document.body) {
-      (status.current ?? root.current?.querySelector<HTMLElement>('button:not([disabled])'))?.focus();
-    }
+    if (root.current?.contains(active) && active !== document.body && phase !== 'held') return;
+    const undo = phase === 'held' ? root.current?.querySelector<HTMLElement>('[data-undo]') : null;
+    (undo ?? status.current ?? root.current?.querySelector<HTMLElement>('button:not([disabled])'))?.focus({ preventScroll: true });
   }, [phase, outcome?.kind]);
   useEffect(() => () => {
-    if (hadFocus.current && (document.activeElement === document.body || document.activeElement === null)) onFocusLost();
-  }, [onFocusLost]);
+    if (hadFocus.current && (document.activeElement === document.body || document.activeElement === null)) focusLost.current();
+  }, []);
 
   const statusText = (() => {
     if (phase === 'held') return `${state!.action.label}, not sent yet. Undo within ${INLINE_HOLD_MS / 1000} seconds.`;
@@ -388,12 +481,19 @@ function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, o
       case 'reviewing': return 'Review started. An independent review is running first; nothing has landed.';
       case 'refused': return `Not sent: ${outcome.reason ?? 'the hub refused it.'}`;
       case 'conflict': return `Not sent: ${outcome.reason ?? 'it changed elsewhere. Open it to see where it stands.'}`;
-      case 'failed': return 'Not sent: the answer could not be sent. Try again.';
+      case 'failed': return gone
+        ? "Couldn't confirm the hub received it. It is no longer waiting, so it may have gone through. Check the history."
+        : "Couldn't confirm the hub received it. Check the inbox before answering again.";
+      case 'elsewhere': return `Answered elsewhere — your ${outcome.label} was not sent.`;
       default: return null;
     }
   })();
-  const bad = outcome?.kind === 'effect_error' || outcome?.kind === 'refused' || outcome?.kind === 'conflict' || outcome?.kind === 'failed';
+  const bad = outcome?.kind === 'effect_error' || outcome?.kind === 'refused' || outcome?.kind === 'conflict' || outcome?.kind === 'failed' || outcome?.kind === 'elsewhere';
   const shakeSignal = outcome?.kind === 'refused' ? `refused:${outcome.reason ?? ''}` : outcome?.kind === 'failed' ? 'failed' : null;
+  // After a 202 the decision stays open with a review running: Approve is not
+  // offered again until the decision itself has changed. After a throw the
+  // outcome is unknown: no blind second send either.
+  const answerable = !!action && !(outcome?.kind === 'reviewing' && state && revisionOf(d) === revisionOf(state.snapshot)) && outcome?.kind !== 'failed';
 
   return (
     <article
@@ -403,7 +503,13 @@ function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, o
       data-outcome={outcome?.kind ?? (phase ?? 'open')}
       className={state?.leaving ? 'pa-receipt-out' : outcome?.kind === 'receipt' ? 'pa-receipt-in' : undefined}
       onFocus={() => { hadFocus.current = true; }}
-      onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false; }}
+      onBlur={e => {
+        const target = e.target;
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) { hadFocus.current = false; return; }
+        // Focus went nowhere (a click on blank page): that is the owner moving
+        // on, unless the control was just replaced under them (it is gone).
+        if (!e.relatedTarget) queueMicrotask(() => { if (target.isConnected && document.activeElement === document.body) hadFocus.current = false; });
+      }}
       style={{
         minWidth: 0, minHeight: 0, boxSizing: 'border-box', display: 'flex', flexDirection: 'column',
         gap: space.sm, padding: space.xl, borderRadius: radius.lg, background: colors.fillSubtle,
@@ -419,7 +525,7 @@ function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, o
         fontFamily: font.display, fontSize: textSize.body, fontWeight: 600, lineHeight: 1.3, color: colors.text,
         overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere',
       }}>{d.headline}</div>
-      {!settled && (
+      {!settled && !gone && (
         <div style={{
           flex: 1, minHeight: 0, fontFamily: font.body, ...type.caption, lineHeight: 1.35, color: colors.textMuted,
           overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere',
@@ -431,7 +537,7 @@ function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, o
           live="polite"
           data-testid={`waiting-status-${d.id}`}
           style={{
-            fontFamily: font.body, ...type.caption, lineHeight: 1.35, flex: settled ? 1 : undefined,
+            fontFamily: font.body, ...type.caption, lineHeight: 1.35, flex: settled || gone ? 1 : undefined,
             color: bad ? colors.warning : colors.textMuted, overflowWrap: 'anywhere',
           }}
         >
@@ -443,22 +549,34 @@ function DecisionTile({ d, index, agentName, state, isPrimary, onHold, onUndo, o
       )}
       <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexShrink: 0 }}>
         {phase === 'held' ? (
-          <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false} onClick={onUndo}>Undo</Button>
-        ) : phase === 'sending' ? null : settled ? (
+          <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false} data-undo=""
+            aria-label={`Undo: ${state!.action.label}, ${d.headline}`} onClick={onUndo}>Undo</Button>
+        ) : phase === 'sending' ? null : gone ? (
+          outcome?.kind === 'receipt' ? null : (
+            <>
+              {(outcome?.kind === 'effect_error' || outcome?.kind === 'failed' || outcome?.kind === 'conflict') && (
+                <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false}
+                  aria-label={`Open history: ${d.headline}`} onClick={onHistory}>Open history</Button>
+              )}
+              <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false}
+                aria-label={`Dismiss: ${d.headline}`} onClick={onDismiss}>Dismiss</Button>
+            </>
+          )
+        ) : settled ? (
           outcome?.kind === 'effect_error' ? (
             <Button colors={colors} type="button" size="regular" variant="ghost" flashSuccess={false}
               aria-label={`Review: ${d.headline}`} onClick={onReview}>Open in Review</Button>
           ) : null
         ) : (
           <>
-            {action && (
+            {answerable && action && (
               <Button colors={colors} type="button" size="regular" variant={isPrimary ? 'primary' : 'ghost'}
                 flashSuccess={false} aria-label={`${action.label}: ${d.headline}`} onClick={() => onHold(action, index)}>
                 {action.label}
               </Button>
             )}
             <Button colors={colors} type="button" size="regular"
-              variant={!action && isPrimary ? 'primary' : 'ghost'} flashSuccess={false}
+              variant={!answerable && isPrimary ? 'primary' : 'ghost'} flashSuccess={false}
               aria-label={`Review: ${d.headline}`} onClick={onReview}>
               Review
             </Button>

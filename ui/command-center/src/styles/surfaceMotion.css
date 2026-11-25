@@ -135,8 +135,14 @@
 .pa-light.is-static { transition-duration: 0.001ms; }
 
 /* A focus sink is somewhere focus is moved to by script (a status line, a card)
-   so it is never dropped on <body>. It is not a control: no ring. */
+   so it is never dropped on <body>. It is not a control, so a pointer click
+   shows nothing, but focus placed by the keyboard path shows the same quiet
+   ring as every control (WCAG 2.4.7). */
 [data-focus-sink]:focus { outline: none; }
+[data-focus-sink]:focus-visible {
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, currentColor);
+  outline-offset: calc(-1 * var(--pa-focus-width, 3px));
+}
 /* The Undo hold's drain: a finite 5 s scale of a 2px bar, started by the
    owner's own click. Reduce Motion states the deadline in words only. */
 .pa-hold-bar {

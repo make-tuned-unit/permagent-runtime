@@ -36,6 +36,7 @@ import { useOrchestratorName } from '../world/shared/useOrchestratorName';
 import { useDashboardInsights } from './cards/useDashboardInsights';
 import { useDecisions } from './decisions/useDecisions';
 import { DecisionInbox } from './decisions/DecisionInbox';
+import { useHeldElsewhere } from './decisions/DecisionReview.heldStore';
 import { decisionsClient } from './decisions/client';
 import { feedActivity } from '../common/useSurfaceMotion';
 import { pressable } from '../common/pressable';
@@ -289,7 +290,9 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   const configured = useOrchestratorName();
   const agentName = persona?.display_name ?? configured ?? 'Your agent';
   const decisions = useDecisions();
-  const decision = pickLeadDecision(decisions.data?.decisions, insights);
+  // A decision a tile is holding (or sending) an answer for is not offered again here.
+  const heldOnPage = useHeldElsewhere();
+  const decision = pickLeadDecision(decisions.data?.decisions.filter(d => !heldOnPage.has(d.id)), insights);
   usePublishHeroDecision(decision?.id ?? null);
   const brief = useMemo(() => (decision ? { id: decision.id, goalId: decision.goal_id, projectId: decision.project_id } as DecisionBrief : null), [decision?.id, decision?.goal_id, decision?.project_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const { evidence, loading: evidenceLoading } = useHeroEvidence(brief);

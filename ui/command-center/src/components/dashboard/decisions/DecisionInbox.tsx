@@ -40,6 +40,8 @@ interface Props {
   placement?: 'center' | 'contained';
   /** Open on this decision instead of the first in the queue (a tile's Review). */
   focusId?: string | null;
+  /** Open on the history of handled decisions (a receipt whose decision is already resolved). */
+  startInHistory?: boolean;
 }
 
 /** Focusable controls, for trapping Tab inside a dialog stacked on this one. */
@@ -55,7 +57,7 @@ const quietLink = (colors: ReturnType<typeof useTheme>['colors']): CSSProperties
   fontFamily: font.body, fontSize: type.caption.fontSize,
 } as CSSProperties);
 
-export function DecisionInbox({ inbox, onClose, placement = 'center', focusId }: Props) {
+export function DecisionInbox({ inbox, onClose, placement = 'center', focusId, startInHistory = false }: Props) {
   const { colors } = useTheme();
   const goalDetail = useCommandCenter(state => state.goalDetail);
   const { data, loading, error } = inbox;
@@ -64,7 +66,7 @@ export function DecisionInbox({ inbox, onClose, placement = 'center', focusId }:
   const configuredName = useOrchestratorName();
   const agentName = persona?.display_name ?? configuredName ?? 'Your agent';
   const review = useDecisionReviewState(inbox, agentName, focusId);
-  const [view, setView] = useState<'list' | 'history'>('list');
+  const [view, setView] = useState<'list' | 'history'>(startInHistory ? 'history' : 'list');
   const [historyFilter, setHistoryFilter] = useState<'agent' | 'all'>('all');
   const [history, setHistory] = useState<HistoryItem[] | null>(null);
   /** A failed history read must not render as an empty audit trail. */
@@ -76,6 +78,8 @@ export function DecisionInbox({ inbox, onClose, placement = 'center', focusId }:
       setHistory(await inbox.loadHistory());
     } catch { setHistoryError(true); }
   }, [inbox]);
+
+  useEffect(() => { if (startInHistory) void loadHistory(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openHistory = useCallback(async (filter: 'agent' | 'all') => {
     setHistoryFilter(filter);
