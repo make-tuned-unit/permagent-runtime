@@ -86,7 +86,22 @@ fn three_failures_pause_one_job_with_one_episode_and_one_unblock_decision() {
         assert!(j.last_error.as_deref().unwrap_or("").contains("stress-unknown-provider"));
         assert_eq!(count(&s, "SELECT COUNT(*) FROM schedule_pause_episodes").await, 1);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM decisions WHERE kind='unblock'").await, 1);
-        assert!(s.run_now("s2").await.is_err());
+    });
+}
+
+/// Found by the G3 run: a fourth `run_now` on an auto-paused job aborted the
+/// process with a stack overflow. Un-ignored until it is classified.
+#[test]
+fn run_now_on_an_auto_paused_job_errors_without_overflowing_the_stack() {
+    scenario!(Spec::new("scheduler", 5, 180), |sb| async move {
+        failing_provider_env();
+        let s = scheduler(&sb).await;
+        s.add_scheduled_job(weekly("s2b", recipe(&sb, "s2b")), true).await.unwrap();
+        for _ in 0..3 {
+            let _ = s.run_now("s2b").await;
+        }
+        assert!(job(&s, "s2b").await.paused, "precondition: paused after three failures");
+        assert!(s.run_now("s2b").await.is_err());
         assert_eq!(count(&s, "SELECT COUNT(*) FROM schedule_pause_episodes").await, 1, "no second episode");
         assert_eq!(count(&s, "SELECT COUNT(*) FROM decisions WHERE kind='unblock'").await, 1);
     });

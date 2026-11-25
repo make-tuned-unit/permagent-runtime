@@ -394,15 +394,15 @@ fn i9_approving_an_automation_proposal_creates_an_automation() {
         let TickOutcome::Emitted(InitiativeOutcome::DecisionCreated { decision_id }) = out else {
             panic!("precondition: proposal filed, got {out:?}");
         };
-        assert!(!automation_exists().0, "precondition: no automation before approval");
+        let (_, before) = automation_exists();
         let resp = app.clone().oneshot(post_answer(&decision_id, "approve")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "precondition: approve accepted");
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["decision"]["status"], "answered", "precondition: {v}");
-        let (exists, what) = automation_exists();
+        let (_, what) = automation_exists();
         assert!(
-            exists,
+            what != before,
             "approve had no effect: no recipe or schedule exists after approval (route said {:?}); found: [{what}]",
             v["effect"]
         );

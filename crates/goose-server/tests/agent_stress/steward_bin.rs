@@ -80,6 +80,7 @@ async fn setup(sb: &Sandbox, root: &Path) -> Fx {
     sb.script_shim("gh", "exit 1");
     let state = AppState::new(true).await.unwrap();
     let pool = state.session_manager().pool_clone().await.unwrap();
+    permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
     let fx = Fx { state, pool };
     add_project(&fx, root).await;
     fx

@@ -23,6 +23,7 @@ fn a_missing_scanner_and_dead_docker_is_one_loud_briefing_and_touches_nothing() 
         std::env::set_var("PERMAGENT_DOCKER_BIN", &fake_docker);
         let state = AppState::new(true).await.unwrap();
         let pool = state.session_manager().pool_clone().await.unwrap();
+        permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
         let root = sb.work_dir().join("proj");
         std::fs::create_dir_all(&root).unwrap();
         projects::create_project(
