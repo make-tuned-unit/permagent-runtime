@@ -14,10 +14,19 @@ const STOPWORDS: &[&str] = &[
     "was", "were", "did", "do", "you", "have", "has", "any", "some", "latest", "newest", "recent",
 ];
 
+/// Longest query, in characters, that is searched.
+pub const MAX_QUERY_CHARS: usize = 256;
+/// Most distinct terms a search matches on.
+pub const MAX_TERMS: usize = 12;
+
 /// Lower-cased search terms of a query: alphanumeric runs of two or more
 /// characters, stopwords removed, duplicates dropped. If every word is a
 /// stopword the raw words are kept so a query is never silently emptied.
 pub fn search_terms(query: &str) -> Vec<String> {
+    // A model (or a pasted transcript) can hand over a paragraph. Cap what the
+    // scan has to match: the first MAX_QUERY_CHARS characters, at most
+    // MAX_TERMS distinct terms.
+    let query: String = query.chars().take(MAX_QUERY_CHARS).collect();
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
@@ -36,6 +45,7 @@ pub fn search_terms(query: &str) -> Vec<String> {
             }
         }
     }
+    out.truncate(MAX_TERMS);
     out
 }
 
@@ -58,8 +68,8 @@ pub fn relevance(terms: &[String], title: &str, body: &str) -> f64 {
     (got / (2.0 * terms.len() as f64)).min(1.0)
 }
 
-/// Recency in `0.0..=1.0`: 1.0 now, 0.5 at two weeks, and so on. Unparseable
-/// or future timestamps count as "now" rather than being punished.
+/// Recency in `0.0..=1.0`: 1.0 now, 0.5 at two weeks, and so on. A future
+/// timestamp counts as "now"; an unparseable one scores 0.0.
 pub fn recency(when: &str, now: DateTime<Utc>) -> f64 {
     let Ok(parsed) = DateTime::parse_from_rfc3339(when) else {
         return 0.0;
@@ -103,6 +113,16 @@ mod tests {
             search_terms("the newest note"),
             vec!["the", "newest", "note"]
         );
+    }
+
+    #[test]
+    fn a_long_query_is_cut_to_a_bounded_number_of_terms() {
+        let long: String = (0..400).map(|i| format!("word{i} ")).collect();
+        let terms = search_terms(&long);
+        assert_eq!(terms.len(), MAX_TERMS);
+        // The text past the character cap is never looked at.
+        let tail = format!("{}zebraquux", "a ".repeat(MAX_QUERY_CHARS));
+        assert!(!search_terms(&tail).contains(&"zebraquux".to_string()));
     }
 
     #[test]

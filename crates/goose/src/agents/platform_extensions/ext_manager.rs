@@ -936,7 +936,7 @@ const RECENT_MEMORY_IDS_MAX: usize = 400;
 /// A prefix shorter than this is too likely to collide to resolve.
 const MIN_MEMORY_ID_PREFIX: usize = 6;
 
-fn note_shown_memory(id: &str, key: &str) {
+pub(crate) fn note_shown_memory(id: &str, key: &str) {
     if let Ok(mut recent) = recent_memory_ids().lock() {
         recent.retain(|(i, _)| i != id);
         recent.push_back((id.to_string(), key.to_string()));
@@ -969,7 +969,7 @@ fn normalise_memory_ref(raw: &str) -> String {
 }
 
 /// The single recently-shown id that starts with `prefix`, if exactly one does.
-fn resolve_memory_prefix(prefix: &str) -> Option<String> {
+pub(crate) fn resolve_memory_prefix(prefix: &str) -> Option<String> {
     if prefix.chars().count() < MIN_MEMORY_ID_PREFIX {
         return None;
     }
