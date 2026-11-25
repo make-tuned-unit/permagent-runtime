@@ -62,6 +62,21 @@ const DECISIONS = {
     created_at: ago(42), resolved_at: null,
     summary: 'Aria wants to clear the build cache and rebuild so the export fix can be checked against a clean build. It only touches the build folder inside Harbor Notes.',
   }),
+  pick: () => ({
+    id: 'dec-pick', kind: 'choice', goal_id: 'goal-offline', project_id: 'proj-harbor', tier: 2,
+    headline: 'Pick the export format', detail: '',
+    payload: { options: [{ id: 'csv', label: 'Use CSV' }, { id: 'json', label: 'Use JSON' }], default: 'csv' },
+    rank: 1, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+    created_at: ago(190), resolved_at: null, goal_title: 'Export for Harbor Notes',
+    summary: 'Aria needs to know which format the export should use. CSV opens in any spreadsheet; JSON keeps nesting.',
+  }),
+  config: () => ({
+    id: 'dec-config', kind: 'config_change_proposal', goal_id: null, project_id: null, tier: 2,
+    headline: 'Change the autonomy mode', detail: '',
+    payload: { key: 'GOOSE_MODE', value: 'auto', rationale: 'Aria asks to run tools without asking each time, to finish the build faster.' },
+    rank: 2, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+    created_at: ago(30), resolved_at: null,
+  }),
   lantern: () => ({
     id: 'dec-lantern', kind: 'approve_review', goal_id: 'goal-lantern', project_id: 'proj-lantern', tier: 2,
     headline: 'Lantern Cafe opening hours page is ready', detail: '', payload: {}, rank: 3, status: 'open',
@@ -259,7 +274,7 @@ const toFinance = async (page) => {
 
 // ---- scenarios -------------------------------------------------------------------------------
 
-const approveBtn = (page, headline) => page.getByRole('button', { name: new RegExp(`^(Accept work|Allow|Approve)[^:]*: ${headline}`) }).first();
+const approveBtn = (page, headline) => page.getByRole('button', { name: new RegExp(`^(Use CSV|Accept work|Allow|Approve)[^:]*: ${headline}`) }).first();
 const SCENARIOS = {
   // idle -> running -> stale -> recovered
   lifecycle: {
@@ -281,39 +296,39 @@ const SCENARIOS = {
   },
   // approve, then Undo
   undo: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()] }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()] }),
     run: async (page, fx) => {
       await page.waitForTimeout(1200);
-      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(1900);
+      await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(1900);
       await page.getByRole('button', { name: /^Undo$/ }).click(); await page.waitForTimeout(1500);
     },
   },
   // approve -> receipt on confirmation
   receipt: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'ok' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()], answer: 'ok' }),
     run: async (page) => {
       await page.waitForTimeout(1000);
-      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
+      await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
     },
   },
   effect_error: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'effect_error' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()], answer: 'effect_error' }),
     run: async (page) => {
       await page.waitForTimeout(1000);
-      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
+      await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
     },
   },
   reviewing: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'reviewing' }),
-    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()], answer: 'reviewing' }),
+    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
   },
   refused: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'refused' }),
-    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()], answer: 'refused' }),
+    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
   },
   conflict: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'conflict' }),
-    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()], answer: 'conflict' }),
+    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
   },
 
   // the hero's decision is not repeated: the row says how many MORE are waiting
@@ -382,15 +397,31 @@ const SCENARIOS = {
       await page.keyboard.press('Escape'); await page.waitForTimeout(1200);
     },
   },
+  // A settings-change proposal is never one click: its tile offers Review only, and Review says what it would change
+  'config-change': {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.config()], digest: FINISHED }),
+    run: async (page) => {
+      await page.waitForTimeout(1800);
+      const buttons = await page.locator('[data-testid="waiting-tile-dec-config"] button').allTextContents();
+      const inline = buttons.some(b => !/^Review$/.test(b.trim()));
+      manifest.notes.push(`config-change: tile buttons=${JSON.stringify(buttons)} inline=${inline}`); console.log('  config-change tile buttons:', JSON.stringify(buttons), 'inline:', inline);
+      if (inline) process.exitCode = 1;
+      await page.getByRole('button', { name: /^Review: Change the autonomy mode/ }).first().click(); await page.waitForTimeout(2400);
+      const dialog = (await page.locator('[role="dialog"]').first().textContent().catch(() => '')) ?? '';
+      console.log('  config-change review shows:', JSON.stringify(dialog.slice(0, 160)));
+      await page.waitForTimeout(1200);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(1200);
+    },
+  },
   // Allow is held, then the same decision is answered elsewhere: nothing is sent, and the tile says so
   'answered-elsewhere': {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'ok' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()], answer: 'ok' }),
     run: async (page, fx, hub) => {
       await page.waitForTimeout(1000);
-      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(1600);               // held, Undo showing
-      fx.decisions = fx.decisions.filter(d => d.id !== 'dec-offline'); pushEvent(hub, 'decision_resolved'); // answered on another device
+      await approveBtn(page, 'Pick the export format').click(); await page.waitForTimeout(1600);               // held, Undo showing
+      fx.decisions = fx.decisions.filter(d => d.id !== 'dec-pick'); pushEvent(hub, 'decision_resolved'); // answered on another device
       await page.waitForTimeout(2600);
-      const text = (await page.locator('[data-testid="waiting-status-dec-offline"]').textContent().catch(() => '')) ?? '';
+      const text = (await page.locator('[data-testid="waiting-status-dec-pick"]').textContent().catch(() => '')) ?? '';
       await page.waitForTimeout(4200);                                                                  // past the 5 s hold: still nothing sent
       const ok = /Answered elsewhere/.test(text) && fx.answers.length === 0;
       manifest.notes.push(`answered-elsewhere: status="${text.trim()}" answersSent=${fx.answers.length} ok=${ok}`); console.log('  answered-elsewhere status:', JSON.stringify(text.trim()), 'answers sent:', fx.answers.length);
@@ -400,10 +431,10 @@ const SCENARIOS = {
   },
   // the cursor light on a card
   light: {
-    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()] }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick()] }),
     run: async (page) => {
       await page.waitForTimeout(1000);
-      const box = await page.locator('[data-testid="waiting-tile-dec-offline"]').boundingBox();
+      const box = await page.locator('[data-testid="waiting-tile-dec-pick"]').boundingBox();
       await page.mouse.move(box.x - 30, box.y + box.height / 2);
       await page.mouse.move(box.x + 30, box.y + 26, { steps: 8 });
       await page.mouse.move(box.x + box.width - 40, box.y + 30, { steps: 24 });
@@ -452,7 +483,7 @@ Object.assign(SCENARIOS, {
       await sse(page, frameMsg('assistant', [toolReq('tcC', 'developer__shell', { command: 'rm -rf build/cache && npm run build' })])); await page.waitForTimeout(600);
       await sse(page, frameMsg('assistant', [{ type: 'toolConfirmationRequest', id: 'tcC', toolName: 'developer__shell', arguments: { command: 'rm -rf build/cache && npm run build' }, prompt: null }])); await page.waitForTimeout(2400);
       const card = (await page.locator('[data-testid="tool-call"]').last().textContent()) ?? ''; const state = await page.locator('[data-testid="tool-call"]').last().getAttribute('data-tool-state');
-      const ok = /Waiting for your approval/.test(card) && !/Running/.test(card) && state === 'awaiting-approval';
+      const ok = /Approval requested/.test(card) && !/Running/.test(card) && state === 'awaiting-approval';
       manifest.notes.push(`chat-approval: card="${card.trim()}" state=${state} ok=${ok}`); console.log('  chat-approval card:', JSON.stringify(card.trim()), state);
       if (!ok) process.exitCode = 1;
       await sse(page, frameMsg('user', [toolRes('tcC', 'build ok')], 'u-res')); await page.waitForTimeout(1800);
@@ -537,10 +568,10 @@ async function shoot(page, theme, id) {
 async function shots() {
   for (const theme of ['dark', 'aurora', 'silver']) {
     // resting: running work AND a decision; pending: an approval held; error: the follow-up failed
-    let fx = makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review(), DECISIONS.lantern()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED, answer: 'effect_error' });
+    let fx = makeFx({ decisions: [DECISIONS.shell(), DECISIONS.pick(), DECISIONS.lantern()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED, answer: 'effect_error' });
     let o = await open({ theme, fx });
     await shoot(o.page, theme, 'resting');
-    await approveBtn(o.page, 'Offline mode').click(); await o.page.waitForTimeout(900);
+    await approveBtn(o.page, 'Pick the export format').click(); await o.page.waitForTimeout(900);
     await shoot(o.page, theme, 'pending');
     await o.page.waitForTimeout(5400); await o.page.waitForTimeout(500);
     await shoot(o.page, theme, 'error-effect');

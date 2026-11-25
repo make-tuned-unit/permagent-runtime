@@ -66,7 +66,7 @@ import { ageLabel, kindLabel, plainCause } from '../decisions/decisionEvidence';
 import { summarizeDecisions } from '../decisions/summary';
 import { forgetHold, markTileHold, releaseTileHold, rememberHold } from '../decisions/DecisionReview.heldStore';
 import { KEEPALIVE_BUDGET } from '../decisions/DecisionReview.undo';
-import type { Decision } from '../decisions/types';
+import { checkApprovalOf, recommendedChoiceId, type Decision } from '../decisions/types';
 import { usePersona } from '../../settings/useSettings';
 import { useOrchestratorName } from '../../world/shared/useOrchestratorName';
 import { cardAttrs, cardSurface } from '../../common/Card';
@@ -78,25 +78,32 @@ export const INLINE_HOLD_MS = 5000;
 export const RECEIPT_MS = 6000;
 const MAX_TILES = 3;
 
-/** Kinds that grant a permission. The tile cannot show what they would run, so it never sends them. */
-const PERMISSION_KINDS: ReadonlySet<string> = new Set(['tool_approval', 'session_gate', 'risk_gate']);
+/**
+ * The ONLY kinds a tile may answer itself: a "pick an option" choice, whose
+ * answer has no side effect beyond recording the choice. Everything else opens
+ * Review: Accept work, a settings change, Switch model, any permission or gate,
+ * and any kind this list does not know. It is an allowlist on purpose, so a new
+ * kind defaults to the safe path.
+ */
+export const INLINE_KINDS: ReadonlySet<string> = new Set(['choice']);
 
-/** The verdict a tile may send itself: a plain, reversible primary on a
- *  decision whose whole consequence the tile can state. A permission request
- *  (a tool call, a session gate, a risk gate), anything carrying a security
- *  note, and anything with tool arguments is Review only: the owner reads the
- *  command before allowing it. */
+/** The verdict a tile may send itself. A choice offers its recommended option (the hub's
+ *  `default`), and only when the hub names one and it is a plain click. A command
+ *  approval (a choice carrying `check_approval`), a security note, and tool
+ *  arguments are never inline. */
 export function inlineAction(d: Decision, agentName: string): VerdictAction | null {
+  if (!INLINE_KINDS.has(d.kind)) return null;
   if (d.approveStartsReview) return null;
-  if (PERMISSION_KINDS.has(d.kind)) return null;
+  if (checkApprovalOf(d)) return null;
   const payload = d.payload as { security_message?: unknown } | null;
   if (payload && payload.security_message !== undefined && payload.security_message !== null && payload.security_message !== '') return null;
   if (toolArgumentsText(d) !== null) return null;
   const plan = decisionPlan(d, agentName);
   if (!plan.answerable) return null;
-  const primary = plan.actions.find(a => a.role === 'primary');
-  if (!primary || !primary.body || primary.field || primary.confirm) return null;
-  return primary;
+  const rec = recommendedChoiceId(d);
+  const pick = rec ? plan.actions.find(a => a.body?.choice_id === rec) : undefined;
+  if (!pick || !pick.body || pick.field || pick.confirm) return null;
+  return pick;
 }
 
 /** What happened to a verdict the owner sent, in the hub's own terms. */

@@ -38,7 +38,8 @@ import { motionCoordinator, resetSurfaceActivity } from '../../common/useSurface
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const dec = (id: string, over: Partial<Decision> = {}): Decision => ({
-  id, kind: 'approve_review', goal_id: 'g', project_id: 'p', tier: 2, headline: `Review ${id}`, detail: 'd', payload: {},
+  id, kind: 'choice', goal_id: 'g', project_id: 'p', tier: 2, headline: `Review ${id}`, detail: 'd',
+  payload: { options: [{ id: 'csv', label: 'Use CSV' }, { id: 'json', label: 'Use JSON' }], default: 'csv' },
   rank: 1, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
   created_at: new Date(Date.now() - 3 * 3600_000).toISOString(), resolved_at: null, ...over,
 });

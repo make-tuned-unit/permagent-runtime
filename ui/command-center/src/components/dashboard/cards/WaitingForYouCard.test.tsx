@@ -24,7 +24,8 @@ import { resetHeroDecision, usePublishHeroDecision } from '../heroDecision';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const dec = (id: string, over: Partial<Decision> = {}): Decision => ({
-  id, kind: 'approve_review', goal_id: 'g', project_id: 'p', tier: 2, headline: `Review ${id}`, detail: 'd', payload: {},
+  id, kind: 'choice', goal_id: 'g', project_id: 'p', tier: 2, headline: `Review ${id}`, detail: 'd',
+  payload: { options: [{ id: 'csv', label: 'Use CSV' }, { id: 'json', label: 'Use JSON' }], default: 'csv' },
   rank: 1, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
   created_at: new Date(Date.now() - 3 * 3600_000).toISOString(), resolved_at: null, ...over,
 });
@@ -104,6 +105,30 @@ describe('permission requests are never one-click', () => {
     expect(inlineAction(dec('a2', { kind: 'session_gate', payload: { input: { command: 'ls' } } }), 'Aria')).toBeNull();
     // and a plain one with neither still can
     expect(inlineAction(dec('plain'), 'Aria')).toBeTruthy();
+  });
+});
+
+describe('only a low-stakes choice may be answered from a tile (allowlist)', () => {
+  it('a choice with a recommended option has an inline action', () => {
+    const a = inlineAction(dec('c'), 'Aria');
+    expect(a).toMatchObject({ label: 'Use CSV', body: { answer: 'choice', choice_id: 'csv' } });
+  });
+  it.each([
+    ['config_change_proposal', { key: 'GOOSE_MODE', value: 'auto', rationale: 'faster' }],
+    ['approve_review', {}],
+    ['model_upgrade', {}],
+    ['automation_proposal', {}],
+    ['file_to_project', {}],
+    ['a_kind_nobody_has_heard_of', {}],
+  ])('%s opens Review: no inline action', (kind, payload) => {
+    expect(inlineAction(dec('x', { kind, payload }), 'Aria')).toBeNull();
+    fixture.data!.decisions = [dec('x', { kind, payload })];
+    render();
+    expect([...host.querySelectorAll('[data-testid="waiting-tile-x"] button')].map(b => b.textContent)).toEqual(['Review']);
+  });
+  it('a choice with no recommended option, or one that is a command approval, is Review only', () => {
+    expect(inlineAction(dec('n', { payload: { options: [{ id: 'a', label: 'A' }] } }), 'Aria')).toBeNull();
+    expect(inlineAction(dec('k', { payload: { options: [{ id: 'approve-once', label: 'Allow once' }], default: 'approve-once', proposal: 'check_approval', check_approval: { command: 'npm test', cwd: '/p', reason: 'r', tier: 't', project_id: 'p' } } }), 'Aria')).toBeNull();
   });
 });
 
