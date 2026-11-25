@@ -314,6 +314,11 @@ interface CommandCenterStore {
   /** Unsent composer content survives dock unmounts in this window. */
   chatDraft: { text: string; files: File[] };
   setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
+  /** An outside write to the composer ("Ask about this"). The composer reads
+   *  `chatDraft` only when it mounts, so a dock that is already open needs to
+   *  be told: it applies `text` whenever `nonce` changes. */
+  chatDraftInsert: { text: string; nonce: number } | null;
+  insertChatDraft: (text: string) => void;
   /** Main-window signal: open the dock once the detached window is gone. */
   chatReturnPending: boolean;
   chatSessionId: string | null;
@@ -1339,6 +1344,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   chatMessages: [],
   chatDraft: { text: '', files: [] },
   setChatDraft: (patch) => set(s => ({ chatDraft: { ...s.chatDraft, ...patch } })),
+  chatDraftInsert: null,
+  insertChatDraft: (text) => set(s => ({
+    chatDraft: { ...s.chatDraft, text },
+    chatDraftInsert: { text, nonce: (s.chatDraftInsert?.nonce ?? 0) + 1 },
+  })),
   chatReturnPending: false,
   chatSessionId: (() => {
     try { return localStorage.getItem('permagent-chat-session-id'); } catch { return null; }

@@ -13,6 +13,6 @@ export function askAbout(question: string): void {
   const state = useCommandCenter.getState();
   const existing = state.chatDraft?.text ?? '';
   // A second click must not stack the same question again.
-  if (!existing.includes(question)) state.setChatDraft({ text: [existing, question].filter(Boolean).join('\n\n') });
+  if (!existing.includes(question)) state.insertChatDraft([existing, question].filter(Boolean).join('\n\n'));
   state.openChatDock();
 }

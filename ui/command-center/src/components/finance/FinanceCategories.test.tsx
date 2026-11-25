@@ -49,10 +49,10 @@ it('a category with no recent lines says so instead of an empty list', () => {
   expect(host.querySelector('[data-testid="finance-category-evidence"]')!.textContent).toContain('None of the recent lines');
 });
 it('Ask about this prefills the chat draft and opens the chat, sending nothing', () => {
-  const openChatDock = vi.fn(); const setChatDraft = vi.fn();
-  vi.spyOn(useCommandCenter, 'getState').mockReturnValue({ chatDraft: { text: '' }, openChatDock, setChatDraft } as never);
+  const openChatDock = vi.fn(); const insertChatDraft = vi.fn();
+  vi.spyOn(useCommandCenter, 'getState').mockReturnValue({ chatDraft: { text: '' }, openChatDock, insertChatDraft } as never);
   show('Groceries');
   act(() => (host.querySelector('[data-testid="ask-agent"]') as HTMLElement).click());
-  expect(setChatDraft).toHaveBeenCalledWith({ text: expect.stringContaining('Groceries spending') });
+  expect(insertChatDraft).toHaveBeenCalledWith(expect.stringContaining('Groceries spending'));
   expect(openChatDock).toHaveBeenCalled();
 });
