@@ -81,12 +81,23 @@ describe('ToolResult never claims more than the data', () => {
     expect(container.textContent).not.toContain('Running');
     act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
   });
-  it('a live call parked for approval says so and is not Running', async () => {
+  it('a live call parked for approval says so (in words that stay true) and is not Running', async () => {
     const { useCommandCenter } = await import('../../lib/store');
     act(() => { useCommandCenter.setState({ isStreaming: true } as never); });
     act(() => { root.render(<ToolResult call={{ id: 'a', name: 'developer__shell', arguments: {}, live: true, awaitingApproval: true }} activityId="m:a" />); });
     expect(state()).toBe('awaiting-approval');
-    expect(container.textContent).toContain('Waiting for your approval');
+    expect(container.textContent).toContain('Approval requested');
+    expect(container.textContent).not.toContain('Running');
+    act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
+  });
+  it('after an Error ends a turn, its result-less call never reads Running in the NEXT turn', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ isStreaming: true, _streamingMessageId: 'live-1', chatMessages: [{ id: 'live-1', role: 'assistant', content: '', timestamp: new Date().toISOString(), tool_calls: [{ id: 'z', name: 'developer__shell', arguments: {}, live: true }] }] } as never); });
+    act(() => { useCommandCenter.getState().handleSessionEvent({ type: 'Error', error: 'boom' } as never); });
+    act(() => { useCommandCenter.setState({ isStreaming: true } as never); }); // a later turn streams
+    const old = useCommandCenter.getState().chatMessages[0].tool_calls![0];
+    act(() => { root.render(<ToolResult call={old} activityId="live-1:z" />); });
+    expect(state()).toBe('unknown');
     expect(container.textContent).not.toContain('Running');
     act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
   });

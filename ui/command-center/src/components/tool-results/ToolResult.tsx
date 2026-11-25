@@ -88,7 +88,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
   const hasResult = call.result !== undefined;
   // "Running" is claimed only for a call that arrived on the live stream of the
   // turn in flight (`live`). A call from history with no result says nothing,
-  // and one parked for the owner's approval says exactly that.
+  // and one parked for the owner's approval says so in words that stay true after the owner answers (the stream carries no "approved" signal, so it never claims Running or Waiting).
   const streaming = useCommandCenter(s => !!s.isStreaming);
   const liveCall = !hasResult && streaming && call.live === true && activityId !== undefined;
   const awaiting = liveCall && call.awaitingApproval === true;
@@ -162,7 +162,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
               ? <FiCheck size={11} className="shrink-0" aria-label="Done" style={{ color: colors.success }} />
               : <FiX size={11} className="shrink-0" aria-label="Failed" style={{ color: colors.danger }} />
           ) : awaiting ? (
-            <span className="text-pa-micro" style={{ color: colors.textMuted }}>Waiting for your approval</span>
+            <span className="text-pa-micro" style={{ color: colors.textMuted }}>Approval requested</span>
           ) : running ? (
             <>
               <span data-live-dot aria-hidden style={{ width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan, display: 'inline-block' }} />

@@ -970,6 +970,14 @@ export function isToolResultCarrier(msg: DaemonMessage): boolean {
   return carriesResult;
 }
 
+/** A turn that ends (Finish, Error, the daemon dropping the request) leaves no call "live":
+ *  a result-less call from it must never read as running in a later turn. */
+function endLiveCalls(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map(m => (m.tool_calls?.some(c => c.live || c.awaitingApproval)
+    ? { ...m, tool_calls: m.tool_calls.map(({ live: _l, awaitingApproval: _a, ...c }) => c) }
+    : m));
+}
+
 /** Convert a DaemonMessage to a ChatMessage for display. `responses` (built via
  *  indexToolResponses over the whole conversation) lights up each tool card
  *  with its result + success. */
@@ -2455,7 +2463,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           const { isStreaming, _activeRequestId } = get();
           const replyPostInFlight = isStreaming && !_activeRequestId;
           if (!replyPostInFlight) {
-            set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
+            set(st => ({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, chatMessages: endLiveCalls(st.chatMessages) }));
           }
         }
         break;
@@ -2586,7 +2594,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           _streamingMessageId: null,
           _activeRequestId: null,
           _explicitStopAttempt: null,
-          chatMessages: [...s.chatMessages, {
+          chatMessages: [...endLiveCalls(s.chatMessages), {
             id: `msg-${Date.now()}-err`,
             role: 'system' as const,
             content: `Error: ${errMsg}`,
@@ -2667,11 +2675,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           _streamingMessageId: null,
           _activeRequestId: null,
           ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
-          ...(stoppedByUser && finishedMessageId ? {
-            chatMessages: s.chatMessages.map(m => m.id === finishedMessageId
+          // No call stays live once the turn is over, even if the rehydrate below fails.
+          chatMessages: endLiveCalls(stoppedByUser && finishedMessageId
+            ? s.chatMessages.map(m => m.id === finishedMessageId
               ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-              : m),
-          } : {}),
+              : m)
+            : s.chatMessages),
         }));
         // Reload proposals + skills after each reply completes — the agent may
         // have created a skill (save_skill) or a new proposal may have fired.

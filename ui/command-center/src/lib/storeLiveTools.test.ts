@@ -98,4 +98,25 @@ describe('what a live call may claim', () => {
     expect(hist.tool_calls![0].awaitingApproval).toBeUndefined();
     expect(live.tool_calls![0].live).toBe(true);
   });
+
+  it('an Error mid-tool, the daemon dropping the request, or a Finish whose rehydrate fails leaves no call live or awaiting', () => {
+    const { handleSessionEvent } = useCommandCenter.getState();
+    const open = () => {
+      useCommandCenter.setState({ isStreaming: true, _streamingMessageId: 'live-1', _activeRequestId: 'r1', chatMessages: [{ id: 'live-1', role: 'assistant', content: '', timestamp: new Date().toISOString() }] } as never);
+      handleSessionEvent(req('a'));
+      handleSessionEvent(frame('assistant', [{ type: 'toolConfirmationRequest', id: 'a', toolName: 'x', arguments: {}, prompt: null }]));
+      expect(calls()[0]).toMatchObject({ live: true, awaitingApproval: true });
+    };
+    const flags = () => useCommandCenter.getState().chatMessages.flatMap(m => m.tool_calls ?? []).map(c => [c.live, c.awaitingApproval]);
+    open();
+    handleSessionEvent({ type: 'Error', error: 'boom' } as never);
+    expect(flags()).toEqual([[undefined, undefined]]);
+    open();
+    handleSessionEvent({ type: 'ActiveRequests', request_ids: [] } as never);
+    expect(flags()).toEqual([[undefined, undefined]]);
+    open();
+    useCommandCenter.setState({ loadSessionMessages: vi.fn(async () => {}), loadProposals: vi.fn(), loadSkills: vi.fn() } as never);
+    handleSessionEvent({ type: 'Finish', reason: 'stop' } as never);
+    expect(flags()).toEqual([[undefined, undefined]]);
+  });
 });
