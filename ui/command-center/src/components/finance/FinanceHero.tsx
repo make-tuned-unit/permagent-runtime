@@ -8,7 +8,7 @@
 import { useId } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { FiArrowDownRight, FiArrowUpRight } from 'react-icons/fi';
-import { duration, ease, font, radius, space, tabularNums, textSize, type } from '../../styles/tokens';
+import { duration, ease, font, hero, radius, space, tabularNums, textSize, type } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { cardAttrs, cardSurface } from '../common/Card';
@@ -141,8 +141,7 @@ export function HeroStat({
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.lg, flexWrap: 'wrap' }}>
         <span
           style={{
-            fontFamily: font.display, fontSize: textSize.display, fontWeight: 700, lineHeight: 1.1,
-            ...tabularNums, color: tone ?? colors.text,
+            fontFamily: font.display, ...hero, color: tone ?? colors.text,
           }}
         >
           {value}

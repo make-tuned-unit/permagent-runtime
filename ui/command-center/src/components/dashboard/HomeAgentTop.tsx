@@ -19,7 +19,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FiMessageCircle } from 'react-icons/fi';
-import { font, radius, shape, space, tabularNums, textSize, type } from '../../styles/tokens';
+import { font, hero, radius, shape, space, tabularNums, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Slab } from '../common/Slab';
 import { Button } from '../common/Button';
@@ -98,8 +98,7 @@ function StatPlate({ value, label }: { value: number; label: string }) {
   return (
     <div style={{ minWidth: 88, padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.lg, background: colors.fillSubtle }}>
       <div style={{
-        fontFamily: font.display, fontSize: textSize.display, fontWeight: 600, lineHeight: 1.05,
-        letterSpacing: '-0.02em', color: colors.text, ...tabularNums,
+        fontFamily: font.display, ...hero, color: colors.text,
       }}>{value}</div>
       <div style={{ marginTop: space.xs, fontFamily: font.body, ...type.caption, color: colors.textMuted, whiteSpace: 'nowrap' }}>{label}</div>
     </div>

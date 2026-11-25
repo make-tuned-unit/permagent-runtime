@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { cardAttrs } from '../common/Card';
-import { duration, ease, font, radius, shape, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, hero, radius, shape, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AnimatedNumber } from '../common/AnimatedNumber';
@@ -107,7 +107,7 @@ export function GrowHero({
       <div style={{ minWidth: 0 }}>
         <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>{label}</div>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: space.lg, flexWrap: 'wrap', marginTop: space.sm }}>
-          <div style={{ fontFamily: font.display, fontSize: textSize.display, lineHeight: 1.1, fontWeight: 700, color: colors.text, fontVariantNumeric: 'tabular-nums' }}>
+          <div style={{ fontFamily: font.display, ...hero, color: colors.text }}>
             {value != null ? <AnimatedNumber value={value} suffix={suffix} /> : emptyValue}
           </div>
           {delta}

@@ -236,6 +236,27 @@ export const textSize = {
   get caption2() { return type.caption2.fontSize; },
 };
 
+/**
+ * The hero numeral: the one size ABOVE the ramp, for a big number that is the
+ * point of its card (the Home briefing stats, the Finance and Grow heroes).
+ *
+ * It is deliberately NOT a row of `type`, `textStyle` or `textSize`. Those are
+ * Apple's macOS text-style table and `textScale.test.ts` pins them exactly (the
+ * HIG table, the size list, "every role is a table row"); macOS has no 32pt
+ * text style, so a role here would be a lie in that table. `hero` is a numeral
+ * style that sits beside the ramp: it follows the Larger Text scale like every
+ * role, is bold, tabular (digits never reflow as a figure ticks) and tight.
+ * Use it for NUMBERS only, never for a heading; `styles/heroNumeral.test.ts`
+ * holds that it stays outside the ramp and that its three users spread it.
+ */
+export const hero = {
+  get fontSize(): number { return _txt(32); },
+  get lineHeight(): string { return `${_txt(36)}px`; },
+  fontWeight: 700,
+  letterSpacing: '-0.02em',
+  fontVariantNumeric: 'tabular-nums',
+} as const;
+
 /** Tabular figures — aligned numerals for metrics/counts/timers (never prose),
  *  so digits don't reflow as values change. Spread onto any numeric display. */
 export const tabularNums = { fontVariantNumeric: 'tabular-nums' } as const;
