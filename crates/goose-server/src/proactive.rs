@@ -393,7 +393,10 @@ async fn resolve_provider() -> Option<Arc<dyn Provider>> {
 
 /// `Err(())` only when the Brain could not be OPENED or READ; `Ok(None)` is a
 /// readable Brain with nothing in it, which is not a failure.
-fn aggregate_subjects() -> Result<Option<(HashMap<String, Subj>, i64)>, ()> {
+type SubjectAggregate = (HashMap<String, Subj>, i64);
+type BrainRead = Result<Option<SubjectAggregate>, ()>;
+
+fn aggregate_subjects() -> BrainRead {
     let conn = crate::brain_ops::read_only_brain_conn().map_err(|_| ())?;
     let mut stmt = conn
         .prepare(
@@ -453,9 +456,7 @@ fn aggregate_subjects() -> Result<Option<(HashMap<String, Subj>, i64)>, ()> {
 /// empty aggregate (configured `watcher_topics` are still fetched, as before
 /// this health work), and an unreadable one proceeds the same way but REMEMBERS
 /// the failure so an empty result is reported as one.
-fn brain_for_news(
-    read: Result<Option<(HashMap<String, Subj>, i64)>, ()>,
-) -> (HashMap<String, Subj>, Option<ErrorClass>) {
+fn brain_for_news(read: BrainRead) -> (HashMap<String, Subj>, Option<ErrorClass>) {
     match read {
         Ok(Some((agg, _newest))) => (agg, None),
         Ok(None) => (HashMap::new(), None),
