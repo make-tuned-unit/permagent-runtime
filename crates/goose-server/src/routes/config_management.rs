@@ -327,6 +327,104 @@ pub struct ProviderDetails {
     /// RFC 3339 time of that refresh, when there is one.
     #[serde(default)]
     pub discovered_at: Option<String>,
+    /// Who makes the models: `anthropic`, `openai`, `deepseek`, `openrouter`...
+    /// Pickers group by this, so a user-defined entry such as
+    /// `custom_anthropic_haiku55` sits under Anthropic with the native models
+    /// instead of in a section of its own. Selecting a row still uses `name`.
+    #[serde(default)]
+    pub vendor: String,
+    /// The wire engine: `anthropic`, `openai`, `ollama` for a declarative or
+    /// custom provider, the provider's own name for a built-in one.
+    #[serde(default)]
+    pub engine: String,
+    /// True for a user-defined provider (the `custom_*` ids).
+    #[serde(default)]
+    pub is_custom: bool,
+}
+
+/// How a provider id groups in a picker. Pure so it is tested directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderGrouping {
+    pub vendor: String,
+    pub engine: String,
+    pub is_custom: bool,
+}
+
+/// The host of a URL, lower-cased, without scheme, port or path.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit('@').next()?;
+    let host = host.split(':').next()?.trim().to_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// Vendor for a known API host, when the host says who makes the models.
+fn vendor_for_host(host: &str) -> Option<&'static str> {
+    const HOSTS: &[(&str, &str)] = &[
+        ("api.anthropic.com", "anthropic"),
+        ("api.openai.com", "openai"),
+        ("api.deepseek.com", "deepseek"),
+        ("openrouter.ai", "openrouter"),
+        ("generativelanguage.googleapis.com", "google"),
+        ("api.x.ai", "xai"),
+        ("api.mistral.ai", "mistral"),
+        ("api.groq.com", "groq"),
+        ("api.together.xyz", "together"),
+        ("api.moonshot.ai", "moonshot"),
+        ("api.z.ai", "zai"),
+        ("open.bigmodel.cn", "zai"),
+        ("dashscope.aliyuncs.com", "qwen"),
+    ];
+    HOSTS
+        .iter()
+        .find(|(h, _)| host == *h || host.ends_with(&format!(".{h}")))
+        .map(|(_, v)| *v)
+}
+
+/// Derive the grouping for one provider id.
+///
+/// Vendor, in order: the catalog id the entry declares, the API host, a local
+/// engine (`ollama`), then the id itself with any `custom_` prefix removed.
+/// A built-in provider is its own vendor.
+pub fn derive_provider_grouping(
+    name: &str,
+    provider_type: ProviderType,
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> ProviderGrouping {
+    let is_custom = matches!(provider_type, ProviderType::Custom) || name.starts_with("custom_");
+    let Some(config) = declarative else {
+        return ProviderGrouping {
+            vendor: name.strip_prefix("custom_").unwrap_or(name).to_lowercase(),
+            engine: name.to_string(),
+            is_custom,
+        };
+    };
+    let engine = serde_json::to_value(&config.engine)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let from_catalog = config
+        .catalog_provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let from_host = || {
+        url_host(&config.base_url)
+            .as_deref()
+            .and_then(vendor_for_host)
+            .map(str::to_string)
+    };
+    let vendor = from_catalog
+        .or_else(from_host)
+        .or_else(|| (engine == "ollama").then(|| "ollama".to_string()))
+        .unwrap_or_else(|| name.strip_prefix("custom_").unwrap_or(name).to_lowercase());
+    ProviderGrouping {
+        vendor,
+        engine,
+        is_custom,
+    }
 }
 
 /// One discovered model, as served next to `metadata.known_models`.
@@ -899,6 +997,11 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             .collect(),
     );
 
+    let declarative: HashMap<String, permagent::config::declarative_providers::DeclarativeProviderConfig> =
+        permagent::config::declarative_providers::all_declarative_provider_configs()
+            .into_iter()
+            .map(|c| (c.name.clone(), c))
+            .collect();
     let providers = get_providers().await;
     let providers_response: Vec<ProviderDetails> = providers
         .into_iter()
@@ -907,6 +1010,8 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             let is_default = default_provider_name.as_deref() == Some(metadata.name.as_str());
             let env_override_active = env_override_active(&metadata, &stored_secrets);
             let snapshot = discovered.get(&metadata.name);
+            let grouping =
+                derive_provider_grouping(&metadata.name, provider_type, declarative.get(&metadata.name));
 
             ProviderDetails {
                 name: metadata.name.clone(),
@@ -929,6 +1034,9 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
                     })
                     .unwrap_or_default(),
                 discovered_at: snapshot.map(|s| s.last_updated_at.to_rfc3339()),
+                vendor: grouping.vendor,
+                engine: grouping.engine,
+                is_custom: grouping.is_custom,
             }
         })
         .collect();
@@ -2170,6 +2278,112 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permagent::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
+
+    fn declared(
+        name: &str,
+        engine: ProviderEngine,
+        base_url: &str,
+        catalog: Option<&str>,
+    ) -> DeclarativeProviderConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "engine": engine,
+            "display_name": name,
+            "base_url": base_url,
+            "models": [],
+            "catalog_provider_id": catalog,
+        }))
+        .unwrap()
+    }
+
+    /// The owner's picker showed "Anthropic - Haiku 5.5" as its own section.
+    /// A custom entry that declares the `anthropic` catalog id belongs to the
+    /// Anthropic vendor, is marked custom, and keeps its own id for selection.
+    #[test]
+    fn a_custom_anthropic_entry_groups_under_anthropic_and_is_custom() {
+        let custom = declared(
+            "custom_anthropic_haiku55",
+            ProviderEngine::Anthropic,
+            "https://api.anthropic.com",
+            Some("anthropic"),
+        );
+        let g = derive_provider_grouping(&custom.name, ProviderType::Custom, Some(&custom));
+        assert_eq!(g.vendor, "anthropic");
+        assert_eq!(g.engine, "anthropic");
+        assert!(g.is_custom);
+
+        let native = derive_provider_grouping("anthropic", ProviderType::Preferred, None);
+        assert_eq!(native.vendor, "anthropic");
+        assert!(!native.is_custom);
+        assert_eq!(native.vendor, g.vendor, "one vendor group holds both");
+    }
+
+    #[test]
+    fn vendor_falls_back_to_the_api_host_then_the_engine_then_the_id() {
+        // No catalog id: the host decides, whatever the wire engine is.
+        let ds = declared("custom_deepseek", ProviderEngine::OpenAI, "https://api.deepseek.com/v1", None);
+        let g = derive_provider_grouping(&ds.name, ProviderType::Custom, Some(&ds));
+        assert_eq!((g.vendor.as_str(), g.engine.as_str(), g.is_custom), ("deepseek", "openai", true));
+
+        let or = declared("custom_router", ProviderEngine::OpenAI, "https://openrouter.ai/api/v1", None);
+        assert_eq!(derive_provider_grouping(&or.name, ProviderType::Custom, Some(&or)).vendor, "openrouter");
+
+        // A local engine groups as ollama.
+        let local = declared("custom_box", ProviderEngine::Ollama, "http://192.168.1.5:11434", None);
+        assert_eq!(derive_provider_grouping(&local.name, ProviderType::Custom, Some(&local)).vendor, "ollama");
+
+        // Unknown host and engine: the id without its custom_ prefix.
+        let odd = declared("custom_acme", ProviderEngine::OpenAI, "https://llm.acme.example/v1", None);
+        assert_eq!(derive_provider_grouping(&odd.name, ProviderType::Custom, Some(&odd)).vendor, "acme");
+
+        // A bundled (non-custom) declarative provider is not marked custom.
+        let bundled = declared("deepseek", ProviderEngine::OpenAI, "https://api.deepseek.com", None);
+        let b = derive_provider_grouping(&bundled.name, ProviderType::Declarative, Some(&bundled));
+        assert_eq!((b.vendor.as_str(), b.is_custom), ("deepseek", false));
+    }
+
+    #[test]
+    fn url_hosts_are_read_without_scheme_port_or_credentials() {
+        assert_eq!(url_host("https://API.Anthropic.com/v1/x").as_deref(), Some("api.anthropic.com"));
+        assert_eq!(url_host("http://user:pw@localhost:11434/").as_deref(), Some("localhost"));
+        assert_eq!(url_host("api.openai.com").as_deref(), Some("api.openai.com"));
+        assert_eq!(url_host("").as_deref(), None);
+        assert_eq!(vendor_for_host("eu.api.openai.com"), Some("openai"));
+        assert_eq!(vendor_for_host("notopenai.com"), None);
+    }
+
+    /// The wire shape clients read: the three new keys are always present.
+    #[test]
+    fn provider_details_serialize_vendor_engine_and_is_custom() {
+        let details = ProviderDetails {
+            name: "custom_anthropic_haiku55".into(),
+            metadata: serde_json::from_value(serde_json::json!({
+                "name": "custom_anthropic_haiku55",
+                "display_name": "Anthropic - Haiku 5.5",
+                "description": "",
+                "default_model": "claude-haiku-5-5",
+                "known_models": [],
+                "model_doc_link": "",
+                "config_keys": []
+            }))
+            .unwrap(),
+            is_configured: true,
+            is_default: false,
+            provider_type: ProviderType::Custom,
+            env_override_active: false,
+            discovered_models: vec![],
+            discovered_at: None,
+            vendor: "anthropic".into(),
+            engine: "anthropic".into(),
+            is_custom: true,
+        };
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!(json["vendor"], "anthropic");
+        assert_eq!(json["engine"], "anthropic");
+        assert_eq!(json["is_custom"], true);
+        assert_eq!(json["name"], "custom_anthropic_haiku55", "the exact id still goes to model-route");
+    }
 
     #[test]
     fn models_route_serves_store_when_fresh_and_goes_live_when_stale() {

@@ -50,6 +50,18 @@ describe('filterConfiguredModels', () => {
     ]);
   });
 
+  it('lists a custom entry right after its vendor, tagged with the vendor and the exact id', () => {
+    const grouped = [
+      provider({ name: 'custom_anthropic_haiku55', displayName: 'Anthropic - Haiku 5.5', knownModels: ['claude-haiku-5-5'], vendor: 'anthropic', isCustom: true }),
+      provider({ name: 'openai', displayName: 'OpenAI', knownModels: ['gpt-5.4'], vendor: 'openai' }),
+      provider({ name: 'anthropic', displayName: 'Anthropic', knownModels: ['claude-opus-4-6'], vendor: 'anthropic' }),
+    ];
+    const out = filterConfiguredModels(grouped, '');
+    expect(out.map(m => m.model)).toEqual(['claude-opus-4-6', 'claude-haiku-5-5', 'gpt-5.4']);
+    expect(out[1]).toMatchObject({ providerName: 'custom_anthropic_haiku55', vendor: 'anthropic', isCustom: true });
+    expect(out[0]).toMatchObject({ providerName: 'anthropic', vendor: 'anthropic', isCustom: false });
+  });
+
   it('filter haiku hides opus', () => {
     const hit = filterConfiguredModels(providers, 'haiku');
     expect(hit.map(m => m.model)).toEqual(['claude-haiku-4-5']);

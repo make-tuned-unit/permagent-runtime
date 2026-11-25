@@ -73,6 +73,41 @@ describe('ProviderModelPicker', () => {
   });
 });
 
+describe('vendor grouping', () => {
+  it('nests a custom entry under its vendor and still selects the exact provider id', async () => {
+    state.providers = [
+      { ...provider('custom_anthropic_haiku55', ['claude-haiku-5-5']), displayName: 'Anthropic - Haiku 5.5', vendor: 'anthropic', isCustom: true, providerType: 'Custom' },
+      { ...provider('anthropic', ['claude-sonnet-5']), displayName: 'Anthropic', vendor: 'anthropic' },
+      { ...provider('openai', ['gpt-5']), displayName: 'OpenAI', vendor: 'openai' },
+    ];
+    getProviderModels.mockImplementation(async (name: string) => (name === 'custom_anthropic_haiku55' ? ['claude-haiku-5-5'] : ['claude-sonnet-5']));
+    const onChange = vi.fn();
+    await act(async () => { root.render(<ProviderModelPicker value={{ provider: null, model: null }} onChange={onChange} />); });
+    await act(async () => { (host.querySelector('button[aria-haspopup]') as HTMLButtonElement).click(); });
+    // One Anthropic group holds both, native first; OpenAI is a separate group.
+    const groups = Array.from(document.body.querySelectorAll('[role="group"]'));
+    expect(groups.map(g => g.getAttribute('aria-label'))).toEqual(['Anthropic']);
+    const headers = Array.from(groups[0].querySelectorAll('button[aria-expanded]')).map(b => b.textContent ?? '');
+    expect(headers[0]).toContain('Anthropic');
+    expect(headers[0]).not.toContain('custom');
+    expect(headers[1]).toContain('Haiku 5.5');
+    expect(headers[1]).toContain('custom');
+    // Expanding the nested entry and choosing its model posts the exact id.
+    await act(async () => { (groups[0].querySelectorAll('button[aria-expanded]')[1] as HTMLButtonElement).click(); });
+    const row = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('claude-haiku-5-5')) as HTMLButtonElement;
+    await act(async () => { row.click(); });
+    expect(onChange).toHaveBeenCalledWith({ provider: 'custom_anthropic_haiku55', model: 'claude-haiku-5-5' });
+  });
+
+  it('keeps one section per provider when the daemon sends no vendor', async () => {
+    state.providers = [provider('anthropic', ['a']), provider('custom_anthropic_haiku55', ['b'])];
+    await act(async () => { root.render(<ProviderModelPicker value={{ provider: null, model: null }} onChange={vi.fn()} />); });
+    await act(async () => { (host.querySelector('button[aria-haspopup]') as HTMLButtonElement).click(); });
+    expect(document.body.querySelectorAll('[role="group"]')).toHaveLength(0);
+    expect(document.body.querySelectorAll('button[aria-expanded]:not([aria-haspopup])')).toHaveLength(2);
+  });
+});
+
 describe('the menu stays on screen', () => {
   const rectFor = (top: number) => ({
     x: 100, y: top, width: 220, height: 32,

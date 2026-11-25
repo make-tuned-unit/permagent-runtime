@@ -2594,6 +2594,10 @@ export const api = {
        *  from a daemon that predates automatic model discovery. */
       discovered_models?: Array<{ id: string; context_limit?: number | null; recommended?: boolean; priced?: boolean }>;
       discovered_at?: string | null;
+      /** Who makes the models; custom entries share their vendor's group. */
+      vendor?: string;
+      engine?: string;
+      is_custom?: boolean;
     }>>('/config/providers'),
 
   getProviderModels: (name: string) =>

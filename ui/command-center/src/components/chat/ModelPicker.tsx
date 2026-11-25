@@ -2,28 +2,37 @@ import { useState, useEffect } from 'react';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
+import { groupByVendor } from '../../lib/providerGroups';
 import { textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 export type PickerModel = {
+  /** The exact provider id; this is what selecting the row sends. */
   providerName: string;
   displayName: string;
   model: string;
+  /** Group key: a custom entry shares its vendor with the native provider. */
+  vendor: string;
+  isCustom: boolean;
 };
 
 export function filterConfiguredModels(providers: ProviderInfo[], query: string): PickerModel[] {
   const q = query.trim().toLowerCase();
   const configured = providers.filter(p => p.isConfigured);
   const out: PickerModel[] = [];
-  for (const p of configured) {
-    for (const model of p.knownModels.filter(isChatSelectableModel)) {
-      if (
-        !q
-        || p.name.toLowerCase().includes(q)
-        || p.displayName.toLowerCase().includes(q)
-        || model.toLowerCase().includes(q)
-      ) {
-        out.push({ providerName: p.name, displayName: p.displayName, model });
+  // Walk vendor groups so a custom entry's models follow its native provider's
+  // instead of landing wherever the daemon listed the id.
+  for (const group of groupByVendor(configured)) {
+    for (const p of group.providers) {
+      for (const model of p.knownModels.filter(isChatSelectableModel)) {
+        if (
+          !q
+          || p.name.toLowerCase().includes(q)
+          || p.displayName.toLowerCase().includes(q)
+          || model.toLowerCase().includes(q)
+        ) {
+          out.push({ providerName: p.name, displayName: p.displayName, model, vendor: group.vendor, isCustom: p.isCustom === true });
+        }
       }
     }
   }
