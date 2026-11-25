@@ -340,7 +340,7 @@ projects, onOpenProject, onStatusChange }: {
         actions={<div className="project-collection-controls">
           <Segmented kind="value" size="small" label="Projects layout" value={layout} onChange={pickLayout}
             items={[{ key: 'cards', label: 'Cards' }, { key: 'table', label: 'Table' }]} />
-          <SearchField aria-label="Search projects" placeholder="Search name, description, or tags" value={query}
+          <SearchField aria-label="Search projects" placeholder="Search projects" value={query}
             onChange={e => setQuery(e.target.value)} />
           <label className="project-collection-filter">
             <span>Status</span>
