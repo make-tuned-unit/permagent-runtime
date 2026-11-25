@@ -5,7 +5,7 @@ import { MessageRenderer } from './MessageRenderer';
 import { CitationMarker } from '../awareness/CitationMarker';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { dispatchBody } from './dispatchBody';
-import { font, space, alpha, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -18,7 +18,7 @@ import { Tooltip } from '../common/Tooltip';
  *  line in the bubble's own type size; a narrow dock still gets the 85%. */
 export const BUBBLE_MAX_WIDTH = 'min(85%, 72ch)';
 
-function MessageBubbleInner({ message }: { message: ChatMessage }) {
+function MessageBubbleInner({ message, entering = false }: { message: ChatMessage; entering?: boolean }) {
   const { colors } = useTheme();
   const agentName = useCommandCenter(s => s.agentName);
   const isUser = message.role === 'user';
@@ -127,11 +127,11 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   const canCopy = !isUser && !!message.content?.trim();
 
   const bubbleStyle = isUser
-    ? { backgroundColor: colors.userBubble, border: `1px solid ${alpha(colors.purple, 0.188)}` }
+    ? { backgroundColor: colors.userBubble, border: `1px solid ${colors.border}` }
     : { backgroundColor: colors.surface, boxShadow: colors.cardShadow, ...(colors.cardHighlight ? { boxShadow: `${colors.cardShadow}, ${colors.cardHighlight}` } : {}) };
 
   return (
-    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}${entering ? ' pa-row-in' : ''}`} style={entering ? { transformOrigin: isUser ? 'right bottom' : 'left bottom' } : undefined}>
       <div className="rounded-xl px-3.5 py-2.5" style={{ ...bubbleStyle, maxWidth: BUBBLE_MAX_WIDTH, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
         <div className="flex items-center gap-2 mb-1">
           <span

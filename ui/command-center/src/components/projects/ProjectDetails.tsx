@@ -17,6 +17,7 @@ import { VerificationApprovalPanel } from './VerificationApprovalPanel';
 import { PublishSequencePanel } from './PublishSequencePanel';
 import type { Project } from './types';
 import './projectWorkspace.css';
+import { GlassView } from '../common/GlassView';
 
 export { ActivityPanel } from './ActivityPanel';
 
@@ -50,7 +51,7 @@ export function ProjectDetails(props: { project: Project; onProjectUpdated?: () 
 }
 
 function ProjectRecords({ project, onProjectUpdated }: { project: Project; onProjectUpdated?: () => void }) {
-  const { colors, gradient } = useTheme();
+  const { colors } = useTheme();
   const pendingNote = useCommandCenter(s => s.pendingNoteNavigation);
   const requestedNotes = useAppNavigationRequests(s => s.projectNotes);
   const notesRequested = requestedNotes?.projectId === project.id;
@@ -66,7 +67,7 @@ function ProjectRecords({ project, onProjectUpdated }: { project: Project; onPro
     if (pendingNote?.projectId === project.id) { setSection('knowledge'); setCollection('notes'); }
   }, [pendingNote, project.id]);
   return (
-    <div className="project-workspace-page" style={{ flex: 1, overflow: 'auto', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView className="project-workspace-page" style={{ flex: 1, overflow: 'auto', color: colors.text, fontFamily: font.body }}>
       <div className="project-workspace-content">
         <Collections label="Project details sections" selected={section} onSelect={setSection}>{[
           { id: 'stack', label: 'Stack & connections', content: <><StackPanel project={project} /><LinksPanel project={project} onProjectUpdated={onProjectUpdated} title="Resources" /></> },
@@ -81,6 +82,6 @@ function ProjectRecords({ project, onProjectUpdated }: { project: Project; onPro
           { id: 'settings', label: 'Project settings', content: <><KeyFactsPanel project={project} /><VerificationApprovalPanel project={project} /><PublishSequencePanel project={project} /></> },
         ]}</Collections>
       </div>
-    </div>
+    </GlassView>
   );
 }

@@ -119,3 +119,12 @@ it('lights a hover group while hovered or holding focus, and reveals by opacity 
   expect(reveal).toMatch(/opacity:\s*0/);
   expect(reveal).not.toMatch(/visibility|display/);
 });
+
+it('the glass variant keeps the inset shape but rests on fillSubtle, not the deeper fill', () => {
+  act(() => { root.render(<ListRow variant="inset" title="A" />); });
+  expect(row().style.getPropertyValue('--pa-row-bg')).toBe(colors.bgDeeper);
+  act(() => { root.render(<ListRow variant="glass" title="A" />); });
+  expect(row().style.getPropertyValue('--pa-row-bg')).toBe(colors.fillSubtle);
+  expect(row().style.border).toContain('1px solid');
+  expect(row().style.padding).not.toBe('');
+});

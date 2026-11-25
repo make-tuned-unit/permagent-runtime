@@ -7,6 +7,7 @@
  * load-bearing now that a site is drained once a day.
  */
 
+import { cardAttrs } from '../common/Card';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { font, space, textSize } from '../../styles/tokens';
@@ -225,16 +226,16 @@ export function FirstPartyAnalyticsPanel({
   // `.pa-btn:disabled` and `[data-pending]` say that for themselves now.
   // Colours only (C6): the box is size="regular" at each caller.
   const buttonStyle: React.CSSProperties = {
-    '--pa-btn-bg': colors.bgDeeper,
+    '--pa-btn-bg': colors.fillSubtle,
     '--pa-btn-fg': colors.text,
     '--pa-btn-border': colors.border,
-    '--pa-btn-bg-hover': colors.surfaceHi,
+    '--pa-btn-bg-hover': colors.fillHover,
     '--pa-btn-border-hover': colors.borderHi,
   } as React.CSSProperties;
 
   if (setupState === 'error' && !stats?.receiving) {
     return (
-      <div style={shell}>
+      <div {...cardAttrs} style={shell}>
         <details>
           <summary style={{ cursor: 'pointer', color: colors.text }}>Source data and installation</summary>
           <ErrorState colors={colors} inline message="Couldn't load self-hosted analytics." onRetry={loadSetup} />
@@ -246,7 +247,7 @@ export function FirstPartyAnalyticsPanel({
   // Not yet enabled: the offer.
   if (!setup?.enabled && !stats?.receiving) {
     return (
-      <div style={shell}>
+      <div {...cardAttrs} style={shell}>
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>First-party analytics</div>
         <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No first-party data yet.</div>
         <details>
@@ -275,7 +276,7 @@ export function FirstPartyAnalyticsPanel({
   const receiving = !!stats?.receiving;
 
   return (
-    <div style={shell}>
+    <div {...cardAttrs} style={shell}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xl }}>
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Self-hosted analytics
@@ -369,7 +370,7 @@ export function FirstPartyAnalyticsPanel({
           {verifyResult && (
             <div style={{
               fontSize: textSize.micro, fontFamily: font.mono, whiteSpace: 'pre-wrap',
-              background: colors.bgDeeper, borderRadius: CARD_INNER_R, padding: space.lg,
+              background: colors.fillSubtle, borderRadius: CARD_INNER_R, padding: space.lg,
               border: `1px solid ${verifyResult.verified ? colors.border : colors.danger}`,
               color: verifyResult.verified ? colors.textMuted : colors.text,
               maxHeight: 260, overflowY: 'auto',

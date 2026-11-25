@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { GlassView } from '../common/GlassView';
 import { duration, ease, font, textSize } from '../../styles/tokens';
 import { Mobius } from '../mobius/Mobius';
 import { useTheme } from '../../styles/useTheme';
@@ -62,11 +63,10 @@ export function Splash({ onDone }: Props) {
   const lineOffset = (shown: boolean) => (reduceMotion || shown ? 'translateY(0)' : 'translateY(8px)');
 
   return (
-    <div
+    <GlassView
       onClick={() => setPhase('out')}
       style={{
         position: 'fixed', inset: 0, paddingTop: TITLEBAR_HEIGHT,
-        background: `radial-gradient(ellipse 70% 50% at 50% 45%, ${colors.cyanWash} 0%, ${colors.bg} 70%)`,
         display: 'flex', flexDirection: 'column',
         alignItems: 'center', justifyContent: 'center',
         cursor: 'pointer',
@@ -113,6 +113,6 @@ export function Splash({ onDone }: Props) {
           Forever.
         </span>
       </p>
-    </div>
+    </GlassView>
   );
 }

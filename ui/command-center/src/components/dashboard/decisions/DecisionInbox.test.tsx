@@ -12,13 +12,13 @@ vi.mock('../../settings/useSettings', () => ({
   usePersona: () => ({ data: { display_name: 'Nova' } }),
 }));
 vi.mock('./client', () => ({
-  decisionsClient: { cancelGoal: vi.fn() },
+  decisionsClient: { cancelGoal: vi.fn(), evidence: vi.fn().mockResolvedValue(null), dispatchEvidence: vi.fn().mockResolvedValue(null) },
 }));
 
 import { getThemedColors } from '../../../styles/tokens';
 import { DecisionInbox } from './DecisionInbox';
 import type { useDecisions } from './useDecisions';
-import type { DecisionsResponse, HistoryItem } from './types';
+import type { Decision, DecisionsResponse, HistoryItem } from './types';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -167,5 +167,31 @@ describe('the header handled link (U18)', () => {
     expect(link.textContent).toBe('History ›');
     await act(async () => { link.click(); });
     expect(document.body.textContent).toContain("Couldn't load the decision history.");
+  });
+});
+
+describe('focusId (a tile\'s Review opens the inbox on that decision)', () => {
+  const dec = (id: string): Decision => ({
+    id, kind: 'choice', goal_id: 'g', project_id: 'p', tier: 2, headline: `Pick ${id}`, detail: 'd', payload: {},
+    rank: 1, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+    created_at: '2026-11-24T10:00:00.000Z', resolved_at: null,
+  } as Decision);
+  const data = { ...emptyInbox, total_pending: 2, decisions: [dec('first'), dec('second')] } as DecisionsResponse;
+
+  it('opens on the first decision without it', () => {
+    render(makeInbox({ data }));
+    expect(document.body.querySelector('[data-testid="decision-first"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="decision-second"]')).toBeNull();
+  });
+
+  it('opens on the named decision with it', () => {
+    act(() => root.render(<DecisionInbox inbox={makeInbox({ data })} onClose={vi.fn()} focusId="second" />));
+    expect(document.body.querySelector('[data-testid="decision-second"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-testid="decision-first"]')).toBeNull();
+  });
+
+  it('falls back to the first when the id is not in the queue', () => {
+    act(() => root.render(<DecisionInbox inbox={makeInbox({ data })} onClose={vi.fn()} focusId="gone" />));
+    expect(document.body.querySelector('[data-testid="decision-first"]')).not.toBeNull();
   });
 });

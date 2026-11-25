@@ -22,6 +22,7 @@ import { useTheme } from '../../styles/useTheme';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { AsOf } from '../common/AsOf';
 import { Button } from '../common/Button';
+import { SolidPlane } from '../common/SolidPlane';
 import { Chip, type ChipTone } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
 import { Expand } from '../common/Expand';
@@ -134,12 +135,11 @@ export function RecentRunsPanel() {
   };
 
   return (
-    <div data-testid="recent-runs-panel" style={{
+    <SolidPlane tone="surface" radius={radius.md} data-testid="recent-runs-panel" style={{
       // History must never consume the working Terminal/Browser area. Even
       // View all and long evidence stay inside this independently scrolling box.
       display: 'flex', flexDirection: 'column', flex: '0 1 auto', minHeight: 0, maxHeight: 'min(35%, 240px)',
-      margin: '10px 18px 0', borderRadius: radius.md, border: `1px solid ${colors.border}`,
-      background: colors.surface, overflow: 'hidden',
+      margin: '10px 18px 0',
     }}>
       {/* G10: the WHOLE header row is the toggle. The click handler lives on the
           row (not only on the text button inside it), so a pointer landing in the
@@ -279,6 +279,6 @@ export function RecentRunsPanel() {
         </div>
       )}
       </div>
-    </div>
+    </SolidPlane>
   );
 }

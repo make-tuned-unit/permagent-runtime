@@ -41,6 +41,13 @@ export interface ToolCall {
   success?: boolean;
   /** Images the tool returned for the user (MCP `image` parts). */
   images?: ToolResultImage[];
+  /** Set only on a call that arrived on the live stream of the turn now in
+   *  flight. A call loaded from history never has it, so it can never read as
+   *  "running" however many later turns stream. */
+  live?: boolean;
+  /** The agent has asked the owner to approve this call and it has not been
+   *  answered: it is parked, not running. */
+  awaitingApproval?: boolean;
 }
 
 /** One image from a tool result. Either the bytes (`data`, base64) or, when
@@ -307,6 +314,11 @@ interface CommandCenterStore {
   /** Unsent composer content survives dock unmounts in this window. */
   chatDraft: { text: string; files: File[] };
   setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
+  /** An outside write to the composer ("Ask about this"). The composer reads
+   *  `chatDraft` only when it mounts, so a dock that is already open needs to
+   *  be told: it applies `text` whenever `nonce` changes. */
+  chatDraftInsert: { text: string; nonce: number } | null;
+  insertChatDraft: (text: string) => void;
   /** Main-window signal: open the dock once the detached window is gone. */
   chatReturnPending: boolean;
   chatSessionId: string | null;
@@ -958,6 +970,14 @@ export function isToolResultCarrier(msg: DaemonMessage): boolean {
   return carriesResult;
 }
 
+/** A turn that ends (Finish, Error, the daemon dropping the request) leaves no call "live":
+ *  a result-less call from it must never read as running in a later turn. */
+function endLiveCalls(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map(m => (m.tool_calls?.some(c => c.live || c.awaitingApproval)
+    ? { ...m, tool_calls: m.tool_calls.map(({ live: _l, awaitingApproval: _a, ...c }) => c) }
+    : m));
+}
+
 /** Convert a DaemonMessage to a ChatMessage for display. `responses` (built via
  *  indexToolResponses over the whole conversation) lights up each tool card
  *  with its result + success. */
@@ -1332,6 +1352,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   chatMessages: [],
   chatDraft: { text: '', files: [] },
   setChatDraft: (patch) => set(s => ({ chatDraft: { ...s.chatDraft, ...patch } })),
+  chatDraftInsert: null,
+  insertChatDraft: (text) => set(s => ({
+    chatDraft: { ...s.chatDraft, text },
+    chatDraftInsert: { text, nonce: (s.chatDraftInsert?.nonce ?? 0) + 1 },
+  })),
   chatReturnPending: false,
   chatSessionId: (() => {
     try { return localStorage.getItem('permagent-chat-session-id'); } catch { return null; }
@@ -2438,7 +2463,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           const { isStreaming, _activeRequestId } = get();
           const replyPostInFlight = isStreaming && !_activeRequestId;
           if (!replyPostInFlight) {
-            set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
+            set(st => ({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, chatMessages: endLiveCalls(st.chatMessages) }));
           }
         }
         break;
@@ -2509,6 +2534,53 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
         if (toolActivity) set({ _textBreakPending: true, _thinkingBreakPending: true });
+        // A tool call is shown the moment it starts and gets its result when the
+        // response frame lands (the Finish rehydrate below replaces both with the
+        // authoritative copy). Requests ride the streaming assistant message;
+        // responses ride user-role frames and are joined by tool-request id.
+        if (toolActivity) {
+          const requests = msg.content.filter(c => c.type === 'toolRequest') as Array<{ type: string; id?: string; toolCall?: unknown }>;
+          const responses = msg.content.filter(c => c.type === 'toolResponse') as Array<{ type: string; id?: string; toolResult?: unknown }>;
+          // A call parked for the owner's approval: the stream says so with a
+          // confirmation request (or its action-required form) naming the call.
+          const confirmations = new Set<string>();
+          for (const c of msg.content) {
+            const x = c as { type: string; id?: string; data?: { actionType?: string; id?: string } };
+            if (x.type === 'toolConfirmationRequest' && x.id) confirmations.add(x.id);
+            else if (x.type === 'actionRequired' && x.data?.actionType === 'toolConfirmation' && x.data.id) confirmations.add(x.data.id);
+          }
+          if (requests.length > 0 || responses.length > 0 || confirmations.size > 0) {
+            const liveId = get()._streamingMessageId;
+            set(st => ({
+              chatMessages: st.chatMessages.map(m => {
+                let calls = m.tool_calls;
+                const onLive = !!liveId && m.id === liveId;
+                if (msg.role === 'assistant' && onLive) {
+                  for (const r of requests) {
+                    // A request without an id cannot be joined to its result, and a
+                    // repeated frame would add it again: the rehydrate carries it.
+                    if (!r.id || (calls ?? []).some(c => c.id === r.id)) continue;
+                    const { name, arguments: args } = readToolCallInner(r.toolCall);
+                    calls = [...(calls ?? []), { id: r.id, name, arguments: args, live: true }];
+                  }
+                }
+                if (calls && onLive && confirmations.size > 0) {
+                  calls = calls.map(c => (c.id && confirmations.has(c.id) && c.live && c.result === undefined && !c.awaitingApproval
+                    ? { ...c, awaitingApproval: true } : c));
+                }
+                if (calls && responses.length > 0) {
+                  calls = calls.map(c => {
+                    const resp = responses.find(r => r.id && r.id === c.id);
+                    if (!resp || c.result !== undefined) return c;
+                    const view = readToolResult(resp.toolResult);
+                    return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}), ...(c.awaitingApproval ? { awaitingApproval: false } : {}) };
+                  });
+                }
+                return calls === m.tool_calls ? m : { ...m, tool_calls: calls };
+              }),
+            }));
+          }
+        }
 
         // Trace recording moved to the connectSession funnel (es.onmessage →
         // sessionFrameToRecord): every frame type is recorded there with its
@@ -2522,7 +2594,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           _streamingMessageId: null,
           _activeRequestId: null,
           _explicitStopAttempt: null,
-          chatMessages: [...s.chatMessages, {
+          chatMessages: [...endLiveCalls(s.chatMessages), {
             id: `msg-${Date.now()}-err`,
             role: 'system' as const,
             content: `Error: ${errMsg}`,
@@ -2603,11 +2675,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           _streamingMessageId: null,
           _activeRequestId: null,
           ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
-          ...(stoppedByUser && finishedMessageId ? {
-            chatMessages: s.chatMessages.map(m => m.id === finishedMessageId
+          // No call stays live once the turn is over, even if the rehydrate below fails.
+          chatMessages: endLiveCalls(stoppedByUser && finishedMessageId
+            ? s.chatMessages.map(m => m.id === finishedMessageId
               ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-              : m),
-          } : {}),
+              : m)
+            : s.chatMessages),
         }));
         // Reload proposals + skills after each reply completes — the agent may
         // have created a skill (save_skill) or a new proposal may have fired.

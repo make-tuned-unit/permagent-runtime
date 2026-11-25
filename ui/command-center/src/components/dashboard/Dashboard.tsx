@@ -1,7 +1,7 @@
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 import { FiEdit2, FiX, FiPlus, FiRotateCcw, FiCornerRightDown } from 'react-icons/fi';
 
-import { concentric, duration, ease, font, shape, space, textSize, alpha, transition } from '../../styles/tokens';
+import { concentric, duration, ease, font, shape, space, textSize, alpha, transition, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import { useDashboard } from './useDashboard';
@@ -18,6 +18,7 @@ import { DashboardOverflowMenu } from './DashboardOverflowMenu';
 import { CustomizeButton } from './CustomizeButton';
 import { MissingCard } from './MissingCard';
 import { Echo } from './Echo';
+import { HomeAgentTop } from './HomeAgentTop';
 import { LearnNext } from './LearnNext';
 import { isDefaultHomeLayout, isUntouchedHomeData } from './homeFirstAction';
 import { navigateToTool, useCommandCenter } from '../../lib/store';
@@ -41,6 +42,8 @@ import {
   CardPresentationProvider, ExpandCardButton, FocusBar, supportsFocusMorph, useHomeFocus,
   type CardPresentation,
 } from './homeFocus';
+import { GlassView } from '../common/GlassView';
+import { slabAttrs } from '../common/Slab';
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 function persistAndNotify(
@@ -66,7 +69,7 @@ const COMPACT_TILE_PX = 3 * ROW_HEIGHT + 2 * GAP;
 const COMPACT_TILE_SPAN = 3;
 
 export function Dashboard() {
-  const { gradient, colors, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const { data, loading, error, lastOkAt, failing, retry, refresh } = useDashboard();
   const currentModel = useCommandCenter(s => s.currentModel);
   const chatRoute = useCommandCenter(s => s.chatResolvedRoute);
@@ -307,7 +310,7 @@ export function Dashboard() {
 
   if (loading || !data) {
     return (
-      <div style={{ width: '100%', height: '100%', background: colors.bg, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {!loading && error ? (
           // Initial load failed with nothing to show — an explicit, recoverable
           // dead-end instead of a spinner that never resolves.
@@ -339,7 +342,7 @@ export function Dashboard() {
         ) : (
           <Mobius size={120} state="thinking" />
         )}
-      </div>
+      </GlassView>
     );
   }
 
@@ -371,11 +374,11 @@ export function Dashboard() {
   const currentTypes = layout.cards.map(c => c.type);
 
   return (
-    <div
+    <GlassView
       ref={rootRef}
+      // No fill of its own: the glass field is painted once on the app canvas.
       style={{
         width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-        background: gradient.workspace,
       }}
     >
       {navigationNotice && <div role="status" style={{ padding: `${space.sm}px ${space.xl}px`, fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted }}>{navigationNotice}</div>}
@@ -473,7 +476,7 @@ export function Dashboard() {
         // chrome. This names both so "shape cards into columns or rows" is not
         // a hidden feature.
         <div style={{
-          flexShrink: 0, padding: `${space.md}px ${space.huge}px`,
+          flexShrink: 0, padding: `${space.md}px ${pageInset.x}px`,
           background: colors.cyanSoft, borderBottom: `1px solid ${colors.border}`,
           fontFamily: font.body, fontSize: textSize.caption, color: colors.accentText,
           display: 'flex', alignItems: 'center', gap: space.md,
@@ -489,7 +492,7 @@ export function Dashboard() {
       {/* 28/32/40 measured close to `huge` (24) but past its ceiling — the
           space scale caps at panel-scale padding, and this is exactly that:
           round to the ceiling rather than add a step for one caller. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px` }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px ${pageInset.x}px` }}>
 
       {/* The banner slot (C8): ONE of these is on screen at a time, never both.
           Echo resurfaces a dormant Brain thread; Learn next coaches an untried
@@ -497,7 +500,7 @@ export function Dashboard() {
           simultaneously in identical shells, which read as one banner split in
           two — `bannerSlot` now hands the slot to whichever has something to
           say, Learn next first. Both are hidden while arranging cards. */}
-      {firstAction && <section aria-label="Get started" style={{
+      {firstAction && <section aria-label="Get started" {...slabAttrs} style={{
         padding: space.huge, marginBottom: space.xxxl, borderRadius: shape.card,
         border: `1px solid ${colors.border}`, background: colors.surface, fontFamily: font.body,
       }}>
@@ -513,6 +516,13 @@ export function Dashboard() {
           No runs or memories yet. Your activity will appear here as you work.
         </p>
       </section>}
+
+      {/* The agent-first top: greeting, one honest line, the briefing. Fixed
+          (not a card) so Home always opens on what matters; the cards below —
+          Waiting for you, Calendar, To-dos, goals, conversations — stay
+          fully customizable. Hidden while a card is expanded and on the
+          first-run screen above. */}
+      {!firstAction && !focusMode && <HomeAgentTop data={data} failing={failing} lastOkAt={lastOkAt} />}
 
       {/* CSS Grid — reflows natively with the container, no JS width measurement */}
       <div
@@ -777,7 +787,7 @@ export function Dashboard() {
           onKeepCurrent={() => clearDashboardLayoutPreview()}
         />
       )}
-    </div>
+    </GlassView>
   );
 }
 

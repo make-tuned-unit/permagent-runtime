@@ -18,8 +18,8 @@ vi.mock('../inbox/InboxPanel', () => ({ InboxPanel: () => <div data-testid="hist
 vi.mock('../trace/ExecutionTrace', () => ({ ExecutionTrace: () => <div data-testid="history-activity-panel" /> }));
 vi.mock('./SpendPanel', () => ({ SpendPanel: () => <div data-testid="history-spend-panel" /> }));
 
-import { HistoryView, HISTORY_PAGE_PADDING } from './HistoryView';
-import { space } from '../../styles/tokens';
+import { HistoryView, HISTORY_BODY_PADDING } from './HistoryView';
+import { pageInset } from '../../styles/tokens';
 import { segmentedTab } from '../common/segmented';
 import { getThemedColors, setTheme } from '../../styles/tokens';
 
@@ -84,8 +84,12 @@ describe('History page padding (QA 2026-09-24)', () => {
   it('insets the header, segments and list from the rail like every other view', () => {
     act(() => root.render(<HistoryView initialTab="sessions" />));
     const page = container.querySelector<HTMLElement>('[data-testid="history-view"]')!;
-    expect(page.style.padding).toBe(HISTORY_PAGE_PADDING);
-    expect(page.style.paddingLeft).toBe(`${space.huge}px`);
-    expect(page.style.boxSizing).toBe('border-box');
+    // The title lives in the shared ViewHeader (which pads by pageInset.x);
+    // the segments and list sit in a body padded by the same inset.
+    expect(page.querySelector('[data-testid="view-header"]')).not.toBeNull();
+    const body = page.querySelector<HTMLElement>('[role="tablist"]')!.parentElement!;
+    expect(body.style.padding).toBe(HISTORY_BODY_PADDING);
+    expect(body.style.paddingLeft).toBe(`${pageInset.x}px`);
+    expect(body.style.boxSizing).toBe('border-box');
   });
 });

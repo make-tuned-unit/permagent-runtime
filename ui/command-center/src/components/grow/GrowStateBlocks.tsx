@@ -6,6 +6,7 @@
  * without importing the view that used to own them.
  */
 
+import { slabAttrs } from '../common/Slab';
 import { ease, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { Button } from '../common/Button';
@@ -50,7 +51,7 @@ export function LoadingState({ colors, label, inline }: { colors: ThemeColors; l
   );
   if (inline) {
     return (
-      <div style={{ border: `1px dashed ${colors.border}`, borderRadius: CARD_R, padding: space.huge, textAlign: 'center' }}>{body}</div>
+      <div {...slabAttrs} style={{ border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: space.huge, textAlign: 'center' }}>{body}</div>
     );
   }
   return (

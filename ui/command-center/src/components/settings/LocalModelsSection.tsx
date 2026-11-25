@@ -13,7 +13,8 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { api, type LocalModelInfo } from '../../lib/api';
-import { ListRow, ModelStateBadge, Section } from './atoms';
+import { ModelStateBadge, Section } from './atoms';
+import { ListRow } from '../common/ListRow';
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { StateBlock } from '../common/StateBlock';
@@ -105,7 +106,7 @@ export function LocalModelsSection() {
           {models.map(m => {
             const { state, pct, detail } = statusDetail(m);
             return (
-              <ListRow
+              <ListRow variant="glass"
                 key={m.id}
                 title={m.id}
                 chip={m.recommended && <span style={{ fontSize: textSize.micro, color: colors.accentText, fontWeight: 600 }}>Recommended</span>}

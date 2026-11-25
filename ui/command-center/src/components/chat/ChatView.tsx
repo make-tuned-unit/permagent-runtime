@@ -11,13 +11,13 @@ import { ModelPicker } from './ModelPicker';
 import { SessionPicker } from './SessionPicker';
 import { VoiceOrb } from '../voice/VoiceOrb';
 import { DiscussNotice } from './DiscussNotice';
-import { useTheme } from '../../styles/useTheme';
 import { DropZone } from './DropZone';
 import { ChatSetupCard } from './ChatSetupCard';
 import { chatSetupState, modelSetupReadiness } from './chatSetupState';
+import { OnGlassContext } from '../../styles/onGlass';
+import { SolidPlane } from '../common/SolidPlane';
 
 export function ChatView() {
-  const { colors } = useTheme();
   const loadSessionMessages = useCommandCenter(s => s.loadSessionMessages);
   const ensureSession = useCommandCenter(s => s.ensureSession);
   const connectSession = useCommandCenter(s => s.connectSession);
@@ -98,20 +98,24 @@ export function ChatView() {
 
   return (
     <DropZone zoneId="chat-dock-drop" priority={20} onDrop={(files) => chatInputRef.current?.addFiles(files)}>
-      <div className="relative flex h-full min-h-0 flex-col" style={{ backgroundColor: colors.bg }}>
+      <OnGlassContext.Provider value>
+      <div className="pa-chat-view relative flex h-full min-h-0 flex-col">
       <div
-        className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-        style={{ borderBottom: `1px solid ${colors.border}` }}
+        className="pa-chat-pickers flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
       >
         {/* Keep this row unclipped: SessionPicker's panel opens below it. */}
         <SessionPicker />
         <ModelPicker />
       </div>
 
+      {/* The transcript is a READING area: a SolidPlane inside the glass frame
+          (the field shows around it in the main window). */}
+      <SolidPlane className="pa-chat-transcript" style={{ flex: 1, minHeight: 0 }}>
       {setupState ? <ChatSetupCard state={setupState} onRetry={() => {
         setProviderCheckKnown(false);
         void loadProviders().then(() => setProviderCheckKnown(true));
       }} /> : <MessageList />}
+      </SolidPlane>
       {/* Meeting-recorder dock slot: MeetingRecorder portals its live panel
           here while the dock is open (state stays in the Sidebar mount). Its
           own row, never shrunk and never capped: the panel needs about 400px
@@ -149,6 +153,7 @@ export function ChatView() {
         />
       )}
       </div>
+      </OnGlassContext.Provider>
     </DropZone>
   );
 }

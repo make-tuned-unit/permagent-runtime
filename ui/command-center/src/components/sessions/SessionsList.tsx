@@ -52,13 +52,12 @@ export function normalizeInsights(raw: unknown): { total_sessions: number; total
 /** ≥1100px of available width, History becomes a Linear/Mail-style list + preview split (the
  *  coordinator's R1 ruling 2026-09-25) instead of one long single column —
  *  the width is otherwise wasted void or an over-stretched row. Below it, a
- *  single list capped at a readable width (`NARROW_LIST_MAX_WIDTH`). */
+ *  single list filling the card. */
 const WIDE_BREAKPOINT = 1100;
-/** The list column's width at the split, and the single list's cap below it.
+/** The list column's width at the split.
  *  `min(720px, 45%)` so the list never eats the majority of an ultra-wide
  *  screen just because it's there. */
 const LIST_COLUMN_WIDTH = 'min(720px, 45%)';
-const NARROW_LIST_MAX_WIDTH = 880;
 /** Hover must LINGER before it steals the preview from the selected row —
  *  otherwise every mouse pass while scrolling to the row you actually want
  *  flickers the pane through everything in between. */
@@ -417,7 +416,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
   };
 
   return (
-    <div ref={workspaceRef} className="flex flex-col h-full" style={{ backgroundColor: colors.bg, color: colors.text }}>
+    <div ref={workspaceRef} className="flex flex-col h-full" style={{ color: colors.text }}>
       <div
         className="flex items-center justify-between px-4 py-2.5"
         style={{ borderBottom: `1px solid ${colors.border}` }}
@@ -650,9 +649,10 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                 // previously had (2026-09-25 coordinator finding).
                 backgroundColor: isActive || (wide && previewId === s.id) ? colors.cyanSoft : undefined,
                 borderLeft: isActive || (wide && previewId === s.id) ? `2px solid ${colors.cyan}` : undefined,
-                // Below the split, the row centres at a readable width
-                // instead of a single line stretching the full window (R1).
-                ...(wide ? null : { maxWidth: NARROW_LIST_MAX_WIDTH, margin: '0 auto' }),
+                // Below the split the row fills the list, flush with the
+                // toolbar and header above it. It used to cap at 880px and
+                // centre itself, which indented the rows ~100px from the
+                // left edge in a wide window.
               }}
             >
               <div className="flex-1 min-w-0">

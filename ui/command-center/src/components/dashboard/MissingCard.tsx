@@ -16,6 +16,7 @@
  */
 
 import { font, radius, space, textSize } from '../../styles/tokens';
+import { cardAttrs } from '../common/Card';
 import { useTheme } from '../../styles/useTheme';
 import type { ManifestStatus } from './cards/useCardRegistry';
 
@@ -30,6 +31,7 @@ export function MissingCard({ type, status }: { type: string; status: ManifestSt
 
   return (
     <div
+      {...cardAttrs}
       data-testid={`missing-card-${type}`}
       data-status={status}
       style={{

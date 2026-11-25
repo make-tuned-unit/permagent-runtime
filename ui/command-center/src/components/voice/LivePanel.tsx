@@ -127,7 +127,7 @@ export function LivePanel(p: LivePanelProps) {
     <div onKeyDown={onKeyDown} style={{ display: 'flex', flexDirection: 'column', gap: space.xl, fontFamily: font.body }}>
       {/* Title row: static dot (it does not pulse), the title (click to rename), the time. */}
       <div ref={titleRowRef} style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-        <span aria-hidden style={{ width: 8, height: 8, borderRadius: radius.pill, flexShrink: 0, background: paused ? colors.textMutedOnGlass : colors.dangerStrong }} />
+        <span aria-hidden data-live-dot style={{ width: 8, height: 8, borderRadius: radius.pill, flexShrink: 0, background: paused ? colors.textMutedOnGlass : colors.dangerStrong }} />
         {renaming ? (
           <TextField
             value={p.title}

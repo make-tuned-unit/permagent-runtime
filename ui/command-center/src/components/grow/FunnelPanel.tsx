@@ -14,6 +14,7 @@
 // out loud what the numbers are made of — which identity is the denominator,
 // that bots are excluded, and how many rows could not be sequenced.
 
+import { cardAttrs } from '../common/Card';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -238,7 +239,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
   // inline declaration outranks `.pa-btn:hover` and would kill the hover and
   // press states these buttons never had.
   const buttonVars: CSSProperties = {
-    '--pa-btn-bg': colors.bgDeeper,
+    '--pa-btn-bg': colors.fillSubtle,
     '--pa-btn-fg': colors.text,
     '--pa-btn-border': colors.border,
     fontFamily: font.body,
@@ -246,7 +247,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
   // C6: colours only; the box is the callers' size="regular" (was '5px 10px').
 
   return (
-    <section style={{
+    <section {...cardAttrs} style={{
       ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
       display: 'flex', flexDirection: 'column', gap: space.lg,
     }}>
@@ -372,7 +373,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
                         }}>{s.label}</div>
                       </span>
                     </Tooltip>
-                    <div style={{ flex: 1, height: 22, background: colors.bgDeeper, borderRadius: radius.sm, overflow: 'hidden' }}>
+                    <div style={{ flex: 1, height: 22, background: colors.fillSubtle, borderRadius: radius.sm, overflow: 'hidden' }}>
                       <div style={{
                         width: `${magnitudeBarPct(s.sessions, entered)}%`,
                         height: '100%',

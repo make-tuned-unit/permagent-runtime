@@ -12,6 +12,10 @@ import { hasSpokenKey, markReplySpoken, replyDedupeKey } from '../../lib/speakRe
 import type { ChatMessage } from '../../lib/store';
 
 import { Tooltip } from '../common/Tooltip';
+import { useEnteringIds } from '../common/useEnteringIds';
+import { resetActivitySource, useFeedActivity } from '../common/useSurfaceMotion';
+import { toolActivityId } from '../tool-results/ToolResult';
+import type { ActivitySnapshot } from '../../lib/surfaceActivity';
 /** A contentless assistant message renders as a bare name-and-time bubble —
  *  which is exactly what the streaming placeholder is before its first token,
  *  sitting above the StreamingIndicator as a second empty bubble (reported
@@ -33,6 +37,36 @@ export function isRenderableChatMessage(msg: ChatMessage): boolean {
     // tools, and was dropped here — which is how a daemon that explained
     // itself on every turn still read as an agent saying nothing at all.
     || !!msg.notice;
+}
+
+/** The entrance key of each row: the turn it belongs to (user messages count
+ *  the turns) and its role. Every assistant row of one turn shares a key, so a
+ *  reply that is split into several rows when the turn finishes is still the
+ *  one reply the owner watched arrive. Exported pure for its test. */
+export function turnSlotKeys(messages: readonly ChatMessage[]): string[] {
+  let turn = 0;
+  return messages.map(m => {
+    if (m.role === 'user') turn += 1;
+    return `${turn}:${m.role}`;
+  });
+}
+
+/** What the motion layer is told about tool calls, and only what the data says:
+ *  a call is running only if it arrived on the live stream of the turn in
+ *  flight and is not parked for the owner's approval. A result-less call from
+ *  history, or one waiting for approval, is not fed at all. A result is a
+ *  confirmed finish. Exported pure for its test. */
+export function toolSnapshot(messages: readonly ChatMessage[], streaming: boolean): ActivitySnapshot {
+  const entities: { id: string; revision: string }[] = [];
+  const terminalIds: string[] = [];
+  for (const m of messages) {
+    (m.tool_calls ?? []).forEach((tc, i) => {
+      const id = toolActivityId(m.id, tc, i);
+      if (tc.result !== undefined) terminalIds.push(id);
+      else if (streaming && tc.live === true && tc.awaitingApproval !== true) entities.push({ id, revision: 'running' });
+    });
+  }
+  return { source: 'tools', entities, ok: true, terminalIds };
 }
 
 /** Slack, in pixels, that still counts as "reading the live end" — someone a
@@ -182,6 +216,22 @@ export function MessageList() {
       new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime()
     );
   }, [chatMessages]);
+  const renderable = useMemo(() => timeline.filter(isRenderableChatMessage), [timeline]);
+  // A message that arrives after the conversation has loaded enters once; the
+  // loaded history, a remount or another session's history never animates.
+  // Keyed by TURN and role (`turnSlotKeys`), not by message id or position: the
+  // Finish rehydrate swaps a streamed reply's client id for the daemon's AND
+  // splits the one live aggregate into several rows (text, tools, text), none
+  // of which is new to the owner.
+  const slotKeys = useMemo(() => turnSlotKeys(renderable), [renderable]);
+  const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? [...new Set(slotKeys)] : null);
+
+  // Tool calls: a live call without a result is running (never one from history, never one waiting for approval); when its result lands it is
+  // a confirmed finish. The first loaded list is a silent baseline, and a
+  // different conversation starts a new one.
+  useEffect(() => { resetActivitySource('tools'); }, [chatSessionId]);
+  const toolSnap = useMemo(() => (chatHistoryLoaded ? toolSnapshot(renderable, isStreaming) : null), [renderable, chatHistoryLoaded, isStreaming]);
+  useFeedActivity(toolSnap);
 
   // Keep the live end in view while the reply streams.
   //
@@ -347,8 +397,8 @@ export function MessageList() {
           )
         )}
 
-        {timeline.filter(isRenderableChatMessage).map((msg) => (
-          <MessageBubble key={msg.id} message={msg} />
+        {renderable.map((msg, i) => (
+          <MessageBubble key={msg.id} message={msg} entering={entering.has(slotKeys[i])} />
         ))}
 
         {showStreamingIndicator && <StreamingIndicator />}

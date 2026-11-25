@@ -12,7 +12,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize, alpha, transition } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, transition, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
 import { ErrorBoundary } from '../common/ErrorBoundary';
@@ -24,6 +24,7 @@ import { PersonFace } from './PersonFace';
 import { shouldShowLabel } from './peopleFace';
 import { isQuiet } from './contactAge';
 import { fitPeopleGraph, GRAPH_FOV, insetsAvoiding, LABEL_LIFT, YOU_MARKER_SIZE_PX, type CameraPose, type Insets, type Rect, type Viewport } from './graphFit';
+import { GlassView } from '../common/GlassView';
 
 /** Chrome over the canvas the graph must stay clear of: the filter field at
  *  the top (placed at `space.xl`, ~30px tall, plus a gap). The Key — chip or
@@ -37,7 +38,7 @@ const GRAPH_INSETS: Insets = {
 type Status = 'loading' | 'error' | 'ready';
 
 export function PeopleGraph() {
-  const { colors, gradient, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const openPersonDetail = useCommandCenter(s => s.openPersonDetail);
   const personDetail = useCommandCenter(s => s.personDetail);
   const peopleRev = useCommandCenter(s => s.peopleRev);
@@ -151,7 +152,7 @@ export function PeopleGraph() {
   const byId = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes]);
 
   return (
-    <div ref={hostRef} style={{ position: 'relative', width: '100%', height: '100%', background: gradient.workspace }}>
+    <GlassView ref={hostRef} style={{ position: 'relative', width: '100%', height: '100%' }}>
       <TextField
         value={query}
         onChange={e => setQuery(e.target.value)}
@@ -160,7 +161,7 @@ export function PeopleGraph() {
         style={{
           position: 'absolute',
           top: space.xl,
-          left: space.huge,
+          left: pageInset.x,
           zIndex: 2,
           width: 'min(240px, calc(100% - 64px))',
         }}
@@ -187,7 +188,7 @@ export function PeopleGraph() {
       )}
       {status === 'ready' && filtered.length === 0 && query.trim() !== '' && (
         <div style={{
-          position: 'absolute', top: 48, left: space.huge, zIndex: 2,
+          position: 'absolute', top: 48, left: pageInset.x, zIndex: 2,
           color: colors.textDim, fontFamily: font.body, fontSize: textSize.caption,
         }}>
           No people match that search.
@@ -203,6 +204,7 @@ export function PeopleGraph() {
           // Open, the key covers ~45% of a 660x560 graph: start collapsed.
           defaultOpen={false}
           onElement={setLegendEl}
+          style={{ left: pageInset.x }}
           gestures={PEOPLE_GESTURES}
           vocabulary={PEOPLE_VOCABULARY}
         />
@@ -239,7 +241,7 @@ export function PeopleGraph() {
                 points={[[from.x, from.y, from.z], [to.x, to.y, to.z]]}
                 color={active ? colors.cyan : ego ? colors.cyan : colors.textMuted}
                 transparent
-                opacity={active ? 0.75 : ego ? 0.4 : 0.18}
+                opacity={active ? 0.85 : ego ? 0.55 : 0.32}
                 lineWidth={active ? 2 : ego ? 1.4 : 1}
               />
             );
@@ -291,7 +293,7 @@ export function PeopleGraph() {
         </Canvas>
         </ErrorBoundary>
       )}
-    </div>
+    </GlassView>
   );
 }
 
@@ -346,6 +348,7 @@ function PersonNode({
   onFocusChange: (id: string | null) => void;
   onOpen?: () => void;
 }) {
+  const { colors } = useTheme();
   const you = isYou(node);
   const bridge = isBridge(node);
   // "active" — hovered, keyboard-focused, or the selected (detail-open)
@@ -398,8 +401,9 @@ function PersonNode({
             fontFamily: font.body,
             fontSize: textSize.micro,
             fontWeight: 600,
-            color: '#fff',
-            background: 'rgba(8,10,16,0.78)',
+            color: colors.text,
+            background: colors.surfaceHi,
+            border: `1px solid ${colors.border}`,
             borderRadius: radius.xs,
             padding: `${space.xxs}px ${space.sm}px`,
             whiteSpace: 'nowrap',
@@ -428,6 +432,7 @@ function PersonNode({
 
 /** A stable screen-space hub, matching the fitter even at close zoom. */
 export function YouMarker({ name, color }: { name: string; color: string }) {
+  const { colors } = useTheme();
   const size = YOU_MARKER_SIZE_PX;
   return (
     <div role="img" aria-label={`${name}, center of your network`} style={{
@@ -436,7 +441,9 @@ export function YouMarker({ name, color }: { name: string; color: string }) {
       fontFamily: font.body,
       fontSize: textSize.micro,
       fontWeight: 600,
-      color: '#fff',
+      // The theme's own ink (white in dark and aurora, dark on silver): a fixed
+      // white vanished on silver's pale cyan.
+      color: colors.text,
       background: `radial-gradient(circle at 35% 30%, ${alpha(color, 0.533)}, ${alpha(color, 0.133)})`,
       border: `2px solid ${color}`,
       boxShadow: `0 0 12px ${alpha(color, 0.333)}`,

@@ -14,7 +14,7 @@
  * and every view follows.
  */
 import type { CSSProperties, ReactNode } from 'react';
-import { font, glassSeamShadow, space, type } from '../../styles/tokens';
+import { font, glassSeamShadow, pageInset, space, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from './Glass';
 
@@ -39,7 +39,7 @@ import { useGlass } from './Glass';
 /** The bar's reserved height and vertical padding. Exported so a sibling pane's
  *  header (the chat dock's) can take the same numbers: two headers side by
  *  side at different heights read as two apps, not one (ruling 2026-09-21). */
-export const VIEW_HEADER_MIN_HEIGHT = 64;
+export const VIEW_HEADER_MIN_HEIGHT = 74;
 export const VIEW_HEADER_PADDING_Y = space.xxl;
 
 export function hardScrollEdgeSurface(background: string): CSSProperties {
@@ -70,10 +70,16 @@ export interface ViewHeaderProps {
    *  glass belongs). Pass the view's own fill (`colors.bg`, `colors.surface`,
    *  …) when content can scroll behind it and must be cut off hard. */
   surface?: string;
+  /** Content scrolls UNDER this header: keep an opaque bar (D11's hard edge)
+   *  instead of floating over the field. Shorthand for `surface={colors.bg}`.
+   *  Over the glass field (`html.native-vibrancy`) the header is otherwise
+   *  TRANSPARENT (index.css), because nothing scrolls beneath it. */
+  hardEdge?: boolean;
 }
 
-export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface }: ViewHeaderProps) {
+export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
   const { colors, theme } = useTheme();
+  const surface = surfaceProp ?? (hardEdge ? colors.bg : undefined);
   // "There is no liquid glass anywhere": the one bar every view wears was
   // either bare (no `surface`) or an opaque fill, so the toolbar — the surface
   // Apple names first for glass — never wore the glass material. With no
@@ -113,6 +119,10 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
   return (
     <div
       data-testid="view-header"
+      data-hard-edge={surface ? '' : undefined}
+      // The titlebar band is gone while the window is transparent (App.tsx), so
+      // the header's empty space is what the user drags the window by.
+      data-tauri-drag-region
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -121,7 +131,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
         // pixels wide. Let title/actions form a second row instead of
         // allowing controls to paint outside the workspace.
         flexWrap: 'wrap',
-        padding: `${VIEW_HEADER_PADDING_Y}px ${space.huge}px`,
+        padding: `${VIEW_HEADER_PADDING_Y}px ${pageInset.x}px`,
         // The bar is a fixed sibling ABOVE the scroll container, never inside
         // it — a header that scrolls away takes the view's identity with it.
         flexShrink: 0,
@@ -142,7 +152,13 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
           across a gap. */}
       <div
         data-testid="view-title-block"
-        style={{ minWidth: 0, flex: afterTitle ? '0 1 auto' : '1 1 220px' }}
+        style={{
+          minWidth: 0, flex: afterTitle ? '0 1 auto' : '1 1 220px',
+          // The subtitle line is RESERVED even when absent (as height, not as
+          // an empty element): the title sits at the same y on every view and
+          // the header is one height whether or not there is a subtitle.
+          minHeight: `calc(${type.title.lineHeight} + ${space.xxs}px + ${type.micro.lineHeight})`,
+        }}
       >
         <div
           data-testid="view-title"
@@ -157,7 +173,16 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
           {title}
         </div>
         {subtitle !== undefined && subtitle !== null && (
-          <div style={{ ...type.micro, color: colors.textMuted, marginTop: space.xxs }}>{subtitle}</div>
+          // One line only: it truncates rather than wrapping the header taller.
+          <div
+            data-testid="view-subtitle"
+            style={{
+              ...type.micro, color: colors.textMuted, marginTop: space.xxs,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}
+          >
+            {subtitle}
+          </div>
         )}
       </div>
 

@@ -57,7 +57,12 @@ export interface AnswerOptions {
   keepalive?: boolean;
 }
 
+/** Every `useDecisions()` instance on screen (the hero, the card, the inbox) reads its own copy;
+ *  an answer made in one tells the others at once, so none keeps showing a decision that is gone. */
+const DECISIONS_CHANGED = 'pa-decisions-changed';
+
 export function useDecisions() {
+  const instanceId = useRef(Math.random().toString(36).slice(2));
   const [data, setData] = useState<DecisionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   // True when the last fetch failed AND we have nothing to show. With stale
@@ -146,6 +151,14 @@ export function useDecisions() {
   }, [putReview, dropReview]);
 
   useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== instanceId.current) void fetchDecisions();
+    };
+    window.addEventListener(DECISIONS_CHANGED, onChanged);
+    return () => window.removeEventListener(DECISIONS_CHANGED, onChanged);
+  }, [fetchDecisions]);
+
+  useEffect(() => {
     fetchDecisions();
     intervalRef.current = setInterval(fetchDecisions, 15_000);
     return () => clearInterval(intervalRef.current);
@@ -204,10 +217,14 @@ export function useDecisions() {
       };
       ws.onerror = () => ws?.close();
       ws.onclose = () => {
-        if (!closed) retry = setTimeout(connect, 3000);
+        if (!closed) retry = setTimeout(start, 3000);
       };
     };
-    connect();
+    // A failed token load or URL build is a retry, not an unhandled rejection.
+    const start = () => {
+      void connect().catch(() => { if (!closed) retry = setTimeout(start, 3000); });
+    };
+    start();
 
     return () => {
       closed = true;
@@ -267,6 +284,7 @@ export function useDecisions() {
         }
         startedHere.current.delete(id);
         await fetchDecisions();
+        window.dispatchEvent(new CustomEvent(DECISIONS_CHANGED, { detail: instanceId.current }));
         // effect_error rides through (2026-07 wiring audit): the daemon
         // reports "answer committed but the gated effect failed" — dropping
         // it made partial failures invisible.

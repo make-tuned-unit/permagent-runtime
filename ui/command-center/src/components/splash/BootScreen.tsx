@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { GlassView } from '../common/GlassView';
 import { duration, ease, font, space, textSize } from '../../styles/tokens';
 import { Mobius, type MobiusState } from '../mobius/Mobius';
 import { useTheme } from '../../styles/useTheme';
@@ -177,10 +178,9 @@ export function BootScreen({ onReady, onMalformed }: Props) {
   const mobiusState: MobiusState = status === 'failed' || status === 'unpaired' ? 'sleeping' : 'calibrating';
 
   return (
-    <div
+    <GlassView
       style={{
         position: 'fixed', inset: 0, paddingTop: TITLEBAR_HEIGHT,
-        background: `radial-gradient(ellipse 70% 50% at 50% 45%, ${colors.cyanWash} 0%, ${colors.bg} 70%)`,
         display: 'flex', flexDirection: 'column',
         alignItems: 'center', justifyContent: 'center',
         opacity: mounted || recovery ? 1 : 0,
@@ -220,6 +220,6 @@ export function BootScreen({ onReady, onMalformed }: Props) {
           </div>
         )}
       </div>
-    </div>
+    </GlassView>
   );
 }

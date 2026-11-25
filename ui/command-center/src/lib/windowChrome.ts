@@ -106,3 +106,10 @@ export function clearPageBackgroundForVibrancy(): () => void {
     root.classList.remove(NATIVE_VIBRANCY_CLASS);
   };
 }
+
+/** True while the main window wears the native material (`html.native-vibrancy`,
+ *  Tauri only). Glass surfaces that must stay opaque on a phone or in a remote
+ *  browser gate on this at render time. */
+export function isNativeVibrancy(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains(NATIVE_VIBRANCY_CLASS);
+}

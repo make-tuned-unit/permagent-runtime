@@ -1,3 +1,4 @@
+import { cardAttrs, cardSurface } from '../common/Card';
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiCheck, FiExternalLink } from 'react-icons/fi';
 import { api } from '../../lib/api';
@@ -149,8 +150,9 @@ export function SearchToolsSection() {
         return (
           <div
             key={p.id}
-            className="rounded-lg p-4"
-            style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}`, boxShadow: colors.cardShadow }}
+            {...cardAttrs}
+            className="p-4"
+            style={cardSurface(colors)}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">

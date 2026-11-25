@@ -25,6 +25,8 @@ import { duration, ease, exitScale, font, icon, radius, shape, space, textSize, 
 import { originFromTrigger } from '../../lib/motion';
 import { lastTrigger } from '../../lib/lastTrigger';
 import { useTheme } from '../../styles/useTheme';
+import { isNativeVibrancy } from '../../lib/windowChrome';
+import { useGlass } from './Glass';
 import { Tooltip } from './Tooltip';
 import { IconButton } from './IconButton';
 import { isPopoverOpen } from './Popover';
@@ -114,11 +116,19 @@ export function DetailModal({
   placement = 'center', align = 'center', stopEscapePropagation,
 }: Props) {
   const { colors, reduceMotion } = useTheme();
+  // A floating modal over the native material wears the PANEL glass tier (its
+  // rim is the tier's; the veil behind it dims the page). Elsewhere (a phone, a
+  // remote browser) and for a docked pane it stays the opaque surface.
+  const panelGlass = useGlass('panel');
   const panelRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
   const titleId = useId();
   const modal = placement === 'center';
+  // Over the native material the panel glass lets page text show through the
+  // header, body and footer. Each band wears the modal veil (glassPlanes.ts):
+  // a near-solid plane, fully solid under Reduce Transparency.
+  const textBand: CSSProperties = modal && isNativeVibrancy() ? { background: 'var(--glass-modal-veil)' } : {};
 
   // GM5/R3: whether the 2-line clamp below is actually cutting text off —
   // the ONLY condition under which the title gets a Tooltip at all. Re-checked
@@ -399,6 +409,9 @@ export function DetailModal({
           // shadow-sheet = elevationFloating), not the content card's
           // contact shadow; a dock sits in the layout and casts none.
           boxShadow: modal ? [colors.elevationFloating, colors.cardHighlight].filter(Boolean).join(', ') : 'none',
+          ...(modal && isNativeVibrancy()
+            ? { ...panelGlass, boxShadow: [panelGlass.boxShadow, colors.elevationFloating].filter(Boolean).join(', ') }
+            : null),
           overflow: 'hidden',
           display: 'flex', flexDirection: 'column',
         }}
@@ -413,6 +426,7 @@ export function DetailModal({
           // in the sheet's corner that is concentric — 24 − 16 = 8.
           padding: `${space.xxl}px`, flexShrink: 0,
           borderBottom: '1px solid', ...edge(edges.top),
+          ...textBand,
         }}>
           {headerLeft}
           {/* GM5/R3: at most 2 lines (a clamp, not unlimited wrap) — the brief
@@ -427,7 +441,7 @@ export function DetailModal({
           {badge && (
             <span style={{
               // R1-D1: no uppercase, no tracking.
-              fontFamily: font.mono, fontSize: textSize.micro,
+              fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
               borderRadius: radius.pill, padding: `${space.xxs}px ${space.md}px`,
               flexShrink: 0, color: badge.color, background: badge.bg,
             }}>
@@ -449,7 +463,7 @@ export function DetailModal({
         <div
           ref={bodyRef}
           onScroll={measure}
-          style={{ overflow: 'auto', overscrollBehavior: 'contain', padding: `${space.xxl}px`, flex: 1, ...bodyStyle }}
+          style={{ overflow: 'auto', overscrollBehavior: 'contain', padding: `${space.xxl}px`, flex: 1, ...textBand, ...bodyStyle }}
         >
           {children}
         </div>
@@ -463,6 +477,7 @@ export function DetailModal({
             padding: `${space.xl}px ${space.xxl}px`, flexShrink: 0,
             borderTop: '1px solid', ...edge(edges.bottom),
             display: 'flex', alignItems: 'center', gap: space.lg, justifyContent: 'flex-end',
+            ...textBand,
             ...footerStyle,
           }}>
             {footer}

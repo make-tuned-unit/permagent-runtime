@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { GlassView } from '../common/GlassView';
 import { TITLEBAR_HEIGHT } from '../../lib/windowChrome';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
@@ -164,12 +165,11 @@ export function WizardShell({ onComplete }: Props) {
   }
 
   return (
-    <div
+    <GlassView
       onKeyDown={onKeyDown}
       data-testid="wizard-shell"
       style={{
         position: 'fixed', inset: 0,
-        background: `radial-gradient(ellipse 80% 60% at 50% 30%, ${colors.cyanWash} 0%, ${colors.bg} 70%)`,
         display: 'flex', flexDirection: 'column',
         color: colors.text,
       }}
@@ -236,6 +236,6 @@ export function WizardShell({ onComplete }: Props) {
           </Tooltip>
         </ShakeAlert>
       )}
-    </div>
+    </GlassView>
   );
 }

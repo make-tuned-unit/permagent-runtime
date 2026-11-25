@@ -7,6 +7,8 @@
  * (it is shared with the analytics funnel) and hands it in.
  */
 
+import { slabAttrs } from '../common/Slab';
+import { cardAttrs } from '../common/Card';
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
@@ -91,7 +93,7 @@ export function CalendarSection({
     <section>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, margin: `0 0 ${space.xl}px` }}>
         <h3 style={{ ...growLabel(colors), margin: 0 }}>Content calendar</h3>
-        <span style={{ fontSize: textSize.micro, color: colors.textDim, background: colors.bgDeeper, padding: `1px ${space.sm}px`, borderRadius: radius.pill, fontVariantNumeric: 'tabular-nums' }}>{posts.length}</span>
+        <span style={{ fontSize: textSize.micro, color: colors.textDim, background: colors.fillSubtle, padding: `1px ${space.sm}px`, borderRadius: radius.pill, fontVariantNumeric: 'tabular-nums' }}>{posts.length}</span>
         <div style={{ flex: 1 }} />
         <Button
           colors={colors}
@@ -125,8 +127,8 @@ export function CalendarSection({
       ) : postsState === 'loading' ? (
         <LoadingState colors={colors} inline label="Loading posts…" />
       ) : posts.length === 0 ? (
-        <div style={{
-          border: `1px dashed ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
+        <div {...slabAttrs} style={{
+          border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
           fontSize: textSize.caption, color: colors.textDim,
         }}>
           No posts yet. Draft one with {agentName} above — it is written in this project's voice, a still is generated, and Approve schedules it on this project's connected accounts when you are ready.
@@ -166,8 +168,8 @@ export function CalendarSection({
             })}
           </div>
           {filtered.length === 0 ? (
-            <div style={{
-              border: `1px dashed ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
+            <div {...slabAttrs} style={{
+              border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
               fontSize: textSize.caption, color: colors.textDim,
             }}>
               No posts in {QUEUE_FILTERS.find((f) => f.id === queueFilter)?.label.toLowerCase()}.
@@ -349,7 +351,7 @@ function CalendarPostRow({
   const canRetryStill = status === 'draft' && media.mediaStatus !== 'generating';
 
   return (
-    <div style={growCard(colors, { r: ROW_R, pad: ROW_PAD })}>
+    <div {...cardAttrs} style={growCard(colors, { r: ROW_R, pad: ROW_PAD })}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.sm }}>
         <Chip kind="static" tone={STATUS_CHIP_TONE[statusBucket]}>
           {STATUS_CHIP_LABEL[statusBucket]}

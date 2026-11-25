@@ -45,6 +45,7 @@ const ALLOWED: Record<string, [Why, string]> = {
   'components/dashboard/Dashboard.tsx|<span onPointerDown=onPointerDown': ['drag', 'the resize handle element itself'],
   'components/chat/ChatDock.tsx|<div onPointerDown=onPointerDown': ['drag', 'the dock resize handle'],
   "components/chat/ChatDock.tsx|addEventListener('pointerdown', pointer)": ['tracking', 'input modality (keyboard vs pointer) for the resize affordance'],
+  "components/common/useSurfaceMotion.ts|addEventListener('pointerdown', preempt)": ['tracking', 'cancels decorative motion on any input (user input outranks it); performs no action'],
   'components/notifications/Toast.tsx|<div onPointerDown=onPointerDown': ['drag', 'swipe-to-dismiss: the press starts the drag, the release decides'],
   "components/brain/BrainScene.ts|addEventListener('mousedown', this.onMouseDown)": ['drag', 'orbiting the 3D graph'],
   "components/world/forum/ForumWalk.tsx|addEventListener('mousedown', startDrag)": ['drag', 'look-around drag in the 3D scene'],
