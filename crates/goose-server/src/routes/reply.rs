@@ -830,7 +830,7 @@ mod tests {
         assert_eq!(clean.as_concat_text(), "send the draft to Sam");
         // The no-provider branch saves exactly this value.
         let src = include_str!("reply.rs");
-        let src = src.split("#[cfg(test)]").next().unwrap();
+        let src = src.split("#[cfg(test)]\nmod tests").next().unwrap();
         assert!(
             src.contains("let user_message = strip_wire_marker(request.user_message);"),
             "reply.rs must strip the wire marker before the no-provider save"
