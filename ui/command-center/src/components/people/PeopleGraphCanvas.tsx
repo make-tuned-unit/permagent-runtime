@@ -432,6 +432,7 @@ function PersonNode({
 
 /** A stable screen-space hub, matching the fitter even at close zoom. */
 export function YouMarker({ name, color }: { name: string; color: string }) {
+  const { colors } = useTheme();
   const size = YOU_MARKER_SIZE_PX;
   return (
     <div role="img" aria-label={`${name}, center of your network`} style={{
@@ -440,7 +441,9 @@ export function YouMarker({ name, color }: { name: string; color: string }) {
       fontFamily: font.body,
       fontSize: textSize.micro,
       fontWeight: 600,
-      color: '#fff',
+      // The theme's own ink (white in dark and aurora, dark on silver): a fixed
+      // white vanished on silver's pale cyan.
+      color: colors.text,
       background: `radial-gradient(circle at 35% 30%, ${alpha(color, 0.533)}, ${alpha(color, 0.133)})`,
       border: `2px solid ${color}`,
       boxShadow: `0 0 12px ${alpha(color, 0.333)}`,
