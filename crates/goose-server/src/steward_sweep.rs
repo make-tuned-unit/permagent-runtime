@@ -375,3 +375,7 @@ async fn stamp_last_scan(pool: &Pool<Sqlite>, project: &Project) -> Result<(), S
     .await
     .map(|_| ())
 }
+
+#[cfg(test)]
+#[path = "../tests/agent_stress/steward_bin.rs"]
+mod stress_d;

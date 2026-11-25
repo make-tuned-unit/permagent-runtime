@@ -138,6 +138,8 @@ pub mod slash_commands;
 pub mod sources;
 pub mod sovereignty;
 pub mod steward;
+#[cfg(test)]
+mod stress_scenarios_d;
 pub mod storage_health;
 pub mod strix;
 pub mod subprocess;
