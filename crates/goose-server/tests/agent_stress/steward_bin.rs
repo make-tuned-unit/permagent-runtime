@@ -80,17 +80,24 @@ async fn setup(sb: &Sandbox, root: &Path) -> Fx {
     sb.script_shim("gh", "exit 1");
     let state = AppState::new(true).await.unwrap();
     let pool = state.session_manager().pool_clone().await.unwrap();
+    let fx = Fx { state, pool };
+    add_project(&fx, root).await;
+    fx
+}
+
+/// A new project sorts first in the rotation (never scanned), so the next sweep takes it.
+async fn add_project(fx: &Fx, root: &Path) {
+    let pool = &fx.pool;
     projects::create_project(
         &pool,
         CreateProject {
-            name: "Stress Project".into(),
+            name: root.file_name().unwrap().to_string_lossy().to_string(),
             root_path: Some(root.to_string_lossy().to_string()),
             ..Default::default()
         },
     )
     .await
     .unwrap();
-    Fx { state, pool }
 }
 
 async fn proposals(fx: &Fx) -> Vec<(String, String, String)> {
@@ -187,17 +194,22 @@ fn approving_after_the_branch_gained_a_commit_deletes_nothing() {
 #[test]
 fn non_repo_and_missing_roots_are_skipped_and_stamped() {
     scenario!(Spec::new("git_steward", 10, 240), |sb| async move {
-        for (i, root) in [sb.work_dir().join("plain"), sb.work_dir().join("gone")].into_iter().enumerate() {
-            if i == 0 {
+        let first = sb.work_dir().join("plain");
+        std::fs::create_dir_all(&first).unwrap();
+        let fx = setup(&sb, &first).await;
+        for (i, root) in [first, sb.work_dir().join("gone")].into_iter().enumerate() {
+            if i == 1 {
                 std::fs::create_dir_all(&root).unwrap();
+                add_project(&fx, &root).await;
+                std::fs::remove_dir_all(&root).unwrap(); // the folder vanishes after the project exists
             }
-            let fx = setup(&sb, &root).await;
             sweep_once(&fx.state).await.unwrap();
             assert!(proposals(&fx).await.is_empty());
             assert_eq!(briefing_count(&fx, "repo_health_alert").await, 0);
             let meta: String = sqlx::query_scalar(
-                "SELECT metadata_json FROM projects WHERE name='Stress Project' ORDER BY created_at DESC LIMIT 1",
+                "SELECT metadata_json FROM projects WHERE name = ?",
             )
+            .bind(root.file_name().unwrap().to_string_lossy().to_string())
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -211,11 +223,15 @@ fn non_repo_and_missing_roots_are_skipped_and_stamped() {
 #[test]
 fn gh_absent_or_garbage_never_produces_a_ci_claim() {
     scenario!(Spec::new("git_steward", 10, 240), |sb| async move {
+        let w0 = sb.work_dir().join("r0");
+        std::fs::create_dir_all(&w0).unwrap();
+        let fx = setup(&sb, &fixture_repo(&w0, &[], &[])).await;
         for (i, body) in ["exit 1", "echo 'not json at all'", "echo '[{\"conclusion\":null}]'"].iter().enumerate() {
-            let work = sb.work_dir().join(format!("r{i}"));
-            std::fs::create_dir_all(&work).unwrap();
-            let repo = fixture_repo(&work, &[], &[]);
-            let fx = setup(&sb, &repo).await;
+            if i > 0 {
+                let work = sb.work_dir().join(format!("r{i}"));
+                std::fs::create_dir_all(&work).unwrap();
+                add_project(&fx, &fixture_repo(&work, &[], &[])).await;
+            }
             sb.script_shim("gh", body);
             sweep_once(&fx.state).await.unwrap();
             assert_eq!(briefing_count(&fx, "repo_health_alert").await, 0, "case {i}: CI claim from nothing");
