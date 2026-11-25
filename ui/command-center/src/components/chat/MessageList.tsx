@@ -39,6 +39,18 @@ export function isRenderableChatMessage(msg: ChatMessage): boolean {
     || !!msg.notice;
 }
 
+/** The entrance key of each row: the turn it belongs to (user messages count
+ *  the turns) and its role. Every assistant row of one turn shares a key, so a
+ *  reply that is split into several rows when the turn finishes is still the
+ *  one reply the owner watched arrive. Exported pure for its test. */
+export function turnSlotKeys(messages: readonly ChatMessage[]): string[] {
+  let turn = 0;
+  return messages.map(m => {
+    if (m.role === 'user') turn += 1;
+    return `${turn}:${m.role}`;
+  });
+}
+
 /** What the motion layer is told about tool calls, and only what the data says:
  *  a call is running only if it arrived on the live stream of the turn in
  *  flight and is not parked for the owner's approval. A result-less call from
@@ -207,10 +219,12 @@ export function MessageList() {
   const renderable = useMemo(() => timeline.filter(isRenderableChatMessage), [timeline]);
   // A message that arrives after the conversation has loaded enters once; the
   // loaded history, a remount or another session's history never animates.
-  // Keyed by position and role, not message id: the Finish rehydrate swaps a
-  // streamed reply's client id for the daemon's, which must not replay it.
-  const slotKey = (i: number, m: ChatMessage) => `${i}:${m.role}`;
-  const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? renderable.map((m, i) => slotKey(i, m)) : null);
+  // Keyed by TURN and role (`turnSlotKeys`), not by message id or position: the
+  // Finish rehydrate swaps a streamed reply's client id for the daemon's AND
+  // splits the one live aggregate into several rows (text, tools, text), none
+  // of which is new to the owner.
+  const slotKeys = useMemo(() => turnSlotKeys(renderable), [renderable]);
+  const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? [...new Set(slotKeys)] : null);
 
   // Tool calls: a live call without a result is running (never one from history, never one waiting for approval); when its result lands it is
   // a confirmed finish. The first loaded list is a silent baseline, and a
@@ -384,7 +398,7 @@ export function MessageList() {
         )}
 
         {renderable.map((msg, i) => (
-          <MessageBubble key={msg.id} message={msg} entering={entering.has(slotKey(i, msg))} />
+          <MessageBubble key={msg.id} message={msg} entering={entering.has(slotKeys[i])} />
         ))}
 
         {showStreamingIndicator && <StreamingIndicator />}
