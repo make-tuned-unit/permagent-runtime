@@ -920,6 +920,24 @@ pub async fn stamp_enabled(pool: &Pool<Sqlite>, agent_id: &str, enabled: bool) {
     }
 }
 
+/// Bring the `enabled_at` stamps in line with the switches that are on NOW, and
+/// return how many writes that took. It READS the stamps first and writes only a
+/// stamp that actually changes (set when newly on, cleared when newly off):
+/// SQLite takes the write lock even for a no-op insert, and this runs on every
+/// roster read, detail read and hourly sweep, so an unconditional write could
+/// stall a page load behind another writer for the whole busy timeout.
+pub async fn sync_enabled(pool: &Pool<Sqlite>, desired: &[(&str, bool)]) -> usize {
+    let stamped = enabled_since(pool).await;
+    let mut writes = 0;
+    for (id, on) in desired {
+        if *on != stamped.contains_key(*id) {
+            stamp_enabled(pool, id, *on).await;
+            writes += 1;
+        }
+    }
+    writes
+}
+
 /// `enabled_at` per agent id.
 pub async fn enabled_since(pool: &Pool<Sqlite>) -> HashMap<String, DateTime<Utc>> {
     sqlx::query("SELECT key, value FROM agent_health_meta WHERE key LIKE 'enabled_at:%'")
@@ -1992,6 +2010,32 @@ mod tests {
     /// R5: a database created by the first v64 build has the older table
     /// shapes. `apply_schema` must bring them forward, or `load_all` and
     /// `mark_sent` fail silently.
+    /// A read with unchanged switches performs ZERO writes. Counted on a single
+    /// connection with SQLite's own `total_changes()`.
+    #[tokio::test]
+    async fn syncing_unchanged_switches_writes_nothing() {
+        let pool = pool().await;
+        let changes = |pool: Pool<Sqlite>| async move {
+            sqlx::query_scalar::<_, i64>("SELECT total_changes()")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let desired = [("librarian", true), ("council", false), ("concierge", true)];
+        assert_eq!(sync_enabled(&pool, &desired).await, 2, "two newly on");
+        let after_first = changes(pool.clone()).await;
+
+        for _ in 0..5 {
+            assert_eq!(sync_enabled(&pool, &desired).await, 0);
+        }
+        assert_eq!(changes(pool.clone()).await, after_first, "no row was touched");
+
+        // A real change writes exactly that change.
+        let flipped = [("librarian", false), ("council", false), ("concierge", true)];
+        assert_eq!(sync_enabled(&pool, &flipped).await, 1);
+        assert!(!enabled_since(&pool).await.contains_key("librarian"));
+    }
+
     #[tokio::test]
     async fn an_older_table_shape_is_brought_forward_and_then_works() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

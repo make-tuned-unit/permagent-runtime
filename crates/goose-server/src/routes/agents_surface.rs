@@ -642,6 +642,33 @@ struct HealthInputs {
     financier_last_pick: Option<String>,
 }
 
+/// What counts as "turned on" for the enable-time baseline: the agent's own
+/// switch AND whatever it needs before it can tick at all. Connecting Gmail
+/// (concierge), configuring the picker (financier) and approving the first
+/// series (forecaster) each stamp it, so the agent cannot read late before its
+/// first possible tick.
+fn enable_switches(
+    flags: FeatureFlags,
+    librarian_enabled: bool,
+    pre: Preconditions,
+    forecaster_active_series: usize,
+) -> Vec<(&'static str, bool)> {
+    let mut out: Vec<(&'static str, bool)> = WORKER_DESCRIPTORS
+        .iter()
+        .filter_map(|d| {
+            let switch = if d.id == "librarian" {
+                Some(librarian_enabled)
+            } else {
+                gate_for(d.id, flags).map(|g| g.enabled)
+            }?;
+            Some((d.id, if d.id == "concierge" { switch && pre.gmail_connected } else { switch }))
+        })
+        .collect();
+    out.push(("financier", pre.picker_configured));
+    out.push(("forecaster", forecaster_active_series > 0));
+    out
+}
+
 /// Whether an agent's precondition is met. Live reads (config, the secret
 /// store), so they are gathered by the handler and passed in; a test passes a
 /// fixed value and never touches the host.
@@ -703,20 +730,15 @@ async fn health_inputs(
     // then read the stamps back. This runs on every roster read and every hourly
     // sweep, so a flip is seen within the hour at worst, and an agent already on
     // when tracking began is stamped at the first read.
-    for d in WORKER_DESCRIPTORS {
-        let switch = if d.id == "librarian" {
-            Some(librarian_enabled)
-        } else {
-            gate_for(d.id, flags).map(|g| g.enabled)
-        };
-        if let Some(on) = switch {
-            agent_health::stamp_enabled(&pool, d.id, on).await;
-        }
-    }
-    let enabled_at = agent_health::enabled_since(&pool).await;
     let forecaster_active_series = permagent::forecaster::store::active_series(&pool)
         .await
         .map_or(0, |s| s.len());
+    agent_health::sync_enabled(
+        &pool,
+        &enable_switches(flags, librarian_enabled, pre, forecaster_active_series),
+    )
+    .await;
+    let enabled_at = agent_health::enabled_since(&pool).await;
     let council_last_success = permagent::council::store::last_success_started_at(&pool)
         .await
         .ok()
@@ -1621,6 +1643,41 @@ mod tests {
     /// R4: tracking began 60 days ago; the Librarian was switched on an hour
     /// ago. It must not read late for the schedule it was never on, until two
     /// cadences have passed since it was enabled.
+    /// Connecting Gmail, configuring the picker and approving the first series
+    /// each count as switching the agent on, so the baseline starts then.
+    #[tokio::test]
+    async fn a_precondition_becoming_true_stamps_the_enable_time() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        agent_health::apply_schema(&pool).await.unwrap();
+        let flags = all_on();
+        let mut pre = Preconditions::default();
+
+        // Concierge's switch is on but Gmail is not connected, the picker is not
+        // configured and no series is approved: nothing is on yet.
+        let before = enable_switches(flags, false, pre, 0);
+        assert!(before.contains(&("concierge", false)));
+        assert!(before.contains(&("financier", false)));
+        assert!(before.contains(&("forecaster", false)));
+        agent_health::sync_enabled(&pool, &before).await;
+        assert!(!agent_health::enabled_since(&pool).await.contains_key("concierge"));
+
+        // The owner connects Gmail.
+        pre.gmail_connected = true;
+        let after = enable_switches(flags, false, pre, 0);
+        assert!(after.contains(&("concierge", true)));
+        assert_eq!(agent_health::sync_enabled(&pool, &after).await, 1);
+        assert!(agent_health::enabled_since(&pool).await.contains_key("concierge"));
+
+        // ...and approves the first forecaster series.
+        let with_series = enable_switches(flags, false, pre, 1);
+        assert_eq!(agent_health::sync_enabled(&pool, &with_series).await, 1);
+        assert!(agent_health::enabled_since(&pool).await.contains_key("forecaster"));
+    }
+
     #[test]
     fn lateness_runs_from_when_the_agent_was_switched_on_not_from_tracking_start() {
         let mut inputs = health_fixture();
