@@ -222,6 +222,13 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
               </div>
             </div>
           )}
+          <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xl, flexWrap: 'wrap' }}>
+            <Button colors={colors} type="button" variant="primary" size="large" flashSuccess={false}
+              aria-label={`Review: ${b.headline}`} onClick={() => onReview(b.id)}>Review</Button>
+            {b.recommended && (
+              <span data-testid="home-hero-recommended" style={{ fontFamily: font.body, ...type.caption, color: colors.textMuted }}>Recommended: {b.recommended}</span>
+            )}
+          </div>
         </div>
         {b.goalId && <div>
           <Label>Verified result</Label>
@@ -239,13 +246,6 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
           )}
         </div>}
       </div>
-      <Row>
-        <Button colors={colors} type="button" variant="primary" size="large" flashSuccess={false}
-          aria-label={`Review: ${b.headline}`} onClick={() => onReview(b.id)}>Review</Button>
-        {b.recommended && (
-          <span data-testid="home-hero-recommended" style={{ fontFamily: font.body, ...type.caption, color: colors.textMuted }}>Recommended: {b.recommended}</span>
-        )}
-      </Row>
     </>
   );
 }
