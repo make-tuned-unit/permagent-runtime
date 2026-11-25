@@ -190,32 +190,13 @@ fn describe_locator(target: &Target) -> String {
     }
 }
 
-fn split_words(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut started = false;
-    for c in s.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
-            None if c == '"' || c == '\'' => {
-                quote = Some(c);
-                started = true;
-            }
-            None if c.is_whitespace() => {
-                if started || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                    started = false;
-                }
-            }
-            None => cur.push(c),
-        }
-    }
-    if started || !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+/// Split a Peekaboo command exactly as the executor does
+/// (`computercontroller` uses `shell_words::split`), so the gate and the
+/// executor can never read different arguments out of one string. A backslash
+/// inside a word is dropped by the executor, so a hand-rolled splitter that
+/// keeps it (`--pa\th`) would see a different flag. `Err` = unparseable.
+fn split_words(s: &str) -> Result<Vec<String>, shell_words::ParseError> {
+    shell_words::split(s)
 }
 
 const MODS: &[&str] = &[
@@ -270,7 +251,10 @@ fn is_exact_read(words: &[String]) -> bool {
 
 /// Classify one Peekaboo `computer_control` command string.
 pub fn classify_computer_control(command: &str) -> Option<&'static str> {
-    let words = split_words(command);
+    // The executor refuses an unparseable command; the gate asks about it.
+    let Ok(words) = split_words(command) else {
+        return Some(consequence::OPAQUE_INPUT);
+    };
     let verb = words.first()?.to_lowercase();
     if is_exact_read(&words) {
         return None;
@@ -633,7 +617,12 @@ pub fn check_computer_control_target(
     policy: &DenyPolicy,
     frontmost: impl FnOnce() -> Result<(String, Option<String>), String>,
 ) -> Option<TargetVerdict> {
-    let words = split_words(command);
+    let Ok(words) = split_words(command) else {
+        return Some(TargetVerdict::Ask(
+            "the command cannot be parsed, so its target cannot be checked against the deny-list"
+                .to_string(),
+        ));
+    };
     let targets = app_flag_values(&words);
     for t in &targets {
         if let Some(why) = policy.check_app(t, Some(t)) {
@@ -1465,6 +1454,37 @@ mod tests {
                 "a denied call must not ALSO be queued for approval ({mode:?})"
             );
         }
+    }
+
+    /// R1: the executor splits with `shell_words`, which DROPS backslashes. The
+    /// gate must see the same words, or `--pa\\th` looks like a harmless flag.
+    #[test]
+    fn backslash_in_a_flag_cannot_hide_it_from_the_gate() {
+        // `--pa\th` is `--path` to the executor: a file write, not a read.
+        assert_eq!(
+            classify_computer_control("image --mode frontmost --pa\\th /tmp/x.png"),
+            Some(consequence::OPAQUE_INPUT)
+        );
+        // `--p\id` is `--pid`, a target the deny-list cannot name.
+        assert_eq!(
+            classify_computer_control("see --p\\id 123"),
+            Some(consequence::OPAQUE_INPUT)
+        );
+        // `--app 1Pass\word` is `--app 1Password`: denied.
+        let p = DenyPolicy::default();
+        assert!(matches!(
+            check_computer_control_target("see --app 1Pass\\word", false, &p, no_probe),
+            Some(TargetVerdict::Deny(_))
+        ));
+        // An unparseable command asks (classifier) / cannot be verified (target).
+        assert_eq!(
+            classify_computer_control("see \"unterminated"),
+            Some(consequence::OPAQUE_INPUT)
+        );
+        assert!(matches!(
+            check_computer_control_target("see \"unterminated", false, &p, no_probe),
+            Some(TargetVerdict::Ask(_))
+        ));
     }
 
     #[tokio::test]
