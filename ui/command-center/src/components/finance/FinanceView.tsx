@@ -64,7 +64,12 @@ import { SolidPlane } from '../common/SolidPlane';
 import { Slab } from '../common/Slab';
 import { cardAttrs, cardSurface } from '../common/Card';
 import { FiUploadCloud } from 'react-icons/fi';
-import { HeroStat, fmtPct, pctChange } from './FinanceHero';
+import { HeroStat } from './FinanceHero';
+import { ChangedValue } from '../common/ChangedValue';
+import { useEnteringIds } from '../common/useEnteringIds';
+import { useFlipDisclosure } from '../common/useFlipDisclosure';
+import { AskAriaButton } from '../common/AskAriaButton';
+import { CategoryBreakdown } from './FinanceCategories';
 
 /** Keep each selected area readable at the width left by docked panels. */
 const FINANCE_CSS = `
@@ -1975,6 +1980,8 @@ function HouseholdSection({
   const fileRef = useRef<HTMLInputElement>(null);
   const [hint, setHint] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [openCategory, setOpenCategory] = useState<string | null>(null);
+  const { rootRef, run } = useFlipDisclosure<HTMLDivElement>();
 
   const onFiles = (files: FileList | File[]) => {
     const file = Array.from(files)[0];
@@ -1998,7 +2005,11 @@ function HouseholdSection({
   // measure (QA 2026-09-24).
   const noData = household.recent.length === 0;
   const spendSeries = dailySpend(household.recent);
-  const pace = noData ? null : pctChange(household.forecast.runRate30d, household.forecast.runRate90d);
+  // Rows that arrive after the first list enter once; the first read, a poll
+  // that returns the same lines and a remount enter nothing.
+  const entering = useEnteringIds('finance-household-lines', household.recent.map(t => t.id));
+  const span = spendSpan(household.recent);
+  const peak = spendSeries.length > 0 ? Math.max(...spendSeries) : 0;
 
   const dropZone = (
     <div
@@ -2012,16 +2023,16 @@ function HouseholdSection({
       style={{
         border: `1px dashed ${dragOver ? colors.cyan : colors.border}`,
         borderRadius: radius.md,
-        padding: `${space.xl}px ${space.xxl}px`,
+        padding: noData ? `${space.xl}px ${space.xxl}px` : `${space.sm}px ${space.lg}px`,
         transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
         display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap',
       }}
     >
       <span style={{ ...type.small, color: colors.textMuted }}>
-        Drop a CSV, OFX, QFX, or a PDF/screenshot
+        {noData ? 'Drop a CSV, OFX, QFX, or a PDF/screenshot' : 'Drop another statement'}
       </span>
       <Button colors={colors} size="regular" type="button" variant={noData ? 'primary' : 'ghost'} disabled={busy} onClick={() => fileRef.current?.click()}>
-        Choose file
+        {noData ? 'Choose file' : 'Add statement'}
       </Button>
       <input
         ref={fileRef}
@@ -2033,46 +2044,69 @@ function HouseholdSection({
           e.target.value = '';
         }}
       />
-      {hint && <p style={{ ...type.caption, color: colors.textMuted, margin: 0, flexBasis: '100%' }}>{hint}</p>}
+      {hint && <p role="status" style={{ ...type.caption, color: colors.textMuted, margin: 0, flexBasis: '100%' }}>{hint}</p>}
     </div>
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
-      <SectionTitle colors={colors}>Household</SectionTitle>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: space.xl }}>
+    <div ref={rootRef} style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.lg, flexWrap: 'wrap' }}>
+        <SectionTitle colors={colors}>Household</SectionTitle>
+        {!noData && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            <AskAriaButton
+              subject="household spending"
+              question={`Look at my household spending: ${money.fmt(household.forecast.spend90d)} across ${household.forecast.daysUsed} days of statements, about ${money.fmt(household.forecast.runRate30d)} a month at that pace. What stands out?`}
+            />
+            {dropZone}
+          </div>
+        )}
+      </div>
+      <div data-flip style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: space.xl }}>
+        {/* Both run-rates are the same daily average x 30 and x 90 (the hub's own
+            arithmetic), so there is no trend to chart between them: no delta chip. */}
         <HeroStat
           colors={colors}
           label="30-day run-rate"
           value={noData ? '—' : money.fmt(household.forecast.runRate30d)}
-          delta={pace == null ? null : { text: fmtPct(pace), up: pace >= 0, tone: Math.abs(pace) < 0.5 ? 'flat' : pace > 0 ? 'bad' : 'good', label: 'vs 90-day pace' }}
+          caption={noData ? undefined : `A month at your average pace over ${household.forecast.daysUsed} days of statements`}
           series={spendSeries}
-          seriesLabel="Daily spend across the imported window"
+          seriesLabel={span ? `Daily spend, ${span.from} to ${span.to}` : 'Daily spend across the imported window'}
+          seriesCaption={span ? (
+            <span data-testid="finance-spark-caption">
+              Daily spend on days with a statement line, {span.from} – {span.to}. Points are not evenly dated: the line shows shape, not scale. Highest day: {money.fmt(peak)}.
+            </span>
+          ) : undefined}
           seriesColor={colors.textMuted}
           style={{ gridColumn: 'span 2', minWidth: 'min(100%, 320px)' }}
         />
-        <HeroStat colors={colors} label="90-day run-rate" value={noData ? '—' : money.fmt(household.forecast.runRate90d)} />
+        <HeroStat colors={colors} label="90-day run-rate" value={noData ? '—' : money.fmt(household.forecast.runRate90d)}
+          caption={noData ? undefined : 'Three months at that same average pace'} />
         <HeroStat colors={colors} label="Spent (window)" value={noData ? '—' : money.fmt(household.forecast.spend90d)}
-          caption={noData ? undefined : `${household.forecast.daysUsed} days of statements`} />
+          caption={noData ? undefined : `Everything spent across ${household.forecast.daysUsed} days of statements`} />
       </div>
-      {noData ? (
+      {noData && (
         <Slab style={{ textAlign: 'center', padding: space.huge, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.md }}>
           <FiUploadCloud size={28} aria-hidden="true" style={{ color: colors.textMuted }} />
           <p style={{ ...type.body, margin: 0, color: colors.text }}>No imported transactions yet.</p>
           <p style={{ ...type.caption, margin: 0, color: colors.textMuted }}>Add a statement and the run-rate, pace and categories fill in.</p>
           <div style={{ width: '100%', maxWidth: 560, marginTop: space.md }}>{dropZone}</div>
         </Slab>
-      ) : dropZone}
+      )}
       {household.forecast.byCategory.length > 0 && (
-        <div style={{ display: 'flex', gap: space.xl, flexWrap: 'wrap' }}>
-          {household.forecast.byCategory.slice(0, 6).map((c) => (
-            <Card key={c.category} colors={colors}>
-              <Mini colors={colors} label={c.category} value={money.fmt(c.amount)} />
-            </Card>
-          ))}
-        </div>
+        <CategoryBreakdown
+          categories={household.forecast.byCategory}
+          recent={household.recent}
+          daysUsed={household.forecast.daysUsed}
+          open={openCategory}
+          onToggle={(c) => run(() => setOpenCategory(cur => (cur === c ? null : c)))}
+          colors={colors}
+          fmt={(n) => money.fmt(n)}
+          signed={(n) => money.signed(n)}
+        />
       )}
       {!noData && (
+        <div data-flip>
         <SolidPlane tone="surface" padding={space.xxl}>
           <table style={tableStyle()}>
             <thead>
@@ -2085,11 +2119,11 @@ function HouseholdSection({
             </thead>
             <tbody>
               {household.recent.map((t) => (
-                <tr key={t.id}>
+                <tr key={t.id} className={entering.has(t.id) ? 'pa-row-in' : undefined} data-testid={entering.has(t.id) ? 'finance-new-row' : undefined}>
                   <td style={{ ...td(colors), ...tabularNums, color: colors.textMuted }}>{t.date}</td>
                   <td style={td(colors)}>{t.payee}</td>
                   <td style={{ ...td(colors), textAlign: 'right', ...tabularNums, color: toneFor(t.amount, colors) }}>
-                    {money.signed(t.amount)}
+                    <ChangedValue text={money.signed(t.amount)} />
                   </td>
                   <td style={td(colors)}>
                     <Select
@@ -2114,9 +2148,19 @@ function HouseholdSection({
             </tbody>
           </table>
         </SolidPlane>
+        </div>
       )}
     </div>
   );
+}
+
+/** The first and last day the spend line covers, as the dates the lines carry. */
+function spendSpan(recent: Transaction[]): { from: string; to: string; days: number } | null {
+  const dates = [...new Set(recent.map(t => t.date))].sort();
+  if (dates.length < 2) return null;
+  const a = Date.parse(dates[0]); const b = Date.parse(dates[dates.length - 1]);
+  const days = Number.isFinite(a) && Number.isFinite(b) ? Math.round((b - a) / 86_400_000) + 1 : dates.length;
+  return { from: dates[0], to: dates[dates.length - 1], days };
 }
 
 /** Daily spend over the imported transactions, oldest first. Expenses are the
@@ -2362,7 +2406,7 @@ function Mini({
     <div>
       <div style={{ ...type.label, color: colors.textMuted }}>{label}</div>
       <div style={{ ...(large ? type.heading : type.body), ...tabularNums, color: tone ?? colors.text, marginTop: space.xxs }}>
-        {value}
+        <ChangedValue text={value} />
       </div>
     </div>
   );

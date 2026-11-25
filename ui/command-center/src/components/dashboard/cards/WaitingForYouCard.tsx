@@ -42,6 +42,7 @@ import { useCommandCenter } from '../../../lib/store';
 import { toast } from '../../../lib/notifications';
 import type { ActivityEntity, ActivityTransition } from '../../../lib/surfaceActivity';
 import { Button } from '../../common/Button';
+import { runViewTransition } from '../../../lib/viewTransition';
 import { ShakeAlert } from '../../common/ShakeAlert';
 import { SurfaceSignal } from '../../common/SurfaceSignal';
 import { feedActivity, useSurfaceMotion } from '../../common/useSurfaceMotion';
@@ -265,7 +266,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
             <span style={{ fontFamily: font.body, ...type.caption, color: colors.textMuted, ...tabularNums }}>
               {heroOpen
                 ? (listed.length > 0 ? `${listed.length} more waiting` : 'No others waiting')
-                : `${summary.count} ${summary.count === 1 ? 'decision' : 'decisions'}`}{summary.oldestLabel ? ` · ${summary.oldestLabel}` : ''}
+                : `${summary.count} ${summary.count === 1 ? 'decision' : 'decisions'}`}{!heroOpen && summary.oldestLabel ? ` · ${summary.oldestLabel}` : ''}
             </span>
           )}
           <span style={{ marginLeft: 'auto' }}>
@@ -313,7 +314,10 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
                 onHold={(action, index) => hold(d, action, index)}
                 index={rows.findIndex(r => r.d.id === d.id)}
                 onUndo={() => undo(d.id)}
-                onReview={() => { setFocusId(d.id); setOpen(true); }}
+                onReview={() => runViewTransition(() => { setFocusId(d.id); setOpen(true); }, { shared: {
+                  from: sectionRef.current?.querySelector<HTMLElement>(`[data-testid="waiting-tile-${d.id}"]`),
+                  to: () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Decisions that need you"]'),
+                } })}
                 onFocusLost={() => sectionRef.current?.focus()}
               />
             ))}

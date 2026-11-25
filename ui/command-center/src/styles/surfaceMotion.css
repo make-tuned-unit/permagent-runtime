@@ -146,3 +146,45 @@
 @keyframes pa-hold-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 :root[data-reduce-motion='true'] .pa-hold-bar { animation: none !important; display: none; }
 @media (prefers-reduced-motion: reduce) { .pa-hold-bar { animation: none !important; display: none; } }
+
+/* Phase 3: results. A value that really changed crossfades in place (150 ms,
+   opacity only): the old text over the new, no travel. The component renders
+   the old layer only when motion is allowed, so Reduce Motion has nothing to
+   collapse here. */
+.pa-cv { position: relative; display: inline-block; }
+.pa-cv__old { position: absolute; left: 0; top: 0; white-space: pre; pointer-events: none; }
+@keyframes pa-cv-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pa-cv-out { from { opacity: 1; } to { opacity: 0; } }
+.pa-cv__new { animation: pa-cv-in var(--pa-sm-result-change, 150ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+.pa-cv__old { animation: pa-cv-out var(--pa-sm-result-change, 150ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+
+/* A new row enters ONCE: 0.97 -> 1 with a fade (250 ms, ease.out). Added by
+   useEnteringIds only for a row the list did not hold before; a poll that
+   returns the same rows adds nothing, a remount replays nothing. */
+@keyframes pa-row-in {
+  from { opacity: 0; transform: scale(var(--pa-enter-scale, 0.97)); }
+  to { opacity: 1; transform: none; }
+}
+.pa-row-in {
+  transform-origin: left center;
+  animation: pa-row-in var(--pa-sm-attention-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+:root[data-reduce-motion='true'] .pa-row-in { animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) linear both !important; transform: none !important; }
+@media (prefers-reduced-motion: reduce) { .pa-row-in { animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) linear both !important; transform: none !important; } }
+
+/* A disclosure's revealed content fades in while the layout around it glides
+   to its final place by measured transform (useFlipDisclosure): never height. */
+@keyframes pa-reveal { from { opacity: 0; } to { opacity: 1; } }
+
+/* The shared element of a summary -> evidence view transition. */
+::view-transition-group(pa-evidence) {
+  animation-duration: var(--pa-sm-attention-enter, 250ms);
+  animation-timing-function: var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+/* A shared-element transition (summary -> evidence): the rest of the page only
+   crossfades; it does not take the default 8px slide. */
+@keyframes pa-vt-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pa-vt-fade-out { from { opacity: 1; } to { opacity: 0; } }
+:root[data-vt-shared]::view-transition-old(root) { animation-name: pa-vt-fade-out; }
+:root[data-vt-shared]::view-transition-new(root) { animation-name: pa-vt-fade-in; }

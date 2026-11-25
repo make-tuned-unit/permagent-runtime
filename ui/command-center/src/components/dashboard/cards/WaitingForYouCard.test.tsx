@@ -313,6 +313,7 @@ describe('the hero\'s decision is not repeated', () => {
 
   it('leaves the hero decision out of the tiles and says how many more are waiting', () => {
     fixture.data!.decisions = [dec('one'), dec('two', { kind: 'choice' }), dec('three')];
+    (fixture.data as unknown as { total_pending: number }).total_pending = 3;
     renderWith('one');
     expect(host.querySelector('[data-testid="waiting-tile-one"]')).toBeNull();
     expect(host.querySelectorAll('[data-testid^="waiting-tile-"]')).toHaveLength(2);

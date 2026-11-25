@@ -25,6 +25,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Slab } from '../common/Slab';
 import { Button } from '../common/Button';
 import { SurfaceSignal } from '../common/SurfaceSignal';
+import { AskAriaButton } from '../common/AskAriaButton';
 import { useSurfaceMotion } from '../common/useSurfaceMotion';
 import type { ActivityTransition } from '../../lib/surfaceActivity';
 import { ageLabel } from './decisions/decisionEvidence';
@@ -47,6 +48,8 @@ export interface HomeHeroViewProps {
   /** A REAL progress value 0..1, when the source has one. Today none does. */
   progress?: number | null;
   onReview: (decisionId: string) => void;
+  /** Open the decision's Review on its conversation. Absent: no Ask button. */
+  onAsk?: (decisionId: string) => void;
   onOpenSession: (id: string) => void;
   onOpenGoal: (projectId: string, goalId: string) => void;
 }
@@ -192,7 +195,7 @@ function WorkingLead({ lead, stale, lastOkAt, now, progress, onOpenSession, agen
   );
 }
 
-function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHeroViewProps & { lead: Extract<HeroLead, { kind: 'decision' }> }) {
+function DecisionLead({ lead, evidence, evidenceLoading, now, onReview, onAsk }: HomeHeroViewProps & { lead: Extract<HeroLead, { kind: 'decision' }> }) {
   const { colors } = useTheme();
   const b = lead.brief;
   const lines = evidenceLines(evidence);
@@ -225,6 +228,14 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
           <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xl, flexWrap: 'wrap' }}>
             <Button colors={colors} type="button" variant="primary" size="large" flashSuccess={false}
               aria-label={`Review: ${b.headline}`} onClick={() => onReview(b.id)}>Review</Button>
+            {onAsk && (
+              <AskAriaButton
+                subject={b.headline}
+                question=""
+                hint="Opens the review on its conversation. Nothing is sent until you send it."
+                onAsk={() => onAsk(b.id)}
+              />
+            )}
             {b.recommended && (
               <span data-testid="home-hero-recommended" style={{ fontFamily: font.body, ...type.caption, color: colors.textMuted }}>Recommended: {b.recommended}</span>
             )}

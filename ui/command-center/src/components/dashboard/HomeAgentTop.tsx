@@ -48,6 +48,7 @@ import {
 } from './homeBriefing';
 import { HomeHeroView } from './HomeHero';
 import { usePublishHeroDecision } from './heroDecision';
+import { runViewTransition } from '../../lib/viewTransition';
 import { countSummary, leadOf, pickLeadDecision, type DecisionBrief, type HeroEvidence } from './heroFacts';
 
 /** Played once per window. Module state, so a remount (Home is revisited) is quiet. */
@@ -88,6 +89,7 @@ export interface HomeAgentTopViewProps {
   onOpenSession: (id: string) => void;
   onOpenGoal: (projectId: string, goalId: string) => void;
   onReviewDecision?: (id: string) => void;
+  onAskDecision?: (id: string) => void;
   onChat: () => void;
 }
 
@@ -182,6 +184,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
             lastOkAt={props.lastOkAt ?? null}
             now={now}
             onReview={props.onReviewDecision ?? (() => {})}
+            onAsk={props.onAskDecision}
             onOpenSession={onOpenSession}
             onOpenGoal={onOpenGoal}
           />
@@ -328,6 +331,13 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   const openChatDock = useCommandCenter(s => s.openChatDock);
   const openGoalDetail = useCommandCenter(s => s.openGoalDetail);
   const [reviewId, setReviewId] = useState<string | null>(null);
+  const openReview = (id: string, discuss: boolean) => {
+    runViewTransition(() => setReviewId(id), { shared: {
+      from: document.querySelector<HTMLElement>('[data-testid="home-briefing"]'),
+      to: () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Decisions that need you"]'),
+    } });
+    if (discuss) focusDiscussion();
+  };
   return (
     <>
     <HomeAgentTopView
@@ -347,10 +357,19 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
         openChatDock();
       }}
       onOpenGoal={(projectId, goalId) => openGoalDetail(projectId, goalId)}
-      onReviewDecision={id => setReviewId(id)}
+      // The hero opens into its evidence: the slab the owner acted on morphs into the review.
+      onReviewDecision={id => openReview(id, false)}
+      onAskDecision={id => openReview(id, true)}
       onChat={() => openChatDock()}
     />
     {reviewId && <DecisionInbox inbox={decisions} focusId={reviewId} onClose={() => setReviewId(null)} />}
     </>
   );
+}
+
+/** Put the caret in the review's own conversation composer once it has mounted (a few frames at most). */
+function focusDiscussion(tries = 40) {
+  const box = document.querySelector<HTMLTextAreaElement>('section[aria-label^="Ask "][aria-label$="about this decision"] textarea');
+  if (box) { box.focus(); return; }
+  if (tries > 0) requestAnimationFrame(() => focusDiscussion(tries - 1));
 }

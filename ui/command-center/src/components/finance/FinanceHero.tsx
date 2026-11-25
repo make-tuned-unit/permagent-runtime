@@ -14,6 +14,7 @@ import { cardAttrs, cardSurface } from '../common/Card';
 import { DeltaChip } from '../common/DeltaChip';
 import type { DeltaChipProps } from '../common/DeltaChip';
 import { drawTransition, sparkPaths, useDrawIn } from '../common/sparkline';
+import { ChangedValue } from '../common/ChangedValue';
 
 /** A sparkline over real values. The line draws in once per id per session
  *  (`useDrawIn`), so a data refresh or a tab switch does not replay it. Reduce
@@ -73,6 +74,8 @@ export interface HeroStatProps {
   seriesLabel?: string;
   seriesTestId?: string;
   seriesColor?: string;
+  /** What the line covers and what each point means, in words (a chart with no stated timeframe says nothing). */
+  seriesCaption?: ReactNode;
   caption?: ReactNode;
   /** The next step this tile carries (a link-style action), if any. */
   next?: ReactNode;
@@ -82,7 +85,7 @@ export interface HeroStatProps {
 
 /** The glass hero tile. */
 export function HeroStat({
-  colors, label, value, tone, delta, series, seriesLabel, seriesTestId, seriesColor, caption, next, testId, style,
+  colors, label, value, tone, delta, series, seriesLabel, seriesTestId, seriesColor, seriesCaption, caption, next, testId, style,
 }: HeroStatProps) {
   return (
     <section
@@ -95,19 +98,20 @@ export function HeroStat({
     >
       <div style={{ ...type.label, color: colors.textMuted }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.lg, flexWrap: 'wrap' }}>
-        <span
+        <ChangedValue
+          text={value}
+          data-testid={testId ? `${testId}-value` : undefined}
           style={{
             fontFamily: font.display, ...hero, color: tone ?? colors.text,
           }}
-        >
-          {value}
-        </span>
+        />
         {delta && <DeltaChip testId="finance-delta-chip" {...delta} />}
       </div>
       {caption && <div style={{ ...type.caption, color: colors.textMuted }}>{caption}</div>}
       {series && series.length >= 2 && (
         <div style={{ marginTop: space.sm }}>
           <HeroSparkline values={series} color={seriesColor ?? colors.success} label={seriesLabel ?? `${label} trend`} testId={seriesTestId} />
+          {seriesCaption && <div data-testid="finance-series-caption" style={{ ...type.caption, color: colors.textMuted, marginTop: space.xs }}>{seriesCaption}</div>}
         </div>
       )}
       {next && <div style={{ marginTop: 'auto', paddingTop: space.md }}>{next}</div>}

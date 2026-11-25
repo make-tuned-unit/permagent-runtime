@@ -85,7 +85,7 @@ const EVIDENCE = {
 };
 
 function makeFx(over = {}) {
-  return { running: [], fail: false, decisions: [], digest: [], answer: 'ok', answerDelayMs: 0, answers: [], ...over };
+  return { running: [], fail: false, decisions: [], digest: [], answer: 'ok', answerDelayMs: 0, answers: [], finance: null, ...over };
 }
 const session = (id, title, min = 7) => ({ id, title, started_at: ago(min), state: 'thinking', progress: Math.min(0.95, min / 5) });
 const FINISHED = [{ id: 'f1', title: 'Weekly inbox scan', projectId: null }];
@@ -100,6 +100,8 @@ async function install(ctx, fx) {
       in_flight: fx.running, recent: [],
     } });
   });
+  // Finance: the board is served from fx.finance (a fixture); null means "not mocked" and the hub answers.
+  await ctx.route(/\/api\/finance$/, route => (fx.finance ? route.fulfill({ json: fx.finance }) : route.continue()));
   await ctx.route('**/api/dashboard/insights', route => {
     const open = fx.decisions.filter(d => d.status === 'open');
     return route.fulfill({ json: {
@@ -202,6 +204,35 @@ async function open({ theme = 'dark', reduceMotion = false, reduceTransparency =
 // fastForward fires each due timer once: a poll lands at once instead of replaying 15 s of frames.
 const poll = async (page) => { await page.clock.fastForward(15_000); await page.waitForTimeout(150); };
 
+
+// ---- finance fixture -------------------------------------------------------------------------
+const day = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+const LINES = [
+  [1, 'Fresh Market', -64.2, 'Groceries'], [2, 'Metro Transit', -3.25, 'Transport'], [3, 'Harbor Cafe', -18.5, 'Dining'], [4, 'Fresh Market', -88.1, 'Groceries'],
+  [6, 'Lumen Power', -112.4, 'Utilities'], [7, 'Cinema 9', -26, 'Entertainment'], [9, 'Fresh Market', -71.9, 'Groceries'], [11, 'Metro Transit', -3.25, 'Transport'],
+  [13, 'Harbor Cafe', -22.75, 'Dining'], [15, 'Fresh Market', -95, 'Groceries'], [18, 'Rent', -1450, 'Housing'], [21, 'Fresh Market', -58.3, 'Groceries'], [24, 'Metro Transit', -3.25, 'Transport'], [27, 'Harbor Cafe', -31, 'Dining'],
+];
+function financeBoard(extra = 0) {
+  const lines = [...(extra ? [[0, 'Corner Pharmacy', -42.8, 'Health']] : []), ...LINES].map(([d, payee, amount, category]) => ({ id: `t${d}-${payee}-${amount}`, date: day(d), amount, payee, category, account: null, sourceFile: null, createdAt: day(d) }));
+  const by = {};
+  for (const l of lines) by[l.category] = (by[l.category] ?? 0) + -l.amount;
+  const spend = Object.values(by).reduce((a, b) => a + b, 0);
+  const daily = spend / 28;
+  return {
+    polybot: { found: false, paused: false, stale: false, credentialsReady: false }, polybotEnabled: false,
+    holdings: { source: 'ledger', openCount: 0, netUnrealized: 0, netRealized: 0, netPnl: 0, trend: [], rows: [] },
+    watchlist: [], notes: [], positions: [],
+    picker: { reachable: false, baseUrl: 'http://127.0.0.1:8080', scanInProgress: false, paused: false, stale: false }, pickerEnabled: false,
+    pickerUniverse: [], picks: [], sellSignals: [], rsiThreshold: 74, dailyPick: null,
+    household: { recent: lines, forecast: { daysUsed: 28, spend90d: Math.round(spend * 100) / 100, runRate30d: Math.round(daily * 30 * 100) / 100, runRate90d: Math.round(daily * 90 * 100) / 100,
+      byCategory: Object.entries(by).map(([category, amount]) => ({ category, amount: Math.round(amount * 100) / 100 })), recurring: [], method: 'trailing run-rate, not a model' } },
+  };
+}
+const toFinance = async (page) => {
+  await page.getByRole('button', { name: /^Finance\b/ }).first().click({ timeout: 4000 });
+  await page.waitForTimeout(1500);
+};
+
 // ---- scenarios -------------------------------------------------------------------------------
 
 const approveBtn = (page, headline) => page.getByRole('button', { name: new RegExp(`^(Accept work|Allow|Approve)[^:]*: ${headline}`) }).first();
@@ -226,7 +257,7 @@ const SCENARIOS = {
   },
   // approve, then Undo
   undo: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()] }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()] }),
     run: async (page, fx) => {
       await page.waitForTimeout(1200);
       await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(1900);
@@ -235,34 +266,83 @@ const SCENARIOS = {
   },
   // approve -> receipt on confirmation
   receipt: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'ok' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'ok' }),
     run: async (page) => {
       await page.waitForTimeout(1000);
       await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
     },
   },
   effect_error: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'effect_error' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'effect_error' }),
     run: async (page) => {
       await page.waitForTimeout(1000);
       await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
     },
   },
   reviewing: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'reviewing' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'reviewing' }),
     run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
   },
   refused: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'refused' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'refused' }),
     run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
   },
   conflict: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'conflict' }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()], answer: 'conflict' }),
     run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+  },
+
+  // the hero's decision is not repeated: the row says how many MORE are waiting
+  'no-duplicate': {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell(), DECISIONS.lantern()], digest: FINISHED }),
+    run: async (page) => {
+      await page.waitForTimeout(1800);
+      const hero = (await page.locator('[data-testid="home-hero-headline"]').first().textContent())?.trim();
+      const tiles = await page.locator('[data-testid^="waiting-tile-"]').allTextContents();
+      const header = (await page.locator('[data-testid="waiting-card"] h3').first().locator('xpath=..').textContent())?.replace(/\s+/g, ' ');
+      const dup = tiles.some(t => hero && t.includes(hero));
+      manifest.notes.push(`no-duplicate: hero="${hero}" tiles=${tiles.length} duplicate=${dup} header="${header}"`);
+      console.log('  no-duplicate', JSON.stringify({ hero, tiles: tiles.length, dup, header }));
+      await page.waitForTimeout(1500);
+    },
+  },
+  // a summary opens into its evidence: the hero slab morphs into the review
+  evidence: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED }),
+    run: async (page) => {
+      await page.waitForTimeout(1500);
+      await page.getByRole('button', { name: /^Review: Offline mode/ }).first().click(); await page.waitForTimeout(2200);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(1500);
+    },
+  },
+  // Ask Aria about this: the chat opens with a written draft, nothing sent
+  ask: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED }),
+    run: async (page) => {
+      await page.waitForTimeout(1500);
+      await page.getByTestId('ask-agent').first().click(); await page.waitForTimeout(2600);
+    },
+  },
+  // Finance: a changed value crossfades, a new row enters once, a category opens into its lines
+  finance: {
+    fx: () => makeFx({ finance: financeBoard(0), digest: FINISHED }),
+    run: async (page, fx) => {
+      await toFinance(page); await page.waitForTimeout(1500);
+      // polling proof: the same board again must start no animation at all
+      await page.getByRole('button', { name: /^Refresh$/ }).first().click(); await page.waitForTimeout(500);
+      const still = await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').map(a => `${a.animationName ?? a.transitionProperty ?? a.constructor.name} on ${(a.effect?.target?.className?.toString?.() || a.effect?.target?.tagName || '').slice(0, 50)}`));
+      await page.waitForTimeout(1200);
+      const settled = await page.evaluate(() => document.getAnimations().filter(a => a.playState === 'running').map(a => `${a.animationName ?? a.transitionProperty ?? a.constructor.name} on ${(a.effect?.target?.className?.toString?.() || a.effect?.target?.tagName || '').slice(0, 50)} dur=${a.effect?.getTiming?.().duration}`));
+      manifest.notes.push(`finance identical refresh: running at +0.5s = ${JSON.stringify(still)}; at +1.7s = ${JSON.stringify(settled)}`); console.log('  identical refresh animations:', JSON.stringify(still), 'settled:', JSON.stringify(settled));
+      fx.finance = financeBoard(1);
+      await page.getByRole('button', { name: /^Refresh$/ }).first().click(); await page.waitForTimeout(2200);
+      await page.getByTestId('finance-category-Groceries').click(); await page.waitForTimeout(1800);
+      await page.getByTestId('finance-category-Groceries').click(); await page.waitForTimeout(1500);
+    },
   },
   // the cursor light on a card
   light: {
-    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()] }),
+    fx: () => makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review()] }),
     run: async (page) => {
       await page.waitForTimeout(1000);
       const box = await page.locator('[data-testid="waiting-tile-dec-offline"]').boundingBox();
@@ -278,6 +358,7 @@ const SCENARIOS = {
 };
 
 async function videos() {
+  { const c = await browser.newContext(); const p = await c.newPage(); const vt = await p.evaluate(() => 'startViewTransition' in document); await c.close(); manifest.notes.push(`startViewTransition available in this WebKit: ${vt}`); console.log('  startViewTransition available:', vt); }
   const names = SCEN ? String(SCEN).split(',') : Object.keys(SCENARIOS);
   for (const name of names) for (const reduceMotion of [false, true]) {
     const s = SCENARIOS[name]; if (!s) continue;
@@ -310,7 +391,7 @@ async function shoot(page, theme, id) {
 async function shots() {
   for (const theme of ['dark', 'aurora', 'silver']) {
     // resting: running work AND a decision; pending: an approval held; error: the follow-up failed
-    let fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell(), DECISIONS.lantern()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED, answer: 'effect_error' });
+    let fx = makeFx({ decisions: [DECISIONS.shell(), DECISIONS.review(), DECISIONS.lantern()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED, answer: 'effect_error' });
     let o = await open({ theme, fx });
     await shoot(o.page, theme, 'resting');
     await approveBtn(o.page, 'Offline mode').click(); await o.page.waitForTimeout(900);
@@ -343,12 +424,47 @@ async function shots() {
   }
 }
 
+
+// ---- Phase 3 screenshots: Home and Finance in every theme, plus Increase Contrast ----------------
+async function foldProof(page, theme) {
+  const f = await page.evaluate(() => {
+    const vh = window.innerHeight;
+    const tiles = [...document.querySelectorAll('[data-testid^="waiting-tile-"]')];
+    const actions = tiles.flatMap(t => [...t.querySelectorAll('button')].map(b => b.getBoundingClientRect()));
+    const hero = document.querySelector('[data-testid="home-briefing"]')?.getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-testid="waiting-card"]')].map(e => e.getBoundingClientRect());
+    return { vh, tileActionsBottomMax: actions.length ? Math.max(...actions.map(r => Math.round(r.bottom))) : null, tileActionsTopMin: actions.length ? Math.min(...actions.map(r => Math.round(r.top))) : null, heroBottom: hero ? Math.round(hero.bottom) : null, waitingTop: rows[0] ? Math.round(rows[0].top) : null, waitingBottom: rows[0] ? Math.round(rows[0].bottom) : null, tiles: tiles.length };
+  });
+  manifest.notes.push(`fold ${theme}: ${JSON.stringify(f)}`); console.log('  fold', theme, JSON.stringify(f));
+  return f;
+}
+async function p3shots() {
+  const variants = [['dark', false], ['aurora', false], ['silver', false], ['aurora', true]];
+  for (const [theme, contrast] of variants) {
+    const tag = contrast ? `${theme}-contrast` : theme;
+    let fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell(), DECISIONS.lantern()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED });
+    let o = await open({ theme, fx, contrast });
+    await o.page.waitForTimeout(900);
+    await foldProof(o.page, tag);
+    await shoot(o.page, tag, 'p3-home');
+    await o.ctx.close();
+    fx = makeFx({ finance: financeBoard(0), digest: FINISHED });
+    o = await open({ theme, fx, contrast });
+    await toFinance(o.page);
+    await o.page.waitForTimeout(1200);
+    await shoot(o.page, tag, 'p3-finance');
+    await o.page.getByTestId('finance-category-Groceries').click(); await o.page.waitForTimeout(900);
+    await shoot(o.page, tag, 'p3-finance-open');
+    await o.ctx.close();
+  }
+}
+
 // ---- idle proof ------------------------------------------------------------------------------
 
 async function idle(anim, WINDOW_MS) {
   const fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED });
   const ctx = await browser.newContext({ viewport: { width: W, height: H } });
-  await ctx.addInitScript(([t, anim]) => { try { localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', 'dark'); localStorage.setItem('permagent-idle-anim', anim); localStorage.removeItem('permagent.decisions.held.v1'); } catch {}
+  await ctx.addInitScript(([t, anim]) => { try { localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', 'dark'); if (anim !== 'default') localStorage.setItem('permagent-idle-anim', anim); localStorage.removeItem('permagent.decisions.held.v1'); } catch {}
     const w = window; w.__idle = { raf: 0, setInterval: [], setTimeout: 0, rafAt: [], rafStacks: {}, on: false };
     const raf = w.requestAnimationFrame.bind(w); w.requestAnimationFrame = cb => { if (w.__idle.on) { w.__idle.raf++; const st = (new Error().stack || '').split('\n').slice(1, 6).map(l => l.replace(/https?:\/\/[^/]+\/ui\//, '').trim()).join(' <- '); w.__idle.rafStacks[st] = (w.__idle.rafStacks[st] || 0) + 1; } return raf(cb); };
     const si = w.setInterval.bind(w); w.setInterval = (cb, ms, ...a) => { w.__idle.setInterval.push({ ms, during: w.__idle.on }); return si(cb, ms, ...a); };
@@ -391,7 +507,8 @@ async function idle(anim, WINDOW_MS) {
 
 if (ONLY === 'all' || ONLY === 'videos') await videos();
 if (ONLY === 'all' || ONLY === 'shots') await shots();
-if (ONLY === 'all' || ONLY === 'idle') { await idle('still', Number(arg('idle-ms', 60_000))); await idle('breathing', 15_000); }
+if (ONLY === 'all' || ONLY === 'p3shots') await p3shots();
+if (ONLY === 'all' || ONLY === 'idle') { await idle('default', Number(arg('idle-ms', 60_000))); await idle('breathing', 15_000); }
 await browser.close();
 const mp = path.join(OUT, 'manifest.json');
 let prev = {}; try { prev = JSON.parse(fs.readFileSync(mp, 'utf8')); } catch { /* first run */ }
