@@ -68,21 +68,31 @@ pub async fn tick(
     let action = health::plan_tick(pool, health::build_notice(items), now.hour(), &day).await;
     match &action {
         TickAction::Send(notice) => {
-            health::mark_sent(pool, notice, &day).await;
-            deliver(pool, notice).await;
-            tracing::info!(
-                target: "permagentd::agent_health",
-                agents = notice.items.len(),
-                "sent the agent-health notice"
-            );
+            // Deliver ONLY if the mark persisted. A notice that cannot be
+            // recorded would otherwise be re-sent (nudge and briefing) on every
+            // waking tick.
+            if health::mark_sent(pool, notice, &day).await {
+                deliver(pool, notice).await;
+                tracing::info!(
+                    target: "permagentd::agent_health",
+                    agents = notice.items.len(),
+                    "sent the agent-health notice"
+                );
+            } else {
+                tracing::warn!(
+                    target: "permagentd::agent_health",
+                    "agent-health notice not delivered: it could not be recorded"
+                );
+            }
         }
         TickAction::Resurface(pending) => {
-            health::mark_resurfaced(pool, &day).await;
-            emit_nudge(&pending.subject, &pending.title, &pending.body, 0);
-            tracing::info!(
-                target: "permagentd::agent_health",
-                "re-surfaced the unacknowledged agent-health notice"
-            );
+            if health::mark_resurfaced(pool, &day).await {
+                emit_nudge(&pending.subject, &pending.title, &pending.body, 0);
+                tracing::info!(
+                    target: "permagentd::agent_health",
+                    "re-surfaced the unacknowledged agent-health notice"
+                );
+            }
         }
         TickAction::Idle => {}
     }
@@ -212,6 +222,35 @@ mod tests {
             reason: "refused: over budget".into(),
             class_key: "over_budget".into(),
         }]
+    }
+
+    /// R5: when the notice cannot be recorded it must not be delivered, or the
+    /// same nudge and briefing would go out on every waking tick.
+    #[tokio::test]
+    async fn a_notice_that_cannot_be_recorded_is_not_delivered() {
+        let pool = full_pool().await;
+        sqlx::query("DROP TABLE agent_health_notice").execute(&pool).await.unwrap();
+        let mut bus = permagent::events::subscribe();
+        let items = || {
+            vec![NoticeItem {
+                agent_id: "zz_unrecordable_agent".into(),
+                display_name: "Unrecordable".into(),
+                state: HealthState::Failing,
+                reason: "failed".into(),
+                class_key: "other".into(),
+            }]
+        };
+        for hour in [9, 10, 11] {
+            let _ = tick(&pool, items(), local(24, hour)).await;
+        }
+        let mut seen = 0;
+        while let Ok(evt) = bus.try_recv() {
+            if evt.payload["subject"] == "zz_unrecordable_agent" {
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 0);
+        assert_eq!(permagent::briefings::unacknowledged_count(&pool).await, 0);
     }
 
     /// The loop's real decision and effects: quiet hours hold, one send per day

@@ -71,14 +71,38 @@ async fn run_once(state: &AppState) {
             return;
         }
     };
-    let report = collect_due(&pool, &fetcher, &knobs, chrono::Local::now()).await;
-    if let Some(outcome) = collection_outcome(&report) {
-        permagent::agent_health::record(&pool, FORECASTER_AGENT_ID, outcome).await;
-    }
+    let remote_cfg = permagent::forecaster::remote::RemoteConfig::load();
+    tick(&pool, &fetcher, &knobs, chrono::Local::now(), || {
+        forecast_due(&pool, &remote_cfg, chrono::Utc::now())
+    })
+    .await;
+}
+
+/// One pass: collect what is due, forecast what is now long enough, and write
+/// ONE health record for the tick. Two records in one tick (collection
+/// `Produced`, then forecast `Failed`) made the streak swing between 0 and 1 and
+/// never reach "failing", so a dead model host read healthy behind collected
+/// data. The forecast, the deliverable, takes precedence ([`tick_outcome`]).
+///
+/// `forecast_step` is a parameter so a test can drive the real tick with a model
+/// host that is down.
+pub async fn tick<F, Fut>(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    fetcher: &dyn Fetcher,
+    knobs: &Knobs,
+    now: chrono::DateTime<chrono::Local>,
+    forecast_step: F,
+) -> Option<HealthOutcome>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ForecastReport>,
+{
+    let report = collect_due(pool, fetcher, knobs, now).await;
+    let collection = collection_outcome(&report);
     if report.collected == 0 && report.errors.is_empty() {
         // Most passes find nothing due. A log line per tick would bury the
         // ones that actually collected something.
-        return;
+        return record_tick(pool, None, collection).await;
     }
     tracing::info!(
         target: "permagentd::forecaster",
@@ -94,13 +118,7 @@ async fn run_once(state: &AppState) {
     // Forecast whatever is now long enough. Separate from collection so a
     // failing collector cannot stop an existing series being forecast, and a
     // down model host cannot stop collection.
-    let remote_cfg = permagent::forecaster::remote::RemoteConfig::load();
-    let f = forecast_due(&pool, &remote_cfg, chrono::Utc::now()).await;
-    // The Forecaster's deliverable is the forecast, not the collection: record
-    // that step too, so a dead model host cannot hide behind collected data.
-    if let Some(outcome) = forecast_outcome(f.forecast, &f.errors) {
-        permagent::agent_health::record(&pool, FORECASTER_AGENT_ID, outcome).await;
-    }
+    let f = forecast_step().await;
     if f.forecast > 0 || !f.errors.is_empty() {
         tracing::info!(
             target: "permagentd::forecaster",
@@ -111,6 +129,28 @@ async fn run_once(state: &AppState) {
             "market forecasting pass"
         );
     }
+    record_tick(pool, forecast_outcome(f.forecast, &f.errors), collection).await
+}
+
+async fn record_tick(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    forecast: Option<HealthOutcome>,
+    collection: Option<HealthOutcome>,
+) -> Option<HealthOutcome> {
+    let outcome = tick_outcome(forecast, collection);
+    if let Some(outcome) = &outcome {
+        permagent::agent_health::record(pool, FORECASTER_AGENT_ID, outcome.clone()).await;
+    }
+    outcome
+}
+
+/// The one outcome a tick records: a forecast failure dominates, then a
+/// forecast produced, then whatever collection did.
+fn tick_outcome(
+    forecast: Option<HealthOutcome>,
+    collection: Option<HealthOutcome>,
+) -> Option<HealthOutcome> {
+    forecast.or(collection)
 }
 
 const FORECASTER_AGENT_ID: &str = "forecaster";
@@ -434,6 +474,101 @@ mod tests {
                 class: ErrorClass::Other
             })
         );
+    }
+
+    async fn approved_npm_series(pool: &Pool<Sqlite>, knobs: &Knobs) {
+        let approved = store::bind(
+            pool,
+            knobs,
+            store::BindRequest::new("p1", SourceKind::Npm, "vitest").cadence(Some(Cadence::Daily)),
+        )
+        .await
+        .unwrap();
+        store::set_status(pool, &approved.id, SeriesStatus::Active)
+            .await
+            .unwrap();
+    }
+
+    fn fixture_for(now: chrono::DateTime<chrono::Local>, later: chrono::DateTime<chrono::Local>) -> FixtureFetcher {
+        let mut bodies = Vec::new();
+        for (last, today) in [
+            (None, now.date_naive()),
+            (Some("2026-08-23"), later.date_naive()),
+        ] {
+            let (since, until) = collect::incremental_window(last, today);
+            for req in collect::plan(SourceKind::Npm, "vitest", Cadence::Daily, since, until).unwrap() {
+                bodies.push((req.url, NPM_BODY.to_string()));
+            }
+        }
+        FixtureFetcher::new(bodies)
+    }
+
+    /// R1, the dead model host: every tick collects (a Produced) and then the
+    /// forecast fails. Two records per tick made the streak swing 0, 1, 0, 1 and
+    /// never reach "failing". One record per tick, the forecast failure first,
+    /// lets it climb.
+    #[tokio::test]
+    async fn a_dead_model_host_behind_collected_data_reads_failing_after_two_ticks() {
+        use permagent::agent_health as health;
+        let pool = pool().await;
+        let knobs = Knobs::default();
+        approved_npm_series(&pool, &knobs).await;
+        let now = at(2026, 8, 24, 9);
+        let later = now + chrono::Duration::days(8);
+        let fetcher = fixture_for(now, later);
+        let down = || async {
+            ForecastReport {
+                errors: vec!["model host unreachable: connection refused".to_string()],
+                ..Default::default()
+            }
+        };
+
+        let first = tick(&pool, &fetcher, &knobs, now, down).await;
+        assert!(matches!(first, Some(HealthOutcome::Failed { .. })), "{first:?}");
+        let second = tick(&pool, &fetcher, &knobs, later, down).await;
+        assert!(matches!(second, Some(HealthOutcome::Failed { .. })), "{second:?}");
+
+        let rows = health::load_all(&pool).await;
+        let row = &rows[FORECASTER_AGENT_ID];
+        assert_eq!(row.consecutive_failures, 2, "the collection Produced must not reset it");
+        assert!(row.last_success_at.is_none());
+        let view = health::build_view(
+            FORECASTER_AGENT_ID,
+            row,
+            health::LiveFacts { enabled: Some(true), paused: false },
+            chrono::Utc::now(),
+        );
+        assert_eq!(view.state, health::HealthState::Failing);
+    }
+
+    #[tokio::test]
+    async fn a_healthy_tick_records_one_produced_and_an_empty_registry_records_nothing() {
+        use permagent::agent_health as health;
+        let knobs = Knobs::default();
+        let now = at(2026, 8, 24, 9);
+        let later = now + chrono::Duration::days(8);
+
+        // No approved series: the real tick writes no record at all (the roster
+        // derives "off: no series approved" from the registry instead).
+        let empty = pool().await;
+        let fetcher = fixture_for(now, later);
+        let none = tick(&empty, &fetcher, &knobs, now, || async { ForecastReport::default() }).await;
+        assert_eq!(none, None);
+        assert!(health::load_all(&empty).await.is_empty());
+
+        // A series collected and forecast: one Produced, forecasts.
+        let pool = pool().await;
+        approved_npm_series(&pool, &knobs).await;
+        let ok = tick(&pool, &fetcher, &knobs, now, || async {
+            ForecastReport {
+                forecast: 1,
+                ..Default::default()
+            }
+        })
+        .await;
+        assert_eq!(ok, Some(HealthOutcome::Produced { artifact: "forecasts" }));
+        let rows = health::load_all(&pool).await;
+        assert_eq!(rows[FORECASTER_AGENT_ID].last_artifact.as_deref(), Some("forecasts"));
     }
 
     #[test]

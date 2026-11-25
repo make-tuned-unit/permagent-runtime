@@ -620,6 +620,12 @@ fn capabilities() -> Vec<Capability> {
 struct HealthInputs {
     rows: HashMap<String, HealthRow>,
     tracking_started: Option<chrono::DateTime<chrono::Utc>>,
+    /// When each agent's switch was first seen on. Lateness is measured from
+    /// the LATER of tracking start and this, so an agent enabled long after
+    /// tracking began is not "late" for a schedule it was never on.
+    enabled_at: HashMap<String, chrono::DateTime<chrono::Utc>>,
+    /// Series a human has approved. With none, the Forecaster has nothing to do.
+    forecaster_active_series: usize,
     scheduler: agent_health::SchedulerRollup,
     librarian_enabled: bool,
     pre: Preconditions,
@@ -668,6 +674,7 @@ async fn health_inputs(
     state: &AppState,
     jobs: &[permagent::scheduler::ScheduledJob],
     pre: Preconditions,
+    flags: FeatureFlags,
 ) -> HealthInputs {
     let scheduler = agent_health::scheduler_rollup(jobs);
     let librarian_enabled = super::librarian::schedule_enabled();
@@ -675,6 +682,8 @@ async fn health_inputs(
         return HealthInputs {
             rows: HashMap::new(),
             tracking_started: None,
+            enabled_at: HashMap::new(),
+            forecaster_active_series: 0,
             scheduler,
             librarian_enabled,
             pre,
@@ -690,6 +699,24 @@ async fn health_inputs(
     };
     let rows = agent_health::load_all(&pool).await;
     let tracking_started = agent_health::tracking_started_at(&pool).await;
+    // Note which switches are on (stamping the first time, clearing when off),
+    // then read the stamps back. This runs on every roster read and every hourly
+    // sweep, so a flip is seen within the hour at worst, and an agent already on
+    // when tracking began is stamped at the first read.
+    for d in WORKER_DESCRIPTORS {
+        let switch = if d.id == "librarian" {
+            Some(librarian_enabled)
+        } else {
+            gate_for(d.id, flags).map(|g| g.enabled)
+        };
+        if let Some(on) = switch {
+            agent_health::stamp_enabled(&pool, d.id, on).await;
+        }
+    }
+    let enabled_at = agent_health::enabled_since(&pool).await;
+    let forecaster_active_series = permagent::forecaster::store::active_series(&pool)
+        .await
+        .map_or(0, |s| s.len());
     let council_last_success = permagent::council::store::last_success_started_at(&pool)
         .await
         .ok()
@@ -732,6 +759,8 @@ async fn health_inputs(
     HealthInputs {
         rows,
         tracking_started,
+        enabled_at,
+        forecaster_active_series,
         scheduler,
         librarian_enabled,
         pre,
@@ -827,6 +856,13 @@ fn health_for(
                 off_reason = Some("not connected");
             }
         }
+        "forecaster" => {
+            // Nothing approved means nothing to collect or forecast: not late.
+            if inputs.forecaster_active_series == 0 {
+                live.enabled = Some(false);
+                off_reason = Some("no series approved");
+            }
+        }
         "financier" => {
             agent_health::seed_last_success(&mut row, inputs.financier_last_pick.clone());
             if !inputs.pre.picker_configured {
@@ -848,7 +884,11 @@ fn health_for(
         &row,
         live,
         &agent_health::ViewExtras {
-            tracking_started: inputs.tracking_started,
+            // Lateness runs from the later of tracking start and the moment the
+            // switch was turned on.
+            tracking_started: inputs
+                .tracking_started
+                .max(inputs.enabled_at.get(id).copied()),
             off_reason,
         },
         now,
@@ -886,7 +926,7 @@ fn pipelines_health(
 pub(crate) async fn health_snapshot(state: &AppState) -> Vec<(String, String, HealthView)> {
     let jobs = state.scheduler().list_scheduled_jobs().await;
     let flags = FeatureFlags::from_live_config();
-    let inputs = health_inputs(state, &jobs, Preconditions::live()).await;
+    let inputs = health_inputs(state, &jobs, Preconditions::live(), flags).await;
     let now = chrono::Utc::now();
     let mut out: Vec<(String, String, HealthView)> = WORKER_DESCRIPTORS
         .iter()
@@ -911,7 +951,7 @@ pub(crate) async fn health_snapshot(state: &AppState) -> Vec<(String, String, He
 async fn roster(State(state): State<Arc<AppState>>) -> Json<RosterResponse> {
     let jobs = state.scheduler().list_scheduled_jobs().await;
     let flags = FeatureFlags::from_live_config();
-    let inputs = health_inputs(&state, &jobs, Preconditions::live()).await;
+    let inputs = health_inputs(&state, &jobs, Preconditions::live(), flags).await;
     let now = chrono::Utc::now();
     let mut workers = background_workers(Some(jobs.len()), flags);
     attach_health(&mut workers, &inputs, flags, now);
@@ -968,7 +1008,7 @@ async fn detail(
     let flags = FeatureFlags::from_live_config();
     if let Some(d) = worker_descriptor(&id) {
         let mut worker = background_worker(d, Some(jobs.len()), flags);
-        let inputs = health_inputs(&state, &jobs, Preconditions::live()).await;
+        let inputs = health_inputs(&state, &jobs, Preconditions::live(), flags).await;
         worker.health = Some(health_for(&worker.id, &inputs, flags, chrono::Utc::now()));
         return Ok(Json(AgentDetail::Worker(worker)));
     }
@@ -1529,6 +1569,8 @@ mod tests {
         HealthInputs {
             rows,
             tracking_started: Some(now - chrono::Duration::days(1)),
+            enabled_at: HashMap::new(),
+            forecaster_active_series: 2,
             pre: Preconditions {
                 gmail_connected: true,
                 picker_configured: true,
@@ -1574,6 +1616,49 @@ mod tests {
         };
         let view = health_for("council", &inputs, flags, health_now());
         assert_eq!(view.state, HealthState::Disabled);
+    }
+
+    /// R4: tracking began 60 days ago; the Librarian was switched on an hour
+    /// ago. It must not read late for the schedule it was never on, until two
+    /// cadences have passed since it was enabled.
+    #[test]
+    fn lateness_runs_from_when_the_agent_was_switched_on_not_from_tracking_start() {
+        let mut inputs = health_fixture();
+        let now = health_now();
+        inputs.tracking_started = Some(now - chrono::Duration::days(60));
+        inputs.librarian_enabled = true;
+        let flags = all_on();
+        // No stamp (switch never seen on): the old baseline applies.
+        assert_eq!(health_for("librarian", &inputs, flags, now).state, HealthState::Late);
+        // Switched on an hour ago.
+        inputs.enabled_at.insert("librarian".into(), now - chrono::Duration::hours(1));
+        assert_eq!(
+            health_for("librarian", &inputs, flags, now).state,
+            HealthState::NeverRun,
+            "enabled an hour ago: not late"
+        );
+        // Two and a bit nightly cadences later with still nothing recorded.
+        let later = now + chrono::Duration::days(3);
+        assert_eq!(health_for("librarian", &inputs, flags, later).state, HealthState::Late);
+    }
+
+    /// R1: with no approved series the Forecaster has nothing to do. It writes no
+    /// record on a tick, so without this it read "late" fourteen days after deploy.
+    #[test]
+    fn a_forecaster_with_no_approved_series_is_off_not_late() {
+        let mut inputs = health_fixture();
+        inputs.rows.remove("forecaster");
+        inputs.tracking_started = Some(health_now() - chrono::Duration::days(60));
+        inputs.forecaster_active_series = 0;
+        let v = health_for("forecaster", &inputs, all_on(), health_now());
+        assert_eq!(v.state, HealthState::Disabled);
+        assert_eq!(v.off_reason.as_deref(), Some("no series approved"));
+        inputs.forecaster_active_series = 1;
+        assert_eq!(
+            health_for("forecaster", &inputs, all_on(), health_now()).state,
+            HealthState::Late,
+            "with a series approved, silence IS late"
+        );
     }
 
     #[test]
@@ -1786,7 +1871,7 @@ mod tests {
             )
             .await;
         }
-        let inputs = health_inputs(&state, &[], Preconditions::default()).await;
+        let inputs = health_inputs(&state, &[], Preconditions::default(), all_on()).await;
         let flags = all_on();
         let mut workers = background_workers(Some(0), flags);
         attach_health(&mut workers, &inputs, flags, chrono::Utc::now());

@@ -729,6 +729,21 @@ pub async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // Tables created by an earlier daemon (the first v64 build) have the older
+    // shapes: add what they lack. `CREATE TABLE IF NOT EXISTS` alone would leave
+    // `load_all` and `mark_sent` failing silently on such a database. The
+    // duplicate-column error on a table that already has the column is the
+    // expected no-op.
+    for stmt in [
+        "ALTER TABLE agent_health ADD COLUMN last_checked_at TEXT",
+        "ALTER TABLE agent_health_notice ADD COLUMN pending INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE agent_health_notice ADD COLUMN title TEXT",
+        "ALTER TABLE agent_health_notice ADD COLUMN body TEXT",
+        "ALTER TABLE agent_health_notice ADD COLUMN subject TEXT",
+        "ALTER TABLE agent_health_notice ADD COLUMN resurfaced_on TEXT",
+    ] {
+        let _ = sqlx::query(stmt).execute(pool).await;
+    }
     // Stamped once, the first time the table exists: the start of tracking.
     sqlx::query("INSERT OR IGNORE INTO agent_health_meta (key, value) VALUES ('tracking_started_at', ?)")
         .bind(Utc::now().to_rfc3339())
@@ -880,6 +895,45 @@ pub async fn tracking_started_at(pool: &Pool<Sqlite>) -> Option<DateTime<Utc>> {
         .flatten()
         .and_then(|v| DateTime::parse_from_rfc3339(&v).ok())
         .map(|d| d.with_timezone(&Utc))
+}
+
+/// Note that an agent's switch is on (`true`) or off (`false`). Turning it on
+/// stamps `enabled_at:<id>` once; turning it off clears the stamp, so enabling
+/// it again starts a fresh baseline. An agent enabled long after tracking began
+/// must not read `late` for the schedule it was never on.
+pub async fn stamp_enabled(pool: &Pool<Sqlite>, agent_id: &str, enabled: bool) {
+    let key = format!("enabled_at:{agent_id}");
+    let result = if enabled {
+        sqlx::query("INSERT OR IGNORE INTO agent_health_meta (key, value) VALUES (?, ?)")
+            .bind(&key)
+            .bind(Utc::now().to_rfc3339())
+            .execute(pool)
+            .await
+    } else {
+        sqlx::query("DELETE FROM agent_health_meta WHERE key = ?")
+            .bind(&key)
+            .execute(pool)
+            .await
+    };
+    if let Err(e) = result {
+        tracing::debug!(target: "agent_health", agent = agent_id, "enable stamp dropped: {e}");
+    }
+}
+
+/// `enabled_at` per agent id.
+pub async fn enabled_since(pool: &Pool<Sqlite>) -> HashMap<String, DateTime<Utc>> {
+    sqlx::query("SELECT key, value FROM agent_health_meta WHERE key LIKE 'enabled_at:%'")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            let key: String = r.get("key");
+            let value: String = r.get("value");
+            let at = DateTime::parse_from_rfc3339(&value).ok()?.with_timezone(&Utc);
+            Some((key.strip_prefix("enabled_at:")?.to_string(), at))
+        })
+        .collect()
 }
 
 pub async fn load_all(pool: &Pool<Sqlite>) -> HashMap<String, HealthRow> {
@@ -1068,12 +1122,14 @@ pub async fn should_send(
     sent_on.as_deref() != Some(local_day)
 }
 
-/// Record that a notice went out AND keep it pending until a client
-/// acknowledges it. A nudge is a transient event: with the app closed it is
+/// Record that a notice is going out AND keep it pending until a client
+/// acknowledges it. Returns whether the mark PERSISTED: when it did not, the
+/// caller must not deliver, or an unrecordable notice would be re-sent on every
+/// tick. A nudge is a transient event: with the app closed it is
 /// seen by nobody, so the notice stays pending and is re-surfaced (at most once
 /// a local day, see [`plan_tick`]) until [`ack_pending`].
-pub async fn mark_sent(pool: &Pool<Sqlite>, notice: &Notice, local_day: &str) {
-    let _ = sqlx::query(
+pub async fn mark_sent(pool: &Pool<Sqlite>, notice: &Notice, local_day: &str) -> bool {
+    sqlx::query(
         "INSERT INTO agent_health_notice
             (id, signature, sent_on, sent_at, pending, title, body, subject, resurfaced_on)
          VALUES (1, ?1, ?2, ?3, 1, ?4, ?5, ?6, ?2)
@@ -1088,7 +1144,9 @@ pub async fn mark_sent(pool: &Pool<Sqlite>, notice: &Notice, local_day: &str) {
     .bind(&notice.body)
     .bind(notice.subject())
     .execute(pool)
-    .await;
+    .await
+    .map_err(|e| tracing::warn!(target: "agent_health", "notice mark failed: {e}"))
+    .is_ok()
 }
 
 /// A sent notice no client has acknowledged yet.
@@ -1160,19 +1218,42 @@ pub async fn plan_tick(
             .await
             .ok()
             .flatten();
+    if resurfaced_on.is_none() {
+        return TickAction::Idle; // nothing pending
+    }
+    // Pending and not new: keep its text in step with reality (an agent that
+    // recovered since is dropped), then re-surface at most once a day.
+    refresh_pending(pool, &notice).await;
     if resurfaced_on.is_some_and(|d| d != local_day) {
-        if let Some(p) = pending_notice(pool).await {
-            return TickAction::Resurface(p);
-        }
+        return TickAction::Resurface(PendingNotice {
+            title: notice.title.clone(),
+            body: notice.body.clone(),
+            subject: notice.subject().to_string(),
+        });
     }
     TickAction::Idle
 }
 
-pub async fn mark_resurfaced(pool: &Pool<Sqlite>, local_day: &str) {
-    let _ = sqlx::query("UPDATE agent_health_notice SET resurfaced_on = ? WHERE id = 1")
+pub async fn mark_resurfaced(pool: &Pool<Sqlite>, local_day: &str) -> bool {
+    sqlx::query("UPDATE agent_health_notice SET resurfaced_on = ? WHERE id = 1")
         .bind(local_day)
         .execute(pool)
-        .await;
+        .await
+        .is_ok()
+}
+
+/// Rewrite the pending notice's text from the CURRENT notice, so what a client
+/// fetches on launch (and what a re-surface says) never names an agent that has
+/// since recovered.
+async fn refresh_pending(pool: &Pool<Sqlite>, notice: &Notice) {
+    let _ = sqlx::query(
+        "UPDATE agent_health_notice SET title = ?, body = ?, subject = ? WHERE id = 1 AND pending = 1",
+    )
+    .bind(&notice.title)
+    .bind(&notice.body)
+    .bind(notice.subject())
+    .execute(pool)
+    .await;
 }
 
 #[cfg(test)]
@@ -1890,6 +1971,88 @@ mod tests {
         assert!(pending_notice(&pool).await.is_some());
         assert_eq!(plan_tick(&pool, None, 9, "2026-11-25").await, TickAction::Idle);
         assert!(pending_notice(&pool).await.is_none());
+    }
+
+    /// R4: turning an agent on stamps `enabled_at` once; turning it off clears
+    /// the stamp so the next enable starts a fresh baseline.
+    #[tokio::test]
+    async fn enabling_an_agent_stamps_a_baseline_once_and_disabling_clears_it() {
+        let pool = pool().await;
+        assert!(enabled_since(&pool).await.is_empty());
+        stamp_enabled(&pool, "librarian", true).await;
+        let first = enabled_since(&pool).await["librarian"];
+        stamp_enabled(&pool, "librarian", true).await;
+        assert_eq!(enabled_since(&pool).await["librarian"], first, "stamped once");
+        stamp_enabled(&pool, "librarian", false).await;
+        assert!(!enabled_since(&pool).await.contains_key("librarian"));
+        stamp_enabled(&pool, "librarian", true).await;
+        assert!(enabled_since(&pool).await.contains_key("librarian"), "a fresh baseline");
+    }
+
+    /// R5: a database created by the first v64 build has the older table
+    /// shapes. `apply_schema` must bring them forward, or `load_all` and
+    /// `mark_sent` fail silently.
+    #[tokio::test]
+    async fn an_older_table_shape_is_brought_forward_and_then_works() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for ddl in [
+            "CREATE TABLE agent_health (
+                agent_id TEXT PRIMARY KEY NOT NULL, last_attempt_at TEXT, last_success_at TEXT,
+                last_idle_at TEXT, last_artifact TEXT, last_error_class TEXT, last_error_at TEXT,
+                failing_since TEXT, consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                paused_at TEXT, paused_reason TEXT, updated_at TEXT NOT NULL)",
+            "CREATE TABLE agent_health_notice (
+                id INTEGER PRIMARY KEY CHECK (id = 1), signature TEXT NOT NULL,
+                sent_on TEXT NOT NULL, sent_at TEXT NOT NULL)",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        // The old shape cannot record a check or hold a pending notice.
+        record(&pool, "playbook", Outcome::NothingDue).await;
+        assert!(load_all(&pool).await.is_empty(), "the old shape drops the write");
+
+        apply_schema(&pool).await.unwrap();
+        apply_schema(&pool).await.unwrap(); // idempotent
+
+        record(&pool, "playbook", Outcome::NothingDue).await;
+        assert!(load_all(&pool).await["playbook"].last_checked_at.is_some());
+        let n = one_notice();
+        assert!(mark_sent(&pool, &n, "2026-11-24").await);
+        assert!(pending_notice(&pool).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_mark_that_cannot_persist_says_so() {
+        let pool = pool().await;
+        sqlx::query("DROP TABLE agent_health_notice").execute(&pool).await.unwrap();
+        assert!(!mark_sent(&pool, &one_notice(), "2026-11-24").await);
+    }
+
+    /// R8: a re-surfaced notice is rebuilt from the CURRENT state. An agent that
+    /// recovered since is gone from it, and from what a client fetches on launch.
+    #[tokio::test]
+    async fn a_resurfaced_notice_drops_an_agent_that_recovered() {
+        let pool = pool().await;
+        let council = notice_item("council", "Council", &view_with(HealthState::Failing, Some("refused: over budget"), 3)).unwrap();
+        let strix = notice_item("strix", "Guard", &view_with(HealthState::Failing, Some("the scan did not finish"), 2)).unwrap();
+        let both = build_notice(vec![council.clone(), strix]).unwrap();
+        assert!(mark_sent(&pool, &both, "2026-11-24").await);
+        assert!(pending_notice(&pool).await.unwrap().body.contains("Guard"));
+
+        // The Guard recovers; the owner never opened the app.
+        let only_council = build_notice(vec![council]).unwrap();
+        let action = plan_tick(&pool, Some(only_council), 9, "2026-11-25").await;
+        let TickAction::Resurface(p) = action else {
+            panic!("expected a re-surface, got {action:?}");
+        };
+        assert_eq!(p.title, "Council stopped working");
+        assert!(!p.body.contains("Guard"), "{}", p.body);
+        let stored = pending_notice(&pool).await.unwrap();
+        assert!(!stored.body.contains("Guard"), "the launch fetch must not name it either");
     }
 
     #[test]

@@ -391,15 +391,17 @@ async fn resolve_provider() -> Option<Arc<dyn Provider>> {
 
 // ── Subject aggregation (shared by both sources) ─────────────────────────────
 
-fn aggregate_subjects() -> Option<(HashMap<String, Subj>, i64)> {
-    let conn = crate::brain_ops::read_only_brain_conn().ok()?;
+/// `Err(())` only when the Brain could not be OPENED or READ; `Ok(None)` is a
+/// readable Brain with nothing in it, which is not a failure.
+fn aggregate_subjects() -> Result<Option<(HashMap<String, Subj>, i64)>, ()> {
+    let conn = crate::brain_ops::read_only_brain_conn().map_err(|_| ())?;
     let mut stmt = conn
         .prepare(
             "SELECT m.id, m.created_at, a.who \
              FROM memories m JOIN memory_annotations a ON a.memory_id = m.id \
              WHERE m.created_at IS NOT NULL AND a.who IS NOT NULL",
         )
-        .ok()?;
+        .map_err(|_| ())?;
     let rows = stmt
         .query_map([], |row| {
             Ok((
@@ -408,7 +410,7 @@ fn aggregate_subjects() -> Option<(HashMap<String, Subj>, i64)> {
                 row.get::<_, String>(2)?,
             ))
         })
-        .ok()?;
+        .map_err(|_| ())?;
 
     let mut agg: HashMap<String, Subj> = HashMap::new();
     let mut newest = i64::MIN;
@@ -442,9 +444,29 @@ fn aggregate_subjects() -> Option<(HashMap<String, Subj>, i64)> {
         }
     }
     if newest == i64::MIN {
-        return None;
+        return Ok(None);
     }
-    Some((agg, newest))
+    Ok(Some((agg, newest)))
+}
+
+/// What the news path does with the Brain read: an empty Brain proceeds with an
+/// empty aggregate (configured `watcher_topics` are still fetched, as before
+/// this health work), and an unreadable one proceeds the same way but REMEMBERS
+/// the failure so an empty result is reported as one.
+fn brain_for_news(
+    read: Result<Option<(HashMap<String, Subj>, i64)>, ()>,
+) -> (HashMap<String, Subj>, Option<ErrorClass>) {
+    match read {
+        Ok(Some((agg, _newest))) => (agg, None),
+        Ok(None) => (HashMap::new(), None),
+        Err(()) => (HashMap::new(), Some(ErrorClass::SourceUnreadable)),
+    }
+}
+
+/// How a pass with no chosen subject ends: a clean `Ok(None)`, unless a source
+/// failed, in which case the emptiness is not evidence of anything.
+fn no_subject_outcome(source_error: Option<ErrorClass>) -> Result<Option<Nudge>, ErrorClass> {
+    source_error.map_or(Ok(None), Err)
 }
 
 // ── Source: project news ─────────────────────────────────────────────────────
@@ -474,9 +496,9 @@ async fn compute_news(
     // read healthy). Now an unreadable Brain, an unreadable project list and a
     // failed fetch are failures with a class; only a genuinely empty candidate
     // set is `Ok(None)`.
-    let agg = match tokio::task::spawn_blocking(aggregate_subjects).await {
-        Ok(Some((agg, _newest))) => agg,
-        _ => return Err(ErrorClass::SourceUnreadable),
+    let (agg, mut source_error) = match tokio::task::spawn_blocking(aggregate_subjects).await {
+        Ok(read) => brain_for_news(read),
+        Err(_) => brain_for_news(Err(())),
     };
 
     // The user's projects ground the news (audit 2026-08-11): a Brain subject
@@ -484,9 +506,13 @@ async fn compute_news(
     // or tags. Annotation counts alone kept surfacing entities from anywhere
     // in the user's life — which is how the Watcher earned "doesn't send me
     // relevant info".
-    let projects = permagent::projects::list_projects(pool, Some("active"))
-        .await
-        .map_err(|_| ErrorClass::SourceUnreadable)?;
+    let projects = match permagent::projects::list_projects(pool, Some("active")).await {
+        Ok(p) => p,
+        Err(_) => {
+            source_error = source_error.or(Some(ErrorClass::SourceUnreadable));
+            Vec::new()
+        }
+    };
 
     let config = permagent::config::Config::global();
     let topics = config
@@ -537,7 +563,7 @@ async fn compute_news(
             best
         });
     let Some((name, count, project)) = chosen else {
-        return Ok(None);
+        return no_subject_outcome(source_error);
     };
 
     let client = reqwest::Client::builder()
@@ -724,8 +750,10 @@ async fn compute_dormant() -> Result<Option<Nudge>, ErrorClass> {
 
 fn compute_dormant_blocking() -> Result<Option<Nudge>, ErrorClass> {
     // An unreadable Brain is a failure, not "no dormant thread".
-    let Some((agg, newest)) = aggregate_subjects() else {
-        return Err(ErrorClass::SourceUnreadable);
+    let (agg, newest) = match aggregate_subjects() {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return Ok(None), // an empty Brain has no dormant thread
+        Err(()) => return Err(ErrorClass::SourceUnreadable),
     };
     let mut best: Option<Nudge> = None;
     let mut best_score = 0.0_f64;
@@ -843,6 +871,38 @@ mod tests {
         assert_eq!(fetch_failure_class("status 503"), ErrorClass::ProviderError);
         assert_eq!(fetch_failure_class("operation timed out"), ErrorClass::Timeout);
         assert_eq!(fetch_failure_class("tls handshake eof"), ErrorClass::Unreachable);
+    }
+
+    /// R2: an empty Brain must not stop configured topics being fetched, and is
+    /// not a failure; an unreadable Brain still lets topics run but is
+    /// remembered, so an empty result is reported as the failure it is.
+    #[test]
+    fn an_empty_brain_is_not_a_failure_and_an_unreadable_one_is_remembered() {
+        let (agg, err) = brain_for_news(Ok(None));
+        assert!(agg.is_empty());
+        assert_eq!(err, None, "an empty Brain is not a failure");
+        assert!(no_subject_outcome(err).is_ok_and(|n| n.is_none()));
+
+        let (agg, err) = brain_for_news(Err(()));
+        assert!(agg.is_empty(), "topics still proceed with an empty aggregate");
+        assert_eq!(err, Some(ErrorClass::SourceUnreadable));
+        assert!(matches!(
+            no_subject_outcome(err),
+            Err(ErrorClass::SourceUnreadable)
+        ));
+
+        let mut one = HashMap::new();
+        one.insert(
+            "x".to_string(),
+            Subj {
+                ids: HashSet::new(),
+                last: 0,
+                first: 0,
+            },
+        );
+        let (agg, err) = brain_for_news(Ok(Some((one, 5))));
+        assert_eq!(agg.len(), 1);
+        assert_eq!(err, None);
     }
 
     #[test]
