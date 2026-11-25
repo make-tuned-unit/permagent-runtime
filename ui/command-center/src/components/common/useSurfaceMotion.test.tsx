@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setReduceMotion, setReduceTransparency } from '../../styles/tokens';
 import {
-  feedActivity, motionCoordinator, resetSurfaceActivity, signalFor, useSurfaceMotion,
+  feedActivity, motionCoordinator, resetSurfaceActivity, SIGNAL_FALLBACK_MS, signalFor, useSurfaceMotion,
 } from './useSurfaceMotion';
 import { SurfaceSignal } from './SurfaceSignal';
 import type { ActivityTransition } from '../../lib/surfaceActivity';
@@ -25,7 +25,7 @@ const feed = (ids: string[], ok = true) =>
 function holdAnimations(target: HTMLElement) {
   let resolve!: () => void;
   const finished = new Promise<void>(r => { resolve = r; });
-  (target as unknown as { getAnimations: () => unknown[] }).getAnimations = () => [{ finished }];
+  (target as unknown as { getAnimations: () => unknown[] }).getAnimations = () => [{ finished, animationName: 'pa-sig-start' }];
   return resolve;
 }
 
@@ -37,6 +37,38 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+describe('a foreign infinite animation never leaks the slot (S10)', () => {
+  it('waits only on its own pa-sig-* animations, so an infinite spinner inside the surface does not hold the slot', async () => {
+    act(() => root.render(<Surface />));
+    feed([]);
+    const never = new Promise<void>(() => {});
+    let resolveOwn!: () => void;
+    const own = new Promise<void>(r => { resolveOwn = r; });
+    (el() as unknown as { getAnimations: () => unknown[] }).getAnimations = () => [
+      { finished: never, animationName: 'pa-spin' },
+      { finished: own, animationName: 'pa-sig-start' },
+    ];
+    feed(['s1']);
+    expect(el().dataset.signal).toBe('start');
+    await act(async () => { resolveOwn(); await Promise.resolve(); await Promise.resolve(); });
+    expect(el().dataset.signal).toBeUndefined();
+    expect(motionCoordinator.stats().running).toBe(0);
+  });
+  it('a recipe that never finishes is freed by the fallback timer, and no timer is left once it ends normally', async () => {
+    vi.useFakeTimers();
+    try {
+      act(() => root.render(<Surface />));
+      feed([]);
+      (el() as unknown as { getAnimations: () => unknown[] }).getAnimations = () => [{ finished: new Promise<void>(() => {}), animationName: 'pa-sig-start' }];
+      feed(['s1']);
+      expect(el().dataset.signal).toBe('start');
+      await act(async () => { vi.advanceTimersByTime(SIGNAL_FALLBACK_MS + 10); await Promise.resolve(); });
+      expect(el().dataset.signal).toBeUndefined();
+      expect(motionCoordinator.stats().running).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe('signalFor', () => {
   it('weights decisions above sessions and maps change to no animation', () => {

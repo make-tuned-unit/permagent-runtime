@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
+import { StrictMode } from 'react';
 import { drawTransition, sparkPaths, sparkPoints, useDrawIn } from './sparkline';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +46,16 @@ it('draws in on the frame after first mount, and instantly for an id that alread
   act(() => { root.unmount(); });
   root = createRoot(container);
   act(() => { root.render(<Probe id="spark-test-a" />); });
+  expect(on()).toBe('true');
+  vi.unstubAllGlobals();
+});
+
+it('still draws when the first frame is cancelled and the effect re-runs (StrictMode)', () => {
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0));
+  vi.stubGlobal('cancelAnimationFrame', (h: number) => clearTimeout(h));
+  act(() => { root.render(<StrictMode><Probe id="spark-test-strict" /></StrictMode>); });
+  expect(on()).toBe('false');
+  act(() => { vi.advanceTimersByTime(20); });
   expect(on()).toBe('true');
   vi.unstubAllGlobals();
 });

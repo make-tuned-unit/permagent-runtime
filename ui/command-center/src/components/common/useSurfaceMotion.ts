@@ -147,11 +147,22 @@ function play(el: HTMLElement, kind: string, mode: 'full' | 'reduced', optical: 
     if (el.dataset.signal === kind) clear(el);
     done();
   };
-  // Reading the animations flushes style, so the keyframes have started.
-  const running = typeof el.getAnimations === 'function' ? el.getAnimations({ subtree: true }) : [];
-  if (running.length === 0) { release(); return; }
-  void Promise.allSettled(running.map(a => a.finished)).then(release);
+  // Reading the animations flushes style, so the keyframes have started. Only
+  // THIS layer's animations (the `pa-sig-*` recipes) hold the slot: an infinite
+  // animation elsewhere in the subtree (a pending spinner on a control inside
+  // the surface) never finishes and would leak the slot for good. A fallback
+  // timer of about twice the longest recipe frees it regardless, and is cleared
+  // the moment the recipe ends, so nothing is left pending afterwards.
+  const mine = typeof el.getAnimations === 'function'
+    ? el.getAnimations({ subtree: true }).filter(a => (a as CSSAnimation).animationName?.startsWith('pa-sig-'))
+    : [];
+  if (mine.length === 0) { release(); return; }
+  const fallback = setTimeout(release, SIGNAL_FALLBACK_MS);
+  void Promise.allSettled(mine.map(a => a.finished)).then(() => { clearTimeout(fallback); release(); });
 }
+
+/** Twice the longest recipe (`duration.smooth` 400 ms, the strip), rounded up. */
+export const SIGNAL_FALLBACK_MS = 1600;
 
 /** Register a container. Returns a ref callback for its element. */
 export function useSurfaceMotion(

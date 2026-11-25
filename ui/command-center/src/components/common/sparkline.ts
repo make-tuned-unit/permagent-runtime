@@ -47,9 +47,11 @@ export function useDrawIn(id: string, ready: boolean): boolean {
   useEffect(() => {
     if (on || armed.current || !ready) return;
     armed.current = true;
-    drawn.add(id);
-    const raf = requestAnimationFrame(() => setOn(true));
-    return () => cancelAnimationFrame(raf);
+    // Marked drawn only when the frame actually runs, and disarmed on cleanup:
+    // a cancelled frame (StrictMode's effect re-run, an id change within the
+    // frame) must leave the line able to arm again, not invisible for good.
+    const raf = requestAnimationFrame(() => { drawn.add(id); setOn(true); });
+    return () => { cancelAnimationFrame(raf); armed.current = false; };
   }, [on, id, ready]);
   return on;
 }

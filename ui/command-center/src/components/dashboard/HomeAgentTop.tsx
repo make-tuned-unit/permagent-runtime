@@ -319,6 +319,11 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
   const sessionsKey = data.in_flight.map(s => `${s.id}:${s.state}`).join('|');
   useEffect(() => {
     for (const s of data.in_flight) known.current.set(s.id, s.title);
+    // No `terminalIds`, on purpose: the dashboard's `recent` rows say "completed"
+    // for any session idle for two minutes (dashboard.rs: "we have no explicit
+    // pause/stop events"), which is an inference, not a confirmation. Passing
+    // them would turn "stopped answering" into "finished". When the hub serves a
+    // real terminal state, its ids belong here.
     const transitions = feedActivity({
       source: 'sessions',
       entities: data.in_flight.map(s => ({ id: s.id, revision: s.state })),
