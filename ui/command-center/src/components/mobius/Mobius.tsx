@@ -68,11 +68,8 @@ export const Mobius = memo(function Mobius({
   const [frame, setFrame] = useState(0);
   // The loop is decoration: it stops while the window is hidden or not key.
   const [windowActive, setWindowActive] = useState(readWindowActive);
-  useEffect(() => {
-    setWindowActive(readWindowActive());
-    return subscribeWindowActivity(setWindowActive);
-  }, []);
   const rafRef = useRef<number>();
+  const loopKeyRef = useRef('');
   const lastTime = useRef(0);
 
   // Apply appearance prefs
@@ -86,6 +83,14 @@ export const Mobius = memo(function Mobius({
   const motionDisabled = reduceMotion || (isIdle && idleAnim === 'still');
   const isAnimated = state !== 'sleeping' && !motionDisabled;
   const fps = motionDisabled ? 0 : (FPS[state] || 0);
+
+  // Only the resting (idle) loop is ambient decoration that pauses with the window.
+  const pausable = isIdle && isAnimated;
+  useEffect(() => {
+    if (!pausable) return;
+    setWindowActive(readWindowActive());
+    return subscribeWindowActivity(setWindowActive);
+  }, [pausable]);
 
   // Preload frames once per set (a still logo never needs the frame sets)
   useEffect(() => {
@@ -107,13 +112,13 @@ export const Mobius = memo(function Mobius({
   // idle: loops 63 dedicated idle frames
   // other active states: loops all 0-150 loading frames
   useEffect(() => {
-    if (!isAnimated || fps === 0) {
-      setFrame(0);
-      return;
-    }
-    // Hidden or inactive window: no rAF at all. The frame is kept, so the
-    // loop resumes where it stopped.
-    if (!windowActive) return;
+    // The frame restarts only when the loop itself changes (state, speed),
+    // never on a window resume, which carries on from where it stopped.
+    const loopKey = `${isAnimated}|${isIdle}|${fps}|${frameStep}`;
+    if (loopKeyRef.current !== loopKey) { loopKeyRef.current = loopKey; setFrame(0); }
+    if (!isAnimated || fps === 0) return;
+    // Hidden or inactive window: no rAF at all.
+    if (pausable && !windowActive) return;
     const interval = 1000 / fps;
     const count = isIdle ? IDLE_FRAME_COUNT : FRAME_COUNT;
     const step = Math.max(1, Math.floor(frameStep));
@@ -130,7 +135,7 @@ export const Mobius = memo(function Mobius({
     lastTime.current = performance.now();
     rafRef.current = requestAnimationFrame(tick);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [isAnimated, isIdle, fps, frameStep, windowActive]);
+  }, [isAnimated, isIdle, fps, frameStep, windowActive, pausable]);
 
   const src = isAnimated
     ? (isIdle ? idleFrameSrc(frame) : frameSrc(frame))
