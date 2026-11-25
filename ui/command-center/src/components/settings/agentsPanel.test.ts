@@ -23,6 +23,7 @@ import {
   agoLabel,
   healthStatusLine,
   healthNeedsAttention,
+  healthInkKey,
 } from './agentsPanel';
 
 describe('liveStateLabel', () => {
@@ -371,13 +372,13 @@ describe('healthStatusLine', () => {
       state: 'late', tone: 'error', text: 'Late — last worked 9 days ago',
     });
     expect(
-      healthStatusLine({ health_state: 'failing', failing_since: ago(6 * DAY), last_error_label: 'refused: over budget' }, NOW),
+      healthStatusLine({ health_state: 'failing', last_success_at: ago(13 * DAY), failing_since: ago(6 * DAY), last_error_label: 'refused: over budget' }, NOW),
     ).toEqual({ state: 'failing', tone: 'error', text: 'Stopped 6 days ago — refused: over budget' });
     expect(healthStatusLine({ health_state: 'disabled' }, NOW)).toEqual({ state: 'disabled', tone: 'unknown', text: 'Off' });
     expect(
       healthStatusLine({ health_state: 'paused', paused_at: '2026-11-12T10:00:00Z', consecutive_failures: 3 }, NOW),
     ).toEqual({ state: 'paused', tone: 'error', text: 'Paused since Nov 12 after 3 failures' });
-    expect(healthStatusLine({ health_state: 'never_run' }, NOW)).toEqual({ state: 'never_run', tone: 'unknown', text: 'Never run' });
+    expect(healthStatusLine({ health_state: 'never_run' }, NOW)).toEqual({ state: 'never_run', tone: 'unknown', text: 'No result yet' });
   });
 
   it('is null for a daemon that sends no health, never an invented state', () => {
@@ -386,9 +387,10 @@ describe('healthStatusLine', () => {
 
   it('degrades gracefully when a field is missing', () => {
     expect(healthStatusLine({ health_state: 'failing' }, NOW)?.text).toBe('Not working');
-    expect(healthStatusLine({ health_state: 'failing', last_attempt_at: ago(3 * DAY) }, NOW)?.text).toBe('Stopped 3 days ago');
+    expect(healthStatusLine({ health_state: 'failing', last_attempt_at: ago(3 * DAY) }, NOW)?.text).toBe('Not working since 3 days ago');
+    expect(healthStatusLine({ health_state: 'failing', last_success_at: ago(9 * DAY), last_attempt_at: ago(3 * DAY) }, NOW)?.text).toBe('Stopped 3 days ago');
     expect(healthStatusLine({ health_state: 'paused', consecutive_failures: 1 }, NOW)?.text).toBe('Paused after 1 failure');
-    expect(healthStatusLine({ health_state: 'healthy' }, NOW)?.text).toBe('Running — nothing to do yet');
+    expect(healthStatusLine({ health_state: 'healthy' }, NOW)?.text).toBe('Running — no result yet');
     expect(healthStatusLine({ health_state: 'late' }, NOW)?.text).toBe('Late — has not worked on its schedule');
   });
 
@@ -402,7 +404,27 @@ describe('healthStatusLine', () => {
     expect(agoLabel(ago(10_000), NOW)).toBe('just now');
     expect(agoLabel(ago(3 * 3_600_000), NOW)).toBe('3 hours ago');
     expect(agoLabel(ago(DAY), NOW)).toBe('1 day ago');
+    expect(agoLabel(ago(100_000), NOW)).toBe('1 minute ago');
     expect(agoLabel('not a date', NOW)).toBe('');
     expect(agoLabel(null, NOW)).toBe('');
+  });
+
+  it('says why an agent is off when it is not a plain switch, and what a hint agent did', () => {
+    expect(healthStatusLine({ health_state: 'disabled', off_reason: 'not connected' }, NOW)?.text).toBe('Off — not connected');
+    expect(healthStatusLine({ health_state: 'disabled', off_reason: 'sovereign mode' }, NOW)?.text).toBe('Off — sovereign mode');
+    expect(
+      healthStatusLine({ health_state: 'healthy', last_success_at: ago(2 * DAY), last_artifact: 'feature hint offered' }, NOW)?.text,
+    ).toBe('Last offered a hint 2 days ago');
+  });
+
+  it('the paused date is the owner\'s local day', () => {
+    const iso = new Date(2026, 10, 12, 23, 30).toISOString(); // Nov 12, 23:30 LOCAL
+    expect(healthStatusLine({ health_state: 'paused', paused_at: iso, consecutive_failures: 3 }, NOW)?.text)
+      .toBe('Paused since Nov 12 after 3 failures');
+  });
+
+  it('colours only problems', () => {
+    for (const s of ['failing', 'late', 'paused'] as const) expect(healthInkKey(s)).toBe('dangerOnGlass');
+    for (const s of ['healthy', 'disabled', 'never_run'] as const) expect(healthInkKey(s)).toBe('textMutedOnGlass');
   });
 });

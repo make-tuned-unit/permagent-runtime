@@ -53,6 +53,10 @@ export interface AgentHealthFields {
   /** "weekly", "daily", ... or null for an event-driven agent. */
   expected_cadence?: string | null;
   expected_cadence_secs?: number | null;
+  /** What the last success produced ("hints", "feature hint offered"). */
+  last_artifact?: string | null;
+  /** Why a disabled agent is off when it is not a plain switch ("not connected"). */
+  off_reason?: string | null;
 }
 
 /** A pipeline that fails like an agent but is not a roster worker. */

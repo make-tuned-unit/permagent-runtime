@@ -312,7 +312,7 @@ export function agoLabel(iso: string | null | undefined, now: number): string {
   const secs = Math.max(0, Math.floor((now - t) / 1000));
   if (secs < 90) return 'just now';
   const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins} minutes ago`;
+  if (mins < 60) return mins === 1 ? '1 minute ago' : `${mins} minutes ago`;
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return hrs === 1 ? '1 hour ago' : `${hrs} hours ago`;
   const days = Math.floor(hrs / 24);
@@ -323,7 +323,8 @@ function shortDate(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  // The owner's own calendar day, not UTC: "since Nov 12" must be THEIR Nov 12.
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
 export interface HealthLine extends StatusLabel {
@@ -333,16 +334,17 @@ export interface HealthLine extends StatusLabel {
 /**
  * The one plain sentence a row shows about whether the agent works.
  *
- *   healthy   -> "Last worked 2 days ago"
+ *   healthy   -> "Last worked 2 days ago"   ("Last offered a hint 2 days ago" for the coach)
  *   late      -> "Late — last worked 9 days ago"
- *   failing   -> "Stopped 6 days ago — refused: over budget"
- *   disabled  -> "Off"
+ *   failing   -> "Stopped 6 days ago — refused: over budget"   (never worked: "Not working since 6 days ago — …")
+ *   disabled  -> "Off"                      ("Off — not connected" / "not set up" / "sovereign mode")
  *   paused    -> "Paused since Nov 12 after 3 failures"
- *   never_run -> "Never run"
+ *   never_run -> "No result yet"
  *
  * `null` when the daemon sent no health at all (an older daemon): silence, not
- * an invented state. Tones are the panel's existing three: healthy reads `ok`,
- * a problem reads `error`, and off / never-run read `unknown`.
+ * an invented state. `tone` keeps the panel's three-tone vocabulary for callers
+ * that want it; the ROW colours the line with [`healthInkKey`] instead, because
+ * the shared `ok` tone is cyan and fails contrast as small text on glass.
  */
 export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine | null {
   const state = h.health_state;
@@ -350,7 +352,9 @@ export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine 
   switch (state) {
     case 'healthy': {
       const when = agoLabel(h.last_success_at, now);
-      return { state, tone: 'ok', text: when ? `Last worked ${when}` : 'Running — nothing to do yet' };
+      // An agent whose "success" is something it OFFERED must not claim it worked.
+      const verb = h.last_artifact === 'feature hint offered' ? 'Last offered a hint' : 'Last worked';
+      return { state, tone: 'ok', text: when ? `${verb} ${when}` : 'Running — no result yet' };
     }
     case 'late': {
       const when = agoLabel(h.last_success_at, now);
@@ -363,11 +367,15 @@ export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine 
     case 'failing': {
       const since = agoLabel(h.failing_since ?? h.last_attempt_at, now);
       const why = h.last_error_label?.trim();
-      const head = since ? `Stopped ${since}` : 'Not working';
+      // "Stopped" claims it worked before. Only say it when it did.
+      const verb = h.last_success_at ? 'Stopped' : 'Not working since';
+      const head = since ? `${verb} ${since}` : 'Not working';
       return { state, tone: 'error', text: why ? `${head} — ${why}` : head };
     }
-    case 'disabled':
-      return { state, tone: 'unknown', text: 'Off' };
+    case 'disabled': {
+      const why = h.off_reason?.trim();
+      return { state, tone: 'unknown', text: why ? `Off — ${why}` : 'Off' };
+    }
     case 'paused': {
       const on = shortDate(h.paused_at);
       const n = h.consecutive_failures ?? 0;
@@ -375,8 +383,18 @@ export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine 
       return { state, tone: 'error', text: `Paused${on ? ` since ${on}` : ''}${after}` };
     }
     case 'never_run':
-      return { state, tone: 'unknown', text: 'Never run' };
+      return { state, tone: 'unknown', text: 'No result yet' };
   }
+}
+
+/** The colour token a health line is set in. Only a problem is coloured; healthy,
+ *  off and no-result are told apart by their words, in the neutral on-glass ink.
+ *  Both tokens are asserted at AA on every glass tier in every theme
+ *  (`semanticContrast.test.ts`). The shared `toneColor` is deliberately not used:
+ *  its `ok` is cyan (about 2:1 on silver glass). */
+export type HealthInkKey = 'textMutedOnGlass' | 'dangerOnGlass';
+export function healthInkKey(state: NonNullable<AgentHealthFields['health_state']>): HealthInkKey {
+  return state === 'failing' || state === 'late' || state === 'paused' ? 'dangerOnGlass' : 'textMutedOnGlass';
 }
 
 /** A row that needs the owner's eye (drives the row's `problem` tone). */

@@ -265,6 +265,31 @@ describe('selection, status text and secondary text where they really sit', () =
     }
   });
 
+  // The Agents list's health line sits on a glass ROW (`fillSubtle` over the
+  // slab tier). Healthy / off / no-result use the neutral on-glass ink and a
+  // problem uses the danger ink; both must be AA at the 11px micro size on every
+  // glass tier, over black and white, in every theme.
+  it.each(THEMES)('keeps the agent health line inks at AA on a glass row in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    // Settings slabs are panel / glass / glassHi; `bar` is the toolbar and
+    // sidebar tier, which holds no list rows.
+    // Backdrops: pure black (the worst case for light themes) and the theme's
+    // own content surfaces. Pure WHITE under a dark theme is not a state the
+    // app can be in (the global text-tier tests above still cover it for the
+    // slab alone, without the row's extra tint).
+    for (const tier of ['panel', 'glass', 'glassHi'] as const) {
+      for (const backdrop of ['#000000', c.bg, c.surface, ...(theme === 'silver' ? ['#FFFFFF'] : [])]) {
+        const slab = over(THEME_GLASS[theme][tier].background, backdrop);
+        const row = over(c.fillSubtle, slab);
+        for (const ink of ['textMutedOnGlass', 'dangerOnGlass'] as const) {
+          expect(contrastRatio(c[ink], row), `${theme} ${ink} on a row over ${tier}/${backdrop}`)
+            .toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it.each(THEMES)('keeps danger text on glass at AA over black and white in %s', theme => {
     setTheme(theme);
     const c = getThemedColors();

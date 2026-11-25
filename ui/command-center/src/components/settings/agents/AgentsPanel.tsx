@@ -21,6 +21,7 @@ import {
   EMPTY_SPEND_NOTE,
   engineLabel,
   gateRowHint,
+  healthInkKey,
   healthNeedsAttention,
   healthStatusLine,
   grantsNotEnforcedNote,
@@ -691,6 +692,8 @@ function AgentDetailPane({
         )}
       </div>
 
+      {detail.kind === 'worker' && <AgentHealthBlock id={id} health={detail} />}
+
       {detail.kind === 'worker' && (
         <Details summary="How this works">
           <div style={{ marginBottom: space.md }}>{detail.what_it_does}</div>
@@ -791,6 +794,9 @@ export function AgentsPanel({ goto }: PanelProps) {
   const [detail, setDetail] = useState<AgentDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [unknownFocus, setUnknownFocus] = useState<string | null>(null);
+  // A notice can link to a pipeline (Briefings, Transcription...), which has a
+  // row on this page but no detail page: scroll to it and mark it.
+  const [focusedPipeline, setFocusedPipeline] = useState<string | null>(null);
   // Keyed by worker id. `undefined` = not yet loaded (roster rows render with
   // no activity line rather than a permanent "loading" — the request is
   // cheap and near-instant, and a skeleton here would outlive the fetch on
@@ -853,6 +859,17 @@ export function AgentsPanel({ goto }: PanelProps) {
     if (!pendingAgentFocus || !roster) return;
     const id = pendingAgentFocus;
     clearPendingAgentFocus();
+    if ((roster.pipelines ?? []).some(p => p.id === id)) {
+      setUnknownFocus(null);
+      setSelectedId(null);
+      setDetail(null);
+      setFocusedPipeline(id);
+      requestAnimationFrame(() => {
+        document.querySelector(`[data-testid="pipeline-row-${id}"]`)
+          ?.scrollIntoView?.({ block: 'center' });
+      });
+      return;
+    }
     const known =
       roster.workers.some(w => w.id === id) ||
       roster.dispatch_roster.some(p => p.key === id);
@@ -863,6 +880,7 @@ export function AgentsPanel({ goto }: PanelProps) {
       return;
     }
     setUnknownFocus(null);
+    setFocusedPipeline(null);
     setSelectedId(id);
   }, [pendingAgentFocus, roster, clearPendingAgentFocus]);
 
@@ -979,7 +997,7 @@ export function AgentsPanel({ goto }: PanelProps) {
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
             {(roster.pipelines ?? []).filter(p => matches(p.display_name)).map(p => (
-              <PipelineRow key={p.id} pipeline={p} now={now} />
+              <PipelineRow key={p.id} pipeline={p} now={now} focused={focusedPipeline === p.id} />
             ))}
           </div>
         </Section>
@@ -1115,7 +1133,10 @@ function HealthLine({ id, health, now }: { id: string; health: AgentHealthFields
       data-testid={`health-line-${id}`}
       data-health-state={line.state}
       style={{
-        fontSize: textSize.micro, marginTop: space.xs, color: toneColor(line.tone, colors),
+        // Its own ink, not `toneColor`: that tone's `ok` is cyan, about 2:1 on
+        // silver glass at this size. Only a problem is coloured; the rest are
+        // told apart by their words.
+        fontSize: textSize.micro, marginTop: space.xs, color: colors[healthInkKey(line.state)],
         fontWeight: line.tone === 'error' ? 600 : 400,
       }}
     >
@@ -1124,11 +1145,37 @@ function HealthLine({ id, health, now }: { id: string; health: AgentHealthFields
   );
 }
 
-function PipelineRow({ pipeline, now }: { pipeline: PipelineHealth; now: number }) {
+/** The detail page's answer to "what stopped and why": the same health line the
+ *  list shows, plus the facts behind it. The daily notice opens THIS page. */
+function AgentHealthBlock({ id, health }: { id: string; health: AgentHealthFields }) {
+  const { colors } = useTheme();
+  const [now] = useState(() => Date.now());
+  if (!health.health_state) return null;
+  const facts: string[] = [];
+  if (health.last_success_at) facts.push(`Last worked ${timeAgo(health.last_success_at) || health.last_success_at}`);
+  if (health.failing_since && health.health_state === 'failing') {
+    facts.push(`Failing since ${timeAgo(health.failing_since) || health.failing_since}`);
+  }
+  if (health.expected_cadence) facts.push(`Expected: ${health.expected_cadence}`);
+  return (
+    <div data-testid={`health-block-${id}`} style={{ marginBottom: space.xxl }}>
+      <div style={{ fontSize: textSize.caption }}>
+        <HealthLine id={`detail-${id}`} health={health} now={now} />
+      </div>
+      {facts.length > 0 && (
+        <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xs }}>
+          {facts.join(' · ')}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PipelineRow({ pipeline, now, focused }: { pipeline: PipelineHealth; now: number; focused: boolean }) {
   return (
     <ListRow variant="glass"
       testId={`pipeline-row-${pipeline.id}`}
-      tone={healthNeedsAttention(pipeline) ? 'problem' : 'default'}
+      selected={focused}
       title={pipeline.display_name}
       detail={<HealthLine id={pipeline.id} health={pipeline} now={now} />}
     />
@@ -1141,7 +1188,10 @@ function WorkerRow({ worker, activity, onOpen, now }: {
   onOpen: () => void;
   now: number;
 }) {
-  const problem = worker.live_state.status === 'unavailable' || healthNeedsAttention(worker);
+  // One signal per problem: the red health line. The row's own `problem` tint is
+  // kept for a live state that could not be read, and the live pill ("Idle") is
+  // hidden beside a red "Stopped" line, where it read as a contradiction.
+  const problem = worker.live_state.status === 'unavailable';
   const gate = readAgentGate(worker);
   return (
     <ListRow variant="glass"
@@ -1151,7 +1201,9 @@ function WorkerRow({ worker, activity, onOpen, now }: {
       icon={<AgentPortrait agentId={worker.id} size={28} />}
       title={worker.display_name}
       chip={<GateChip id={worker.id} gate={gate} healthOff={worker.health_state === 'disabled'} />}
-      status={<LiveStatusPill id={worker.id} live={worker.live_state} gate={gate} />}
+      status={healthNeedsAttention(worker)
+        ? undefined
+        : <LiveStatusPill id={worker.id} live={worker.live_state} gate={gate} />}
       detail={
         <>
           <div>{workerSummary(worker)}</div>
