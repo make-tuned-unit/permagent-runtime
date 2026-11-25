@@ -99,6 +99,11 @@ fn default_env_filter() -> EnvFilter {
         // ("WAL checkpoint ok") were in the trap.
         .add_directive("durability=info".parse().unwrap())
         .add_directive("steward=info".parse().unwrap())
+        // Agent health: the recorder logs dropped health/pause/enable writes
+        // under this explicit target; without the directive those lines fall
+        // below the WARN floor (the #580 trap). Added at B1 integration: the
+        // health branch introduced the target but its --bins test was not run.
+        .add_directive("agent_health=info".parse().unwrap())
         // #925: the recognition-instrumentation pruner logs its retention pass
         // under this target; without the directive the INFO line ("pruned N
         // rows") falls below the WARN floor (the #580 trap).
