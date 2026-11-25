@@ -39,7 +39,7 @@ import { useGlass } from './Glass';
 /** The bar's reserved height and vertical padding. Exported so a sibling pane's
  *  header (the chat dock's) can take the same numbers: two headers side by
  *  side at different heights read as two apps, not one (ruling 2026-09-21). */
-export const VIEW_HEADER_MIN_HEIGHT = 64;
+export const VIEW_HEADER_MIN_HEIGHT = 74;
 export const VIEW_HEADER_PADDING_Y = space.xxl;
 
 export function hardScrollEdgeSurface(background: string): CSSProperties {
@@ -152,7 +152,13 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
           across a gap. */}
       <div
         data-testid="view-title-block"
-        style={{ minWidth: 0, flex: afterTitle ? '0 1 auto' : '1 1 220px' }}
+        style={{
+          minWidth: 0, flex: afterTitle ? '0 1 auto' : '1 1 220px',
+          // The subtitle line is RESERVED even when absent (as height, not as
+          // an empty element): the title sits at the same y on every view and
+          // the header is one height whether or not there is a subtitle.
+          minHeight: `calc(${type.title.lineHeight} + ${space.xxs}px + ${type.micro.lineHeight})`,
+        }}
       >
         <div
           data-testid="view-title"
@@ -167,7 +173,16 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
           {title}
         </div>
         {subtitle !== undefined && subtitle !== null && (
-          <div style={{ ...type.micro, color: colors.textMuted, marginTop: space.xxs }}>{subtitle}</div>
+          // One line only: it truncates rather than wrapping the header taller.
+          <div
+            data-testid="view-subtitle"
+            style={{
+              ...type.micro, color: colors.textMuted, marginTop: space.xxs,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}
+          >
+            {subtitle}
+          </div>
         )}
       </div>
 

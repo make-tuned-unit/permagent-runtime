@@ -29,14 +29,14 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiActivity, FiClock, FiDollarSign, FiInbox } from 'react-icons/fi';
 import { api, type IncidentView } from '../../lib/api';
-import { radius, space, textSize, type, font, textBox } from '../../styles/tokens';
+import { radius, space, textSize, type, font, textBox, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useNotifications } from '../../lib/notifications';
 import { Button } from '../common/Button';
 import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentDirection, segmentedTab } from '../common/segmented';
 import { runViewTransition } from '../../lib/viewTransition';
 import { Tooltip } from '../common/Tooltip';
-import { H1 } from '../common/H1';
+import { ViewHeader } from '../common/ViewHeader';
 import { GlassView } from '../common/GlassView';
 import { Card } from '../common/Card';
 import { SolidPlane } from '../common/SolidPlane';
@@ -49,19 +49,19 @@ import { SpendPanel } from './SpendPanel';
 export const HISTORY_TABS = [
   {
     key: 'sessions', label: 'Sessions', icon: FiClock,
-    sub: 'Your past conversations — reopen one to pick up where you left off, or rename and delete old ones. Picking a session opens it in the chat.',
+    sub: 'Reopen a past conversation, or rename and delete old ones.',
   },
   {
     key: 'inbox', label: 'Downloads', icon: FiInbox,
-    sub: 'Files you download in the in-app browser land here — send them to the Brain, a project, or the post scheduler. You choose; nothing is routed for you.',
+    sub: 'Files from the in-app browser land here. You choose where they go.',
   },
   {
     key: 'activity', label: 'Activity', icon: FiActivity,
-    sub: "The runtime's most recent events, live off the running system's event streams — tool calls, worker activity, navigations, and lifecycle signals as they happen.",
+    sub: "The runtime's latest events, live: tool calls, workers, navigations.",
   },
   {
     key: 'spend', label: 'Spend', icon: FiDollarSign,
-    sub: 'What you run costs money — everything you have spent, per project and per session, plus the caps the cost router enforces. Enforced locally, not by a cloud admin.',
+    sub: 'What you have spent, per project and per session, plus your caps.',
   },
 ] as const;
 
@@ -152,8 +152,8 @@ function Frame({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** The page inset every other top-level view has (Grow's body, ViewHeader). */
-export const HISTORY_PAGE_PADDING = `${space.xxxl}px ${space.huge}px`;
+/** The body under the header: the shared page inset, like every other view. */
+export const HISTORY_BODY_PADDING = `${space.xxl}px ${pageInset.x}px ${space.xxxl}px`;
 
 export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryTabKey }) {
   const { colors } = useTheme();
@@ -184,9 +184,13 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
     // as Grow's body and ViewHeader's horizontal padding.
     <GlassView data-testid="history-view" style={{
       height: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
-      padding: HISTORY_PAGE_PADDING,
     }}>
-      <H1 sub={active.sub}>History</H1>
+      {/* The one page header (title + one-line subtitle), like every view. */}
+      <ViewHeader title="History" subtitle={active.sub} />
+      <div style={{
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', boxSizing: 'border-box',
+        padding: HISTORY_BODY_PADDING,
+      }}>
 
       {/* The app's segmented control (components/common/segmented.ts), the
           same one Grow wears. History used to style its own, and painted the
@@ -254,6 +258,7 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
           <SpendPanel />
         </div>
       )}
+      </div>
     </GlassView>
   );
 }

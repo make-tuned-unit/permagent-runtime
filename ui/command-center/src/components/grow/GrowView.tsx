@@ -340,8 +340,8 @@ export function GrowView() {
         surface={colors.bg}
         title="Grow"
         subtitle={
-          <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap' }}>
-            <span>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'nowrap', minWidth: 0, whiteSpace: 'nowrap' }}>
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
             {active?.siteUrl && (
               <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>site ↗</a>
             )}
