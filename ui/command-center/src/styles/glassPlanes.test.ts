@@ -24,7 +24,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   CANVAS, CANVAS_TINT, CONTROL_RIM, FIELD, GLASS_INK, LIFT, PLANES, TEXT_SAFE, canvasCss, controlRim, fieldAt, fieldCss, fieldFor,
-  PLANE_RADIUS, canvasTintCss, fieldOverNativeCss, planeFill, planeShadow,
+  PLANE_RADIUS, MODAL_VEIL, modalVeil, canvasTintCss, fieldOverNativeCss, planeFill, planeShadow,
   type PlaneState, type PlaneThemeId, type PlaneTier, type Rgb,
 } from './glassPlanes';
 import {
@@ -303,5 +303,19 @@ describe('the look lives in glassPlanes.ts and nowhere else', () => {
     for (const f of ['components/common/GlassView.tsx', 'components/common/SolidPlane.tsx', 'components/common/Slab.tsx']) {
       expect(stripComments(readFileSync(join(SRC, f), 'utf8')), f).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
     }
+  });
+});
+
+describe('the modal veil (text bands of a DetailModal)', () => {
+  const alphaOf = (c: string) => Number(/rgba\([^)]*,\s*([\d.]+)\)$/.exec(c)![1]);
+  it('hides the page behind the header: at least 0.90 in the glass state, firmer under Increase Contrast', () => {
+    for (const t of THEMES) {
+      expect(alphaOf(modalVeil(t, 'glass')), t).toBeGreaterThanOrEqual(0.9);
+      expect(alphaOf(modalVeil(t, 'contrast')), t).toBeGreaterThan(alphaOf(modalVeil(t, 'glass')));
+    }
+    expect(MODAL_VEIL.glass).toBeGreaterThanOrEqual(0.9);
+  });
+  it('is the solid surface under Reduce Transparency', () => {
+    for (const t of THEMES) expect(modalVeil(t, 'opaque'), t).toBe(PLANES.slab[t].opaque);
   });
 });

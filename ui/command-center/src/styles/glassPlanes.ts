@@ -203,6 +203,18 @@ export const PLANES: Record<PlaneTier, Record<PlaneThemeId, PlaneSpec>> = {
     silver: silverPlane(0.50, ['0 10px 30px rgba(30,37,48,0.10)', '0 1px 2px rgba(30,37,48,0.08)']),
   },
 };
+/** The veil under a modal's text bands (header, body, footer). A modal sits on
+ *  the panel glass over the page, and page text read through that glass behind
+ *  the title and the buttons. The veil is the theme's own flat surface at 0.90,
+ *  so the glass still shows at the rim and the page cannot show through the
+ *  text; Increase Contrast takes it to 0.97 and Reduce Transparency to the solid
+ *  surface itself. */
+export const MODAL_VEIL = { glass: 0.90, contrast: 0.97 } as const;
+export function modalVeil(t: PlaneThemeId, state: PlaneState): string {
+  const p = PLANES.slab[t];
+  if (state === 'opaque') return p.opaque;
+  return rgba(hexRgb(p.opaque), state === 'contrast' ? MODAL_VEIL.contrast : MODAL_VEIL.glass);
+}
 /** Corner radius of the glass planes, px (applied by index.css; the Card/Slab
  *  inline radius is the opaque fallback a browser keeps). */
 export const PLANE_RADIUS: Record<PlaneTier, number> = { card: 16, slab: 20 };

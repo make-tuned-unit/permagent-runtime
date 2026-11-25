@@ -1,7 +1,7 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
 import { switchThemeInstantly } from '../lib/themeFlip';
 import {
-  CANVAS, GLASS_INK, LIFT, PLANE_RADIUS, canvasCss, canvasTintCss, controlRim, fieldFor, fieldOverNativeCss, planeFill, planeShadow,
+  CANVAS, GLASS_INK, LIFT, PLANE_RADIUS, canvasCss, canvasTintCss, controlRim, fieldFor, fieldOverNativeCss, modalVeil, planeFill, planeShadow,
   type PlaneState,
 } from './glassPlanes';
 
@@ -1673,6 +1673,7 @@ function _syncCssVars() {
     root.setProperty(`--glass-${tier}-shadow`, planeShadow(tier, _activeTheme, planeState));
   }
   root.setProperty('--glass-control-rim', controlRim(_activeTheme, planeState));
+  root.setProperty('--glass-modal-veil', modalVeil(_activeTheme, planeState));
   root.setProperty('--pa-lift', `-${LIFT.rise}px`);
   root.setProperty('--pa-glass-card-radius', `${PLANE_RADIUS.card}px`);
   root.setProperty('--pa-glass-slab-radius', `${PLANE_RADIUS.slab}px`);

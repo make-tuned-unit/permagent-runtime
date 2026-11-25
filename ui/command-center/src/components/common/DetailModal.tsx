@@ -125,6 +125,10 @@ export function DetailModal({
   const titleRef = useRef<HTMLSpanElement>(null);
   const titleId = useId();
   const modal = placement === 'center';
+  // Over the native material the panel glass lets page text show through the
+  // header, body and footer. Each band wears the modal veil (glassPlanes.ts):
+  // a near-solid plane, fully solid under Reduce Transparency.
+  const textBand: CSSProperties = modal && isNativeVibrancy() ? { background: 'var(--glass-modal-veil)' } : {};
 
   // GM5/R3: whether the 2-line clamp below is actually cutting text off —
   // the ONLY condition under which the title gets a Tooltip at all. Re-checked
@@ -422,6 +426,7 @@ export function DetailModal({
           // in the sheet's corner that is concentric — 24 − 16 = 8.
           padding: `${space.xxl}px`, flexShrink: 0,
           borderBottom: '1px solid', ...edge(edges.top),
+          ...textBand,
         }}>
           {headerLeft}
           {/* GM5/R3: at most 2 lines (a clamp, not unlimited wrap) — the brief
@@ -458,7 +463,7 @@ export function DetailModal({
         <div
           ref={bodyRef}
           onScroll={measure}
-          style={{ overflow: 'auto', overscrollBehavior: 'contain', padding: `${space.xxl}px`, flex: 1, ...bodyStyle }}
+          style={{ overflow: 'auto', overscrollBehavior: 'contain', padding: `${space.xxl}px`, flex: 1, ...textBand, ...bodyStyle }}
         >
           {children}
         </div>
@@ -472,6 +477,7 @@ export function DetailModal({
             padding: `${space.xl}px ${space.xxl}px`, flexShrink: 0,
             borderTop: '1px solid', ...edge(edges.bottom),
             display: 'flex', alignItems: 'center', gap: space.lg, justifyContent: 'flex-end',
+            ...textBand,
             ...footerStyle,
           }}>
             {footer}
