@@ -378,7 +378,7 @@ export function SaveButton({ onClick, disabled, saving }: {
 export function Details({ summary, children }: { summary: string; children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
-    <details style={{ marginTop: space.md }}>
+    <details style={{ marginTop: space.md, marginBottom: space.huge }}>
       <summary
         style={{
           cursor: 'pointer', fontSize: textSize.micro, color: colors.textMuted,
