@@ -40,6 +40,21 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         .pool_clone()
         .await
         .map_err(|e| e.to_string())?;
+    run_pass(&pool, |name: String, signals: Vec<String>| async move {
+        compose(&name, &signals).await
+    })
+    .await
+}
+
+/// One insight pass over every active project. `compose_fn` is the model call
+/// (project name, signals) -> insight; production passes [`compose`], the
+/// stress suite passes a scripted one. Behaviour is otherwise unchanged.
+pub async fn run_pass<F, Fut>(pool: &Pool<Sqlite>, compose_fn: F) -> Result<(), String>
+where
+    F: Fn(String, Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let pool = pool.clone();
     let projects = projects::list_projects(&pool, Some("active")).await?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
 
@@ -64,7 +79,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
             record_check(&pool, &project.id, "unchanged").await?;
             continue; // no model call, memory entry or briefing for unchanged evidence
         }
-        let Some(text) = compose(&project.name, &signals).await else {
+        let Some(text) = compose_fn(project.name.clone(), signals.clone()).await else {
             record_check(&pool, &project.id, "unavailable").await?;
             continue;
         };

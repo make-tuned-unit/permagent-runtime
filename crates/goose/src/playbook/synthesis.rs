@@ -139,6 +139,21 @@ async fn run_pass(
     brain: &SafeBrain,
     last_sig: &mut HashMap<String, u64>,
 ) -> anyhow::Result<()> {
+    run_pass_with(pool, brain, last_sig, resolve_distill_provider).await
+}
+
+/// [`run_pass`] with the distiller resolver injected. Production passes
+/// [`resolve_distill_provider`]; the stress suite passes a scripted provider.
+async fn run_pass_with<F, Fut>(
+    pool: &Pool<Sqlite>,
+    brain: &SafeBrain,
+    last_sig: &mut HashMap<String, u64>,
+    resolve: F,
+) -> anyhow::Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<Arc<dyn Provider>>>,
+{
     let history = crate::decisions::decision_history(pool, DECISION_SCAN_LIMIT, None)
         .await
         .map_err(anyhow::Error::msg)?;
@@ -157,7 +172,7 @@ async fn run_pass(
         return Ok(());
     }
 
-    let provider = match resolve_distill_provider().await {
+    let provider = match resolve().await {
         Some(p) => p,
         None => {
             tracing::info!(
@@ -706,3 +721,7 @@ mod tests {
         assert_ne!(s1, project_signature(&[a_edited, b]));
     }
 }
+
+#[cfg(test)]
+#[path = "../stress_scenarios/playbook.rs"]
+mod stress;

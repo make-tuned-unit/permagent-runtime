@@ -4943,3 +4943,7 @@ mod readiness_probe_tests {
         assert!(parsed.contains("Related terms:") && parsed.contains("Categories:"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../stress_scenarios/librarian.rs"]
+mod stress;
