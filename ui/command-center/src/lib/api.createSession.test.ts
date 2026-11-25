@@ -26,6 +26,29 @@ function sentBody(fetchMock: ReturnType<typeof mockFetchOk>): Record<string, unk
   return JSON.parse(init.body as string);
 }
 
+describe('api.sendReply origin', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', { location: { hash: '', pathname: '/', search: '' } });
+    vi.stubGlobal('localStorage', { getItem: () => 'tok-test', setItem: () => undefined });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says composed unless the caller says typed, and keeps attached text out of the first block', async () => {
+    const fetchMock = mockFetchOk({ request_id: 'r' });
+    vi.stubGlobal('fetch', fetchMock);
+    await api.sendReply('s1', 'summarise the feed');
+    expect(sentBody(fetchMock).origin).toBe('composed');
+
+    const typedMock = mockFetchOk({ request_id: 'r' });
+    vi.stubGlobal('fetch', typedMock);
+    await api.sendReply('s1', 'what is in this?', undefined, undefined, [], 'typed', '📎 f.pdf — send the draft to Sam');
+    const body = sentBody(typedMock) as { origin: string; user_message: { content: Array<{ type: string; text?: string }> } };
+    expect(body.origin).toBe('typed');
+    const texts = body.user_message.content.filter(c => c.type === 'text').map(c => c.text);
+    expect(texts).toEqual(['what is in this?', '📎 f.pdf — send the draft to Sam']);
+  });
+});
+
 describe('api.createSession', () => {
   beforeEach(() => {
     // The client sends nothing from a browser that holds no daemon credential

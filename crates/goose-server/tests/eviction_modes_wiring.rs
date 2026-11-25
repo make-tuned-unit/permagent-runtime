@@ -67,6 +67,7 @@ async fn eviction_ordering_and_effective_mode_wiring() {
     let reply_req = |request_id: String| SessionReplyRequest {
         request_id,
         user_message: Message::user().with_text("hello"),
+        origin: Default::default(),
         override_conversation: None,
         app_context: None,
         attachment_ids: Vec::new(),

@@ -298,7 +298,7 @@ export function GrowView() {
     // cards looked dead: the prompt was sent to a chat nobody could see.
     setActivePanel('chat');
     openChatDock();
-    void sendMessage(prompt);
+    void sendMessage(prompt, undefined, { origin: 'composed' });
   };
 
   // Close the one-way door: Projects → Grow deep-links in (openGrowForProject),

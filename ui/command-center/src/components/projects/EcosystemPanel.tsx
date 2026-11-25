@@ -96,6 +96,8 @@ export function EcosystemPanel({ project }: { project: Project }) {
       `this project, research its competitors, partners, and adjacent ecosystem with your ` +
       `web tools, then call propose_project_intel so I can review the findings in the ` +
       `Decision Inbox.`,
+      undefined,
+      { origin: 'composed' },
     );
     setRequested(true);
   };

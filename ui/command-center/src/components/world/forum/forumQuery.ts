@@ -24,5 +24,7 @@ export async function askFromForum(question: string, agentName: string, criteria
       : '';
   await useCommandCenter.getState().sendMessage(
     `${label} from the World forum. Selected agent for context: ${agentName}. This is a request to the orchestrator, not a claim that this specialist has been directly assigned.${voice ? `\nPresentation preference: ${voice}` : ''}${instruction ? `\n${instruction}` : ''}\n\n${question.trim()}${criteria.trim() ? `\n\nUseful answer criteria: ${criteria.trim()}` : ''}`,
+    undefined,
+    { origin: 'composed' },
   );
 }

@@ -85,6 +85,6 @@ describe('PersonDetailModal run enrichment', () => {
     expect(writeText).not.toHaveBeenCalled();
     expect(openChatDock).toHaveBeenCalled();
     expect(sendMessage).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith(buildEnrichmentMessage(person));
+    expect(sendMessage).toHaveBeenCalledWith(buildEnrichmentMessage(person), undefined, { origin: 'composed' });
   });
 });

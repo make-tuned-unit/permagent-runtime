@@ -230,6 +230,10 @@ function send(d: Discussion, decisionId: string, headline: string, retry = false
           d.seeded ? text : `I'd like to talk through this decision: "${headline}".\n\n${text}`,
           undefined,
           discussionAppContext(useCommandCenter.getState(), decisionId, d.seeded),
+          [],
+          // The seed sentence carries the decision's headline, which can hold
+          // third-party text: composed, so it is never the owner's instruction.
+          'composed',
         );
         d.seeded = true;
         update(d, { draft: d.snapshot.draft === text ? '' : d.snapshot.draft });

@@ -214,7 +214,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     latestDraft.current = { text: '', files: [] };
     setInput('');
     setPendingFiles([]);
-    await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined);
+    await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined, { origin: 'typed' });
   };
 
   const handleStop = async () => {

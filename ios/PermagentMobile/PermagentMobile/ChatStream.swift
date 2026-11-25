@@ -88,6 +88,10 @@ struct ReplyMessage: Codable {
 struct SessionReplyRequest: Encodable {
     let request_id: String
     let user_message: ReplyMessage
+    /// Who wrote the text. The phone and Watch chat send what the owner typed or
+    /// dictated, and say so: the hub treats a missing origin as composed text
+    /// (never the owner's own instruction), so this must stay on the wire.
+    let origin: String = "typed"
 }
 
 /// Session-event frames span every turn of the session (and replay earlier

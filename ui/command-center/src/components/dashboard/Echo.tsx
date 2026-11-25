@@ -183,6 +183,8 @@ export function Echo() {
     openChatDock(); // surface the reply — see LearnNext.showMe
     void sendMessage(
       `I left off with "${pick.entity.name}" a while back — you have ${pick.count} memories on it, last touched ${relTime(pick.lastMs)}. Remind me where I was, and what's worth picking back up.`,
+      undefined,
+      { origin: 'composed' },
     );
     setVisible(false);
   };

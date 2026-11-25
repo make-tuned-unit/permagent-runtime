@@ -18,6 +18,8 @@ it('uses the existing session and connects its event channel before sending cont
   const text=state.sendMessage.mock.calls[0][0];
   expect(text).toContain('not a claim that this specialist has been directly assigned');
   expect(text).toContain('Cite sources');
+  // A prompt the app builds is composed, never the owner's own words.
+  expect(state.sendMessage.mock.calls[0][2]).toEqual({ origin: 'composed' });
 });
 it('does not create or send while another reply is active',async()=>{
   state.isStreaming=true;

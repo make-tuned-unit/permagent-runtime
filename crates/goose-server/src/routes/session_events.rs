@@ -33,6 +33,9 @@ pub struct SessionReplyRequest {
     /// Client-generated UUIDv7 identifying this request.
     pub request_id: String,
     pub user_message: Message,
+    /// Who wrote `user_message`; absent means composed (see `MessageOrigin`).
+    #[serde(default)]
+    pub origin: super::reply::MessageOrigin,
     #[serde(default)]
     pub override_conversation: Option<Vec<Message>>,
     /// Current UI state sent by the frontend (tab, selection, etc.).
@@ -599,6 +602,7 @@ pub async fn session_reply(
         );
     }
 
+    let human_origin = request.origin.is_human();
     let override_conversation = request.override_conversation;
     let app_context = request.app_context;
 
@@ -836,10 +840,12 @@ pub async fn session_reply(
         }
 
         let mut stream = match agent
-            .reply(
+            .reply_with_origin(
                 user_message.clone(),
                 session_config,
                 Some(task_cancel.clone()),
+                None,
+                human_origin,
             )
             .await
         {

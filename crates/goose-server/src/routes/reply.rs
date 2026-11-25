@@ -80,9 +80,39 @@ pub fn track_tool_telemetry(content: &MessageContent, all_messages: &[Message]) 
     }
 }
 
+/// Who the client says wrote a submitted message.
+///
+/// The server cannot see a keyboard, so this is a client declaration, and the
+/// safe default is the weaker claim: a missing or unknown origin is
+/// `Composed`. Only `Typed` lets the message count as the owner's own words
+/// (`user_turn_start`, which the owner-instruction pass reads). The desktop
+/// composer and the paired phone / Watch chat declare `typed`; every prompt the
+/// app builds itself (Grow, Echo, enrichment, forum, decision discussion) is
+/// `composed`, because it can embed CRM rows, RSS items or captures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// Text a person typed (or dictated) into a chat box.
+    Typed,
+    /// Anything else: composed by the app, a program or another agent.
+    #[default]
+    #[serde(other)]
+    Composed,
+}
+
+impl MessageOrigin {
+    /// Whether the message may be marked as a human submission.
+    pub fn is_human(self) -> bool {
+        self == MessageOrigin::Typed
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ChatRequest {
     user_message: Message,
+    /// Who wrote `user_message`; absent means composed (see [`MessageOrigin`]).
+    #[serde(default)]
+    origin: MessageOrigin,
     /// Override the server's conversation history. Only use this when you need absolute control
     /// over the conversation state (e.g., administrative tools). For normal operations, the server
     /// is the source of truth - use truncate/fork endpoints to modify conversation history instead.
@@ -326,6 +356,7 @@ pub async fn reply(
     let cancel_token = CancellationToken::new();
 
     let user_message = request.user_message;
+    let human_origin = request.origin.is_human();
     let override_conversation = request.override_conversation;
 
     let task_cancel = cancel_token.clone();
@@ -485,11 +516,12 @@ pub async fn reply(
         }
         let recognition_retrieval_id = recall_trace.retrieval_id().map(str::to_owned);
         let mut stream = match agent
-            .reply_with_recognition(
+            .reply_with_origin(
                 user_message.clone(),
                 session_config,
                 Some(task_cancel.clone()),
                 recognition_retrieval_id,
+                human_origin,
             )
             .await
         {
@@ -750,6 +782,26 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_unknown_origin_is_composed_never_human() {
+        use serde_json::json;
+        let parse = |v: serde_json::Value| -> MessageOrigin {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default)]
+                origin: MessageOrigin,
+            }
+            serde_json::from_value::<Req>(v).unwrap().origin
+        };
+        assert_eq!(parse(json!({})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": "composed"})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": "human"})), MessageOrigin::Composed);
+        assert_eq!(parse(json!({"origin": ""})), MessageOrigin::Composed);
+        assert!(!parse(json!({})).is_human());
+        assert_eq!(parse(json!({"origin": "typed"})), MessageOrigin::Typed);
+        assert!(parse(json!({"origin": "typed"})).is_human());
+    }
+
+    #[test]
     fn tool_telemetry_logs_an_is_error_result_as_an_error() {
         use rmcp::model::{CallToolResult, Content};
 
@@ -798,6 +850,7 @@ mod tests {
                     serde_json::to_string(&ChatRequest {
                         user_message: Message::user().with_text("test message"),
                         override_conversation: None,
+                        origin: Default::default(),
                         session_id: "test-session".to_string(),
                         recipe_name: None,
                         recipe_version: None,
