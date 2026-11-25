@@ -1779,7 +1779,7 @@ export function setMobiusGlow(v: number) { _set('permagent-mobius-glow', String(
 
 // Möbius idle animation: 'still' | 'breathing' | 'drifting'
 export type IdleAnim = 'still' | 'breathing' | 'drifting';
-export function getIdleAnim(): IdleAnim { return _get('permagent-idle-anim', 'breathing') as IdleAnim; }
+export function getIdleAnim(): IdleAnim { return _get('permagent-idle-anim', 'still') as IdleAnim; }
 export function setIdleAnim(v: IdleAnim) { _set('permagent-idle-anim', v); }
 
 // UI density: 'comfortable' | 'default' | 'compact'

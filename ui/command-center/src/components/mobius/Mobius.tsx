@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { useTheme } from '../../styles/useTheme';
+import { readWindowActive, subscribeWindowActivity } from '../../lib/windowActivity';
 
 export type MobiusState = 'idle' | 'thinking' | 'speaking' | 'calibrating' | 'sleeping';
 
@@ -65,6 +66,12 @@ export const Mobius = memo(function Mobius({
 }: MobiusProps) {
   const { mobiusGlow, idleAnim, reduceMotion } = useTheme();
   const [frame, setFrame] = useState(0);
+  // The loop is decoration: it stops while the window is hidden or not key.
+  const [windowActive, setWindowActive] = useState(readWindowActive);
+  useEffect(() => {
+    setWindowActive(readWindowActive());
+    return subscribeWindowActivity(setWindowActive);
+  }, []);
   const rafRef = useRef<number>();
   const lastTime = useRef(0);
 
@@ -80,8 +87,9 @@ export const Mobius = memo(function Mobius({
   const isAnimated = state !== 'sleeping' && !motionDisabled;
   const fps = motionDisabled ? 0 : (FPS[state] || 0);
 
-  // Preload frames once per set
+  // Preload frames once per set (a still logo never needs the frame sets)
   useEffect(() => {
+    if (!isAnimated) return;
     if (isIdle) {
       for (let i = 0; i < IDLE_FRAME_COUNT; i++) {
         const img = new Image();
@@ -93,7 +101,7 @@ export const Mobius = memo(function Mobius({
         img.src = frameSrc(i);
       }
     }
-  }, [isIdle]);
+  }, [isIdle, isAnimated]);
 
   // rAF-driven frame cycling
   // idle: loops 63 dedicated idle frames
@@ -103,7 +111,9 @@ export const Mobius = memo(function Mobius({
       setFrame(0);
       return;
     }
-    setFrame(0);
+    // Hidden or inactive window: no rAF at all. The frame is kept, so the
+    // loop resumes where it stopped.
+    if (!windowActive) return;
     const interval = 1000 / fps;
     const count = isIdle ? IDLE_FRAME_COUNT : FRAME_COUNT;
     const step = Math.max(1, Math.floor(frameStep));
@@ -120,7 +130,7 @@ export const Mobius = memo(function Mobius({
     lastTime.current = performance.now();
     rafRef.current = requestAnimationFrame(tick);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [isAnimated, isIdle, fps, frameStep]);
+  }, [isAnimated, isIdle, fps, frameStep, windowActive]);
 
   const src = isAnimated
     ? (isIdle ? idleFrameSrc(frame) : frameSrc(frame))
