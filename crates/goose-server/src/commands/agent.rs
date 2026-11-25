@@ -251,6 +251,12 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // re-reads the flag every tick so a Settings flip needs no restart.
     crate::council_sweep::spawn(app_state.clone());
 
+    // Agent health: turn on process-wide recording (call sites with no pool in
+    // hand are inert until this), then tell the owner once a day when an agent
+    // has stopped working. Visibility only; nothing here touches an agent.
+    permagent::agent_health::enable_global_recording();
+    crate::agent_health_sweep::spawn(app_state.clone());
+
     // The Concierge (#640): flag-gated (`concierge_enabled`, default OFF),
     // draft-only, local-tier inbox triage. The loop always spawns and re-reads
     // the flag every tick, so a Settings → Features flip needs no restart.

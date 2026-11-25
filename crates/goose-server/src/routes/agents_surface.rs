@@ -21,6 +21,9 @@ use permagent::agents::self_knowledge::{
 };
 use permagent::config::agent_identity::{self, WorkerPersona};
 use permagent::config::extensions::name_to_key;
+use permagent::agent_health::{
+    self, HealthRow, HealthView, LiveFacts, MEETING_WRITEUPS_ID, PIPELINES,
+};
 use permagent::config::worker_probe;
 use permagent::config::{extension_is_grantable, get_all_extensions, is_extension_enabled, Config};
 use permagent::{activity_journal, cards, decisions};
@@ -98,6 +101,12 @@ struct BackgroundWorker {
     live_state: LiveState,
     dispatchable: bool,
     gate: Option<Gate>,
+    /// Whether this agent is actually working: last success, last attempt,
+    /// last error class, failure streak, expected cadence and a derived state.
+    /// Flattened onto the row; absent only where no health read was made (the
+    /// pure builders the tests drive), never from the roster handler.
+    #[serde(flatten)]
+    health: Option<HealthView>,
 }
 
 /// A hand-written, plain-language one-sentence summary per worker id — what it
@@ -264,6 +273,18 @@ struct RosterResponse {
     workers: Vec<BackgroundWorker>,
     dispatch_roster: Vec<DispatchPersona>,
     capabilities: Vec<Capability>,
+    /// Pipelines that fail the same way an agent does but are not roster
+    /// workers (so they are NOT in `WORKER_DESCRIPTORS`, which feeds the
+    /// agent's own brief): transcription, meeting write-ups, briefings.
+    pipelines: Vec<PipelineHealth>,
+}
+
+#[derive(Serialize, Clone)]
+struct PipelineHealth {
+    id: &'static str,
+    display_name: &'static str,
+    #[serde(flatten)]
+    health: HealthView,
 }
 
 #[derive(Serialize)]
@@ -315,6 +336,7 @@ fn background_worker(
         live_state,
         dispatchable: false,
         gate: gate_for(d.id, flags),
+        health: None,
     }
 }
 
@@ -592,13 +614,183 @@ fn capabilities() -> Vec<Capability> {
     result
 }
 
+/// Everything the health derivation needs that is not in the stored row: the
+/// scheduler's live job state, the Librarian's schedule switch and the durable
+/// sources that predate the health table.
+struct HealthInputs {
+    rows: HashMap<String, HealthRow>,
+    scheduler: agent_health::SchedulerRollup,
+    librarian_enabled: bool,
+    council_last_success: Option<String>,
+    strix_last_success: Option<String>,
+    writeups_last_success: Option<String>,
+    briefings_last_read: Option<String>,
+    oldest_unread_briefing: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+async fn scalar_text(pool: &sqlx::Pool<sqlx::Sqlite>, sql: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(sql)
+        .fetch_one(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn health_inputs(state: &AppState, jobs: &[permagent::scheduler::ScheduledJob]) -> HealthInputs {
+    let scheduler = agent_health::scheduler_rollup(jobs);
+    let librarian_enabled = super::librarian::schedule_enabled();
+    let Ok(pool) = state.session_manager().pool_clone().await else {
+        return HealthInputs {
+            rows: HashMap::new(),
+            scheduler,
+            librarian_enabled,
+            council_last_success: None,
+            strix_last_success: None,
+            writeups_last_success: None,
+            briefings_last_read: None,
+            oldest_unread_briefing: None,
+        };
+    };
+    let rows = agent_health::load_all(&pool).await;
+    let council_last_success = permagent::council::store::last_success_started_at(&pool)
+        .await
+        .ok()
+        .flatten();
+    let strix_last_success = permagent::job_health::guard_sweep_jobs(&pool)
+        .await
+        .into_iter()
+        .filter_map(|j| j.last_success)
+        .max();
+    let writeups_last_success = scalar_text(
+        &pool,
+        "SELECT MAX(completed_at) FROM meeting_triage WHERE status = 'completed'",
+    )
+    .await;
+    let briefings_last_read =
+        scalar_text(&pool, "SELECT MAX(acknowledged_at) FROM agent_briefings").await;
+    let oldest_unread_briefing = scalar_text(
+        &pool,
+        "SELECT MIN(created_at) FROM agent_briefings WHERE acknowledged_at IS NULL",
+    )
+    .await
+    .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+    .map(|t| t.with_timezone(&chrono::Utc));
+    HealthInputs {
+        rows,
+        scheduler,
+        librarian_enabled,
+        council_last_success,
+        strix_last_success,
+        writeups_last_success,
+        briefings_last_read,
+        oldest_unread_briefing,
+    }
+}
+
+/// One agent's health view: its stored row, seeded from a durable source where
+/// one predates the table, with the switch and pause derived from live state.
+/// Pure over `inputs` and `now`, so every state is testable without a daemon.
+fn health_for(
+    id: &str,
+    inputs: &HealthInputs,
+    flags: FeatureFlags,
+    now: chrono::DateTime<chrono::Utc>,
+) -> HealthView {
+    let mut row = inputs.rows.get(id).cloned().unwrap_or_default();
+    let mut live = LiveFacts {
+        enabled: gate_for(id, flags).map(|g| g.enabled),
+        paused: false,
+    };
+    match id {
+        "scheduler" => {
+            live.paused = inputs.scheduler.auto_paused_jobs > 0;
+            agent_health::seed_last_success(&mut row, inputs.scheduler.last_success_at.clone());
+            if live.paused && row.consecutive_failures == 0 {
+                row.consecutive_failures = inputs.scheduler.max_failures_before_pause;
+            }
+        }
+        "librarian" => live.enabled = Some(inputs.librarian_enabled),
+        "council" => {
+            agent_health::seed_last_success(&mut row, inputs.council_last_success.clone())
+        }
+        "strix" => agent_health::seed_last_success(&mut row, inputs.strix_last_success.clone()),
+        MEETING_WRITEUPS_ID => {
+            agent_health::seed_last_success(&mut row, inputs.writeups_last_success.clone())
+        }
+        agent_health::BRIEFINGS_ID => {
+            agent_health::seed_last_success(&mut row, inputs.briefings_last_read.clone());
+            agent_health::overlay_briefing_backlog(&mut row, inputs.oldest_unread_briefing, now);
+        }
+        _ => {}
+    }
+    agent_health::build_view(id, &row, live, now)
+}
+
+fn attach_health(
+    workers: &mut [BackgroundWorker],
+    inputs: &HealthInputs,
+    flags: FeatureFlags,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    for worker in workers {
+        worker.health = Some(health_for(&worker.id, inputs, flags, now));
+    }
+}
+
+fn pipelines_health(
+    inputs: &HealthInputs,
+    flags: FeatureFlags,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<PipelineHealth> {
+    PIPELINES
+        .iter()
+        .map(|(id, display_name)| PipelineHealth {
+            id,
+            display_name,
+            health: health_for(id, inputs, flags, now),
+        })
+        .collect()
+}
+
+/// `(id, display name, view)` for every worker and pipeline: what the roster
+/// shows and what the daily "an agent stopped working" notice reads.
+pub(crate) async fn health_snapshot(state: &AppState) -> Vec<(String, String, HealthView)> {
+    let jobs = state.scheduler().list_scheduled_jobs().await;
+    let flags = FeatureFlags::from_live_config();
+    let inputs = health_inputs(state, &jobs).await;
+    let now = chrono::Utc::now();
+    let mut out: Vec<(String, String, HealthView)> = WORKER_DESCRIPTORS
+        .iter()
+        .map(|d| {
+            (
+                d.id.to_string(),
+                d.display_name.to_string(),
+                health_for(d.id, &inputs, flags, now),
+            )
+        })
+        .collect();
+    out.extend(PIPELINES.iter().map(|(id, name)| {
+        (
+            id.to_string(),
+            name.to_string(),
+            health_for(id, &inputs, flags, now),
+        )
+    }));
+    out
+}
+
 async fn roster(State(state): State<Arc<AppState>>) -> Json<RosterResponse> {
     let jobs = state.scheduler().list_scheduled_jobs().await;
     let flags = FeatureFlags::from_live_config();
+    let inputs = health_inputs(&state, &jobs).await;
+    let now = chrono::Utc::now();
+    let mut workers = background_workers(Some(jobs.len()), flags);
+    attach_health(&mut workers, &inputs, flags, now);
     Json(RosterResponse {
-        workers: background_workers(Some(jobs.len()), flags),
+        workers,
         dispatch_roster: dispatch_roster(&state, flags).await,
         capabilities: capabilities(),
+        pipelines: pipelines_health(&inputs, flags, now),
     })
 }
 
@@ -630,11 +822,10 @@ async fn detail(
     let jobs = state.scheduler().list_scheduled_jobs().await;
     let flags = FeatureFlags::from_live_config();
     if let Some(d) = worker_descriptor(&id) {
-        return Ok(Json(AgentDetail::Worker(background_worker(
-            d,
-            Some(jobs.len()),
-            flags,
-        ))));
+        let mut worker = background_worker(d, Some(jobs.len()), flags);
+        let inputs = health_inputs(&state, &jobs).await;
+        worker.health = Some(health_for(&worker.id, &inputs, flags, chrono::Utc::now()));
+        return Ok(Json(AgentDetail::Worker(worker)));
     }
     if capabilities()
         .iter()
@@ -1096,6 +1287,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use permagent::agent_health::HealthState;
 
     /// Every worker gets a plain-language summary short enough to be a roster
     /// row's ONE line — not the agent-facing `what_it_does` paragraph. Ruling
@@ -1135,6 +1327,232 @@ mod tests {
              what_it_does sentence: {missing:?} — add an entry to \
              worker_summary_table"
         );
+    }
+
+    fn health_fixture() -> HealthInputs {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-24T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let days = |n: i64| (now - chrono::Duration::days(n)).to_rfc3339();
+        let mut rows = HashMap::new();
+        // Council: refused every week since 11-16 (over its ceiling).
+        rows.insert(
+            "council".to_string(),
+            HealthRow {
+                last_attempt_at: Some(days(0)),
+                last_error_class: Some("over_budget".into()),
+                last_error_at: Some(days(0)),
+                failing_since: Some(days(6)),
+                consecutive_failures: 140,
+                ..Default::default()
+            },
+        );
+        // Playbook: worked until its model went missing.
+        rows.insert(
+            "playbook".to_string(),
+            HealthRow {
+                last_attempt_at: Some(days(0)),
+                last_success_at: Some(days(7)),
+                last_error_class: Some("model_missing".into()),
+                failing_since: Some(days(6)),
+                consecutive_failures: 161,
+                ..Default::default()
+            },
+        );
+        // Growth measurement: healthy.
+        rows.insert(
+            "growth_measurement".to_string(),
+            HealthRow {
+                last_attempt_at: Some(days(0)),
+                last_success_at: Some(days(1)),
+                ..Default::default()
+            },
+        );
+        // Forecaster: a weekly agent silent for three weeks.
+        rows.insert(
+            "forecaster".to_string(),
+            HealthRow {
+                last_attempt_at: Some(days(21)),
+                last_success_at: Some(days(21)),
+                ..Default::default()
+            },
+        );
+        HealthInputs {
+            rows,
+            scheduler: agent_health::SchedulerRollup {
+                last_success_at: Some(days(19)),
+                last_run_at: Some(days(1)),
+                auto_paused_jobs: 4,
+                max_failures_before_pause: 3,
+            },
+            librarian_enabled: false,
+            council_last_success: None,
+            strix_last_success: Some(days(10)),
+            writeups_last_success: None,
+            briefings_last_read: None,
+            oldest_unread_briefing: Some(now - chrono::Duration::days(40)),
+        }
+    }
+
+    fn all_on() -> FeatureFlags {
+        FeatureFlags {
+            playbook_enabled: true,
+            concierge_enabled: true,
+            strix_enabled: true,
+            initiative_enabled: true,
+            steward_scan_enabled: true,
+            council_enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_gated_off_worker_reads_disabled_even_with_a_failing_record() {
+        let inputs = health_fixture();
+        let flags = FeatureFlags {
+            council_enabled: false,
+            ..all_on()
+        };
+        let view = health_for("council", &inputs, flags, health_now());
+        assert_eq!(view.state, HealthState::Disabled);
+    }
+
+    fn health_now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-11-24T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    /// The roster API contract: every worker row carries the health fields and
+    /// a derived state, and each of today's silent failures reads as itself.
+    #[test]
+    fn every_worker_row_carries_health_and_each_known_failure_reads_as_itself() {
+        let inputs = health_fixture();
+        let flags = all_on();
+        let mut workers = background_workers(Some(7), flags);
+        attach_health(&mut workers, &inputs, flags, health_now());
+        let value = serde_json::to_value(&workers).unwrap();
+        let by_id: HashMap<&str, &Value> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["id"].as_str().unwrap(), w))
+            .collect();
+        for (id, row) in &by_id {
+            for key in [
+                "health_state",
+                "last_success_at",
+                "last_attempt_at",
+                "last_error_class",
+                "last_error_label",
+                "consecutive_failures",
+                "failing_since",
+                "expected_cadence",
+                "expected_cadence_secs",
+            ] {
+                assert!(row.get(key).is_some(), "{id} is missing {key}");
+            }
+        }
+        let state = |id: &str| by_id[id]["health_state"].as_str().unwrap();
+        assert_eq!(state("council"), "failing");
+        assert_eq!(by_id["council"]["last_error_class"], "over_budget");
+        assert_eq!(by_id["council"]["last_error_label"], "refused: over budget");
+        assert_eq!(by_id["council"]["expected_cadence"], "weekly");
+        assert_eq!(state("playbook"), "failing");
+        assert_eq!(by_id["playbook"]["last_error_class"], "model_missing");
+        assert_eq!(state("scheduler"), "paused");
+        assert_eq!(state("librarian"), "disabled");
+        assert_eq!(state("growth_measurement"), "healthy");
+        assert_eq!(state("forecaster"), "late");
+        assert_eq!(state("concierge"), "never_run");
+        assert_eq!(state("strix"), "late", "seeded from the Guard's last scan, 10 days old");
+        assert!(by_id["scheduler"]["expected_cadence"].is_null());
+    }
+
+    #[test]
+    fn pipelines_ride_beside_the_roster_and_briefings_fail_on_an_unread_backlog() {
+        let inputs = health_fixture();
+        let pipelines =
+            serde_json::to_value(pipelines_health(&inputs, all_on(), health_now()))
+                .unwrap();
+        let ids: Vec<&str> = pipelines
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["transcription", "meeting_writeups", "briefings"]);
+        let briefings = &pipelines[2];
+        assert_eq!(briefings["health_state"], "failing");
+        assert_eq!(briefings["last_error_class"], "unread_backlog");
+        assert_eq!(pipelines[0]["health_state"], "never_run");
+        // They are not workers: the agent's own brief is untouched.
+        assert!(WORKER_DESCRIPTORS.iter().all(|d| !ids.contains(&d.id)));
+    }
+
+    #[test]
+    fn health_is_never_a_secret_carrier() {
+        let mut inputs = health_fixture();
+        inputs.rows.get_mut("council").unwrap().last_error_class =
+            Some("Bearer sk-live-SECRET123".into());
+        let flags = all_on();
+        let mut workers = background_workers(Some(0), flags);
+        attach_health(&mut workers, &inputs, flags, health_now());
+        let body = serde_json::to_string(&workers).unwrap();
+        assert!(
+            !body.contains("SECRET123"),
+            "an unrecognised stored class must be dropped, not echoed"
+        );
+    }
+
+    /// The real route, end to end over a throwaway data root: health recorded at
+    /// an agent's completion point reaches `/api/agents/roster` on its row.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn the_roster_route_returns_recorded_health_on_the_worker_row() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        for _ in 0..3 {
+            agent_health::record(
+                &pool,
+                "council",
+                agent_health::Outcome::Failed {
+                    class: agent_health::ErrorClass::OverBudget,
+                },
+            )
+            .await;
+        }
+        let response = routes(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/agents/roster")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let workers = body["workers"].as_array().unwrap();
+        assert_eq!(workers.len(), WORKER_DESCRIPTORS.len());
+        let council = workers.iter().find(|w| w["id"] == "council").unwrap();
+        assert_eq!(council["last_error_class"], "over_budget");
+        assert_eq!(council["consecutive_failures"], 3);
+        assert!(council["last_attempt_at"].is_string());
+        assert!(council["last_success_at"].is_null());
+        // Whatever the host's switch says, the row carries a derived state.
+        assert!(council["health_state"].is_string());
+        for worker in workers {
+            assert!(worker.get("health_state").is_some(), "{worker}");
+        }
+        let pipelines = body["pipelines"].as_array().unwrap();
+        assert_eq!(pipelines.len(), PIPELINES.len());
     }
 
     #[test]
@@ -1218,6 +1636,7 @@ mod tests {
                 gate: None,
             }],
             capabilities: capabilities(),
+            pipelines: Vec::new(),
         };
         let detail =
             AgentDetail::Worker(background_workers(Some(0), FeatureFlags::default()).remove(0));
