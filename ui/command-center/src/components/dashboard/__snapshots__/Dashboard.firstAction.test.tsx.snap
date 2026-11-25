@@ -168,7 +168,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -630,7 +630,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -1092,7 +1092,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -1554,7 +1554,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -2016,7 +2016,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -2478,7 +2478,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -2940,7 +2940,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"
@@ -3402,7 +3402,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
       <section
         aria-label="Today"
         data-testid="home-agent-top"
-        style="margin-bottom: 20px;"
+        style="margin-bottom: 16px;"
       >
         <div
           data-testid="home-greeting"

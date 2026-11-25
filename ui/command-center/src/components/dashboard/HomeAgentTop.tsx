@@ -153,9 +153,9 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
     && insights.fleetKpis.activeGoalCount === 0;
 
   return (
-    <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xxxl }}>
+    <section aria-label="Today" data-testid="home-agent-top" style={{ marginBottom: space.xxl }}>
       <div data-testid="home-greeting" className={enterClass(first)} style={{
-        ...enterStyle(first, 0), marginBottom: showHero || brandNew ? space.xxl : 0,
+        ...enterStyle(first, 0), marginBottom: showHero || brandNew ? space.xl : 0,
       }}>
         <h2 style={{
           margin: 0, fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
@@ -189,7 +189,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
       )}
 
       {showHero && (also.length > 0 || (spend && spend.totalUsd > 0)) && (
-        <div className={enterClass(first)} style={{ ...enterStyle(first, 2), marginTop: space.xl }}>
+        <div className={enterClass(first)} style={{ ...enterStyle(first, 2), marginTop: space.lg }}>
           {also.length > 0 && (
             <div data-testid="home-also">
               <ColumnTitle>Also</ColumnTitle>
