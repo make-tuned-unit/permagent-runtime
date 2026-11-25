@@ -84,6 +84,7 @@ fn k2b_a_refused_weekly_council_leaves_an_owner_visible_notice() {
         let manager = Arc::new(SessionManager::instance());
         let session_id = crate::council::preparation::weekly_parent(&manager).await.unwrap();
         let pool = manager.pool_clone().await.unwrap();
+        crate::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
         let caller = PlanOnlyCaller {
             ctx: Some(CouncilCallContext { manager: manager.clone(), session_id }),
         };

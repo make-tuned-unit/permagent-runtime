@@ -38,6 +38,9 @@ pub(crate) async fn mem_pool() -> Pool<Sqlite> {
     permagent::session::spectral_schema::init_spectral_db(&pool)
         .await
         .unwrap();
+    permagent::session::spectral_schema::apply_briefings_schema(&pool)
+        .await
+        .unwrap();
     pool
 }
 

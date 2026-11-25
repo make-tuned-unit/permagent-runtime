@@ -25,6 +25,7 @@ async fn fresh_pool() -> Pool<Sqlite> {
         .await
         .unwrap();
     init_spectral_db(&pool).await.unwrap();
+    permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
     pool
 }
 

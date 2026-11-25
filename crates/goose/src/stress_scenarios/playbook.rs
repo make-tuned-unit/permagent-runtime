@@ -57,6 +57,7 @@ async fn pool() -> Pool<Sqlite> {
         .await
         .unwrap();
     crate::session::spectral_schema::init_spectral_db(&pool).await.unwrap();
+    crate::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
     pool
 }
 
