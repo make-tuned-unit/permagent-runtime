@@ -86,9 +86,13 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
   const hasResult = call.result !== undefined;
-  // "Running" is only claimed while a reply is actually streaming; an old call with no result says nothing.
+  // "Running" is claimed only for a call that arrived on the live stream of the
+  // turn in flight (`live`). A call from history with no result says nothing,
+  // and one parked for the owner's approval says exactly that.
   const streaming = useCommandCenter(s => !!s.isStreaming);
-  const running = !hasResult && streaming && activityId !== undefined;
+  const liveCall = !hasResult && streaming && call.live === true && activityId !== undefined;
+  const awaiting = liveCall && call.awaitingApproval === true;
+  const running = liveCall && !awaiting;
   const success = call.success !== false;
   const parsedResult = parseResult(call.result);
 
@@ -104,7 +108,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
     <div
       ref={signalRef as (el: HTMLDivElement | null) => void}
       data-testid="tool-call"
-      data-tool-state={hasResult ? (success ? 'done' : 'failed') : running ? 'running' : 'unknown'}
+      data-tool-state={hasResult ? (success ? 'done' : 'failed') : awaiting ? 'awaiting-approval' : running ? 'running' : 'unknown'}
       className="mt-1.5 rounded-lg"
       style={{ position: 'relative', backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}
     >
@@ -157,6 +161,8 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
             success
               ? <FiCheck size={11} className="shrink-0" aria-label="Done" style={{ color: colors.success }} />
               : <FiX size={11} className="shrink-0" aria-label="Failed" style={{ color: colors.danger }} />
+          ) : awaiting ? (
+            <span className="text-pa-micro" style={{ color: colors.textMuted }}>Waiting for your approval</span>
           ) : running ? (
             <>
               <span data-live-dot aria-hidden style={{ width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan, display: 'inline-block' }} />

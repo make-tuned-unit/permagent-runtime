@@ -41,6 +41,13 @@ export interface ToolCall {
   success?: boolean;
   /** Images the tool returned for the user (MCP `image` parts). */
   images?: ToolResultImage[];
+  /** Set only on a call that arrived on the live stream of the turn now in
+   *  flight. A call loaded from history never has it, so it can never read as
+   *  "running" however many later turns stream. */
+  live?: boolean;
+  /** The agent has asked the owner to approve this call and it has not been
+   *  answered: it is parked, not running. */
+  awaitingApproval?: boolean;
 }
 
 /** One image from a tool result. Either the bytes (`data`, base64) or, when
@@ -2516,24 +2523,39 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         if (toolActivity) {
           const requests = msg.content.filter(c => c.type === 'toolRequest') as Array<{ type: string; id?: string; toolCall?: unknown }>;
           const responses = msg.content.filter(c => c.type === 'toolResponse') as Array<{ type: string; id?: string; toolResult?: unknown }>;
-          if (requests.length > 0 || responses.length > 0) {
+          // A call parked for the owner's approval: the stream says so with a
+          // confirmation request (or its action-required form) naming the call.
+          const confirmations = new Set<string>();
+          for (const c of msg.content) {
+            const x = c as { type: string; id?: string; data?: { actionType?: string; id?: string } };
+            if (x.type === 'toolConfirmationRequest' && x.id) confirmations.add(x.id);
+            else if (x.type === 'actionRequired' && x.data?.actionType === 'toolConfirmation' && x.data.id) confirmations.add(x.data.id);
+          }
+          if (requests.length > 0 || responses.length > 0 || confirmations.size > 0) {
             const liveId = get()._streamingMessageId;
             set(st => ({
               chatMessages: st.chatMessages.map(m => {
                 let calls = m.tool_calls;
-                if (msg.role === 'assistant' && liveId && m.id === liveId) {
+                const onLive = !!liveId && m.id === liveId;
+                if (msg.role === 'assistant' && onLive) {
                   for (const r of requests) {
-                    if (r.id && (calls ?? []).some(c => c.id === r.id)) continue;
+                    // A request without an id cannot be joined to its result, and a
+                    // repeated frame would add it again: the rehydrate carries it.
+                    if (!r.id || (calls ?? []).some(c => c.id === r.id)) continue;
                     const { name, arguments: args } = readToolCallInner(r.toolCall);
-                    calls = [...(calls ?? []), { id: r.id, name, arguments: args }];
+                    calls = [...(calls ?? []), { id: r.id, name, arguments: args, live: true }];
                   }
+                }
+                if (calls && onLive && confirmations.size > 0) {
+                  calls = calls.map(c => (c.id && confirmations.has(c.id) && c.live && c.result === undefined && !c.awaitingApproval
+                    ? { ...c, awaitingApproval: true } : c));
                 }
                 if (calls && responses.length > 0) {
                   calls = calls.map(c => {
                     const resp = responses.find(r => r.id && r.id === c.id);
                     if (!resp || c.result !== undefined) return c;
                     const view = readToolResult(resp.toolResult);
-                    return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}) };
+                    return { ...c, result: view.result, success: view.success, ...(view.images ? { images: view.images } : {}), ...(c.awaitingApproval ? { awaitingApproval: false } : {}) };
                   });
                 }
                 return calls === m.tool_calls ? m : { ...m, tool_calls: calls };

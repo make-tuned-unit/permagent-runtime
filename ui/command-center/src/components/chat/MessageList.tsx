@@ -39,6 +39,24 @@ export function isRenderableChatMessage(msg: ChatMessage): boolean {
     || !!msg.notice;
 }
 
+/** What the motion layer is told about tool calls, and only what the data says:
+ *  a call is running only if it arrived on the live stream of the turn in
+ *  flight and is not parked for the owner's approval. A result-less call from
+ *  history, or one waiting for approval, is not fed at all. A result is a
+ *  confirmed finish. Exported pure for its test. */
+export function toolSnapshot(messages: readonly ChatMessage[], streaming: boolean): ActivitySnapshot {
+  const entities: { id: string; revision: string }[] = [];
+  const terminalIds: string[] = [];
+  for (const m of messages) {
+    (m.tool_calls ?? []).forEach((tc, i) => {
+      const id = toolActivityId(m.id, tc, i);
+      if (tc.result !== undefined) terminalIds.push(id);
+      else if (streaming && tc.live === true && tc.awaitingApproval !== true) entities.push({ id, revision: 'running' });
+    });
+  }
+  return { source: 'tools', entities, ok: true, terminalIds };
+}
+
 /** Slack, in pixels, that still counts as "reading the live end" — someone a
  *  line or two off the bottom is following the stream, not browsing history. */
 const BOTTOM_SLACK_PX = 60;
@@ -194,22 +212,11 @@ export function MessageList() {
   const slotKey = (i: number, m: ChatMessage) => `${i}:${m.role}`;
   const entering = useEnteringIds(`chat:${chatSessionId ?? ''}`, chatHistoryLoaded ? renderable.map((m, i) => slotKey(i, m)) : null);
 
-  // Tool calls: a call without a result is running; when its result lands it is
+  // Tool calls: a live call without a result is running (never one from history, never one waiting for approval); when its result lands it is
   // a confirmed finish. The first loaded list is a silent baseline, and a
   // different conversation starts a new one.
   useEffect(() => { resetActivitySource('tools'); }, [chatSessionId]);
-  const toolSnap = useMemo<ActivitySnapshot | null>(() => {
-    if (!chatHistoryLoaded) return null;
-    const entities: { id: string; revision: string }[] = [];
-    const terminalIds: string[] = [];
-    for (const m of renderable) {
-      (m.tool_calls ?? []).forEach((tc, i) => {
-        const id = toolActivityId(m.id, tc, i);
-        if (tc.result === undefined) entities.push({ id, revision: 'running' }); else terminalIds.push(id);
-      });
-    }
-    return { source: 'tools', entities, ok: true, terminalIds };
-  }, [renderable, chatHistoryLoaded]);
+  const toolSnap = useMemo(() => (chatHistoryLoaded ? toolSnapshot(renderable, isStreaming) : null), [renderable, chatHistoryLoaded, isStreaming]);
   useFeedActivity(toolSnap);
 
   // Keep the live end in view while the reply streams.

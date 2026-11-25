@@ -58,7 +58,7 @@ describe('ToolResult live state', () => {
   it('says Running only for a call without a result while a reply streams, then a check mark when it finishes', async () => {
     const { useCommandCenter } = await import('../../lib/store');
     act(() => { useCommandCenter.setState({ isStreaming: true } as never); });
-    act(() => { root.render(<ToolResult call={{ id: 't1', name: 'developer__shell', arguments: {} }} activityId="m:t1" />); });
+    act(() => { root.render(<ToolResult call={{ id: 't1', name: 'developer__shell', arguments: {}, live: true }} activityId="m:t1" />); });
     expect(container.querySelector('[data-testid="tool-call"]')!.getAttribute('data-tool-state')).toBe('running');
     expect(container.textContent).toContain('Running');
     act(() => { root.render(<ToolResult call={{ id: 't1', name: 'developer__shell', arguments: {}, result: 'ok', success: true }} activityId="m:t1" />); });
@@ -68,5 +68,26 @@ describe('ToolResult live state', () => {
     act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
     act(() => { root.render(<ToolResult call={{ id: 't2', name: 'developer__shell', arguments: {} }} activityId="m:t2" />); });
     expect(container.textContent).not.toContain('Running');
+  });
+});
+
+describe('ToolResult never claims more than the data', () => {
+  const state = () => container.querySelector('[data-testid="tool-call"]')!.getAttribute('data-tool-state');
+  it('an old result-less call (no live mark) never says Running while a LATER turn streams', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ isStreaming: true } as never); });
+    act(() => { root.render(<ToolResult call={{ id: 'old', name: 'developer__shell', arguments: {} }} activityId="m0:old" />); });
+    expect(state()).toBe('unknown');
+    expect(container.textContent).not.toContain('Running');
+    act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
+  });
+  it('a live call parked for approval says so and is not Running', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ isStreaming: true } as never); });
+    act(() => { root.render(<ToolResult call={{ id: 'a', name: 'developer__shell', arguments: {}, live: true, awaitingApproval: true }} activityId="m:a" />); });
+    expect(state()).toBe('awaiting-approval');
+    expect(container.textContent).toContain('Waiting for your approval');
+    expect(container.textContent).not.toContain('Running');
+    act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
   });
 });
