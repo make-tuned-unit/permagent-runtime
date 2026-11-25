@@ -1,0 +1,148 @@
+/* Live containers (2026-11-24): the motion layer's recipes. Everything here is
+   a FINITE animation of transform or opacity on a pre-painted element, started
+   by `data-signal` (components/common/useSurfaceMotion.ts) and nothing else.
+   Nothing loops, nothing runs at rest, no gradient is animated and no
+   backdrop-filter is touched. The optical values (the strip's gradient, the
+   edge hairline, the cursor light) are CSS variables from
+   styles/glassPlanes.ts; the material rules there carry no animation.
+
+   The coordinator decides the form and writes it on the element:
+     data-signal='start|arrive|stale|recovered|stop|advance'
+     data-signal-mode='full|reduced'     Reduce Motion => reduced
+     data-signal-optical='true|false'    Reduce Transparency => false
+   Reduced is a fade of at most 150 ms with no travel. The blanket
+   reduce-motion collapse in index.css makes any other animation instant, so
+   the reduced recipes below are explicit (same !important weight, more
+   specific). */
+
+/* The decorative layer: clipped to the container, never over its text (the
+   strip lives on the top edge, the emphasis is an inset hairline). */
+.pa-signal {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden;
+  pointer-events: none;
+}
+.pa-signal__strip {
+  position: absolute; left: 0; top: 0; width: 100%; height: var(--pa-signal-strip-h, 2px);
+  background: var(--pa-signal-strip, none); opacity: 0; transform: translateX(-100%);
+}
+.pa-signal__edge {
+  position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: var(--pa-signal-edge, none); opacity: 0;
+}
+
+@keyframes pa-sig-strip {
+  0% { opacity: 1; transform: translateX(-100%); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(100%); }
+}
+@keyframes pa-sig-edge { from { opacity: 1; } to { opacity: 0; } }
+@keyframes pa-sig-arrive {
+  from { opacity: 0; transform: scale(var(--pa-enter-scale, 0.97)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pa-sig-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pa-sig-dot {
+  from { opacity: 0.35; transform: scale(var(--pa-enter-scale, 0.97)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pa-sig-leave { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(var(--pa-exit-scale, 0.98)); } }
+
+/* Work starts: one neutral highlight travels once along the top edge and the
+   status dot settles in. The body stays still. */
+[data-signal='start'] .pa-signal__strip {
+  animation: pa-sig-strip var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+[data-signal='start'] [data-live-dot] {
+  animation: pa-sig-dot var(--pa-sm-attention-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* A decision arrives: the tile enters 0.97 -> 1 from beside its label while a
+   neutral edge emphasis fades once. */
+[data-signal='arrive'] {
+  transform-origin: var(--pa-origin, 14% 14%);
+  animation: pa-sig-arrive var(--pa-sm-attention-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+[data-signal='arrive'] .pa-signal__edge {
+  animation: pa-sig-edge var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* Work stops, goes stale or comes back: the decoration state fades; the
+   reason is text the surface already shows. */
+[data-signal='stale'] [data-live-state],
+[data-signal='recovered'] [data-live-state],
+[data-signal='stop'] [data-live-state] {
+  animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* Real progress: the fill is scaled by its inline transform and eased here. */
+[data-live-progress] {
+  transform-origin: left center;
+  transition: transform var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+/* A receipt replaces the held Undo row; a settled tile leaves. */
+.pa-receipt-in { animation: pa-sig-fade var(--pa-sm-receipt-fade, 150ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+.pa-receipt-out { animation: pa-sig-leave var(--pa-sm-receipt-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both; }
+
+/* Reduce Transparency: no strip, no hairline (everything is on opaque
+   planes). The status dot keeps its own transition. */
+[data-signal-optical='false'] .pa-signal__strip,
+[data-signal-optical='false'] .pa-signal__edge { display: none; }
+
+/* Reduce Motion: a fade of at most 150 ms, no travel, no scale. */
+[data-signal][data-signal-mode='reduced'] .pa-signal__strip { display: none; }
+[data-signal='arrive'][data-signal-mode='reduced'] {
+  animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) linear both !important;
+  transform: none !important;
+}
+[data-signal][data-signal-mode='reduced'] [data-live-dot],
+[data-signal][data-signal-mode='reduced'] [data-live-state] {
+  animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) linear both !important;
+  transform: none !important;
+}
+[data-signal][data-signal-mode='reduced'] .pa-signal__edge {
+  animation: pa-sig-edge var(--pa-sm-state-fade, 150ms) linear both !important;
+}
+:root[data-reduce-motion='true'] .pa-receipt-out,
+:root[data-reduce-motion='true'] .pa-receipt-in {
+  animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) linear both !important;
+}
+:root[data-reduce-motion='true'] .pa-receipt-out { animation-direction: reverse !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pa-receipt-out, .pa-receipt-in { animation: pa-sig-fade var(--pa-sm-state-fade, 150ms) linear both !important; }
+  .pa-receipt-out { animation-direction: reverse !important; }
+}
+
+/* The cursor light (components/common/cursorLight.ts): ONE pre-painted spot,
+   moved by transform inside a clip that sits behind the card's own text
+   (negative z inside the card's own stacking context). It is faded in and out;
+   never tilts the card or its text. */
+[data-pa-light], [data-pa-card][role='button'] { position: relative; isolation: isolate; }
+.pa-light-clip {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; z-index: -1;
+}
+.pa-light {
+  position: absolute; left: 0; top: 0;
+  width: var(--pa-cursor-light-size, 280px); height: var(--pa-cursor-light-size, 280px);
+  background: var(--pa-cursor-light, none); opacity: 0;
+  transition: opacity var(--pa-sm-pointer-out, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1));
+}
+.pa-light.is-on {
+  opacity: 1; will-change: transform;
+  transition-duration: var(--pa-sm-pointer-in, 120ms); transition-timing-function: var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+/* Keyboard focus: the same emphasis, static (no tracking). */
+.pa-light.is-static { transition-duration: 0.001ms; }
+
+/* A focus sink is somewhere focus is moved to by script (a status line, a card)
+   so it is never dropped on <body>. It is not a control: no ring. */
+[data-focus-sink]:focus { outline: none; }
+/* The Undo hold's drain: a finite 5 s scale of a 2px bar, started by the
+   owner's own click. Reduce Motion states the deadline in words only. */
+.pa-hold-bar {
+  transform-origin: left center;
+  animation: pa-hold-drain var(--pa-hold-ms, 5000ms) linear both;
+}
+@keyframes pa-hold-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+:root[data-reduce-motion='true'] .pa-hold-bar { animation: none !important; display: none; }
+@media (prefers-reduced-motion: reduce) { .pa-hold-bar { animation: none !important; display: none; } }

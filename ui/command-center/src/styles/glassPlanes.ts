@@ -276,3 +276,56 @@ export const LIFT = { rise: 2 } as const;
 /** Where the text sits on a card, for the worst-case contrast test: at least
  *  this far inside a card at least this big, where the sheens have already faded. */
 export const TEXT_SAFE = { x: 16, y: 16, w: 240, h: 120 } as const;
+
+/**
+ * LIVE CONTAINERS (2026-11-24): the optical values of the motion layer.
+ *
+ * Material stays static: these are the PRE-PAINTED pieces the motion layer
+ * moves (transform) or fades (opacity), never gradients that animate. The
+ * stylesheet is `styles/surfaceMotion.css`; the material rules above carry no
+ * animation (`glassPlanes.test.ts`).
+ *
+ *   SIGNAL      the work-start strip (a short neutral band that travels once
+ *               along a container's top edge) and the edge emphasis a newly
+ *               arrived decision wears for a moment
+ *   CURSOR_LIGHT the highlight under the pointer on interactive glass
+ *
+ * Under Reduce Transparency every optical value is `none` (everything sits on
+ * opaque planes); under Increase Contrast the strip gets stronger and the
+ * cursor light is off.
+ */
+export const SIGNAL = {
+  /** Strip height, px. */
+  stripHeight: 2,
+  /** The bright band's share of the strip's width (the rest is transparent). */
+  stripBand: 0.3,
+  /** The cursor light's diameter, px. */
+  lightSize: 280,
+} as const;
+export const SIGNAL_OPTICS: Record<PlaneThemeId, {
+  strip: Rgb; stripAlpha: number; stripAlphaContrast: number; edge: Rgb; edgeAlpha: number; light: Rgb; lightAlpha: number;
+}> = {
+  dark: { strip: [255, 255, 255], stripAlpha: 0.62, stripAlphaContrast: 0.95, edge: [255, 255, 255], edgeAlpha: 0.30, light: [255, 255, 255], lightAlpha: 0.075 },
+  aurora: { strip: [255, 255, 255], stripAlpha: 0.62, stripAlphaContrast: 0.95, edge: [255, 255, 255], edgeAlpha: 0.30, light: [255, 255, 255], lightAlpha: 0.08 },
+  silver: { strip: [255, 255, 255], stripAlpha: 0.95, stripAlphaContrast: 1, edge: [30, 37, 48], edgeAlpha: 0.20, light: [255, 255, 255], lightAlpha: 0.7 },
+};
+/** A band, centred, over a transparent strip: one static gradient that is moved, never re-painted. */
+export function signalStripCss(t: PlaneThemeId, state: PlaneState): string {
+  if (state === 'opaque') return 'none';
+  const o = SIGNAL_OPTICS[t];
+  const a = state === 'contrast' ? o.stripAlphaContrast : o.stripAlpha;
+  const half = (SIGNAL.stripBand * 100) / 2;
+  return `linear-gradient(90deg, transparent ${50 - half * 2}%, ${rgba(o.strip, a)} ${50}%, transparent ${50 + half * 2}%)`;
+}
+/** The arrival's edge emphasis: an inset hairline, faded once. */
+export function signalEdgeCss(t: PlaneThemeId, state: PlaneState): string {
+  if (state === 'opaque') return 'none';
+  const o = SIGNAL_OPTICS[t];
+  return `inset 0 0 0 1px ${rgba(o.edge, state === 'contrast' ? 0.7 : o.edgeAlpha)}`;
+}
+/** The pre-painted spot the pointer moves. None when opaque or high-contrast. */
+export function cursorLightCss(t: PlaneThemeId, state: PlaneState): string {
+  if (state !== 'glass') return 'none';
+  const o = SIGNAL_OPTICS[t];
+  return `radial-gradient(circle closest-side, ${rgba(o.light, o.lightAlpha)}, ${rgba(o.light, 0)})`;
+}

@@ -1,7 +1,7 @@
 /** Permagent design tokens — ported from Claude Design handoff (tokens.js) */
 import { switchThemeInstantly } from '../lib/themeFlip';
 import {
-  CANVAS, GLASS_INK, LIFT, PLANE_RADIUS, canvasCss, canvasTintCss, controlRim, fieldFor, fieldOverNativeCss, modalVeil, planeFill, planeShadow,
+  CANVAS, GLASS_INK, LIFT, PLANE_RADIUS, SIGNAL, canvasCss, cursorLightCss, signalEdgeCss, signalStripCss, canvasTintCss, controlRim, fieldFor, fieldOverNativeCss, modalVeil, planeFill, planeShadow,
   type PlaneState,
 } from './glassPlanes';
 
@@ -365,6 +365,44 @@ export const tooltipDelay = 400;
 export const tooltipSkip = 300;
 export const releaseSpring = { stiffness: 400, damping: 35 } as const;
 export const rubberBandC = 0.55;
+
+/**
+ * Live containers (2026-11-24, docs/design/LIVE_CONTAINERS_SPEC): semantic
+ * names over the durations above, plus the scheduler's constants. A signal is
+ * decoration on a state the data already proved; none of these ever delays an
+ * action or a data update. Bridged to CSS by `cssScaleVars()` as `--pa-sm-*`.
+ *
+ *   workStart       a confirmed session starts: the edge strip travels once
+ *   progress        a real progress value or milestone moves the fill
+ *   attentionEnter  a newly confirmed decision arrives (0.97 -> 1)
+ *   attentionEdge   ... and its edge emphasis settles
+ *   resultChange    a changed value crossfades
+ *   receiptFade     the receipt replaces the held Undo row
+ *   receiptExit     the settled tile leaves (opacity + 0.98)
+ *   disclosure      a summary opens into its evidence
+ *   stateFade       work stops or goes stale: the decoration fades, the reason shows
+ *   pointerIn/Out   the cursor light enters / leaves
+ *   enterStagger    the first-reveal stagger of Home's blocks (was a literal 60)
+ *   signalCooldown  admission control per surface, never a delay to data
+ *   maxActiveSurfaces / maxAnimatedElements   the concurrency budget
+ */
+export const surfaceMotion = {
+  workStart: duration.smooth,
+  progress: duration.smooth,
+  attentionEnter: duration.enter,
+  attentionEdge: duration.smooth,
+  resultChange: duration.fade,
+  receiptFade: duration.fade,
+  receiptExit: duration.exit,
+  disclosure: duration.snappy,
+  stateFade: duration.fade,
+  pointerIn: duration.fast,
+  pointerOut: duration.exit,
+  enterStagger: 60,
+  signalCooldown: 2000,
+  maxActiveSurfaces: 2,
+  maxAnimatedElements: 6,
+} as const;
 
 /** What an interaction is, and therefore how it moves (spec §4.2). */
 export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' | 'exit' | 'bounce';
@@ -1612,6 +1650,10 @@ export function cssScaleVars(): Record<string, string> {
   out['--pa-shake-ms'] = `${shake.ms}ms`;
   out['--pa-shake-px'] = `${shake.px}px`;
   out['--pa-slide-distance'] = `${slideDistance}px`;
+  for (const [k, v] of Object.entries(surfaceMotion)) {
+    if (k.startsWith('max') || k === 'signalCooldown') continue;
+    out[`--pa-sm-${_kebab(k)}`] = `${v}ms`;
+  }
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
   out['--pa-ease-in'] = ease.in;
@@ -1696,6 +1738,11 @@ function _syncCssVars() {
   root.setProperty('--glass-control-rim', controlRim(_activeTheme, planeState));
   root.setProperty('--glass-modal-veil', modalVeil(_activeTheme, planeState));
   root.setProperty('--pa-lift', `-${LIFT.rise}px`);
+  root.setProperty('--pa-signal-strip', signalStripCss(_activeTheme, planeState));
+  root.setProperty('--pa-signal-edge', signalEdgeCss(_activeTheme, planeState));
+  root.setProperty('--pa-signal-strip-h', `${SIGNAL.stripHeight}px`);
+  root.setProperty('--pa-cursor-light', cursorLightCss(_activeTheme, planeState));
+  root.setProperty('--pa-cursor-light-size', `${SIGNAL.lightSize}px`);
   root.setProperty('--pa-glass-card-radius', `${PLANE_RADIUS.card}px`);
   root.setProperty('--pa-glass-slab-radius', `${PLANE_RADIUS.slab}px`);
   // Ready for a canvas that sits over native window glass (not used yet).
