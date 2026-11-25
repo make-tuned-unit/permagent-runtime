@@ -1744,6 +1744,22 @@ const CAPTURE_CUT_NOTE: &str = "[Voice system note: the recording reached the 60
 and was cut, so the words above are only the first minute. Answer what you heard, then say in \
 one short sentence that you were cut off at a minute and they can carry on.]";
 
+/// Whether the turn the owner spoke was cut short. The sample budget tripping is
+/// one way; far more often the hub's 60 s wall clock or the client's own 60 s
+/// timer ends the turn with a `max_turn` stop while the owner is still talking.
+/// A max-turn stop over audible speech (not room noise) counts as cut.
+fn capture_cut_at_stop(
+    budget_tripped: bool,
+    end_reason: Option<VoiceTurnEndReason>,
+    health: &CaptureHealth,
+) -> bool {
+    const AUDIBLE_PEAK: f32 = 0.02;
+    budget_tripped
+        || (end_reason == Some(VoiceTurnEndReason::MaxTurn)
+            && health.decoded_samples > 0
+            && health.peak_abs >= AUDIBLE_PEAK)
+}
+
 /// The user text for the model: the transcript, plus the cut note if needed.
 fn transcript_for_model(transcript: &str, cut: bool) -> String {
     if cut {
@@ -3215,13 +3231,21 @@ async fn handle_voice_socket(
                             )
                         });
                         telemetry.set_client_stop(stop.clone());
-                        let capture_was_cut = std::mem::take(&mut capture_truncated);
-                        telemetry.set_stop_reason(if capture_was_cut {
+                        let capture_truncated_now = std::mem::take(&mut capture_truncated);
+                        telemetry.set_stop_reason(if capture_truncated_now {
                             "capture_limit_truncated"
                         } else {
                             "client_stop"
                         });
                         let completed_health = std::mem::take(&mut capture_health);
+                        // Cut when the sample budget tripped OR the turn ended on a
+                        // max-turn stop (the hub's 60 s clock or the client's own
+                        // timer) with real speech in the buffer.
+                        let capture_was_cut = capture_cut_at_stop(
+                            capture_truncated_now,
+                            stop.end_reason,
+                            &completed_health,
+                        );
                         telemetry.record_capture_health(completed_health.clone());
                         tracing::info!(
                             target: "permagentd::voice",
@@ -7193,6 +7217,32 @@ mod tests {
             Duration::from_millis(1)
         );
         assert_eq!(super::STOP_GRACE_MS, 700);
+    }
+
+    /// 2026-11-25 review (M1): the cut note must fire when the 60 s clock or the
+    /// client's timer ends the turn, not only when the sample budget trips.
+    #[test]
+    fn a_max_turn_stop_over_speech_counts_as_cut() {
+        use super::VoiceTurnEndReason as End;
+        let speech = finite_signal_health(); // peak 1.0
+        let hiss = near_silent_health(); // peak 0.0001
+        let empty = super::CaptureHealth::default();
+        // The synthetic stop the hub's own deadline sends, and the client's.
+        assert!(super::capture_cut_at_stop(false, Some(End::MaxTurn), &speech));
+        // Room noise at the cap is not a cut-off sentence.
+        assert!(!super::capture_cut_at_stop(false, Some(End::MaxTurn), &hiss));
+        assert!(!super::capture_cut_at_stop(false, Some(End::MaxTurn), &empty));
+        // An ordinary silence stop is never "cut".
+        assert!(!super::capture_cut_at_stop(false, Some(End::Silence), &speech));
+        assert!(!super::capture_cut_at_stop(false, None, &speech));
+        // The budget tripping always counts.
+        assert!(super::capture_cut_at_stop(true, Some(End::Silence), &hiss));
+        // The hub's synthetic deadline stop decodes as a max-turn stop.
+        let stop: super::ClientMessage = serde_json::from_str(super::MAX_TURN_STOP_TEXT).unwrap();
+        assert!(matches!(
+            stop,
+            super::ClientMessage::Stop { payload } if payload.end_reason == Some(End::MaxTurn)
+        ));
     }
 
     /// The truncation contract: past the cap the frame is cut to whole samples
