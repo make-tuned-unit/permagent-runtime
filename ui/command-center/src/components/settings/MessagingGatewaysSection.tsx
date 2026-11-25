@@ -16,7 +16,8 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { api, type GatewayStatusInfo, type TunnelInfo } from '../../lib/api';
-import { ListRow, Row, Section, TextInput } from './atoms';
+import { Row, Section, TextInput } from './atoms';
+import { ListRow } from '../common/ListRow';
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 
@@ -77,7 +78,7 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
 
   return (
     <div>
-      <ListRow
+      <ListRow variant="glass"
         title={gatewayLabel(gateway.gateway_type)}
         status={
           <span style={{ fontSize: textSize.caption, color: gateway.running ? colors.accentText : colors.textDim }}>

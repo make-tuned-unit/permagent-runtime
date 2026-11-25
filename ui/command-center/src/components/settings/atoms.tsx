@@ -1,11 +1,10 @@
 import { Children, Fragment, isValidElement } from 'react';
-import type { ComponentProps, CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { slabAttrs } from '../common/Slab';
 import { TextArea, TextField } from '../common/Field';
-import { ListRow as CommonListRow } from '../common/ListRow';
 import { ToggleLabelContext } from '../common/Toggle';
 
 /**
@@ -392,27 +391,4 @@ export function Details({ summary, children }: { summary: string; children: Reac
       </div>
     </details>
   );
-}
-
-/**
- * One row of a list of named, statused things — a paired device, a background
- * worker, a dispatch persona, a messaging gateway. Converges the shape that
- * `AgentsPanel`'s worker/persona rows and `DevicesPanel`'s device rows had
- * each hand-rolled slightly differently (portrait-or-not, chip-or-not,
- * clickable-or-not): one row, one set of states, so a 4th list does not
- * invent a 4th look (R6 — "one list-row style per list type").
- *
- * `onOpen` makes the row itself the target (button semantics, full keyboard
- * support); omit it for a row that is display-only and let `trailing` carry
- * whatever action it needs instead.
- */
-/** The grouped-list row — promoted to `common/ListRow` in Liquid Glass
- *  phase 2 (B6), where it gained hover, press, selected, disabled and focus
- *  states. Re-exported so Settings' imports stay put. */
-/** The grouped-list row on a settings slab: the inset row rests on a plain
- *  `fillSubtle` plate (no glass on glass; the primitive's deeper fill read as a
- *  black hole on the glass slab). */
-export function ListRow({ style, ...props }: ComponentProps<typeof CommonListRow>) {
-  const { colors } = useTheme();
-  return <CommonListRow {...props} style={{ '--pa-row-bg': colors.fillSubtle, ...style } as CSSProperties} />;
 }

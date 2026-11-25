@@ -29,7 +29,8 @@ import { resolveSettingsSection, panelForSection } from './sections';
 import { trustEnvOverrideNotice } from './autonomy';
 import { VoicePicker } from '../voice/VoicePicker';
 import { PronunciationSection } from '../voice/PronunciationSection';
-import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, ListRow, SELECT_LAYOUT } from './atoms';
+import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, SELECT_LAYOUT } from './atoms';
+import { ListRow } from '../common/ListRow';
 import { Button } from '../common/Button';
 import { SearchField, Select, TextField } from '../common/Field';
 import { StateBlock } from '../common/StateBlock';
@@ -395,7 +396,7 @@ export function OwnerSection() {
         hint="Search the directory for your own record. Once linked, People shows it as “You” and stops flagging it as a possible duplicate."
       >
         {data?.linked_person_id ? (
-          <ListRow
+          <ListRow variant="glass"
             testId="owner-linked-person"
             title={data.linked_person_name ?? 'Linked person'}
             detail={data.linked_person_name ? undefined : 'This linked record no longer exists — unlink and pick again.'}
@@ -2204,7 +2205,7 @@ export function DevicesPanel() {
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         {devices?.map(d => (
-          <ListRow
+          <ListRow variant="glass"
             key={d.id}
             testId={`device-row-${d.id}`}
             title={d.name}

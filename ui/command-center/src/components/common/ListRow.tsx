@@ -11,6 +11,9 @@
  *
  *   inset  the bordered row of a grouped list (Settings): deeper fill,
  *          hairline, the row corner concentric with its container
+ *   glass  the inset row where it sits on GLASS (a Settings slab, a Card): the
+ *          same shape, but it rests on a plain `fillSubtle` plate, not the
+ *          deeper fill, which read as a black hole on glass (no glass on glass)
  *   plain  a row IN a list (the spec's table/source-list row, §6.8): no
  *          border, transparent until hovered, `metrics.row.table` (24) tall
  *          at minimum
@@ -49,7 +52,7 @@ export interface ListRowProps
   disabled?: boolean;
   /** Dims the row for something never seen / not yet real (R3 — honest, not hidden). */
   tone?: 'default' | 'dim' | 'problem';
-  variant?: 'inset' | 'plain';
+  variant?: 'inset' | 'plain' | 'glass';
   /** `option` inside a listbox (selection becomes aria-selected). */
   role?: 'button' | 'option' | 'link';
   testId?: string;
@@ -76,7 +79,7 @@ export const ListRow = forwardRef<HTMLElement, ListRowProps>(function ListRow({
   variant = 'inset', role = 'button', testId, label, style, children, ...attrs
 }, ref) {
   const { colors } = useTheme();
-  const inset = variant === 'inset';
+  const inset = variant !== 'plain';
   const r = useConcentricRadius(inset ? radius.md : radius.sm);
   const interactive = Boolean(onOpen);
   const custom = children !== undefined;
@@ -116,7 +119,7 @@ export const ListRow = forwardRef<HTMLElement, ListRowProps>(function ListRow({
   );
 
   const rowStyle = {
-    '--pa-row-bg': inset ? colors.bgDeeper : 'transparent',
+    '--pa-row-bg': variant === 'glass' ? colors.fillSubtle : inset ? colors.bgDeeper : 'transparent',
     '--pa-row-hover': colors.fillHover,
     '--pa-row-active': colors.fillActive,
     // R1-H2: list selection is the solid accent fill with white text.
