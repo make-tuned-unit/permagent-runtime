@@ -223,7 +223,7 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
             </div>
           )}
         </div>
-        <div>
+        {b.goalId && <div>
           <Label>Verified result</Label>
           {lines.length > 0 ? (
             <Plate testId="home-hero-evidence">
@@ -237,7 +237,7 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
               {said ?? 'No check results are attached to this yet.'}
             </Plate>
           )}
-        </div>
+        </div>}
       </div>
       <Row>
         <Button colors={colors} type="button" variant="primary" size="large" flashSuccess={false}
