@@ -127,17 +127,16 @@ html.native-vibrancy .pa-settings-rail {
 html.native-vibrancy .pa-home-cell {
   overflow: visible !important;
 }
-/* An interactive card rises on hover on the snappy spring, transform only. */
-html.native-vibrancy [data-pa-card][role='button'],
-html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
+/* A card that is ITSELF a control rises on hover on the snappy spring,
+   transform only. Passive Home cells (a card whose own controls do the work)
+   do not lift: a hover that promises a click nobody will receive is noise. */
+html.native-vibrancy [data-pa-card][role='button'] {
   transition: transform var(--pa-dur-snappy) var(--pa-ease-snappy);
 }
-html.native-vibrancy [data-pa-card][role='button']:hover,
-html.native-vibrancy .pa-home-cell:hover [data-home-card-body] > * {
+html.native-vibrancy [data-pa-card][role='button']:hover {
   transform: translateY(var(--pa-lift));
 }
-html.native-vibrancy[data-reduce-motion='true'] [data-pa-card][role='button']:hover,
-html.native-vibrancy[data-reduce-motion='true'] .pa-home-cell:hover [data-home-card-body] > * {
+html.native-vibrancy[data-reduce-motion='true'] [data-pa-card][role='button']:hover {
   transform: none;
 }
 /* The rail's sliding active pill (components/sidebar/RailActivePill): under

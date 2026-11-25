@@ -441,7 +441,7 @@ export function DetailModal({
           {badge && (
             <span style={{
               // R1-D1: no uppercase, no tracking.
-              fontFamily: font.mono, fontSize: textSize.micro,
+              fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
               borderRadius: radius.pill, padding: `${space.xxs}px ${space.md}px`,
               flexShrink: 0, color: badge.color, background: badge.bg,
             }}>
