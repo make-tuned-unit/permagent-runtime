@@ -165,13 +165,17 @@ fn message_key(m: &Message) -> String {
 /// The sentence of `text` (folded) containing byte range `at..at+len`.
 fn sentence_around(text: &str, at: usize, len: usize) -> &str {
     let is_stop = |c: char| matches!(c, '.' | '!' | '?' | '\n' | ';');
-    let start = text[..at].rfind(is_stop).map(|i| i + 1).unwrap_or(0);
-    let tail = &text[at + len..];
-    let end = tail
-        .find(is_stop)
-        .map(|i| at + len + i + tail[i..].chars().next().map_or(1, char::len_utf8))
-        .unwrap_or(text.len());
-    &text[start..end]
+    // The stops are ASCII, so `i + 1` is the next char boundary. `get` never
+    // panics on a bad boundary: it falls back to the whole text.
+    let start = text
+        .get(..at)
+        .and_then(|head| head.rfind(is_stop))
+        .map_or(0, |i| i + 1);
+    let end = text
+        .get(at + len..)
+        .and_then(|tail| tail.find(is_stop))
+        .map_or(text.len(), |i| at + len + i + 1);
+    text.get(start..end).unwrap_or(text)
 }
 
 const NEGATIONS: &[&str] = &[
@@ -449,7 +453,14 @@ fn record_audit(
     {
         Ok(mut f) => {
             use std::io::Write;
-            writeln!(f, "{record}").is_ok()
+            // One line, one write, under a lock: `writeln!` formats in several
+            // small writes, and concurrent passes would interleave and
+            // corrupt each other's lines (and with them the restart budget).
+            static WRITE: Mutex<()> = Mutex::new(());
+            let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut line = record.to_string();
+            line.push('\n');
+            f.write_all(line.as_bytes()).is_ok()
         }
         Err(_) => false,
     }
@@ -569,7 +580,7 @@ pub fn verify(
         for text in m.content.iter().filter_map(MessageContent::as_text) {
             let folded = fold(text);
             let mut from = 0;
-            while let Some(rel) = folded[from..].find(&q) {
+            while let Some(rel) = folded.get(from..).and_then(|t| t.find(&q)) {
                 let at = from + rel;
                 if i < recent_from {
                     found_old = true;

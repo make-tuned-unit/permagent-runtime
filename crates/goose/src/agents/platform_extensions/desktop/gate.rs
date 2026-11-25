@@ -151,13 +151,13 @@ fn named_apps(text: &str) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
     for key in ["application", "process", "app"] {
         let mut from = 0;
-        while let Some(rel) = lower[from..].find(key) {
+        while let Some(rel) = lower.get(from..).and_then(|t| t.find(key)) {
             let after = from + rel + key.len();
             from = after;
-            let rest = text[after..].trim_start();
+            let rest = text.get(after..).unwrap_or("").trim_start();
             if let Some(q) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
-                if let Some(end) = rest[1..].find(q) {
-                    let name = &rest[1..1 + end];
+                if let Some(end) = rest.get(1..).and_then(|r| r.find(q)) {
+                    let name = rest.get(1..1 + end).unwrap_or("");
                     if !name.is_empty() && name.len() < 64 {
                         out.push(name.to_string());
                     }
