@@ -574,7 +574,7 @@ pub async fn session_reply(
         }
     }
 
-    let mut user_message = request.user_message;
+    let mut user_message = super::reply::strip_wire_marker(request.user_message);
     // Uploaded attachment messages may not carry their own id. Reuse the
     // request id as a stable target for the persisted message row.
     if user_message.id.is_none() {

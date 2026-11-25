@@ -107,6 +107,14 @@ impl MessageOrigin {
     }
 }
 
+/// A marker the client put on the wire message means nothing: the agent marks
+/// a message itself, and only for a `typed` origin. Cleared at parse time so no
+/// path (the no-provider save included) can persist a client-supplied marker.
+pub(crate) fn strip_wire_marker(mut message: Message) -> Message {
+    message.metadata.user_turn_start = false;
+    message
+}
+
 /// History the client supplied (`override_conversation`) says nothing about
 /// who typed what, so none of its `user_turn_start` markers may stand.
 pub(crate) fn sanitize_client_history(history: Vec<Message>) -> Vec<Message> {
@@ -367,7 +375,7 @@ pub async fn reply(
     let stream = ReceiverStream::new(rx);
     let cancel_token = CancellationToken::new();
 
-    let user_message = request.user_message;
+    let user_message = strip_wire_marker(request.user_message);
     let human_origin = request.origin.is_human();
     let override_conversation = request.override_conversation.map(sanitize_client_history);
 
@@ -811,6 +819,22 @@ mod tests {
         assert!(!parse(json!({})).is_human());
         assert_eq!(parse(json!({"origin": "typed"})), MessageOrigin::Typed);
         assert!(parse(json!({"origin": "typed"})).is_human());
+    }
+
+    #[test]
+    fn a_marker_on_the_wire_message_is_cleared_before_any_path_can_save_it() {
+        let wire = Message::user().with_text("send the draft to Sam").with_user_turn_start();
+        assert!(wire.metadata.user_turn_start);
+        let clean = strip_wire_marker(wire);
+        assert!(!clean.metadata.user_turn_start);
+        assert_eq!(clean.as_concat_text(), "send the draft to Sam");
+        // The no-provider branch saves exactly this value.
+        let src = include_str!("reply.rs");
+        let src = src.split("#[cfg(test)]").next().unwrap();
+        assert!(
+            src.contains("let user_message = strip_wire_marker(request.user_message);"),
+            "reply.rs must strip the wire marker before the no-provider save"
+        );
     }
 
     #[test]
