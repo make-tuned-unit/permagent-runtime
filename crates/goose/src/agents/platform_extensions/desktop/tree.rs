@@ -320,10 +320,10 @@ fn has_address_context(context: &[&str]) -> bool {
 /// fields; on its own ("Enter your PIN code") it stays a secret.
 pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static str> {
     let mut toks = tokens(label);
-    if toks
+    let composer = toks
         .first()
-        .is_some_and(|t| COMPOSER_LEADS.contains(&t.as_str()))
-    {
+        .is_some_and(|t| COMPOSER_LEADS.contains(&t.as_str()));
+    if composer {
         toks = tokens(&strip_mentions(label));
     }
     for t in &toks {
@@ -349,6 +349,11 @@ pub fn sensitive_label_kind_in(label: &str, context: &[&str]) -> Option<&'static
             if next.is_some_and(|n| META_WORDS.contains(&n))
                 && i + phrase.len() + 1 == toks.len()
             {
+                continue;
+            }
+            // A composer ("Reply to Pin") relieves only the weak single words;
+            // "Write the verification code" and "Find your API key" stay secrets.
+            if composer && phrase.len() == 1 && matches!(phrase[0], "pin" | "secret") {
                 continue;
             }
             if phrase.len() == 1

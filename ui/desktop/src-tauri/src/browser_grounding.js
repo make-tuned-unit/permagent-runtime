@@ -216,7 +216,8 @@ function __permagentLabelIsSensitive(label, addressContext, plain) {
   // not a secret field. Only the #/@ mention is dropped; the rest of the label
   // is still checked, so "Send to card number" or "Write the verification
   // code" stay refused.
-  if (toks0.length && __PERMAGENT_COMPOSER_LEADS.indexOf(toks0[0]) !== -1) {
+  var composer = toks0.length && __PERMAGENT_COMPOSER_LEADS.indexOf(toks0[0]) !== -1;
+  if (composer) {
     raw = raw.replace(/[#@][A-Za-z0-9_-]+/g, ' ');
   }
   var toks = __permagentTokens(raw);
@@ -237,7 +238,7 @@ function __permagentLabelIsSensitive(label, addressContext, plain) {
       // Only a meta word that ENDS the label right after the phrase ("secret
       // name", "API key id") makes it a name rather than a secret.
       if (next && __PERMAGENT_META_WORDS.indexOf(next) !== -1 && i + phrase.length + 1 === toks.length) continue;
-      if (plain && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1) continue;
+      if ((plain || composer) && phrase.length === 1 && __PERMAGENT_WEAK_WORDS.indexOf(phrase[0]) !== -1) continue;
       // Indian "PIN code" is a postal code when the form around it is an address
       // form; on its own ("Enter your PIN code") it stays a secret.
       if (phrase.length === 1 && phrase[0] === 'pin' && next === 'code' && addressContext) continue;
