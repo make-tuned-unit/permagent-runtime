@@ -108,6 +108,13 @@ describe('layout: one question, read top to bottom', () => {
     expect(document.body.textContent).not.toMatch(/tier \d|unblock/);
   });
 
+  it('a tool approval shows its whole command and the hub\'s security note before any verdict', () => {
+    const long = 'echo ' + 'z'.repeat(600);
+    render([decision('t1', { kind: 'tool_approval', headline: 'Allow Aria to run a shell command', payload: { tool_name: 'developer__shell', arguments: { command: long }, security_message: 'Possible prompt injection in the fetched page.' } })]);
+    expect(document.body.querySelector('[data-testid="security-note"]')!.textContent).toBe('Possible prompt injection in the fetched page.');
+    expect(document.body.querySelector('[aria-label="Tool arguments"]')!.textContent).toContain(long);
+  });
+
   it('one record drives the If-you-choose rows and the bar buttons (U3)', () => {
     const d = fixture('dec-004a-wallclock');
     render([d]);

@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useContext, useState, useEffect } from 'react';
+import { OnGlassContext } from './onGlass';
 import {
-  getTheme, getThemePref, getThemeGradient, getThemedColors, getThemedGlass, onThemeChange,
+  getTheme, getThemePref, getThemeGradient, getThemedColors, getOnGlassColors, getThemedGlass, onThemeChange,
   getMobiusGlow, getIdleAnim,
   getDensity, getReduceMotion, getReduceTransparency, getIncreaseContrast, getTextScale,
 } from './tokens';
@@ -9,6 +10,7 @@ import type { ThemeId, ThemeColors, ThemeGlass, GlassSurface, IdleAnim, UIDensit
 export function useTheme() {
   const [, setTick] = useState(0);
   useEffect(() => onThemeChange(() => setTick(t => t + 1)), []);
+  const onGlass = useContext(OnGlassContext);
   const reduceMotion = getReduceMotion();
   // R8: the CSS-only motion primitives (`.pa-pressable`, `.pa-enter`,
   // `.pa-skeleton`, toasts, modal/popover entrances, the agent pulse) have no
@@ -27,7 +29,8 @@ export function useTheme() {
     theme: getTheme(),
     themePref: getThemePref(),
     gradient: getThemeGradient(),
-    colors: getThemedColors(),
+    // On glass the secondary inks are the on-glass ones (styles/onGlass.ts).
+    colors: onGlass ? getOnGlassColors() : getThemedColors(),
     // The two glass surfaces for the active theme. Prefer the `<Glass>`
     // primitive or `glassSurface()` over spreading these by hand — they are
     // exposed for the cases that genuinely need the raw values.

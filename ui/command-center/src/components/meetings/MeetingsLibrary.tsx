@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { FiSliders, FiX } from 'react-icons/fi';
 import { api, type MeetingListItem } from '../../lib/api';
-import { font, space, textSize, type } from '../../styles/tokens';
+import { font, pageInset, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
@@ -17,7 +17,10 @@ import { IconButton } from '../common/IconButton';
 import { Popover } from '../common/Popover';
 import { Skeleton } from '../common/Skeleton';
 import { StateBlock } from '../common/StateBlock';
-import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
+import { ViewHeader } from '../common/ViewHeader';
+import { GlassView } from '../common/GlassView';
+import { SolidPlane } from '../common/SolidPlane';
+import { Slab } from '../common/Slab';
 import { dayGroup, parseTime, statusOf } from './format';
 import { MeetingRow } from './MeetingRow';
 import { onMeetingsEvent } from './meetingsBus';
@@ -164,40 +167,47 @@ export function MeetingsLibrary({ onOpen, visible = true }: { onOpen: (meetingId
   };
 
   const header = (empty: boolean) => (
-    <div style={{
-      display: 'flex', alignItems: 'center', gap: space.xl, flexWrap: 'wrap', padding: `${VIEW_HEADER_PADDING_Y}px ${space.huge}px`, minHeight: VIEW_HEADER_MIN_HEIGHT,
-      boxSizing: 'border-box', flexShrink: 0, borderBottom: `1px solid ${colors.border}`, ...hardScrollEdgeSurface(colors.bg),
-    }}>
-      <h1 style={{ ...type.title, fontFamily: font.display, margin: 0, flex: 1, minWidth: 120 }}>Meetings</h1>
-      {!empty && (
+    <ViewHeader
+      title="Meetings"
+      actions={(
         <>
-          <SearchField
-            ref={searchRef} value={query} onChange={e => setQuery(e.target.value)} aria-label="Search meetings"
-            placeholder="Search by title, person or project" style={{ width: 300 }}
-            onKeyDown={e => {
-              if (e.key === 'ArrowDown') { e.preventDefault(); focusRow(1, null); }
-              if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); }
-            }}
-          />
-          <IconButton ref={filterRef} colors={colors} size="regular" label="Filter by person, project or date" onClick={() => setFilterOpen(o => !o)}><FiSliders size={14} /></IconButton>
+          {!empty && (
+            <>
+              <SearchField
+                ref={searchRef} value={query} onChange={e => setQuery(e.target.value)} aria-label="Search meetings"
+                placeholder="Search by title, person or project" style={{ width: 300 }}
+                onKeyDown={e => {
+                  if (e.key === 'ArrowDown') { e.preventDefault(); focusRow(1, null); }
+                  if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); }
+                }}
+              />
+              <IconButton ref={filterRef} colors={colors} size="regular" label="Filter by person, project or date" onClick={() => setFilterOpen(o => !o)}><FiSliders size={14} /></IconButton>
+            </>
+          )}
+          {canStart && <Button ref={newRef} colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => requestNewMeeting(newRef.current)}>New meeting</Button>}
         </>
       )}
-      {canStart && <Button ref={newRef} colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => requestNewMeeting(newRef.current)}>New meeting</Button>}
-    </div>
+    />
   );
 
-  const frame = (body: React.ReactNode, empty = false) => (
-    <div data-testid="meetings-library" style={{ ...motionVars, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: colors.bg, color: colors.text, fontFamily: font.body }}>
+  // The list is a reading plane on the glass view; the empty and loading
+  // states sit on the field, so they are not wrapped.
+  const frame = (body: React.ReactNode, empty = false, reading = false) => (
+    <GlassView data-testid="meetings-library" style={{ ...motionVars, display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, fontFamily: font.body }}>
       {header(empty)}
-      {body}
-    </div>
+      {reading
+        ? <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: `${space.xxl}px ${pageInset.x}px ${space.xxxl}px`, boxSizing: 'border-box' }}>
+            <SolidPlane tone="surface" radius={radius.lg} style={{ flex: 1, minHeight: 0 }}>{body}</SolidPlane>
+          </div>
+        : body}
+    </GlassView>
   );
 
   if (status === 'unavailable') return frame(<StateBlock tone="empty" title="Meetings need a newer version of Permagent." detail="Your meeting notes are still in each project's Notes." />, true);
   if (status === 'error') return frame(<StateBlock tone="error" title="Could not load your meetings." onRetry={() => { void fetchPage(true); }} />, !(searching || filtered || query !== ''));
   if (status === 'loading' && items.length === 0) {
     return frame(
-      <div style={{ padding: `${space.huge}px ${space.huge}px 0` }}>
+      <div style={{ padding: `${space.huge}px ${pageInset.x}px 0` }}>
         <div role="status" aria-label="Loading your meetings" style={{ maxWidth: 820, margin: '0 auto', '--pa-skel-base': colors.fillHover, '--pa-skel-shine': colors.fillActive } as CSSProperties}>
           <Skeleton width={64} height={12} style={{ marginBottom: space.lg }} />
           {[0, 1, 2].map(i => (
@@ -212,12 +222,12 @@ export function MeetingsLibrary({ onOpen, visible = true }: { onOpen: (meetingId
   if (status === 'ready' && items.length === 0 && !searching && !filtered) {
     return frame(
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: space.huge }}>
-        <div style={{ maxWidth: 420 }}>
+        <Slab style={{ maxWidth: 460 }}>
           <h2 style={{ ...type.title2, fontWeight: 600, margin: 0, color: colors.text }}>No meetings yet</h2>
           <p style={{ fontSize: textSize.body, lineHeight: 1.45, color: colors.textMuted, margin: `${space.md}px 0 0` }}>
             {canStart ? 'Start one before your next call.' : 'Use Meetings in the sidebar to start one before your next call.'} Permagent listens on this Mac, no bot joins, and the notes, to-dos and follow-ups land here when you finish.
           </p>
-        </div>
+        </Slab>
       </div>,
       true,
     );
@@ -302,7 +312,7 @@ export function MeetingsLibrary({ onOpen, visible = true }: { onOpen: (meetingId
 
   return (
     <>
-      {frame(body)}
+      {frame(body, false, true)}
       <Popover open={filterOpen} onClose={() => setFilterOpen(false)} anchorRef={filterRef} placement="bottom-end" label="Filters" minWidth={280}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: space.sm, fontSize: textSize.caption, color: colors.textMutedOnGlass }}>

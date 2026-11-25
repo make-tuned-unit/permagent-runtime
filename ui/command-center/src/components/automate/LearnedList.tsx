@@ -10,6 +10,8 @@
  * name and counts; opening a row lists its patterns, and a pattern opens the
  * skill (with its full raw pattern) in the Skills library.
  */
+import { cardAttrs } from '../common/Card';
+import { slabAttrs } from '../common/Slab';
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { FiChevronRight } from 'react-icons/fi';
@@ -69,7 +71,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
           {proposals.map(proposal => {
             const human = humanizeSkill({ id: proposal.argument_shape_hash, name: proposal.description, description: proposal.description, toolUsed: proposal.tool_used });
             return (
-              <div key={proposal.argument_shape_hash} data-testid="learned-proposal" style={{
+              <div key={proposal.argument_shape_hash} data-testid="learned-proposal" {...cardAttrs} style={{
                 padding: `${space.xxl}px ${space.xxxl}px`, borderRadius: radius.lg,
                 background: withAlpha(colors.warning, 0.04), border: `1px solid ${withAlpha(colors.warning, 0.2)}`,
               }}>
@@ -107,7 +109,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
       )}
 
       {groups.length > 0 && (
-        <div data-testid="learned-list" style={{ borderRadius: radius.lg, background: colors.surface, border: `1px solid ${colors.border}`, padding: space.xs }}>
+        <div data-testid="learned-list" {...slabAttrs} style={{ borderRadius: radius.lg, background: colors.surface, border: `1px solid ${colors.border}`, padding: space.xs }}>
           {visible.map(group => {
             const single = group.items.length === 1 ? group.items[0] : null;
             const isOpen = open.has(group.key);

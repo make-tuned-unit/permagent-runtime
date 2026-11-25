@@ -7,6 +7,8 @@
  * honest loading / error / empty states.
  */
 
+import { slabAttrs } from '../common/Slab';
+import { cardAttrs } from '../common/Card';
 import { radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useCommandCenter } from '../../lib/store';
@@ -69,8 +71,8 @@ export function GrowthInboxSection({
       ) : state === 'loading' ? (
         <SkeletonCards colors={colors} count={3} height={68} />
       ) : !inbox ? null : empty ? (
-        <div style={{
-          border: `1px dashed ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
+        <div {...slabAttrs} style={{
+          border: `1px solid ${colors.border}`, borderRadius: CARD_R, padding: space.huge,
           fontSize: textSize.caption, color: colors.textDim, lineHeight: 1.6,
         }}>
           {/* Say what this list is ranked FROM. "Not enough signal yet" on a
@@ -90,7 +92,7 @@ export function GrowthInboxSection({
           {moves.length > 0 ? (
             moves.map((m) => <MoveCard key={m.title} move={m} colors={colors} projectName={projectName} />)
           ) : (
-            <div style={{
+            <div {...cardAttrs} style={{
               ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
               fontSize: textSize.caption, color: colors.textMuted,
             }}>
@@ -141,7 +143,7 @@ function MoveCard({ move, colors, projectName }: {
   };
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       display: 'flex', flexDirection: 'column', gap: space.sm,
       ...growCard(colors, { r: ROW_R, pad: ROW_PAD }),
       borderLeft: `3px solid ${meta.color}`,
@@ -182,7 +184,7 @@ function WinsStrip({ wins, colors }: { wins: GrowthWin[]; colors: ThemeColors })
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
         {wins.map((w) => (
-          <div key={w.title} style={{
+          <div key={w.title} {...cardAttrs} style={{
             display: 'flex', alignItems: 'flex-start', gap: space.md,
             ...growCard(colors, { r: ROW_R, pad: ROW_PAD }),
             borderLeft: `3px solid ${colors.success}`,

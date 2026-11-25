@@ -87,9 +87,30 @@ export function forgetHold(id: string): void {
   if (holds.some(h => h.id === id)) write(holds.filter(h => h.id !== id));
 }
 
-/** Another page's holds, and the ones this page is sending for a gone page. */
+/**
+ * Decisions a Home tile on THIS page is holding or sending. A tile's hold is
+ * stored like any other (so a quit inside the Undo window is recovered by the
+ * next page), but it is not the inbox's own: the inbox, the hero's Review and
+ * the hero itself must treat it as already answered, so no contrary verdict
+ * can be sent for the same decision while the tile's Allow is on its way.
+ */
+const tileHolds = new Set<string>();
+
+export function markTileHold(id: string): void {
+  if (tileHolds.has(id)) return;
+  tileHolds.add(id);
+  changed();
+}
+
+export function releaseTileHold(id: string): void {
+  if (tileHolds.delete(id)) changed();
+}
+
+/** Another page's holds, the ones this page is sending for a gone page, and this page's tile holds. */
 function heldElsewhereKey(): string {
-  return read().filter(h => h.owner !== PAGE || recovering.has(h.id)).map(h => h.id).sort().join('\n');
+  const ids = new Set(read().filter(h => h.owner !== PAGE || recovering.has(h.id)).map(h => h.id));
+  for (const id of tileHolds) ids.add(id);
+  return [...ids].sort().join('\n');
 }
 
 function subscribe(fn: () => void): () => void {
@@ -101,7 +122,7 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-/** Decisions answered by a hold this page does not own: out of its queue until that answer settles. */
+/** Decisions answered by a hold this page's inbox does not own (another page's, or a Home tile's): out of its queue until that answer settles. */
 export function useHeldElsewhere(): ReadonlySet<string> {
   const key = useSyncExternalStore(subscribe, heldElsewhereKey, () => '');
   return useMemo(() => new Set(key ? key.split('\n') : []), [key]);

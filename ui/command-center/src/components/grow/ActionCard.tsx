@@ -7,6 +7,7 @@
  * a list that reorders on every review.
  */
 
+import { cardAttrs } from '../common/Card';
 import { Toggle } from '../common/Toggle';
 import { useCallback, useState, useId } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
@@ -431,7 +432,7 @@ export function ActionCard({
   const smallBtn = growSmall(colors);
 
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
       // Filed work reads as a record, not as something still asking to be done.
       opacity: readOnly ? 0.75 : 1,

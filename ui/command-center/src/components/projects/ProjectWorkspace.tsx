@@ -11,6 +11,7 @@ import { ProjectDetails } from './ProjectDetails';
 import type { Project, ProjectLens } from './types';
 import { useCommandCenter } from '../../lib/store';
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
+import { GlassView } from '../common/GlassView';
 
 // ── Project Workspace ───────────────────────────────────────────────────────
 //
@@ -28,7 +29,7 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
   /** Parent refetch after an Overview summary edit persists (#472). */
   onProjectUpdated?: () => void;
 }) {
-  const { colors, gradient } = useTheme();
+  const { colors } = useTheme();
   // VIEW axis — persists across project switches (single source, no reset).
   const [lens, setLens] = useState<ProjectLens>('overview');
 
@@ -68,9 +69,8 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
 
 
   return (
-    <div style={{
-      width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-      background: gradient.workspace, color: colors.text, fontFamily: font.body,
+    <GlassView style={{
+      width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
     }}>
       {/* Shared chrome */}
       <div style={{
@@ -108,7 +108,7 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
       {lens === 'overview' && <ProjectOverview key={project.id} project={project} onProjectUpdated={onProjectUpdated} />}
       {lens === 'details' && <ProjectDetails project={project} onProjectUpdated={onProjectUpdated} />}
       {lens === 'kanban' && <ProjectKanban project={project} />}
-    </div>
+    </GlassView>
   );
 }
 

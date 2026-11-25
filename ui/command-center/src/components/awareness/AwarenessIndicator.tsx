@@ -63,8 +63,8 @@ export function AwarenessIndicator({ onOpenInspection }: Props) {
 
   if (event_count === 0 && !project_name) {
     return (
-      <div {...pressable(onOpenInspection, { label: 'Open activity inspection' })} style={containerStyle}>
-        <span style={dotStyle('#64748b')} />
+      <div {...pressable(onOpenInspection, { label: 'Open activity inspection' })} style={containerStyle(colors)}>
+        <span style={dotStyle(colors.textDim)} />
         <span style={textStyle(colors)}>No recent activity</span>
       </div>
     );
@@ -82,22 +82,22 @@ export function AwarenessIndicator({ onOpenInspection }: Props) {
   const isActive = event_count > 0 && !stale;
 
   return (
-    <div {...pressable(onOpenInspection, { label: 'Open activity inspection' })} style={containerStyle}>
-      <span style={dotStyle(isActive ? colors.cyan : '#64748b')} />
+    <div {...pressable(onOpenInspection, { label: 'Open activity inspection' })} style={containerStyle(colors)}>
+      <span style={dotStyle(isActive ? colors.cyan : colors.textDim)} />
       <span style={textStyle(colors)}>{label}</span>
     </div>
   );
 }
 
-const containerStyle: React.CSSProperties = {
+const containerStyle = (colors: { border: string }): React.CSSProperties => ({
   display: 'flex',
   alignItems: 'center',
   gap: space.sm,
   padding: `${space.xs}px ${space.xl}px`,
   cursor: 'pointer',
   userSelect: 'none',
-  borderTop: `1px solid rgba(255,255,255,0.04)`,
-};
+  borderTop: `1px solid ${colors.border}`,
+});
 
 const dotStyle = (bg: string): React.CSSProperties => ({
   width: 5,

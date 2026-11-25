@@ -29,7 +29,7 @@ import { useBrowserNavigate } from '../../../hooks/useBrowserNavigate';
 import { Tooltip } from '../../common/Tooltip';
 import { ListRow } from '../../common/ListRow';
 import { Select } from '../../common/Field';
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 interface JournalItem {
   id: string;
   ts: string;
@@ -190,7 +190,7 @@ export function TimelineCard() {
 
   return (
     <>
-      <div style={{
+      <div {...cardAttrs} style={{
         height: '100%', boxSizing: 'border-box',
         ...cardSurface(colors),
         padding: `${space.xxxl}px`,

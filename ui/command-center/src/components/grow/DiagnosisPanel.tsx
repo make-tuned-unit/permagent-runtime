@@ -13,6 +13,7 @@
  * never a question the panel asks before it will work.
  */
 
+import { cardAttrs } from '../common/Card';
 import { useCallback, useState } from 'react';
 import { font, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
@@ -129,7 +130,7 @@ export function DiagnosisPanel({
   return (
     <section
       data-testid="diagnosis-panel"
-      style={{
+      {...cardAttrs} style={{
         ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
         marginBottom: space.lg,
         display: 'flex', flexDirection: 'column', gap: space.sm,

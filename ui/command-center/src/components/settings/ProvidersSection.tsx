@@ -1,3 +1,4 @@
+import { cardAttrs, cardSurface } from '../common/Card';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { FiAlertTriangle, FiCheck, FiKey, FiPlus, FiSettings, FiStar, FiTrash2 } from 'react-icons/fi';
 import { api } from '../../lib/api';
@@ -161,7 +162,7 @@ export function ProvidersSection() {
       )}
 
       {providers.length === 0 && !loading && providersError && (
-        <div className="rounded-lg p-4 text-center space-y-2" style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}>
+        <div {...cardAttrs} className="p-4 text-center space-y-2" style={cardSurface(colors)}>
           <div className="text-xs" style={{ fontFamily: font.body, color: colors.danger }}>Couldn't load providers. Check that the daemon is running.</div>
           <Button size="regular"
             colors={colors}
@@ -211,8 +212,9 @@ export function ProvidersSection() {
         return (
         <div
           key={p.name}
-          className="rounded-lg p-4"
-          style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}`, boxShadow: colors.cardShadow }}
+          {...cardAttrs}
+          className="p-4"
+          style={cardSurface(colors)}
         >
           {/* Wraps: in a narrow column (chat docked) the name and three
               badges on one unwrapping line pushed "Connected" off the card. */}

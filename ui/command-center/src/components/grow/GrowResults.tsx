@@ -8,8 +8,9 @@
  * projects. This lens is that summary, from `growth_action_outcomes`.
  */
 
+import { cardAttrs } from '../common/Card';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { font, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R, ROW_PAD, ROW_R } from './growGeometry';
@@ -22,6 +23,10 @@ import { AsOf } from '../common/AsOf';
 import type { Project } from '../projects/types';
 import { ACTION_CATEGORY_LABELS, normalizeActionCategory } from './growActionTabs';
 import { GrowthSparkline } from './GrowthSparkline';
+import { DeltaChip } from '../common/DeltaChip';
+import { slabAttrs } from '../common/Slab';
+import { GrowHero } from './GrowHero';
+import { lastCumulativeNet } from './growthTrend';
 import { evenTileColumns } from './analyticsFormat';
 import {
   ACTION_TITLE_CLAMP,
@@ -245,6 +250,15 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
 
       {projectResults && (projectResults.implemented > 0 || (projectResults.trackingNeverArrived ?? 0) > 0) ? (
         <>
+          <div style={{ marginBottom: space.xl }}>
+            <GrowHero
+              id={`results-helped:${project.id}`}
+              label="Actions that helped"
+              value={projectResults.helped}
+              caption={`${projectResults.implemented} taken · ${projectResults.measuring} still measuring · ${projectResults.hindered} hindered`}
+              colors={colors}
+            />
+          </div>
           <TallyRow
             colors={colors}
             items={[
@@ -268,11 +282,13 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
           </div>
         </>
       ) : (
-        <p style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5, margin: 0 }}>
-          No growth actions have been marked implemented on this project yet.
-          Send one to a coding agent from Actions, or verify it after you ship
-          — then the 7, 14 and 28-day windows land here.
-        </p>
+        <div {...slabAttrs} style={{ borderRadius: radius.xl, border: `1px solid ${colors.border}`, background: colors.surface, padding: space.huge }}>
+          <p style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5, margin: 0 }}>
+            No growth actions have been marked implemented on this project yet.
+            Send one to a coding agent from Actions, or verify it after you ship
+            — then the 7, 14 and 28-day windows land here.
+          </p>
+        </div>
       )}
 
       </div>
@@ -280,6 +296,28 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
         {fleet ? <FleetSection fleet={fleet} colors={colors} /> : <p>All-project results are unavailable.</p>}
       </div>
     </section>
+  );
+}
+
+function FleetHero({ fleet, colors }: { fleet: GrowthFleetResults; colors: ThemeColors }) {
+  const trend = fleet.trend ?? [];
+  const series = trend.map((p) => p.cumulativeNet);
+  const net = lastCumulativeNet(trend);
+  const prior = trend.length > 4 ? trend[trend.length - 5].cumulativeNet : null;
+  const change = prior == null ? null : net - prior;
+  return (
+    <GrowHero
+      id="results-fleet-net"
+      label="Net result, helped minus hindered"
+      value={trend.length ? net : fleet.helped - fleet.hindered}
+      delta={change != null && change !== 0 ? (
+        <DeltaChip text={String(Math.abs(change))} up={change > 0} tone={change > 0 ? 'good' : 'bad'} label="in the last 4 weeks" testId="grow-delta-chip" />
+      ) : undefined}
+      series={series.length >= 2 ? series : undefined}
+      seriesLabel={`Cumulative helped minus hindered over ${series.length} weeks`}
+      caption={`${fleet.helped} helped · ${fleet.hindered} hindered across ${fleet.projects} project${fleet.projects === 1 ? '' : 's'}`}
+      colors={colors}
+    />
   );
 }
 
@@ -297,6 +335,9 @@ function FleetSection({ fleet, colors }: { fleet: GrowthFleetResults; colors: Th
       </p>
       {measured > 0 && (
         <>
+          <div style={{ marginBottom: space.xl }}>
+            <FleetHero fleet={fleet} colors={colors} />
+          </div>
           <TallyRow
             colors={colors}
             items={[
@@ -332,7 +373,7 @@ function FleetSection({ fleet, colors }: { fleet: GrowthFleetResults; colors: Th
                 {fleet.byProject.map((row) => (
                   <div
                     key={row.projectId}
-                    style={{
+                    {...cardAttrs} style={{
                       display: 'flex', alignItems: 'center', gap: space.xl,
                       ...growCard(colors, { r: ROW_R, pad: ROW_PAD }),
                     }}
@@ -479,7 +520,7 @@ function TallyRow({
         <div
           key={item.label}
           style={{
-            background: colors.bgDeeper, border: `1px solid ${colors.border}`,
+            background: colors.fillSubtle,
             borderRadius: CARD_INNER_R, padding: `${space.md}px ${space.xl}px`, minWidth: 88,
           }}
         >
@@ -501,7 +542,7 @@ function CategoryChip({ cat, colors }: { cat: GrowthCategorySummary; colors: The
   const label = ACTION_CATEGORY_LABELS[key] ?? cat.category;
   const delta = formatDeltaPct(cat.medianDeltaPct);
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
     }}>
       <div style={{
@@ -529,7 +570,7 @@ export function ResultRowCard({
   const delta = formatDeltaPct(row.deltaPct);
   const cat = ACTION_CATEGORY_LABELS[normalizeActionCategory(row.category)] ?? row.category;
   return (
-    <div style={{
+    <div {...cardAttrs} style={{
       ...growCard(colors, { r: CARD_R, pad: CARD_PAD }),
     }}>
       {/* Category and verdict share the top line; the title gets the card's

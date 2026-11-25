@@ -22,6 +22,7 @@ import { usePersona } from '../settings/useSettings';
 import { Chip } from '../common/Chip';
 
 import { Tooltip } from '../common/Tooltip';
+import { GlassView } from '../common/GlassView';
 // Overview keeps current work and exceptions visible; records live in Details.
 
 export function ProjectOverview({ project, onProjectUpdated }: {
@@ -29,7 +30,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
   /** Parent refetch after a summary edit persists (ProjectsView.loadProjects). */
   onProjectUpdated?: () => void;
 }) {
-  const { colors, gradient } = useTheme();
+  const { colors } = useTheme();
   const [columns, setColumns] = useState<BoardColumn[]>([]);
   const [cards, setCards] = useState<Card[]>([]);
   const [boardLoading, setBoardLoading] = useState(true);
@@ -74,8 +75,8 @@ export function ProjectOverview({ project, onProjectUpdated }: {
   useGoalEvents(loadBoard);
 
   return (
-    <div className="project-workspace-page" style={{
-      flex: 1, overflow: 'auto', background: gradient.workspace,
+    <GlassView className="project-workspace-page" style={{
+      flex: 1, overflow: 'auto',
       color: colors.text, fontFamily: font.body,
     }}>
       <div className="project-workspace-content project-overview-grid">
@@ -133,7 +134,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
           onSaved={loadBoard}
         />
       )}
-    </div>
+    </GlassView>
   );
 }
 

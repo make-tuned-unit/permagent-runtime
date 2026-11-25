@@ -185,7 +185,7 @@ export function DataSourcesSection() {
               border: `1px solid ${colors.border}`,
               borderRadius: radius.md,
               padding: `${space.xl}px 14px`,
-              background: colors.bgDeeper,
+              background: colors.fillSubtle,
               display: 'flex',
               flexDirection: 'column',
               gap: space.md,

@@ -9,7 +9,7 @@ import { useCommandCenter } from '../../lib/store';
 import { setTheme } from '../../styles/tokens';
 
 const fixture = vi.hoisted(() => ({ sessions: 0, memories: 0, layout: null as DashboardLayoutData | null, persist: vi.fn(), loaded: true }));
-vi.mock('../../lib/api', () => ({ api: { setActiveWorkspace: vi.fn(async () => {}) }, apiFetch: vi.fn(async () => ({
+vi.mock('../../lib/api', () => ({ eventsWsUrl: () => new Promise<string>(() => {}), api: { setActiveWorkspace: vi.fn(async () => {}) }, apiFetch: vi.fn(async () => ({
   learn_next: [{ id: 'brain', display_name: 'Brain', what_it_does: 'Recall your memories.', tab: 'brain' }],
   totals: { used: 0, teachable: 8 },
 })) }));
@@ -34,13 +34,15 @@ let root: Root;
 async function render() { await act(async () => { root.render(<Dashboard />); }); }
 function button(label: string) { return [...host.querySelectorAll('button')].find(b => b.textContent === label)!; }
 beforeEach(() => {
+  // The Home greeting follows the local hour; pin it so the recorded snapshots do not depend on when the suite runs.
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 24, 14, 0, 0));
   localStorage.clear(); fixture.sessions = 0; fixture.memories = 0; fixture.loaded = true;
   fixture.layout = structuredClone(DEFAULT_LAYOUT); fixture.persist.mockClear();
   useCommandCenter.setState({ currentModel: null, providersError: false, loadProviders: vi.fn(async () => {}),
     chatResolvedRoute: { provider: '', model: '', source: 'unconfigured' }, activePanel: 'chat', activeWorkspaceId: 'home', workspaces: [{ id: 'world', name: 'World', icon: '', sortOrder: 0, isDefault: true, layoutJson: { type: 'panel', tool: 'world', config: {} } }] });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); act(() => setTheme('dark')); });
+afterEach(() => { vi.useRealTimers(); act(() => root.unmount()); host.remove(); act(() => setTheme('dark')); });
 
 describe('Home first action', () => {
   it('confirms model configuration when Home is opened before Chat', async () => {

@@ -64,7 +64,11 @@ export function PersonFace({
     fontWeight: 600,
     color: colors.text,
     flexShrink: 0,
-    opacity: visuals.opacity,
+    // Never the whole disc: dimming a quiet face's element took its ring and
+    // its initials to 0.42 of ink, ~1.5:1 on the dark field. A quiet person is
+    // dimmed through the PHOTO only; ring and initials stay at full on-glass
+    // ink (textMuted/text), which holds the contrast tokens.
+    opacity: 1,
     boxShadow: visuals.boxShadow,
     transform: visuals.transform,
     transition: visuals.transition,
@@ -75,7 +79,7 @@ export function PersonFace({
       alt=""
       referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
-      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', opacity: visuals.opacity }}
     />
   ) : (
     personInitials(name)

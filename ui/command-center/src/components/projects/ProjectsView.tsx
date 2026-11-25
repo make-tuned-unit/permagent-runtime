@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale, pageInset } from '../../styles/tokens';
 import { Button, sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { Menu, MenuItem } from '../common/Popover';
@@ -24,6 +24,11 @@ import './projectsCollection.css';
 
 import { Tooltip } from '../common/Tooltip';
 import { Expand } from '../common/Expand';
+import { GlassView } from '../common/GlassView';
+import { cardAttrs } from '../common/Card';
+import { Segmented } from '../common/SegmentedControl';
+import { ProjectTable } from './ProjectTable';
+import { statusTone } from './projectStatus';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -63,7 +68,7 @@ function emitProjectSelected(project: Project, sessionId: string | null = null) 
 }
 
 export function ProjectsView() {
-  const { gradient, colors } = useTheme();
+  const { colors } = useTheme();
   const [projects, setProjects] = useState<Project[]>([]);
   // The selection is shared with Grow and Build now (J7), and remembered
   // across launches by the store rather than by this view.
@@ -193,9 +198,9 @@ export function ProjectsView() {
 
   if (loading) {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', background: gradient.workspace, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', color: colors.textMuted, fontFamily: font.body, fontSize: textSize.small }}>
         Loading projects...
-      </div>
+      </GlassView>
     );
   }
 
@@ -203,14 +208,14 @@ export function ProjectsView() {
   // instead of a blank canvas.
   if (error && projects.length === 0) {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', background: gradient.workspace, fontFamily: font.body }}>
+      <GlassView style={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', fontFamily: font.body }}>
         <StateBlock
           tone="error"
           title="Couldn't load projects"
           detail="The projects service didn't respond. Check that the daemon is running, then try again."
           onRetry={retry}
         />
-      </div>
+      </GlassView>
     );
   }
 
@@ -260,7 +265,7 @@ projects, onOpenProject, onStatusChange }: {
   onStatusChange: (id: string, status: string) => Promise<void>;
 }) {
   const { colors } = useTheme();
-  const { gradient } = useTheme();
+  useTheme();
   // White veils vanish on silver's white surfaces — flip to a faint graphite
   // tint there — which is exactly what `fillSubtle`/`fillHover` now are.
   const stripVeil = colors.fillSubtle;
@@ -313,10 +318,18 @@ projects, onOpenProject, onStatusChange }: {
   // way to tell which project needed attention without opening it. Fetched
   // for the active grid only — the shelved sections are collapsed by default
   // and load their signal once expanded, below.
-  const signals = useProjectSignals(active.map(p => p.id));
+  const [layout, setLayout] = useState<'cards' | 'table'>(() => {
+    try { return localStorage.getItem('pa.projects.layout') === 'table' ? 'table' : 'cards'; } catch { return 'cards'; }
+  });
+  const pickLayout = (next: 'cards' | 'table') => {
+    setLayout(next);
+    try { localStorage.setItem('pa.projects.layout', next); } catch { /* per-viewer convenience only */ }
+  };
+  const tableRows = projects.filter(p => (statusFilter === 'all' || p.status === statusFilter) && matches(p)).sort(byRecency);
+  const signals = useProjectSignals((layout === 'table' ? tableRows : active).map(p => p.id));
 
   return (
-    <div className="project-collection-page" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body,
+    <GlassView className="project-collection-page" style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
       '--project-collection-border': colors.border, '--project-collection-surface': colors.surface,
       '--project-collection-text': colors.text, '--project-collection-muted': colors.textMuted,
       '--project-collection-drop-border': colors.borderHi, '--project-collection-drop-fill': colors.cyanSoft,
@@ -325,7 +338,9 @@ projects, onOpenProject, onStatusChange }: {
         title="Projects"
         subtitle={`${filteredCount} of ${projects.length} projects`}
         actions={<div className="project-collection-controls">
-          <SearchField aria-label="Search projects" placeholder="Search name, description, or tags" value={query}
+          <Segmented kind="value" size="small" label="Projects layout" value={layout} onChange={pickLayout}
+            items={[{ key: 'cards', label: 'Cards' }, { key: 'table', label: 'Table' }]} />
+          <SearchField aria-label="Search projects" placeholder="Search projects" value={query}
             onChange={e => setQuery(e.target.value)} />
           <label className="project-collection-filter">
             <span>Status</span>
@@ -338,9 +353,12 @@ projects, onOpenProject, onStatusChange }: {
         </div>}
       />
 
-      <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${space.xl}px` }}>
+      <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${pageInset.x}px` }}>
+        {layout === 'table' && (
+          <ProjectTable projects={tableRows} signals={signals} onOpen={onOpenProject} />
+        )}
         {/* ACTIVE — the page. Responsive grid, drop target for reactivation. */}
-        {(statusFilter === 'all' || statusFilter === 'active') && <section aria-labelledby="projects-active-heading" className="project-collection-group">
+        {layout === 'cards' && (statusFilter === 'all' || statusFilter === 'active') && <section aria-labelledby="projects-active-heading" className="project-collection-group">
         <div className="project-collection-group-heading">
           <div>
             <h2 id="projects-active-heading">Active</h2>
@@ -380,7 +398,7 @@ projects, onOpenProject, onStatusChange }: {
         </section>}
 
         {/* PAUSED / ARCHIVED — slim disclosure shelves, also drop targets. */}
-        {SECONDARY_STATUSES.filter(col => statusFilter === 'all' || statusFilter === col.key).map(col => {
+        {layout === 'cards' && SECONDARY_STATUSES.filter(col => statusFilter === 'all' || statusFilter === col.key).map(col => {
           const colProjects = projects.filter(p => p.status === col.key && matches(p)).sort(byRecency);
           const isOver = dragOverCol === col.key;
           const isOpen = statusFilter === col.key || !!query.trim() || (expanded[col.key] ?? false);
@@ -456,7 +474,7 @@ projects, onOpenProject, onStatusChange }: {
           );
         })}
       </div>
-    </div>
+    </GlassView>
   );
 }
 
@@ -483,6 +501,7 @@ function ProjectCard({
   return (
     <article
       className="project-collection-card"
+      {...cardAttrs}
       data-reduce-motion={reduceMotion ? 'true' : undefined}
       style={{
         '--project-card-surface': colors.surface,
@@ -506,6 +525,10 @@ function ProjectCard({
     >
       <div className="project-collection-card-heading">
         {isPersonal && <Chip kind="static" tone="accent">Default</Chip>}
+        {!isPersonal && (
+          <span aria-hidden="true" data-testid="project-status-dot"
+            style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, alignSelf: 'center', background: colors[statusTone(project.status).dot] }} />
+        )}
         <span className="project-collection-card-title">
           {project.name}
         </span>
@@ -607,7 +630,7 @@ const CARD_CHIP_RADIUS = concentric(CARD_RADIUS, CARD_PAD);
 
 export function ProjectKanban({ project }: { project: Project }) {
   const { colors, reduceMotion } = useTheme();
-  const { gradient } = useTheme();
+  useTheme();
   // The drag ghost is the one thing on this board that floats over everything
   // else, so it is the one thing allowed to be glass (D1). Columns and cards
   // are content and stay opaque.
@@ -896,10 +919,10 @@ export function ProjectKanban({ project }: { project: Project }) {
 
   if (loading) {
     return (
-      <div
+      <GlassView
         role="status"
         aria-label="Loading board"
-        style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', gap: space.lg, padding: space.xxl, background: gradient.workspace, boxSizing: 'border-box' }}
+        style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', gap: space.lg, padding: space.xxl, boxSizing: 'border-box' }}
       >
         {/* Skeleton in the board's own final shape: columns with card blocks. */}
         {[3, 2, 2, 1].map((n, c) => (
@@ -910,39 +933,39 @@ export function ProjectKanban({ project }: { project: Project }) {
             ))}
           </div>
         ))}
-      </div>
+      </GlassView>
     );
   }
 
   // Fetch failed — a recoverable error rather than a blank board.
   if (error && columns.length === 0) {
     return (
-      <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', background: gradient.workspace, fontFamily: font.body }}>
+      <GlassView style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', fontFamily: font.body }}>
         <StateBlock
           tone="error"
           title="Couldn't load this board"
           detail="The board's columns and cards didn't load. Check the daemon connection and try again."
           onRetry={retryBoard}
         />
-      </div>
+      </GlassView>
     );
   }
 
   // Loaded cleanly but there is no board configured yet.
   if (columns.length === 0) {
     return (
-      <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', background: gradient.workspace, fontFamily: font.body }}>
+      <GlassView style={{ width: '100%', flex: 1, minHeight: 0, display: 'grid', placeItems: 'center', fontFamily: font.body }}>
         <StateBlock
           tone="empty"
           title="No board yet"
           detail="This project doesn't have any columns. A board is created automatically once the project has its first goal or card."
         />
-      </div>
+      </GlassView>
     );
   }
 
   return (
-    <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
+    <GlassView style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body }}>
       <nav aria-label="Board scope" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, padding: space.lg }}>
         {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="regular"
           variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value} onClick={() => setScope(value)}>
@@ -1183,7 +1206,7 @@ export function ProjectKanban({ project }: { project: Project }) {
           {ghostLabel}
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }
 

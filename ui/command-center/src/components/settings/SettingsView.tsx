@@ -7,7 +7,7 @@ import {
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
-import { concentric, font, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { concentric, font, getOnGlassColors, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
 import { switchThemeInstantly } from '../../lib/motion';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
@@ -29,7 +29,8 @@ import { resolveSettingsSection, panelForSection } from './sections';
 import { trustEnvOverrideNotice } from './autonomy';
 import { VoicePicker } from '../voice/VoicePicker';
 import { PronunciationSection } from '../voice/PronunciationSection';
-import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, ListRow, SELECT_LAYOUT } from './atoms';
+import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, SELECT_LAYOUT } from './atoms';
+import { ListRow } from '../common/ListRow';
 import { Button } from '../common/Button';
 import { SearchField, Select, TextField } from '../common/Field';
 import { StateBlock } from '../common/StateBlock';
@@ -60,6 +61,10 @@ import { stashChatSetupIntent } from '../../lib/wizardIntent';
 import { recommendModel, type ModelTier } from '../../lib/modelTiers';
 import { LOCAL_RUNTIME_PROVIDER } from '../wizard/providerChoices';
 import { ShakeAlert } from '../common/ShakeAlert';
+import { GlassView } from '../common/GlassView';
+import { slabAttrs } from '../common/Slab';
+import { cardAttrs, cardSurface } from '../common/Card';
+import { SolidPlane } from '../common/SolidPlane';
 
 // The PreviewBadge/PreviewNotice machinery (2026-07-10 audit) is gone: every
 // preview-only control has been either wired to real state or removed
@@ -391,7 +396,7 @@ export function OwnerSection() {
         hint="Search the directory for your own record. Once linked, People shows it as “You” and stops flagging it as a possible duplicate."
       >
         {data?.linked_person_id ? (
-          <ListRow
+          <ListRow variant="glass"
             testId="owner-linked-person"
             title={data.linked_person_name ?? 'Linked person'}
             detail={data.linked_person_name ? undefined : 'This linked record no longer exists — unlink and pick again.'}
@@ -852,10 +857,10 @@ export function ToolsPanel({ goto }: PanelProps) {
         // API keys are managed in Search & tools, not here. Without this the
         // only way to find that out is to guess — which is how someone ends up
         // on this tab looking for their Brave key.
-        <div style={{
+        <div {...cardAttrs} style={{
           display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap',
-          padding: `${space.lg}px ${space.xxl}px`, marginBottom: space.xxl, borderRadius: radius.md,
-          background: colors.surface, border: `1px solid ${colors.border}`,
+          padding: `${space.lg}px ${space.xxl}px`, marginBottom: space.xxl,
+          ...cardSurface(colors),
         }}>
           <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>
             {needKeys.map(extensionLabel).join(' and ')} need API keys.
@@ -877,8 +882,8 @@ export function ToolsPanel({ goto }: PanelProps) {
         // columns in a ~390px column and pushed the status dots off the edge.
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(240px, 100%), 1fr))', gap: space.lg }}>
           {extensions.filter(ext => `${extensionLabel(ext)} ${ext.name} ${ext.type}`.toLowerCase().includes(query.toLowerCase().trim())).sort((a, b) => Number(b.enabled) - Number(a.enabled)).map((ext, i) => (
-            <div key={ext.name || `ext-${i}`} style={{ display: 'flex', alignItems: 'center', gap: space.xxl, padding: space.xxl, borderRadius: radius.lg, background: colors.surface, border: `1px solid ${colors.border}` }}>
-              <div style={{ width: 32, height: 32, borderRadius: radius.md, background: ext.enabled ? colors.cyanSoft : colors.surfaceHi, border: `1px solid ${ext.enabled ? colors.borderHi : colors.border}`, display: 'grid', placeItems: 'center', fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: ext.enabled ? colors.accentText : colors.textMuted, flexShrink: 0 }}>{extensionLabel(ext).charAt(0).toUpperCase() || '?'}</div>
+            <div key={ext.name || `ext-${i}`} {...cardAttrs} style={{ display: 'flex', alignItems: 'center', gap: space.xxl, padding: space.xxl, ...cardSurface(colors) }}>
+              <div style={{ width: 32, height: 32, borderRadius: radius.md, background: ext.enabled ? colors.cyanSoft : colors.fillSubtle, border: `1px solid ${ext.enabled ? colors.borderHi : colors.border}`, display: 'grid', placeItems: 'center', fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: ext.enabled ? colors.accentText : colors.textMuted, flexShrink: 0 }}>{extensionLabel(ext).charAt(0).toUpperCase() || '?'}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: textSize.small, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{extensionLabel(ext)}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1835,11 +1840,12 @@ export function DataPanel() {
             </div>
             <div style={{ fontSize: textSize.caption, color: colors.text, fontFamily: font.mono, wordBreak: 'break-all', padding: '2px 0 6px' }}>{exportResult.path}</div>
             <div style={{ fontSize: textSize.micro, color: colors.textDim, paddingBottom: space.xs }}>Preview (exactly what would be shared):</div>
-            <pre style={{
-              fontSize: textSize.micro, fontFamily: font.mono, color: colors.text, background: colors.surface,
-              border: `1px solid ${colors.border}`, borderRadius: radius.sm, padding: space.md, margin: 0,
-              maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-            }}>{exportResult.content}</pre>
+            <SolidPlane tone="deeper" radius={radius.sm} style={{ maxHeight: 220, overflow: 'auto' }}>
+              <pre style={{
+                fontSize: textSize.micro, fontFamily: font.mono, color: colors.text,
+                padding: space.md, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              }}>{exportResult.content}</pre>
+            </SolidPlane>
           </div>
         )}
       </Section>
@@ -2199,7 +2205,7 @@ export function DevicesPanel() {
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         {devices?.map(d => (
-          <ListRow
+          <ListRow variant="glass"
             key={d.id}
             testId={`device-row-${d.id}`}
             title={d.name}
@@ -2402,7 +2408,7 @@ export function DevicesPanel() {
                 </span>
                 <code style={{
                   fontFamily: font.mono, fontSize: textSize.micro, color: colors.accentText,
-                  background: colors.bgDeeper, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
+                  background: colors.fillSubtle, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320,
                 }}>{pairingUrl}</code>
                 <Button size="regular"
@@ -2492,6 +2498,9 @@ export function SettingsView() {
   // Page Down / Space / arrows scroll the pane (QA 2026-10-07 Q4: in the native
   // webview focus stayed on <body> and the keys did nothing). Only taken from
   // <body> or the section rail, never from a field the user is typing in.
+  // The nav is printed on a glass slab, and this component sits ABOVE the GlassView
+  // that provides the on-glass ink, so it asks for the ink directly.
+  const glassInk = getOnGlassColors();
   const scrollRef = useRef<HTMLDivElement>(null);
   // The scroll container is shared by every pane, so switching panes kept the
   // old scroll offset (Tools scrolled down, then Models opened mid-page). A
@@ -2507,12 +2516,12 @@ export function SettingsView() {
   }, [section]);
 
   return (
-    <div className="pa-settings" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', background: gradient.shell, color: colors.text, fontFamily: font.body }}>
-      <div className="pa-settings-rail" style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
+    <GlassView className="pa-settings" style={{ containerType: 'inline-size', width: '100%', height: '100%', display: 'flex', color: colors.text, fontFamily: font.body }}>
+      <div className="pa-settings-rail" {...slabAttrs} style={{ width: 240, borderRight: `1px solid ${colors.border}`, background: gradient.navRail, padding: `${space.huge}px 14px`, overflow: 'auto', flexShrink: 0 }} data-settings-rail>
         <div style={{ ...type.heading, fontFamily: font.display, padding: `0 ${space.lg}px ${space.xxxl}px` }}>Settings</div>
         {CATEGORIES.map(cat => (
           <div key={cat.group} style={{ marginBottom: space.xxl }}>
-            <div style={{ ...type.label, color: colors.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
+            <div style={{ ...type.label, color: glassInk.textDim, padding: `0 ${space.lg}px ${space.sm}px` }}>{cat.group}</div>
             {cat.items.map(it => {
               const on = pane === it.key;
               return (
@@ -2534,7 +2543,7 @@ export function SettingsView() {
                   style={{
                     '--pa-btn-radius': `${shape.selection}px`,
                     '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-                    '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
+                    '--pa-btn-fg': on ? colors.accentText : glassInk.textMuted,
                     '--pa-btn-border': 'transparent',
                     '--pa-btn-border-hover': 'transparent',
                     '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
@@ -2573,6 +2582,6 @@ export function SettingsView() {
           {Panel && <Panel goto={gotoSection} section={section} />}
         </div>
       </div>
-    </div>
+    </GlassView>
   );
 }

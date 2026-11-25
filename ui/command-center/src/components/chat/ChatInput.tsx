@@ -89,6 +89,17 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     useCommandCenter.getState().setChatDraft?.({ text: input, files: pendingFiles });
   }, [input, pendingFiles]);
 
+  // "Ask about this" while the dock is already open: the draft above is read at
+  // mount only, so an outside insert arrives as a store event and replaces the
+  // composer text (it already contains what the owner had typed).
+  const insert = useCommandCenter(s => s.chatDraftInsert);
+  const seenInsert = useRef(insert?.nonce ?? 0);
+  useEffect(() => {
+    if (!insert || insert.nonce === seenInsert.current) return;
+    seenInsert.current = insert.nonce;
+    setInput(insert.text);
+  }, [insert]);
+
   // Native webviews have separate stores. Sync edits back to the main window
   // after the acknowledged handoff, so closing the pop-out restores its draft.
   useEffect(() => {
@@ -264,7 +275,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   }, [addFiles]);
 
   return (
-    <div className="p-3" style={{ borderTop: `1px solid ${colors.border}`, backgroundColor: colors.surface }}>
+    <div className="p-3 pa-chat-composer" style={{ borderTop: `1px solid ${colors.border}`, backgroundColor: colors.surface }}>
       {!handoffReady && <div role="status" style={{ marginBottom: space.sm, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption }}>Restoring your unsent draft…</div>}
       {pendingSetup && (input || pendingFiles.length > 0) && input.trim() !== pendingSetup.text.trim() && (
         <details style={{ marginBottom: space.md, color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption }}>

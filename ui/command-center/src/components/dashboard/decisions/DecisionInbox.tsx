@@ -38,6 +38,10 @@ interface Props {
   inbox: ReturnType<typeof useDecisions>;
   onClose: () => void;
   placement?: 'center' | 'contained';
+  /** Open on this decision instead of the first in the queue (a tile's Review). */
+  focusId?: string | null;
+  /** Open on the history of handled decisions (a receipt whose decision is already resolved). */
+  startInHistory?: boolean;
 }
 
 /** Focusable controls, for trapping Tab inside a dialog stacked on this one. */
@@ -53,7 +57,7 @@ const quietLink = (colors: ReturnType<typeof useTheme>['colors']): CSSProperties
   fontFamily: font.body, fontSize: type.caption.fontSize,
 } as CSSProperties);
 
-export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
+export function DecisionInbox({ inbox, onClose, placement = 'center', focusId, startInHistory = false }: Props) {
   const { colors } = useTheme();
   const goalDetail = useCommandCenter(state => state.goalDetail);
   const { data, loading, error } = inbox;
@@ -61,8 +65,8 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
   // The persona seam, never a literal (identity_name_guard, #986).
   const configuredName = useOrchestratorName();
   const agentName = persona?.display_name ?? configuredName ?? 'Your agent';
-  const review = useDecisionReviewState(inbox, agentName);
-  const [view, setView] = useState<'list' | 'history'>('list');
+  const review = useDecisionReviewState(inbox, agentName, focusId);
+  const [view, setView] = useState<'list' | 'history'>(startInHistory ? 'history' : 'list');
   const [historyFilter, setHistoryFilter] = useState<'agent' | 'all'>('all');
   const [history, setHistory] = useState<HistoryItem[] | null>(null);
   /** A failed history read must not render as an empty audit trail. */
@@ -74,6 +78,8 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
       setHistory(await inbox.loadHistory());
     } catch { setHistoryError(true); }
   }, [inbox]);
+
+  useEffect(() => { if (startInHistory) void loadHistory(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openHistory = useCallback(async (filter: 'agent' | 'all') => {
     setHistoryFilter(filter);
@@ -158,7 +164,9 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
             {handledLinkLabel(handled)} ›
           </Button>
         ) : undefined}
-        bodyStyle={{ padding: `${space.huge}px ${REVIEW_PAD_X}px` }}
+        // The body is a reading plane: solid, so the page behind the panel
+        // glass never shows through the text (recipe: reading goes on solid).
+        bodyStyle={{ padding: `${space.huge}px ${REVIEW_PAD_X}px`, background: colors.surface }}
         footer={showBar ? <ReviewActionBar state={review} /> : undefined}
         footerStyle={{ padding: `${space.xl}px ${REVIEW_PAD_X}px` }}
       >

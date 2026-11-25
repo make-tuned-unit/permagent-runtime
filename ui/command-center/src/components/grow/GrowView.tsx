@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { duration, ease, font, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -34,6 +34,7 @@ import { GrowAnalytics } from './GrowAnalytics';
 import { StrategyLens } from './StrategyLens';
 import { CalendarSection } from './CalendarLens';
 import type { GrowLens, LoadState } from './growTypes';
+import { GlassView } from '../common/GlassView';
 
 /** How long the panel takes to fade out before the project actually changes,
  *  and to fade back in after. Long enough to read as a transition, short
@@ -57,7 +58,7 @@ const LENS_LABELS: Record<GrowLens, string> = {
 
 
 export function GrowView() {
-  const { colors, gradient, reduceMotion } = useTheme();
+  const { colors, reduceMotion } = useTheme();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsState, setProjectsState] = useState<LoadState>('loading');
   // Shared with Projects and Build (J7): opening a project in one of them
@@ -312,11 +313,10 @@ export function GrowView() {
   }, [activeId, setPendingProjectNavigation]);
 
   return (
-    <div
+    <GlassView
       data-grow-chrome=""
       style={{
-        width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
-        background: gradient.workspace, color: colors.text, fontFamily: font.body,
+        width: '100%', height: '100%', display: 'flex', flexDirection: 'column', color: colors.text, fontFamily: font.body,
         ...growChromeVars(colors),
       }}
     >
@@ -340,8 +340,8 @@ export function GrowView() {
         surface={colors.bg}
         title="Grow"
         subtitle={
-          <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap' }}>
-            <span>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'nowrap', minWidth: 0, whiteSpace: 'nowrap' }}>
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
             {active?.siteUrl && (
               <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>site ↗</a>
             )}
@@ -439,7 +439,7 @@ export function GrowView() {
           aria-label={`${lens} view`}
           aria-busy={swapping}
           style={{
-            flex: 1, overflowY: 'auto', padding: `${space.xxxl}px ${space.huge}px`,
+            flex: 1, overflowY: 'auto', padding: `${space.xxxl}px ${pageInset.x}px`,
             display: 'flex', flexDirection: 'column', gap: space.xxxl,
             minHeight: pinnedHeight,
             opacity: swapping ? 0 : 1,
@@ -483,6 +483,6 @@ export function GrowView() {
           projects. Pick one from the switcher above.
         </div>
       )}
-    </div>
+    </GlassView>
   );
 }

@@ -37,6 +37,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 2px #0B1220, 0 0 0 4px #FFFFFF; transition: none;"
             >
               <input
@@ -69,6 +70,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -101,6 +103,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -227,7 +230,8 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
             >
               <input
                 data-autofocus=""
@@ -259,7 +263,8 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 disabled=""
@@ -291,7 +296,8 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -417,6 +423,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 2px #0B1220, 0 0 0 4px #FFFFFF; transition: none;"
             >
               <input
@@ -449,6 +456,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -481,6 +489,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -607,7 +616,8 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
             >
               <input
                 data-autofocus=""
@@ -639,7 +649,8 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 disabled=""
@@ -671,7 +682,8 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -797,6 +809,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 2px #0B1220, 0 0 0 4px #FFFFFF; transition: none;"
             >
               <input
@@ -829,6 +842,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -861,6 +875,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -972,7 +987,8 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
             >
               <input
                 data-autofocus=""
@@ -1004,7 +1020,8 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 disabled=""
@@ -1036,7 +1053,8 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -1147,6 +1165,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 2px #0B1220, 0 0 0 4px #FFFFFF; transition: none;"
             >
               <input
@@ -1179,6 +1198,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -1211,6 +1231,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -1322,7 +1343,8 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
             >
               <input
                 data-autofocus=""
@@ -1354,7 +1376,8 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: not-allowed; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 disabled=""
@@ -1386,7 +1409,8 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -1497,6 +1521,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 2px #0B1220, 0 0 0 4px #FFFFFF; transition: none;"
             >
               <input
@@ -1529,6 +1554,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -1560,6 +1586,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -1662,7 +1689,8 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
             >
               <input
                 data-autofocus=""
@@ -1694,7 +1722,8 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -1725,7 +1754,8 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -1827,6 +1857,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 2px #0B1220, 0 0 0 4px #FFFFFF; transition: none;"
             >
               <input
@@ -1859,6 +1890,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -1890,6 +1922,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
+              data-pa-card=""
               style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: none; transition: none;"
             >
               <input
@@ -1992,7 +2025,8 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
             <label
               data-choice-focus="true"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 2px #F8FAFC, 0 0 0 4px #1E2530; transition: none;"
             >
               <input
                 data-autofocus=""
@@ -2024,7 +2058,8 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"
@@ -2055,7 +2090,8 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
             <label
               data-choice-focus="false"
               data-choice-selected="false"
-              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
+              data-pa-card=""
+              style="display: flex; gap: 10px; align-items: flex-start; cursor: pointer; padding: 12px 12px; border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: none; transition: none;"
             >
               <input
                 name="model-choice"

@@ -51,3 +51,34 @@ it('falls back to a synchronous update under reduced motion even if the API exis
   expect(usedApi).toBe(false);
   expect(ran).toBe(true);
 });
+
+it('names the summary before the old snapshot and the evidence after the update, then clears both', async () => {
+  const from = document.createElement('div');
+  const to = document.createElement('div');
+  document.body.append(from);
+  let resolve!: () => void;
+  const finished = new Promise<void>(r => { resolve = r; });
+  let namedBefore = '';
+  doc.startViewTransition = (cb: () => void) => {
+    namedBefore = from.style.getPropertyValue('view-transition-name');
+    cb();
+    return { finished };
+  };
+  runViewTransition(() => { document.body.append(to); }, { shared: { from, to: () => to } });
+  expect(namedBefore).toBe('pa-evidence');
+  expect(from.style.getPropertyValue('view-transition-name')).toBe('');
+  expect(to.style.getPropertyValue('view-transition-name')).toBe('pa-evidence');
+  resolve(); await finished; await Promise.resolve();
+  expect(to.style.getPropertyValue('view-transition-name')).toBe('');
+  from.remove(); to.remove();
+});
+
+it('under Reduce Motion the update runs and nothing is named', () => {
+  setReduceMotion(true);
+  const from = document.createElement('div');
+  doc.startViewTransition = () => { throw new Error('must not start'); };
+  let ran = false;
+  runViewTransition(() => { ran = true; }, { shared: { from, to: () => null } });
+  expect(ran).toBe(true);
+  expect(from.style.getPropertyValue('view-transition-name')).toBe('');
+});

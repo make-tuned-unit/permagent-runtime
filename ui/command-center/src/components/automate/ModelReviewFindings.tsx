@@ -147,7 +147,7 @@ export function ModelReviewFindings() {
         <div data-testid="model-findings-bulk" style={{
           display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md,
           padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm,
-          background: colors.surface, border: `1px solid ${colors.borderHi}`,
+          background: colors.fillSubtle, border: `1px solid ${colors.borderHi}`,
         }}>
           <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>{selectedKeys.length} selected</span>
           <Button colors={colors} disabled={busy} size="small" style={actionVars(colors)}
@@ -173,7 +173,7 @@ export function ModelReviewFindings() {
             return (
               <div key={row.key} data-testid="model-finding-row" data-state={row.state} style={{
                 display: 'flex', gap: space.md, padding: `${space.md}px ${space.lg}px`, marginTop: space.xs,
-                borderRadius: radius.sm, background: colors.surface, border: `1px solid ${colors.border}`,
+                borderRadius: radius.sm, background: colors.fillSubtle, border: `1px solid ${colors.border}`,
                 opacity: row.state === 'dismissed' ? 0.7 : 1,
               }}>
                 {isOpen && (

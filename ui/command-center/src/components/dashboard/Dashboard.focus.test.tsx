@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-vi.mock('../../lib/api', () => ({ apiFetch: vi.fn(async () => []), api: {} }));
+vi.mock('../../lib/api', () => ({ eventsWsUrl: () => new Promise<string>(() => {}), apiFetch: vi.fn(async () => []), api: {} }));
 vi.mock('./useDashboard', () => ({
   useDashboard: () => ({
     data: {

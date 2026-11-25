@@ -11,7 +11,7 @@ import { Tooltip } from '../../common/Tooltip';
 import { ListRow } from '../../common/ListRow';
 import { ShapeInsetContext } from '../../common/Glass';
 
-import { cardSurface } from '../../common/Card';
+import { cardSurface, cardAttrs } from '../../common/Card';
 /** A text line that truncates with an ellipsis instead of wrapping or being
  *  sliced by the tile edge. Every line of a row uses it: the title had an
  *  ellipsis before, but the "Ready · permag…" subtitle and the routing note
@@ -91,7 +91,7 @@ export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
     return () => ro.disconnect();
   }, [goals.length]);
   return (
-    <div data-testid="inflight-card" style={{
+    <div data-testid="inflight-card" {...cardAttrs} style={{
       height: '100%', boxSizing: 'border-box',
       ...cardSurface(colors),
       padding: space.xxl,

@@ -295,6 +295,7 @@ export function ChatDock() {
       }}
     >
       <div
+        className="pa-chat-dock"
         style={{
           position: 'relative',
           width: narrow ? '100%' : width,
@@ -345,6 +346,7 @@ export function ChatDock() {
             controls), so it takes the mechanic as a standalone style fragment
             rather than the whole component. */}
         <div
+          className="pa-chat-dock-header"
           style={{
             display: 'flex',
             flexWrap: 'wrap',

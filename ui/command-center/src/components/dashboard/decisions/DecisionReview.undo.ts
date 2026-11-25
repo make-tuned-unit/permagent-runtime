@@ -30,7 +30,7 @@ export { UNDO_MS };
  * it. What does not fit stays held and stored: its timer sends it if the page
  * lives on, the next page if it does not.
  */
-const KEEPALIVE_BUDGET = 60 * 1024;
+export const KEEPALIVE_BUDGET = 60 * 1024;
 
 interface Held {
   id: string;

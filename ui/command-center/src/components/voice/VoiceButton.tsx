@@ -198,10 +198,10 @@ export function VoiceButton() {
     state === 'recording'
       ? { bg: alpha(colors.danger, 0.2), fg: colors.danger, border: colors.danger, fgHover: colors.danger }
       : isBusy
-        ? { bg: colors.surfaceHi, fg: colors.textMuted, border: colors.border, fgHover: colors.textMuted }
+        ? { bg: colors.fillSubtle, fg: colors.textMuted, border: colors.border, fgHover: colors.textMuted }
         : isActive
           ? { bg: colors.cyanSoft, fg: colors.cyan, border: alpha(colors.cyan, 0.502), fgHover: colors.cyan }
-          : { bg: colors.surfaceHi, fg: colors.textMuted, border: colors.border, fgHover: colors.text };
+          : { bg: colors.fillSubtle, fg: colors.textMuted, border: colors.border, fgHover: colors.text };
 
   const micTip =
     state === 'idle' ? 'Enable voice (spacebar to talk)'

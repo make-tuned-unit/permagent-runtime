@@ -48,6 +48,29 @@ import { nativeHint } from '../../hooks/nativeMeeting';
 import { useExitFrame } from './meetingMotion';
 import { MeetingStartPopover } from './MeetingStartPopover';
 import { PanelFrame } from './PanelFrame';
+import { SurfaceSignal } from '../common/SurfaceSignal';
+import { feedActivity, useSurfaceMotion } from '../common/useSurfaceMotion';
+
+const isMeetingActivity = (t: { source: string }) => t.source === 'meetings';
+let meetingSeq = 0;
+
+/**
+ * Tell the motion layer when a meeting really starts or stops recording. The
+ * first snapshot (idle or already recording on mount) is a silent baseline;
+ * only a later idle -> live edge is a start, and only a terminal state
+ * (saving / idle) after live is a confirmed stop.
+ */
+function useMeetingActivity(live: boolean, state: string) {
+  const was = useRef<boolean | null>(null);
+  const idRef = useRef(`meeting-${meetingSeq}`);
+  useEffect(() => {
+    if (live && was.current === false) { meetingSeq += 1; idRef.current = `meeting-${meetingSeq}`; }
+    const id = idRef.current;
+    const finished = !live && was.current === true && (state === 'finishing' || state === 'idle');
+    feedActivity({ source: 'meetings', entities: live ? [{ id, revision: 'live' }] : [], ok: true, terminalIds: finished ? [id] : undefined });
+    was.current = live;
+  }, [live, state]);
+}
 import { RecoveredMeetingCardBody, recoveredSummary } from './RecoveredMeetingCard';
 import { openMeeting } from './openMeeting';
 import { anchorFromRect, onNewMeeting, type NewMeetingAnchor } from '../meetings/newMeeting';
@@ -550,7 +573,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const panel: ReactElement | null = (() => {
     if (live) {
       return (
-        <PanelFrame docked={docked} label="Meeting in progress">
+        <PanelFrame docked={docked} label="Meeting in progress" signal>
           <LivePanel
             state={state as 'recording' | 'pausing' | 'paused' | 'stop-unconfirmed' | 'resuming'}
             title={meetingTitle} autoTitle={autoTitle} onTitle={setMeetingTitle}
@@ -678,6 +701,8 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
   const recording = state === 'recording';
   const paused = state === 'paused' || state === 'pausing' || state === 'stop-unconfirmed' || state === 'resuming';
   const railActive = startOpen || meetingsOpen;
+  useMeetingActivity(live, state);
+  const railSignal = useSurfaceMotion('meeting-rail', isMeetingActivity);
   // What the row says about the meeting; the accessible name leads with the same words.
   const railText = recording ? `Recording ${formatElapsed(elapsedSeconds)}`
     : paused ? (pausedTimeKnown === false ? 'Paused' : `Paused ${formatElapsed(elapsedSeconds)}`)
@@ -701,6 +726,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           the accent fill while Start is open, or the library is open in the
           collapsed rail. */}
       <div
+        ref={railSignal as (el: HTMLDivElement | null) => void}
         data-testid="meetings-rail"
         className="pa-meetings-rail"
         style={{
@@ -710,6 +736,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
           position: 'relative',
         }}
       >
+        <SurfaceSignal radius={`${shape.selection}px`} />
         <span
           aria-hidden
           style={{
@@ -765,7 +792,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
                 <span aria-hidden data-call-dot="" style={{ position: 'absolute', top: -2, right: -3, width: 6, height: 6, borderRadius: radius.pill, background: colors.cyan }} />
               </FadePresence>
               {(recording || paused) && (
-                <span aria-hidden data-rec-dot="" style={{
+                <span aria-hidden data-rec-dot="" data-live-dot style={{
                   position: 'absolute', top: -2, right: -3, width: 8, height: 8, borderRadius: radius.pill,
                   background: recording ? colors.dangerStrong : colors.textMutedOnGlass,
                 }} />
@@ -773,7 +800,7 @@ export function MeetingRecorder({ open, dictation = useMeetingDictation }: { ope
             </span>
             {open && (
               <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, textAlign: 'left', lineHeight: 1.2 }}>
-                <span style={{ whiteSpace: 'nowrap' }}>{railText}</span>
+                <span data-live-state style={{ whiteSpace: 'nowrap' }}>{railText}</span>
                 {/* The calendar's quiet line (design 3.5): a meeting with a call link, 2 minutes before to 10 after. */}
                 <FadePresence show={Boolean(call.calendarLine) && !recording && !paused && state !== 'finishing'}>
                   <span data-calendar-line="" style={{ display: 'flex', minWidth: 0, marginRight: -space.xl, fontSize: textSize.micro, fontWeight: 400, color: colors.textMuted, whiteSpace: 'nowrap' }}>

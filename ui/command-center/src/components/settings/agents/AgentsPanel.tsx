@@ -6,7 +6,8 @@
  */
 
 import { useCallback, useEffect, useState, useRef, type CSSProperties } from 'react';
-import { Chip, Details, ListRow, Row, Section } from '../atoms';
+import { Chip, Details, Row, Section } from '../atoms';
+import { ListRow } from '../../common/ListRow';
 import { Button } from '../../common/Button';
 import { Tooltip } from '../../common/Tooltip';
 import { H1 } from '../../common/H1';
@@ -1072,7 +1073,7 @@ function WorkerRow({ worker, activity, onOpen }: {
   const problem = worker.live_state.status === 'unavailable';
   const gate = readAgentGate(worker);
   return (
-    <ListRow
+    <ListRow variant="glass"
       testId={`worker-row-${worker.id}`}
       onOpen={onOpen}
       tone={problem ? 'problem' : 'default'}
@@ -1096,7 +1097,7 @@ function PersonaRow({ persona, onOpen }: { persona: DispatchPersona; onOpen: () 
   const avail = dispatchAvailabilityLabel(persona);
   const gate = readAgentGate(persona);
   return (
-    <ListRow
+    <ListRow variant="glass"
       testId={`persona-row-${persona.key}`}
       onOpen={onOpen}
       icon={<AgentPortrait agentId={persona.key} size={28} />}
@@ -1126,7 +1127,7 @@ function CapabilityRow({
   const { colors } = useTheme();
   // Capabilities are not agents — no detail route; deep-link to Tools instead.
   return (
-    <ListRow
+    <ListRow variant="glass"
       testId={`capability-row-${capability.key}`}
       title={capability.display_name}
       status={

@@ -33,6 +33,7 @@ import { AsOf } from '../common/AsOf';
 import { Button } from '../common/Button';
 import { Chip } from '../common/Chip';
 import { DetailModal } from '../common/DetailModal';
+import { SolidPlane } from '../common/SolidPlane';
 import { EvidenceDigest } from '../dashboard/decisions/EvidenceDigest';
 
 interface CardResponse {
@@ -422,7 +423,7 @@ export function GoalDetailModal({
           Couldn't load this goal.
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
+        <SolidPlane tone="surface" padding={space.xxl} style={{ gap: space.xxl }}>
           {card.description && (
             <div>
               {/* Benchmark follow-up (dagK, Devin plan-first pattern): ruling
@@ -749,7 +750,7 @@ export function GoalDetailModal({
               {cancelError}
             </div>
           )}
-        </div>
+        </SolidPlane>
       )}
     </DetailModal>
   );

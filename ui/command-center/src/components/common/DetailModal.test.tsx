@@ -283,3 +283,18 @@ it('sets --pa-origin from the pressed trigger, not from document.activeElement (
     trigger.remove();
   }
 });
+
+it('over the native material the header, body and footer wear the modal veil; elsewhere they stay plain', () => {
+  const header = () => dialog().querySelector('button[aria-label="Close"]')!.parentElement as HTMLElement;
+  render(<DetailModal title="Veil" onClose={vi.fn()} footer={<span>f</span>}>b</DetailModal>);
+  expect(header().style.background).toBe('');
+  act(() => root.unmount());
+  root = createRoot(container);
+  document.documentElement.classList.add('native-vibrancy');
+  try {
+    render(<DetailModal title="Veil" onClose={vi.fn()} footer={<span>f</span>}>b</DetailModal>);
+    expect(header().style.background).toContain('--glass-modal-veil');
+  } finally {
+    document.documentElement.classList.remove('native-vibrancy');
+  }
+});
