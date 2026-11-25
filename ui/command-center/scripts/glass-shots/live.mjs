@@ -1,0 +1,399 @@
+// Live-containers recorder (2026-11-24): videos of the motion layer, the honest
+// end states, screenshots in every theme and accessibility mode, and the idle
+// proof, all on FIXTURE data against the isolated hub run.sh boots.
+//
+//   GLASS_SCRIPT=live.mjs run.sh <out-dir> --port N --out-dist D [--only videos|shots|idle] [--scenario a,b]
+//
+// Nothing here touches production code: the API answers (dashboard, insights,
+// decisions, answers, evidence) are served by Playwright routes from the
+// `fx` object below, and the events socket is mocked so a decision can arrive
+// on cue. Never point this at the owner's hub: port 3001 is refused.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? d : (process.argv[i + 1]?.startsWith('--') || process.argv[i + 1] === undefined ? true : process.argv[i + 1]); };
+const PORT = String(arg('port', '3077'));
+const BASE = `http://127.0.0.1:${PORT}`;
+if (PORT === '3001') { console.error('Refusing :3001.'); process.exit(2); }
+const ROOT = arg('root', `${process.env.HOME}/Developer/.permagent-glass-scratch/root`);
+const OUT = path.resolve(String(arg('out', 'live-out')));
+const ONLY = arg('only', 'all');
+const SCEN = arg('scenario', null);
+const W = 1280, H = 800;
+
+function loadPlaywright() {
+  const cache = `${process.env.HOME}/Library/Caches/ms-playwright`;
+  const installed = fs.existsSync(cache) ? fs.readdirSync(cache).filter(d => d.startsWith('webkit-')).map(d => d.slice(7)) : [];
+  const candidates = [process.env.PW_CORE, path.join(here, '../../node_modules/playwright-core'), `${process.env.HOME}/Developer/.permagent-glass-scratch/pw/node_modules/playwright-core`].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      const rev = JSON.parse(fs.readFileSync(path.join(dir, 'browsers.json'), 'utf8')).browsers.find(b => b.name === 'webkit')?.revision;
+      if (rev && installed.includes(rev)) return createRequire(import.meta.url)(dir);
+    } catch { /* next */ }
+  }
+  console.error('No playwright-core matches an installed WebKit.'); process.exit(3);
+}
+const { webkit } = loadPlaywright();
+const token = JSON.parse(fs.readFileSync(path.join(ROOT, 'secrets/daemon_token.json'), 'utf8')).token;
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+
+// ---- fixtures ------------------------------------------------------------------------------
+
+const DECISIONS = {
+  review: () => ({
+    id: 'dec-offline', kind: 'approve_review', goal_id: 'goal-offline', project_id: 'proj-harbor', tier: 2,
+    headline: 'Offline mode is ready for your review', detail: '', payload: {}, rank: 1, status: 'open',
+    answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+    created_at: ago(190), resolved_at: null, goal_title: 'Offline mode for Harbor Notes',
+    summary: 'Aria finished offline mode. Harbor Notes now opens your last notes without a connection and syncs when it is back.',
+    effects: { approve: 'Marks the goal done and hands the work off.', reject: 'Sends the work back for another attempt.' },
+  }),
+  shell: () => ({
+    id: 'dec-shell', kind: 'tool_approval', goal_id: null, project_id: null, tier: 2,
+    headline: 'Allow Aria to run a shell command', detail: '',
+    payload: { tool_name: 'developer__shell', input: { command: 'rm -rf build/cache && npm run build -- --production' } },
+    rank: 2, status: 'open', answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+    created_at: ago(42), resolved_at: null,
+    summary: 'Aria wants to clear the build cache and rebuild so the export fix can be checked against a clean build. It only touches the build folder inside Harbor Notes.',
+  }),
+  lantern: () => ({
+    id: 'dec-lantern', kind: 'approve_review', goal_id: 'goal-lantern', project_id: 'proj-lantern', tier: 2,
+    headline: 'Lantern Cafe opening hours page is ready', detail: '', payload: {}, rank: 3, status: 'open',
+    answer: null, answer_note: null, answer_choice_id: null, answer_input: null, acted_by: null,
+    created_at: ago(8), resolved_at: null, goal_title: 'Opening hours page',
+    summary: 'Aria built the opening hours page from the cafe notes.',
+  }),
+};
+const EVIDENCE = {
+  'proj-harbor/goal-offline': {
+    commits: ['a1b2c3d Add offline cache for notes', '9f8e7d6 Sync queue when back online'], diffstat: ' 3 files changed', files_changed: 3, insertions: 212, deletions: 18,
+    worker_summary: 'Added an offline cache and a sync queue. Notes written offline are kept in order and sent when the connection returns.',
+    verdict: { evidence_digest: {
+      version: 1, goal_id: 'goal-offline', goal_title: 'Offline mode', started_at: ago(200), finished_at: ago(195),
+      checks_summary: { passed_count: 4, total_count: 4, tests_run: 412, one_line: 'All 4 automated checks passed (412 tests)' },
+      verifier_summary: 'The verifier confirmed offline notes survive a restart and sync once.',
+      costs: { cost_usd: 1.42, attempt_count: 1 }, checks: [], diff: { files_changed: 3, insertions: 212, deletions: 18, per_file: [] }, out_of_path_files: [],
+      verifier: { status: 'pass', rationale: '', model: 'fixture' },
+      independent_review: { decision: 'passed', mode: 'code', one_line: 'An independent reviewer approved the change.', reviewer: 'fixture', reviewer_family: 'x', worker_family: 'y', cross_family: true, source: 'fixture', lenses: [], checked: '', findings: [] },
+    } },
+  },
+};
+
+function makeFx(over = {}) {
+  return { running: [], fail: false, decisions: [], digest: [], answer: 'ok', answerDelayMs: 0, answers: [], ...over };
+}
+const session = (id, title, min = 7) => ({ id, title, started_at: ago(min), state: 'thinking', progress: Math.min(0.95, min / 5) });
+const FINISHED = [{ id: 'f1', title: 'Weekly inbox scan', projectId: null }];
+
+async function install(ctx, fx) {
+  await ctx.route('**/api/dashboard', async route => {
+    if (fx.fail) return route.abort('failed');
+    const active = fx.running.length;
+    return route.fulfill({ json: {
+      agent: { name: 'Aria', state: active ? 'thinking' : 'idle', active_count: active, summary: '' },
+      stats: { sessions_today: 3, sessions_total: 14, memory_count: 40, memory_delta_today: 0 },
+      in_flight: fx.running, recent: [],
+    } });
+  });
+  await ctx.route('**/api/dashboard/insights', route => {
+    const open = fx.decisions.filter(d => d.status === 'open');
+    return route.fulfill({ json: {
+      todayFocus: { top: open[0] ? { kind: 'decision', refId: open[0].id, projectId: open[0].project_id, title: open[0].headline, reason: 'the oldest decision waiting' } : null, runnersUp: [] },
+      overnightDigest: { finished: fx.digest, stalledNew: [], newDecisions: [], newMemories: 0, quiet: fx.digest.length === 0 },
+      fleetKpis: { projectCount: 3, activeGoalCount: 2, stalledGoalCount: 0, pendingDecisionCount: open.length, sessionsToday: 3 },
+      stalledPatterns: [], projectHealthGrid: [],
+    } });
+  });
+  await ctx.route(/\/api\/decisions(\?.*)?$/, route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const open = fx.decisions.filter(d => d.status === 'open');
+    return route.fulfill({ json: {
+      items: open, summary: { total_pending: open.length, handled_count: 0, goals_in_flight: 1, goals_needing_attention: 0, oldest_pending_at: open.at(-1)?.created_at ?? null },
+      attentionGoals: [], ownerReviews: [],
+    } });
+  });
+  await ctx.route(/\/api\/decisions\/[^/]+\/answer$/, async route => {
+    const id = route.request().url().match(/decisions\/([^/]+)\/answer/)[1];
+    fx.answers.push(id);
+    if (fx.answerDelayMs) await wait(fx.answerDelayMs);
+    const d = fx.decisions.find(x => x.id === id) ?? DECISIONS.review();
+    switch (fx.answer) {
+      case 'ok': case 'effect_error': {
+        const resolved = { ...d, status: 'answered', answer: 'approve', resolved_at: new Date().toISOString() };
+        fx.decisions = fx.decisions.filter(x => x.id !== id);
+        return route.fulfill({ json: { decision: resolved, effect: fx.answer === 'ok' ? 'Handed off to the Harbor Notes branch.' : null, effectError: fx.answer === 'effect_error' ? 'Export failed: the disk is full.' : null } });
+      }
+      case 'reviewing': return route.fulfill({ status: 202, json: { decision: d, review: null } });
+      case 'refused': return route.fulfill({ status: 422, json: { decision: d, refused: true, reason: 'That change touches a protected path, so it cannot be approved from here.' } });
+      case 'conflict': return route.fulfill({ status: 409, contentType: 'text/plain', body: 'Decision already resolved (status: answered)' });
+      default: return route.abort('failed');
+    }
+  });
+  await ctx.route(/\/api\/projects\/([^/]+)\/cards\/([^/]+)$/, route => {
+    const m = route.request().url().match(/projects\/([^/]+)\/cards\/([^/?]+)/);
+    const ev = EVIDENCE[`${m[1]}/${m[2]}`];
+    if (!ev) return route.fulfill({ status: 404, json: { error: 'not found' } });
+    return route.fulfill({ json: { metadataJson: { dispatch_evidence: ev } } });
+  });
+}
+
+// The events socket: a mock the scenario can push to. A real connection is never made.
+async function mockEvents(page, hub) {
+  await page.routeWebSocket(/\/events/, ws => { hub.sockets.push(ws); });
+}
+const pushEvent = (hub, type) => { for (const s of hub.sockets) try { s.send(JSON.stringify({ type, timestamp: new Date(Date.now() + 1000).toISOString(), payload: {} })); } catch { /* closed */ } };
+
+async function installMaterial(page, theme) {
+  const backdrop = theme === 'silver' ? 'bright' : 'dark';
+  const img = 'data:image/jpeg;base64,' + fs.readFileSync(path.join(here, 'backdrops', `${backdrop}.jpg`)).toString('base64');
+  const light = theme === 'silver';
+  await page.evaluate(([img, light]) => {
+    const root = document.documentElement;
+    root.classList.add('native-vibrancy');
+    root.style.background = 'transparent'; document.body.style.background = 'transparent';
+    let el = document.getElementById('__glass_backdrop');
+    if (!el) { el = document.createElement('div'); el.id = '__glass_backdrop'; document.body.prepend(el); }
+    el.style.cssText = `position:fixed;inset:-80px;z-index:-1;pointer-events:none;background:url(${img}) center/cover;filter:blur(34px) saturate(1.9);`;
+    let tint = document.getElementById('__glass_tint');
+    if (!tint) { tint = document.createElement('div'); tint.id = '__glass_tint'; document.body.prepend(tint); }
+    tint.style.cssText = `position:fixed;inset:0;z-index:-1;pointer-events:none;background:${light ? 'rgba(244,246,250,0.52)' : 'rgba(24,26,32,0.46)'};`;
+  }, [img, light]);
+}
+
+const browser = await webkit.launch();
+fs.mkdirSync(OUT, { recursive: true });
+const manifest = { when: new Date().toISOString(), sha: process.env.GLASS_SHA || '', videos: [], shots: [], idle: null, notes: [] };
+
+/** A fresh context + page on Home with the fixture `fx`. */
+async function open({ theme = 'dark', reduceMotion = false, reduceTransparency = false, contrast = false, video = null, fx, clock = false, material = true }) {
+  const t0 = Date.now();
+  const ctx = await browser.newContext({
+    viewport: { width: W, height: H }, deviceScaleFactor: video ? 1 : 2,
+    colorScheme: theme === 'silver' ? 'light' : 'dark',
+    ...(reduceMotion ? { reducedMotion: 'reduce' } : {}),
+    ...(contrast ? { contrast: 'more' } : {}),
+    ...(video ? { recordVideo: { dir: video, size: { width: W, height: H } } } : {}),
+  });
+  await ctx.addInitScript(([t, th, rm, rt]) => { try {
+    localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', th);
+    localStorage.setItem('permagent-reduce-motion', String(rm)); if (rt) localStorage.setItem('permagent-reduce-transparency', 'true');
+    localStorage.removeItem('permagent.decisions.held.v1');
+  } catch {} }, [token, theme, reduceMotion, reduceTransparency]);
+  await install(ctx, fx);
+  const page = await ctx.newPage();
+  const hub = { sockets: [] };
+  page.on('pageerror', e => console.log('  pageerror:', String(e).slice(0, 160)));
+  page.on('console', m => { if (m.type() === 'error') console.log('  console.error:', m.text().slice(0, 200)); });
+  await mockEvents(page, hub);
+  if (clock) await page.clock.install();
+  await page.goto(`${BASE}/ui/`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(3500);
+  for (const re of [/^Done$/, /^Close/, /^Dismiss/]) { const b = page.getByRole('button', { name: re }).first(); if (await b.isVisible().catch(() => false)) await b.click().catch(() => {}); }
+  await page.getByRole('button', { name: /^Home\b/ }).first().click({ timeout: 3000 }).catch(() => {});
+  if (material) await installMaterial(page, theme);
+  await page.waitForTimeout(600);
+  return { ctx, page, hub, readyAt: (Date.now() - t0) / 1000 };
+}
+// fastForward fires each due timer once: a poll lands at once instead of replaying 15 s of frames.
+const poll = async (page) => { await page.clock.fastForward(15_000); await page.waitForTimeout(150); };
+
+// ---- scenarios -------------------------------------------------------------------------------
+
+const approveBtn = (page, headline) => page.getByRole('button', { name: new RegExp(`^(Accept work|Allow|Approve)[^:]*: ${headline}`) }).first();
+const SCENARIOS = {
+  // idle -> running -> stale -> recovered
+  lifecycle: {
+    fx: () => makeFx({ digest: FINISHED }), clock: true,
+    run: async (page, fx) => {
+      await page.waitForTimeout(1200);                         // idle
+      fx.running = [session('s1', 'Research three cafe POS systems', 3)]; await poll(page); await page.waitForTimeout(1600); // running
+      fx.fail = true; await poll(page); await page.waitForTimeout(2200);                                                    // stale
+      fx.fail = false; await poll(page); await page.waitForTimeout(1800);                                                   // recovered
+    },
+  },
+  // a decision arriving
+  arrive: {
+    fx: () => makeFx({ decisions: [DECISIONS.review()], digest: FINISHED }),
+    run: async (page, fx, hub) => {
+      await page.waitForTimeout(1500);
+      fx.decisions = [...fx.decisions, DECISIONS.shell()]; pushEvent(hub, 'decision_created'); await page.waitForTimeout(2200);
+    },
+  },
+  // approve, then Undo
+  undo: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()] }),
+    run: async (page, fx) => {
+      await page.waitForTimeout(1200);
+      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(1900);
+      await page.getByRole('button', { name: /^Undo$/ }).click(); await page.waitForTimeout(1500);
+    },
+  },
+  // approve -> receipt on confirmation
+  receipt: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'ok' }),
+    run: async (page) => {
+      await page.waitForTimeout(1000);
+      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
+    },
+  },
+  effect_error: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'effect_error' }),
+    run: async (page) => {
+      await page.waitForTimeout(1000);
+      await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(2200);
+    },
+  },
+  reviewing: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'reviewing' }),
+    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+  },
+  refused: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'refused' }),
+    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+  },
+  conflict: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], answer: 'conflict' }),
+    run: async (page) => { await page.waitForTimeout(800); await approveBtn(page, 'Offline mode').click(); await page.waitForTimeout(5700); await page.waitForTimeout(1800); },
+  },
+  // the cursor light on a card
+  light: {
+    fx: () => makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()] }),
+    run: async (page) => {
+      await page.waitForTimeout(1000);
+      const box = await page.locator('[data-testid="waiting-tile-dec-offline"]').boundingBox();
+      await page.mouse.move(box.x - 30, box.y + box.height / 2);
+      await page.mouse.move(box.x + 30, box.y + 26, { steps: 8 });
+      await page.mouse.move(box.x + box.width - 40, box.y + 30, { steps: 24 });
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height - 30, { steps: 18 });
+      await page.waitForTimeout(700);
+      await page.mouse.move(box.x + box.width + 60, box.y + 10, { steps: 6 });
+      await page.waitForTimeout(700);
+    },
+  },
+};
+
+async function videos() {
+  const names = SCEN ? String(SCEN).split(',') : Object.keys(SCENARIOS);
+  for (const name of names) for (const reduceMotion of [false, true]) {
+    const s = SCENARIOS[name]; if (!s) continue;
+    const tmp = path.join(OUT, '_video'); fs.mkdirSync(tmp, { recursive: true });
+    const fx = s.fx();
+    const { ctx, page, hub, readyAt } = await open({ video: tmp, fx, reduceMotion, clock: s.clock });
+    try { await s.run(page, fx, hub); } catch (e) { manifest.notes.push(`${name}${reduceMotion ? ' (reduced)' : ''}: ${String(e.message).split('\n')[0]}`); console.log('  FAIL', name, String(e.message).split('\n')[0]); }
+    const vp = await page.video().path();
+    await ctx.close();
+    const dest = path.join(OUT, 'videos', `${name}.${reduceMotion ? 'reduced' : 'normal'}.webm`);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    // The recording starts with the page load; keep only the scenario.
+    try { execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(Math.max(0, readyAt - 0.2).toFixed(2)), '-i', vp, '-c:v', 'libvpx', '-b:v', '1500k', '-an', dest]); fs.rmSync(vp); }
+    catch (e) { fs.renameSync(vp, dest); manifest.notes.push(`${name}: not trimmed (${String(e.message).slice(0, 80)})`); }
+    manifest.videos.push(path.relative(OUT, dest)); console.log('  video', dest);
+  }
+  fs.rmSync(path.join(OUT, '_video'), { recursive: true, force: true });
+}
+
+// ---- screenshots -----------------------------------------------------------------------------
+
+async function shoot(page, theme, id) {
+  await page.evaluate(() => document.querySelectorAll('*').forEach(e => { if (e.scrollTop > 0) e.scrollTop = 0; }));
+  await page.waitForTimeout(350);
+  const file = path.join(OUT, 'shots', theme, `${id}.png`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  await page.screenshot({ path: file });
+  manifest.shots.push(path.relative(OUT, file)); console.log('  shot', theme, id);
+}
+async function shots() {
+  for (const theme of ['dark', 'aurora', 'silver']) {
+    // resting: running work AND a decision; pending: an approval held; error: the follow-up failed
+    let fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell(), DECISIONS.lantern()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED, answer: 'effect_error' });
+    let o = await open({ theme, fx });
+    await shoot(o.page, theme, 'resting');
+    await approveBtn(o.page, 'Offline mode').click(); await o.page.waitForTimeout(900);
+    await shoot(o.page, theme, 'pending');
+    await o.page.waitForTimeout(5400); await o.page.waitForTimeout(500);
+    await shoot(o.page, theme, 'error-effect');
+    await o.ctx.close();
+    // the hero in each of its other phases: working, stale, no longer active
+    fx = makeFx({ running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED });
+    o = await open({ theme, fx, clock: true });
+    await o.page.waitForTimeout(300);
+    await shoot(o.page, theme, 'hero-working');
+    fx.fail = true; await poll(o.page); await o.page.waitForTimeout(600);
+    await shoot(o.page, theme, 'error-stale');
+    fx.fail = false; fx.running = []; await poll(o.page); await o.page.waitForTimeout(600);
+    await shoot(o.page, theme, 'hero-stopped');
+    await o.ctx.close();
+    // opaque: Reduce Transparency
+    fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED });
+    o = await open({ theme, fx, reduceTransparency: true });
+    await shoot(o.page, theme, 'opaque');
+    await o.ctx.close();
+  }
+  // Increase Contrast for Home, and Reduce Transparency on aurora/silver covered above
+  for (const theme of ['dark', 'silver']) {
+    const fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], running: [session('s1', 'Research three cafe POS systems', 3)], digest: FINISHED });
+    const o = await open({ theme, fx, contrast: true });
+    await shoot(o.page, theme, 'increase-contrast');
+    await o.ctx.close();
+  }
+}
+
+// ---- idle proof ------------------------------------------------------------------------------
+
+async function idle(anim, WINDOW_MS) {
+  const fx = makeFx({ decisions: [DECISIONS.review(), DECISIONS.shell()], digest: FINISHED });
+  const ctx = await browser.newContext({ viewport: { width: W, height: H } });
+  await ctx.addInitScript(([t, anim]) => { try { localStorage.setItem('permagent-daemon-token', t); localStorage.setItem('permagent-theme', 'dark'); localStorage.setItem('permagent-idle-anim', anim); localStorage.removeItem('permagent.decisions.held.v1'); } catch {}
+    const w = window; w.__idle = { raf: 0, setInterval: [], setTimeout: 0, rafAt: [], rafStacks: {}, on: false };
+    const raf = w.requestAnimationFrame.bind(w); w.requestAnimationFrame = cb => { if (w.__idle.on) { w.__idle.raf++; const st = (new Error().stack || '').split('\n').slice(1, 6).map(l => l.replace(/https?:\/\/[^/]+\/ui\//, '').trim()).join(' <- '); w.__idle.rafStacks[st] = (w.__idle.rafStacks[st] || 0) + 1; } return raf(cb); };
+    const si = w.setInterval.bind(w); w.setInterval = (cb, ms, ...a) => { w.__idle.setInterval.push({ ms, during: w.__idle.on }); return si(cb, ms, ...a); };
+    const st = w.setTimeout.bind(w); w.setTimeout = (cb, ms, ...a) => { if (w.__idle.on) w.__idle.setTimeout++; return st(cb, ms, ...a); };
+  }, [token, anim]);
+  await install(ctx, fx);
+  const page = await ctx.newPage();
+  await page.routeWebSocket(/\/events/, () => {});
+  await page.goto(`${BASE}/ui/`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(5000);
+  await page.getByRole('button', { name: /^Home\b/ }).first().click({ timeout: 3000 }).catch(() => {});
+  await page.waitForTimeout(5000); // settle: past the first-reveal stagger and every entrance
+  const sample = () => page.evaluate(() => ({
+    animations: document.getAnimations().map(a => ({ name: a.animationName ?? a.transitionProperty ?? a.constructor.name, target: (a.effect?.target?.className?.toString?.() || a.effect?.target?.tagName || '').slice(0, 60), state: a.playState })),
+    signals: document.querySelectorAll('[data-signal]').length,
+    raf: window.__idle.raf, timeouts: window.__idle.setTimeout,
+  }));
+  const before = await sample();
+  await page.evaluate(() => { window.__idle.on = true; });
+  await page.waitForTimeout(WINDOW_MS / 2);
+  const mid = await sample();
+  await page.waitForTimeout(WINDOW_MS / 2);
+  const after = await sample();
+  const stats = await page.evaluate(() => window.__idle);
+  await ctx.close();
+  const running = a => a.animations.filter(x => x.state === 'running');
+  manifest.idle = manifest.idle ?? {};
+  manifest.idle[anim] = {
+    windowMs: WINDOW_MS,
+    runningAnimationsBefore: running(before).length, runningAnimationsMid: running(mid).length, runningAnimationsAfter: running(after).length,
+    runningAnimationDetail: running(after),
+    dataSignalElements: after.signals,
+    rafCallbacksInWindow: stats.raf, rafSources: stats.rafStacks,
+    setIntervalCreatedInWindow: stats.setInterval.filter(x => x.during).length,
+    setIntervalCreatedBeforeWindow: stats.setInterval.filter(x => !x.during).map(x => x.ms),
+    setTimeoutCallsInWindow: stats.setTimeout,
+  };
+  console.log('  idle', anim, JSON.stringify(manifest.idle[anim]));
+}
+
+if (ONLY === 'all' || ONLY === 'videos') await videos();
+if (ONLY === 'all' || ONLY === 'shots') await shots();
+if (ONLY === 'all' || ONLY === 'idle') { await idle('still', Number(arg('idle-ms', 60_000))); await idle('breathing', 15_000); }
+await browser.close();
+const mp = path.join(OUT, 'manifest.json');
+let prev = {}; try { prev = JSON.parse(fs.readFileSync(mp, 'utf8')); } catch { /* first run */ }
+fs.writeFileSync(mp, JSON.stringify({ ...prev, ...manifest, videos: [...new Set([...(prev.videos ?? []), ...manifest.videos])], shots: [...new Set([...(prev.shots ?? []), ...manifest.shots])], idle: { ...(prev.idle ?? {}), ...(manifest.idle ?? {}) }, notes: [...(prev.notes ?? []), ...manifest.notes] }, null, 1));
+console.log(`done -> ${OUT}`);

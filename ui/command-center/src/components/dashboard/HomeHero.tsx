@@ -163,6 +163,13 @@ function Row({ children }: { children: ReactNode }) {
   return <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xl, flexWrap: 'wrap' }}>{children}</div>;
 }
 
+/** "Last confirmed just now" / "Last confirmed 3m ago". */
+function lastConfirmed(lastOkAt: number | null, now: number): string {
+  if (!lastOkAt) return 'It has not been confirmed in a while';
+  const when = elapsedShort(new Date(lastOkAt).toISOString(), now);
+  return `Last confirmed ${when === 'just now' ? when : `${when} ago`}`;
+}
+
 function WorkingLead({ lead, stale, lastOkAt, now, progress, onOpenSession, agentName }: HomeHeroViewProps & { lead: Extract<HeroLead, { kind: 'working' }> }) {
   const { colors } = useTheme();
   const first = lead.sessions[0];
@@ -173,7 +180,7 @@ function WorkingLead({ lead, stale, lastOkAt, now, progress, onOpenSession, agen
       <h3 data-testid="home-hero-headline" style={headline(colors)}>{first.title}</h3>
       <p data-testid="home-hero-detail" style={{ margin: `${space.md}px 0 0`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: stale ? colors.warning : colors.textMuted, maxWidth: 760, ...tabularNums }}>
         {stale
-          ? `${agentName}'s hub is not answering. Last confirmed ${lastOkAt ? elapsedShort(new Date(lastOkAt).toISOString(), now) : 'a while'} ago, so I can't say whether this is still running.`
+          ? `${agentName}'s hub is not answering. ${lastConfirmed(lastOkAt, now)}, so I can't say whether this is still running.`
           : `Started ${elapsedShort(first.started_at, now)} ago. The hub has seen it active within the last 2 minutes.`}
         {more > 0 && !stale ? ` ${more} more ${more === 1 ? 'is' : 'are'} running too.` : ''}
       </p>
@@ -203,6 +210,18 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
               {b.scope.map((l, i) => <div key={i}>{l}</div>)}
             </Plate>
           )}
+          {b.consequences.length > 0 && (
+            <div data-testid="home-hero-consequences" style={{ marginTop: space.lg }}>
+              <Label>If you choose</Label>
+              <div style={{ display: 'grid', gap: space.sm }}>
+                {b.consequences.map(c => (
+                  <div key={c.label} style={{ fontFamily: font.body, fontSize: textSize.small, lineHeight: 1.45, color: colors.textMuted, overflowWrap: 'anywhere' }}>
+                    <span style={{ color: colors.text, fontWeight: 600 }}>{c.label}</span> {c.effect}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         <div>
           <Label>Verified result</Label>
@@ -220,18 +239,6 @@ function DecisionLead({ lead, evidence, evidenceLoading, now, onReview }: HomeHe
           )}
         </div>
       </div>
-      {b.consequences.length > 0 && (
-        <div data-testid="home-hero-consequences" style={{ marginTop: space.xl }}>
-          <Label>What each choice does</Label>
-          <div style={{ display: 'grid', gap: space.sm }}>
-            {b.consequences.map(c => (
-              <div key={c.label} style={{ fontFamily: font.body, fontSize: textSize.small, lineHeight: 1.45, color: colors.textMuted, overflowWrap: 'anywhere' }}>
-                <span style={{ color: colors.text, fontWeight: 600 }}>{c.label}</span> {c.effect}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
       <Row>
         <Button colors={colors} type="button" variant="primary" size="large" flashSuccess={false}
           aria-label={`Review: ${b.headline}`} onClick={() => onReview(b.id)}>Review</Button>

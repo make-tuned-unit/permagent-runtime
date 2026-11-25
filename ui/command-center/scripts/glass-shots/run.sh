@@ -51,5 +51,7 @@ TOK="$(python3 -c "import json;print(json.load(open('$ROOT/secrets/daemon_token.
 # Wizard surfaces stub /config/startup themselves; everything else needs setup done.
 curl -fsS -X POST -H "Authorization: Bearer $TOK" -H 'Content-Type: application/json' \
   -d '{"key":"wizard_complete","value":true,"is_secret":false}' "http://127.0.0.1:$PORT/config/upsert" >/dev/null
-GLASS_SHA="$(git -C "$CC" rev-parse --short HEAD 2>/dev/null || true)" node "$HERE/shots.mjs" --out "$OUT" --port "$PORT" --root "$ROOT" ${PASS[@]+"${PASS[@]}"}
-node "$HERE/contact.mjs" "$OUT"
+# GLASS_SCRIPT=live.mjs runs the live-containers recorder (videos, states, idle proof) on the same isolated hub.
+SCRIPT="${GLASS_SCRIPT:-shots.mjs}"
+GLASS_SHA="$(git -C "$CC" rev-parse --short HEAD 2>/dev/null || true)" node "$HERE/$SCRIPT" --out "$OUT" --port "$PORT" --root "$ROOT" ${PASS[@]+"${PASS[@]}"}
+[[ "$SCRIPT" == "shots.mjs" ]] && node "$HERE/contact.mjs" "$OUT" || true

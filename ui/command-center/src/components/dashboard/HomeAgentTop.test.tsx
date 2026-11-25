@@ -121,6 +121,9 @@ describe('Home agent top: data present', () => {
     expect(q('home-briefing')!.textContent).toContain("Can't confirm");
     expect(q('home-hero-detail')!.textContent).toContain('Last confirmed 3m ago');
     expect(q('home-hero-detail')!.textContent).toContain("can't say whether this is still running");
+    render(dash({ in_flight: [{ id: 's1', title: 'T', started_at: ago(7), state: 'thinking', progress: 0.5 }] }), insights(), { stale: true, lastOkAt: NOW - 5_000 });
+    expect(q('home-hero-detail')!.textContent).toContain('Last confirmed just now,');
+    expect(q('home-hero-detail')!.textContent).not.toContain('just now ago');
     expect(q('home-hero-detail')!.textContent).not.toContain('active within');
   });
 
