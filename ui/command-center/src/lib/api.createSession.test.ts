@@ -31,7 +31,9 @@ describe('api.sendReply origin', () => {
     vi.stubGlobal('window', { location: { hash: '', pathname: '/', search: '' } });
     vi.stubGlobal('localStorage', { getItem: () => 'tok-test', setItem: () => undefined });
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
   it('says composed unless the caller says typed, and keeps attached text out of the first block', async () => {
     const fetchMock = mockFetchOk({ request_id: 'r' });
