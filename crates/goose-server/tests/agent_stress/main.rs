@@ -27,3 +27,16 @@ fn arm_side_effect_gate() {
 mod common;
 
 mod selftest;
+
+mod concierge;
+mod council;
+mod financier;
+mod forecaster;
+mod goal_engine;
+mod initiative;
+mod meetings;
+mod playbook;
+mod scheduler;
+mod steward;
+mod strix;
+mod watcher;
