@@ -9,6 +9,7 @@
  * can and cannot show is said in words: the total covers every statement in
  * the window, the lines below are the recent ones the hub returned.
  */
+import type { CSSProperties } from 'react';
 import type { ThemeColors } from '../../styles/tokens';
 import { font, radius, space, tabularNums, type, duration, ease } from '../../styles/tokens';
 import { ChangedValue } from '../common/ChangedValue';
@@ -57,6 +58,7 @@ export function CategoryBreakdown({
               data-pa-card=""
               data-testid={`finance-category-${c.category}`}
               aria-expanded={on}
+              data-selected={on ? 'true' : undefined}
               aria-controls="finance-category-evidence"
               aria-label={`${c.category}: ${fmt(c.amount)}, ${pctLabel(share)} of spend. ${on ? 'Hide' : 'Show'} the lines behind it`}
               onClick={() => onToggle(c.category)}
@@ -64,11 +66,14 @@ export function CategoryBreakdown({
               style={{
                 textAlign: 'left', cursor: 'pointer', font: 'inherit', color: colors.text,
                 padding: `${space.lg}px ${space.xl}px`, borderRadius: radius.lg, minWidth: 0,
-                background: on ? colors.fillSubtle : colors.surface,
-                border: `1px solid ${on ? colors.cyan : colors.border}`,
-                boxShadow: on ? `inset 0 0 0 1px ${colors.cyan}` : undefined,
+                // Selected reads in every theme: a stronger fill plus a 2px ring in the
+                // accent's text-grade ink (silver's pale cyan fill alone was invisible).
+                '--pa-sel-fill': colors.fillActive,
+                background: on ? colors.fillActive : colors.surface,
+                border: `1px solid ${on ? colors.accentText : colors.border}`,
+                boxShadow: on ? `inset 0 0 0 1px ${colors.accentText}` : undefined,
                 display: 'flex', flexDirection: 'column', alignItems: 'stretch', justifyContent: 'flex-start', gap: space.sm,
-              }}
+              } as CSSProperties}
             >
               <span style={{ ...type.label, color: colors.textMuted, textAlign: 'left' }}>{c.category}</span>
               <span style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md }}>

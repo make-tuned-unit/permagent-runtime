@@ -103,13 +103,17 @@ html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
   background: var(--glass-card) !important;
   box-shadow: var(--glass-card-shadow) !important;
 }
-html.native-vibrancy [data-pa-card]:not([aria-pressed='true']),
+html.native-vibrancy [data-pa-card]:not([aria-pressed='true']):not([data-selected='true']),
 html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
   border-color: transparent !important;
 }
 html.native-vibrancy [data-pa-card],
 html.native-vibrancy .pa-home-cell [data-home-card-body] > * {
   border-radius: var(--pa-glass-card-radius) !important;
+}
+/* A selected card (a chip-card that is a toggle): its stronger fill sits over the glass. */
+html.native-vibrancy [data-pa-card][data-selected='true'] {
+  background: linear-gradient(var(--pa-sel-fill), var(--pa-sel-fill)), var(--glass-card) !important;
 }
 /* The slab: a grouped plane (a settings group, a nav, an empty-state hero). */
 html.native-vibrancy [data-pa-slab] {
