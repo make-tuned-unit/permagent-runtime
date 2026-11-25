@@ -121,12 +121,14 @@ mod tests {
                 display_name: "Council".into(),
                 state: HealthState::Failing,
                 reason: "refused: over budget".into(),
+                class_key: "over_budget".into(),
             },
             NoticeItem {
                 agent_id: "scheduler".into(),
                 display_name: "Scheduler".into(),
                 state: HealthState::Paused,
                 reason: "paused after 3 failures".into(),
+                class_key: String::new(),
             },
         ])
         .unwrap();
