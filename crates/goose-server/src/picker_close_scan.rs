@@ -124,7 +124,7 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
     // From here it IS the Financier: Opus reads the survivors, one pick or
     // none, then the exit check on open holdings.
     announce_judgement("working");
-    let mut health = HealthOutcome::NothingDue;
+    let health: HealthOutcome;
     let pick = match started {
         Err(e) => {
             health = scan_failure(&e.to_string());

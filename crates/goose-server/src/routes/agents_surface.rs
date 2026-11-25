@@ -749,8 +749,8 @@ fn pipelines_health(
     PIPELINES
         .iter()
         .map(|(id, display_name)| PipelineHealth {
-            id: *id,
-            display_name: *display_name,
+            id,
+            display_name,
             health: health_for(id, inputs, flags, now),
         })
         .collect()

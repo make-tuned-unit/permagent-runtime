@@ -417,7 +417,6 @@ fn parse_message_metadata(id: &str, thread_id: &str, json: &str) -> Option<Inbox
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use permagent::agent_health::{build_view, ErrorClass, HealthRow, HealthState, LiveFacts};
 
     /// The live state: enabled, never produced a card, never connected. No
