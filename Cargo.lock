@@ -7551,6 +7551,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "urlencoding",
  "utoipa 4.2.3",

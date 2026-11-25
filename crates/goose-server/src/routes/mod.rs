@@ -14,6 +14,7 @@ pub mod brain;
 pub mod browser_act;
 pub mod browser_content;
 pub mod browser_state;
+pub mod captures;
 pub mod cards;
 pub mod coding_session;
 pub mod config_management;
@@ -210,6 +211,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(brain::routes(state.clone()))
         .merge(people::routes(state.clone()))
         .merge(inbox::routes(state.clone()))
+        .merge(captures::routes(state.clone()))
         .merge(dashboard::routes(state.clone()))
         .merge(dashboard_cards::routes(state.clone()))
         .merge(council::routes(state.clone()))

@@ -13,6 +13,11 @@ struct PermagentApp: App {
 
     init() {
         #if DEBUG
+        // UI-test hook: start from an empty Capture store (the App Group
+        // container can outlive an uninstall on the simulator).
+        if ProcessInfo.processInfo.arguments.contains("--capture-reset-store") {
+            if let store = CaptureStore.appGroup() { _ = store.deleteAll(); try? store.setCurrentHubBinding(nil) }
+        }
         if DesignPreview.enabled { return }
         #endif
         // WatchConnectivity may launch the phone app in the background while
@@ -35,19 +40,23 @@ struct PermagentApp: App {
 private struct RootView: View {
     @ObservedObject var session: HubSession
     @ObservedObject private var route = AppRoute.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var splashDone = false
 
     var body: some View {
         ZStack {
             ChatSurface.bg.ignoresSafeArea()
             #if DEBUG
-            if let preview = DesignPreview.screen {
+            if ProcessInfo.processInfo.arguments.contains("--motion-probe") {
+                MotionProbeView()
+            } else if let preview = DesignPreview.screen {
                 DesignPreviewRoot(screen: preview)
             } else if session.isPaired {
                 MainTabs().environmentObject(session)
                     .transition(.enterScaleFade)
             } else {
                 PairingView().environmentObject(session)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { UnpairedCapturesEntry() }
                     .transition(.enterScaleFade)
             }
             #else
@@ -56,6 +65,7 @@ private struct RootView: View {
                     .transition(.enterScaleFade)
             } else {
                 PairingView().environmentObject(session)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { UnpairedCapturesEntry() }
                     .transition(.enterScaleFade)
             }
             #endif
@@ -79,6 +89,14 @@ private struct RootView: View {
         // A light / dark flip lands on one frame (rule 7).
         .themeInstant()
         .task { if !isDesignPreview { await session.bootstrap() } }
+        // Captures the Share Extension saved while the app was away: send the ones
+        // that belong to this Mac. (Held ones wait for the owner.)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && session.isPaired && !isDesignPreview {
+                Task { await HubSession.reconcileIfHubIdUnknown() }
+                CaptureDrain.shared.requestDrain()
+            }
+        }
         .fullScreenCover(isPresented: $route.showVoice) {
             VoiceView()
         }
@@ -102,9 +120,17 @@ private struct DesignPreviewRoot: View {
             case "voice": VoiceView()
             case "models": NavigationStack { ModelPickerView() }
             case "control": ControlHubView()
+            case "home": HomeView(tab: .constant(.home))
+            case "repair": PairingView(repairing: true, onCancel: {}, onPaired: {})
+            case "captures": NavigationStack { CaptureInboxView() }
+            case "captures-unpaired": NavigationStack { CaptureInboxView(localOnly: true) }
+            case "capture-states": CaptureStatesDesignPreview()
+            case "capture-held": CaptureHeldDesignPreview()
+            case "capture-share": CaptureShareDesignPreview(state: DesignPreview.captureState)
             default: ChatView()
             }
         }
+        .environmentObject(HubSession())
         .allowsHitTesting(false)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Text("DESIGN PREVIEW · SAMPLE DATA")
@@ -116,22 +142,37 @@ private struct DesignPreviewRoot: View {
         }
     }
 }
+
+/// The share sheet's SwiftUI view hosted inside the app with fixed state, for
+/// screenshots of states that are hard to reach on demand (error, unsupported).
+/// This is NOT the extension; it is the same view over a frozen model.
+private struct CaptureShareDesignPreview: View {
+    let state: String
+    var body: some View {
+        let draft = CaptureDraft(
+            contentKind: .url, originalURL: "https://www.instagram.com/p/C8xAmPlE1d/?igsh=MWx4",
+            canonicalURL: "https://www.instagram.com/p/C8xAmPlE1d/", sharedText: nil, sharedTextTruncated: false)
+        let model: CaptureShareModel = switch state {
+        case "note": .preview(.ready, draft: draft, note: "Research whether we could build this for the Capture project.", intent: .research)
+        case "comment": .preview(.ready, draft: draft, note: "Is this worth trying?", intent: .research,
+                                 quotedText: "This only works if you set the timer to 40 minutes first.")
+        case "error": .preview(.failed(CaptureStoreError.storageFull.message), draft: draft)
+        case "unsupported": .preview(.unsupported(CaptureParseFailure.unsupportedLink(scheme: "file").message), draft: nil)
+        case "saved": .preview(.saved, draft: draft)
+        default: .preview(.ready, draft: draft)
+        }
+        CaptureShareView(model: model)
+    }
+}
 #endif
 
 @MainActor
 final class HubSession: ObservableObject {
-    enum PairingError: Error {
-        case malformedURL
-        // Carries the underlying URLSession failure so the UI can name the real
-        // cause (DNS vs. connection refused vs. offline vs. TLS) instead of a
-        // single catch-all — the difference is exactly what tells us whether a
-        // pairing failure is the phone, the tailnet, or the hub.
-        case hubUnreachable(detail: String?)
-        case claimRejected(statusCode: Int)
-        case unexpectedResponse(statusCode: Int?)
-    }
+    typealias PairingError = HubPairingError
 
     @Published var isPaired = false
+    /// Bumped on every successful pairing, so views showing hub state reload.
+    @Published var pairingEpoch = 0
     @Published var unread = 0
 
     func bootstrap() async {
@@ -180,6 +221,11 @@ final class HubSession: ObservableObject {
             await AgentIdentity.shared.refresh()
         }
         isPaired = paired
+        // The Keychain pairing is the one source of truth; make the Capture marker
+        // agree with it (rewritten only when they differ, never cleared because a
+        // Keychain read failed) and learn the hub's install id if this pairing
+        // predates it. Off the launch path: it can wait on a short network call.
+        Task { await Self.reconcileCaptureMarker() }
         if paired {
             HubWatchRelay.shared.pushStatus()
             await listen()
@@ -201,44 +247,146 @@ final class HubSession: ObservableObject {
     /// in 3001 when the URL omits a port rewrites a working serve URL into the
     /// one address that is guaranteed to refuse the connection. An absent port
     /// means the scheme default, which is what every other HTTP client does.
-    func pair(from url: String) async -> Result<Void, PairingError> {
-        guard let comps = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
-              let scheme = comps.scheme,
-              scheme == "http" || scheme == "https",
-              let host = comps.host,
-              let base = URL(string: comps.port.map { "\(scheme)://\(host):\($0)" }
-                  ?? "\(scheme)://\(host)")
-        else { return .failure(.malformedURL) }
-        func fragmentValue(_ key: String) -> String? {
-            comps.fragment?
-                .split(separator: "&")
-                .first(where: { $0.hasPrefix("\(key)=") })
-                .map { String($0.dropFirst(key.count + 1)) }
+    func pair(from url: String, flow: PairingFlow = .live) async -> Result<Void, PairingError> {
+        // The flow replaces the stored pairing only after the new one succeeds;
+        // on any failure the old pairing (if there is one) is untouched.
+        switch await flow.run(url: url) {
+        case .failure(let error): return .failure(error)
+        case .success:
+            break
         }
-
-        let token: String
-        if let code = fragmentValue("claim"), !code.isEmpty {
-            switch await Self.exchangeClaim(code: code, base: base) {
-            case .success(let minted): token = minted
-            case .failure(let error): return .failure(error)
-            }
-        } else if let legacy = fragmentValue("token"), !legacy.isEmpty {
-            token = legacy
-        } else {
-            return .failure(.malformedURL)
-        }
-        await APIClient.shared.pair(HubConfig(baseURL: base, token: token))
         await AgentIdentity.shared.refresh()
         isPaired = true
+        pairingEpoch += 1
         HubWatchRelay.shared.pushStatus()
         await listen()
         return .success(())
     }
 
+    /// Non-nil when `link` points at a different host than the current pairing:
+    /// the UI asks before spending the claim code.
+    func switchConfirmation(for link: String) async -> HubSwitch? {
+        let current = await APIClient.shared.currentConfig().flatMap { HubAddress.displayHost(for: $0.baseURL) }
+        return HubSwitch.confirmation(currentHost: current, link: link)
+    }
+
+    /// A legacy `#token=` pairing has no claim to exchange; prove the token by
+    /// asking a route that REQUIRES it (`/status` is public and ignores it).
+    static func verifyToken(_ config: HubConfig) async -> Result<Void, PairingError> {
+        var req = URLRequest(url: config.baseURL.appendingPathComponent(HubRoutes.tokenProbe))
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return .failure(.unexpectedResponse(statusCode: nil)) }
+            switch HubRoutes.tokenVerdict(statusCode: http.statusCode) {
+            case .rejected: return .failure(.claimRejected(statusCode: http.statusCode))
+            case .accepted: return .success(())
+            case .unreachable: return .failure(.unexpectedResponse(statusCode: http.statusCode))
+            }
+        } catch {
+            return .failure(.hubUnreachable(detail: describeConnectionError(error)))
+        }
+    }
+
+    /// Tell the Share Extension which Mac this phone is on, from the pairing just
+    /// saved to the Keychain: the hub's install id (non-secret; NEVER the token)
+    /// plus the hub's host as a display label. Called when the pairing changes
+    /// and at launch (reconcile); see `PairingMarker`.
+    static func publishCaptureBinding(config: HubConfig,
+                                      store: CaptureStore? = CaptureStore.appGroup()) async {
+        await PairingMarker.publish(hubId: config.hubId, baseURL: config.baseURL, store: store)
+    }
+
+    /// Make `pairing.json` agree with the Keychain (the one source of truth) and
+    /// learn the hub's install id for a pairing made before the hub returned one.
+    /// Never clears the marker because a Keychain read failed.
+    static func reconcileCaptureMarker(store: CaptureStore? = CaptureStore.appGroup()) async {
+        // A pairing without an install id asks the hub (one short request). The id
+        // arrives later, so the owner may have re-paired in between: it is saved only
+        // if the Keychain STILL holds the pairing it was asked for (compare-and-swap
+        // inside APIClient), never written over a newer pairing.
+        if case .found(let original) = KeychainStore.loadResult(), original.hubId == nil,
+           let learned = await fetchHubId(config: original),
+           let saved = await APIClient.shared.setHubId(learned, ifPairingIs: original) {
+            migrateCaptureTargets(from: original, to: saved, store: store)
+        }
+        // Idempotent: a crash between saving the hub id and the migration above would
+        // strand approvals on the `dev:` key for good, so every reconcile finishes it.
+        // Only `dev:` moves here (the hub mints that id fresh per pairing). A `host:` key
+        // may belong to an EARLIER pairing with another Mac, so it moves only in the
+        // compare-and-swap above, where the token proves it is the same Mac.
+        // File reads run off the main thread, before the fresh read below.
+        if case .found(let config) = KeychainStore.loadResult(), let store {
+            let root = store.root
+            await Task.detached(priority: .utility) { config.migrateDeviceKey(in: CaptureSyncStore(root: root)) }.value
+        }
+        // Decide from a FRESH read, with no suspension point between the read and
+        // the write, so a stale snapshot can never rewrite the marker.
+        let load = KeychainStore.loadResult()
+        if case .found(let config) = load {
+            WatchVoiceProvisioner.cachePairedDevice(id: config.deviceId)
+        }
+        PairingMarker.apply(PairingMarker.reconcile(keychain: load, marker: store?.currentPairing()), store: store)
+    }
+
+    /// Learning the hub id changes the pairing KEY (`host:` -> `hub:`) of the same
+    /// pairing and token. What was keyed on the old key (the prompt already shown,
+    /// the owner's Send approvals) moves to the new key, so an upgrade never asks
+    /// twice or loses an approval.
+    static func migrateCaptureTargets(from old: HubConfig, to new: HubConfig, store: CaptureStore?) {
+        guard let store, old.pairingKey != new.pairingKey else { return }
+        CaptureSyncStore(root: store.root).migrateTarget(from: old.pairingKey, to: new.pairingKey)
+    }
+
+    /// Foreground: a pairing that still has no hub id (the Mac was not updated yet, or
+    /// was unreachable at launch) asks again, so captures saved meanwhile are not left
+    /// unbound for days.
+    static func reconcileIfHubIdUnknown() async {
+        if case .found(let config) = KeychainStore.loadResult(), config.hubId == nil {
+            await reconcileCaptureMarker()
+        }
+    }
+
+    /// `POST /api/devices/{old id}/revoke`, authenticated with the OLD token. Silent: a
+    /// 401 means the old token was already invalid, anything else is ignored. It never
+    /// throws and never touches the new pairing. The id is always the caller's own, which
+    /// is the only thing the hub accepts from a device.
+    static func revokeOldDevice(_ request: OldPairingRevocation.Request) async {
+        var url = request.baseURL.appendingPathComponent("/api/devices")
+        url.appendPathComponent(request.deviceId)
+        url.appendPathComponent("revoke")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("Bearer \(request.oldToken)", forHTTPHeaderField: "Authorization")
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else {
+            NSLog("permagent-pair: old device entry: no answer (ignored)")
+            return
+        }
+        NSLog("permagent-pair: old device entry: %@", String(describing: OldPairingRevocation.outcome(statusCode: http.statusCode)))
+    }
+
+    /// `GET /api/hub/identity` with the pairing's own bearer: the hub's install id,
+    /// or nil if it cannot or will not say (older hub, unreachable, rejected).
+    static func fetchHubId(config: HubConfig, timeout: TimeInterval = 8) async -> String? {
+        var req = URLRequest(url: config.baseURL.appendingPathComponent("/api/hub/identity"))
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        struct Identity: Decodable { let hub_id: String }
+        guard let id = (try? JSONDecoder().decode(Identity.self, from: data))?.hub_id, !id.isEmpty else { return nil }
+        return id
+    }
+
     /// Turn a URLSession failure into a short, specific phrase. The URLError
     /// code is what disambiguates the four ways pairing "can't connect": name
     /// resolution, a refused connection, no network at all, or a TLS problem.
-    private static func describeConnectionError(_ error: Error) -> String {
+    nonisolated static func describeConnectionError(_ error: Error) -> String {
         guard let urlError = error as? URLError else {
             return error.localizedDescription
         }
@@ -262,9 +410,16 @@ final class HubSession: ObservableObject {
     /// The code is 128-bit random, single-use, 10-min lived; unknown/expired
     /// codes answer 404. Only `token` is needed here — the device name was
     /// fixed when the hub minted the code.
-    private static func exchangeClaim(code: String, base: URL) async -> Result<String, PairingError> {
+    
+    static func exchangeClaim(code: String, base: URL) async -> Result<PairingClaim, PairingError> {
         struct Req: Encodable { let code: String }
-        struct Resp: Decodable { let token: String }
+        struct Resp: Decodable {
+            struct Device: Decodable { let id: String }
+            let token: String
+            let device: Device?
+            /// The hub's install id (absent from an older hub).
+            let hub_id: String?
+        }
         var req = URLRequest(url: base.appendingPathComponent("/pair/claim"))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -292,12 +447,17 @@ final class HubSession: ObservableObject {
             return .failure(.unexpectedResponse(statusCode: http.statusCode))
         }
         WatchVoiceProvisioner.rememberPairedDevice(claimResponse: data)
-        return .success(decoded.token)
+        return .success(PairingClaim(token: decoded.token, deviceId: decoded.device?.id,
+                                     hubId: decoded.hub_id.flatMap { $0.isEmpty ? nil : $0 }))
     }
 
+    private var listenTask: Task<Void, Never>?
+
     private func listen() async {
+        // A re-pair starts a fresh stream; the one on the old hub must not keep counting.
+        listenTask?.cancel()
         guard let stream = await APIClient.shared.eventStream() else { return }
-        Task {
+        listenTask = Task {
             for await event in stream {
                 if event.type == "decision_created" { unread += 1 }
                 if event.type == "identity_changed" {
@@ -306,6 +466,24 @@ final class HubSession: ObservableObject {
             }
         }
     }
+}
+
+extension PairingFlow {
+    static var live: PairingFlow { PairingFlow(
+        exchangeClaim: { code, base in await HubSession.exchangeClaim(code: code, base: base) },
+        verifyToken: { config in await HubSession.verifyToken(config) },
+        commit: { config in await APIClient.shared.pair(config) },
+        publishBinding: { config in await HubSession.publishCaptureBinding(config: config) },
+        fetchHubId: { config in await HubSession.fetchHubId(config: config) },
+        previousPairing: {
+            // Only a pairing that READ cleanly counts; an unreadable Keychain revokes nothing.
+            if case .found(let config) = KeychainStore.loadResult() { return config }
+            return nil
+        },
+        // Detached: pairing is already saved and must never wait on (or be held up by) a
+        // silent clean-up call that can take 10 s against a stalled hub.
+        revokeOldDevice: { request in _ = Task.detached(priority: .utility) { await HubSession.revokeOldDevice(request) } }
+    ) }
 }
 
 /// The app's top-level surfaces. Hashable tags so any card, row, or agent
@@ -329,6 +507,9 @@ struct MainTabs: View {
     /// and completes without recording again.
     @AppStorage("voiceIdentitySetupCompletedV2") private var voiceSetupCompleted = false
     @State private var showVoiceSetup = false
+    /// The one-time "Send N earlier captures to this Mac?" prompt (once per pairing change).
+    @ObservedObject private var captureDrain = CaptureDrain.shared
+    @State private var showHeldCaptures = false
     var body: some View {
         TabView(selection: $tab) {
             HomeView(tab: $tab).tabItem { Label("Home", systemImage: "circle.hexagongrid.fill") }
@@ -353,6 +534,15 @@ struct MainTabs: View {
         .onAppear {
             if !voiceSetupCompleted { showVoiceSetup = true }
         }
+        .task(id: session.pairingEpoch) {
+            // After a pairing change: learn what is held, ask once, and send what
+            // belongs to this Mac.
+            await captureDrain.refresh()
+            if captureDrain.promptPending { showHeldCaptures = true }
+            captureDrain.requestDrain()
+        }
+        .onChange(of: captureDrain.promptPending) { _, pending in if pending { showHeldCaptures = true } }
+        .sheet(isPresented: $showHeldCaptures) { CaptureHeldSheet(drain: captureDrain) }
         .fullScreenCover(isPresented: $showVoiceSetup) {
             VoiceIdentityView(onboarding: true) {
                 voiceSetupCompleted = true

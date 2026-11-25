@@ -12,32 +12,55 @@ struct PairingView: View {
     }
 
     @EnvironmentObject var session: HubSession
+    /// Opened from Control on an already-paired phone: the current pairing
+    /// stays until the new one connects, and the screen can be dismissed.
+    private let repairing: Bool
+    private let onCancel: (() -> Void)?
+    private let onPaired: (() -> Void)?
     @State private var url = ""
     @State private var errorMessage: String?
     @State private var cameraState: CameraState = .checking
     @State private var scannerID = UUID()
     @State private var isPairing = false
+    /// A link to a different host, waiting for the owner's yes.
+    @State private var pendingSwitch: (link: String, change: HubSwitch)?
     /// Bumped by a failed pairing attempt only (never a keystroke) — drives the shake.
     @State private var shakeCount = 0
+
+    init(repairing: Bool = false, onCancel: (() -> Void)? = nil, onPaired: (() -> Void)? = nil) {
+        self.repairing = repairing
+        self.onCancel = onCancel
+        self.onPaired = onPaired
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-            Spacer(minLength: 28)
+            Spacer(minLength: repairing ? 12 : 28)
             // The wordmark: Manrope ExtraBold with wide tracking over the
             // ribbon — the marketing site's mark, not a terminal readout.
             Text("PERMAGENT")
                 .font(.manrope(22, weight: .heavy))
                 .tracking(3)
                 .foregroundStyle(Brand.ribbon)
-            Text("Pair with your hub")
+            Text(repairing ? "Pair with your Mac again" : "Pair with your hub")
                 .font(.chatGreeting)
                 .foregroundStyle(ChatSurface.text.opacity(0.9))
-            Text("On your Mac, open Settings → Devices and create a pairing link. Scan its QR code here. Both devices must be on your tailnet.")
-                .font(.brandCaption)
-                .foregroundStyle(ChatSurface.muted)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+            VStack(spacing: 6) {
+                Text("On your Mac, open Permagent → Settings → Devices → Pair a device. Copy the link and paste it below, or scan the QR code here.")
+                    .foregroundStyle(ChatSurface.muted)
+                if repairing {
+                    Text("Your current pairing stays in place until the new one connects.")
+                        .foregroundStyle(ChatSurface.dim)
+                } else {
+                    Text("Both devices must be on your tailnet.")
+                        .foregroundStyle(ChatSurface.dim)
+                }
+            }
+            .font(.brandCaption)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
 
             cameraContent
 
@@ -87,7 +110,36 @@ struct PairingView: View {
             .motion(Motion.enter, value: cameraState)
         }
         .background(ChatSurface.bg.ignoresSafeArea())
+        .overlay(alignment: .topTrailing) {
+            if let onCancel {
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ChatSurface.muted)
+                        .frame(width: DesignPolicy.controlSize, height: DesignPolicy.controlSize)
+                        .background(ChatSurface.control, in: Circle())
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("Cancel")
+                .padding(.trailing, 12)
+                .padding(.top, 8)
+            }
+        }
         .task { await prepareCamera() }
+        .alert(
+            "Pair with \(pendingSwitch?.change.newHost ?? "this Mac") instead of \(pendingSwitch?.change.currentHost ?? "your current Mac")?",
+            isPresented: Binding(get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } })
+        ) {
+            Button("Pair") {
+                if let link = pendingSwitch?.link {
+                    pendingSwitch = nil
+                    Task { await pair(using: link, confirmed: true) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingSwitch = nil; scannerID = UUID() }
+        } message: {
+            Text("This phone will stop talking to \(pendingSwitch?.change.currentHost ?? "your current Mac") once the new pairing connects.")
+        }
     }
 
     @ViewBuilder
@@ -182,25 +234,35 @@ struct PairingView: View {
         }
     }
 
-    private func pair(using value: String) async {
-        guard !isPairing else { return }
+    private func pair(using value: String, confirmed: Bool = false) async {
+        guard !isPairing, pendingSwitch == nil else { return }
+        if !confirmed, let change = await session.switchConfirmation(for: value) {
+            pendingSwitch = (value, change)
+            return
+        }
         isPairing = true
         errorMessage = nil
         let result = await session.pair(from: value)
         isPairing = false
+        if case .success = result {
+            onPaired?()
+            return
+        }
         guard case .failure(let error) = result else { return }
         shakeCount += 1
         switch error {
         case .malformedURL:
-            errorMessage = "That isn’t a valid pairing URL. On your Mac, open Settings → Devices and scan or copy a fresh link containing #claim= or #token=."
+            errorMessage = "That isn’t a valid pairing URL. On your Mac, open Permagent → Settings → Devices → Pair a device and scan or copy a fresh link containing #claim= or #token=."
         case .hubUnreachable(let detail):
             if let detail {
                 errorMessage = "Couldn’t reach the hub — \(detail)"
             } else {
                 errorMessage = "Couldn’t reach the hub. Check that the hub address matches the machine actually running the daemon, and that both devices are on the tailnet."
             }
+        case .couldNotSave:
+            errorMessage = "This phone couldn’t save the new pairing, so nothing changed. That link is now used up: create a new one on your Mac (Permagent → Settings → Devices → Pair a device) and try again."
         case .claimRejected(let statusCode):
-            errorMessage = "The hub rejected this pairing code (HTTP \(statusCode)). It may be expired, already used, or unknown. Create a fresh pairing link in Settings → Devices and scan it."
+            errorMessage = "The hub rejected this pairing code (HTTP \(statusCode)). It may be expired, already used, or unknown. Create a fresh link in Permagent → Settings → Devices → Pair a device and scan it."
         case .unexpectedResponse(let statusCode):
             if let statusCode {
                 errorMessage = "The hub returned an unexpected or unreadable response (HTTP \(statusCode)). Check that the daemon is healthy, then create a fresh pairing link and try again."

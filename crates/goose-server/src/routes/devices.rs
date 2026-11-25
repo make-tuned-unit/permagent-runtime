@@ -86,6 +86,18 @@ struct ClaimResponse {
     /// clear, never listed again.
     token: String,
     device: DeviceView,
+    /// This hub's persisted install id (`instance_id.rs`): a UUID minted once,
+    /// stable across restarts, different for every Mac. NOT a secret. A paired
+    /// phone stores it with the pairing so it can tell "the same Mac" from "a
+    /// different Mac" even when an address or a device id changes.
+    hub_id: String,
+}
+
+#[derive(Serialize)]
+struct HubIdentityResponse {
+    /// Same value `ClaimResponse.hub_id` carries; lets a phone paired before
+    /// this field existed learn it without re-pairing.
+    hub_id: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -252,13 +264,27 @@ async fn claim(
     state
         .device_registry
         .claim(&body.code)
-        .map(|(token, device)| Json(ClaimResponse { token, device }))
+        .map(|(token, device)| {
+            Json(ClaimResponse {
+                token,
+                device,
+                hub_id: permagent::instance_id::get_instance_id().to_string(),
+            })
+        })
         .ok_or(StatusCode::NOT_FOUND)
+}
+
+/// `GET /api/hub/identity` (bearer: master or device): which hub am I talking to.
+async fn hub_identity() -> Json<HubIdentityResponse> {
+    Json(HubIdentityResponse {
+        hub_id: permagent::instance_id::get_instance_id().to_string(),
+    })
 }
 
 /// Bearer-protected registry management (mounted under the auth middleware).
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/hub/identity", get(hub_identity))
         .route("/api/devices", get(list_devices))
         .route("/api/devices/pair", post(create_pairing))
         .route("/api/devices/{id}", patch(rename_device))
@@ -425,5 +451,89 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert!(!state.device_registry.get(&a.id).unwrap().revoked);
+    }
+
+    /// Owner decision 2026-11-24: when a phone re-pairs with the SAME Mac, its OLD
+    /// device entry is revoked with the OLD bearer token (proof of possession). The hub
+    /// already lets a device revoke ITSELF and only itself, which is all that needs. This
+    /// pins the properties the phone relies on: the new entry keeps working, nobody but the
+    /// old token can retire the old entry, an id in a request body is never obeyed, and a
+    /// repeat with the dead token is a plain 401 that changes nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn an_old_device_entry_revokes_itself_and_leaves_its_replacement_working() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let (old_token, old) = state.device_registry.pair("Capture re-pair: old entry");
+        let (new_token, new) = state.device_registry.pair("Capture re-pair: new entry");
+        let app = crate::routes::configure(state.clone());
+        let revoke_old = format!("/api/devices/{}/revoke", old.id);
+        let revoke_new = format!("/api/devices/{}/revoke", new.id);
+        // A watch credential under each phone entry, to see the cascade.
+        let now = chrono::Utc::now();
+        let ttl = chrono::Duration::hours(1);
+        let (old_watch, _) = state
+            .device_registry
+            .mint_voice_credential(&old.id, None, ttl, now)
+            .unwrap();
+        let (new_watch, _) = state
+            .device_registry
+            .mint_voice_credential(&new.id, None, ttl, now)
+            .unwrap();
+
+        // The adversarial case: the OLD token tries to revoke the NEW entry's id (403, and
+        // nothing changes). Only a device may retire itself.
+        assert_eq!(
+            call(&app, "POST", &revoke_new, &old_token, None).await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!state.device_registry.get(&new.id).unwrap().revoked);
+
+        // The NEW token is another device: it cannot retire the old entry (403).
+        assert_eq!(
+            call(&app, "POST", &revoke_old, &new_token, None).await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!state.device_registry.get(&old.id).unwrap().revoked);
+
+        // The OLD token revokes itself. A body naming the OTHER device is ignored: the hub
+        // revokes only the id in the path, and only when it is the caller's own.
+        let body = format!(r#"{{"id":"{}","device_id":"{}"}}"#, new.id, new.id);
+        assert_eq!(
+            call(&app, "POST", &revoke_old, &old_token, Some(body.as_str())).await,
+            StatusCode::OK
+        );
+        assert!(state.device_registry.get(&old.id).unwrap().revoked);
+        assert!(
+            !state.device_registry.get(&new.id).unwrap().revoked,
+            "the replacement is untouched"
+        );
+
+        // The old token is dead; the new one still works.
+        assert_eq!(
+            call(&app, "GET", "/api/devices", &old_token, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/devices", &new_token, None).await,
+            StatusCode::OK
+        );
+
+        // The old entry's watch credential died with it; the new entry's still verifies.
+        assert!(state
+            .device_registry
+            .verify_voice(&old_watch, chrono::Utc::now())
+            .is_none());
+        assert!(state
+            .device_registry
+            .verify_voice(&new_watch, chrono::Utc::now())
+            .is_some());
+
+        // Repeating the call with the dead token is a plain 401 and changes nothing.
+        assert_eq!(
+            call(&app, "POST", &revoke_old, &old_token, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(!state.device_registry.get(&new.id).unwrap().revoked);
     }
 }

@@ -800,6 +800,8 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     apply_cost_reservation_batches_schema(pool).await?;
     // W1b (v62): Model Review finding states.
     apply_model_review_states_schema(pool).await?;
+    // v63: captures synced from the phone's Share Extension.
+    apply_captures_schema(pool).await?;
 
     // Egress audit log (schema v29, sovereignty). Idempotent; shared with
     // migrate_v28_to_v29. Append-only, purely additive, base-independent.
@@ -2175,6 +2177,55 @@ pub async fn apply_model_review_states_schema(pool: &Pool<Sqlite>) -> Result<()>
     )
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// v63: captures the phone synced to the hub (iOS Share Extension). One
+/// immutable row per capture, idempotent on the phone-minted
+/// `idempotency_key`. First-party text (`user_note`, `intent`) and third-party
+/// text (`shared_text`, `quoted_text`, the URLs) are separate columns so no
+/// reader has to guess which words were the owner's. `device_id` is the
+/// principal that sent it (a device id or `master`); `hub_binding` is the hub
+/// install id the phone stamped at save time, stored as sent. Additive,
+/// idempotent, base-independent.
+pub async fn apply_captures_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS captures (
+            id                    TEXT PRIMARY KEY NOT NULL,
+            idempotency_key       TEXT NOT NULL UNIQUE,
+            device_id             TEXT NOT NULL,
+            hub_binding           TEXT,
+            content_kind          TEXT NOT NULL CHECK (content_kind IN ('url','text','unknown')),
+            original_url          TEXT,
+            canonical_url         TEXT,
+            shared_text           TEXT,
+            shared_text_truncated INTEGER NOT NULL DEFAULT 0,
+            quoted_text           TEXT,
+            user_note             TEXT,
+            intent                TEXT NOT NULL CHECK (intent IN ('save','research','task','idea')),
+            captured_at           TEXT NOT NULL,
+            received_at           TEXT NOT NULL,
+            status                TEXT NOT NULL DEFAULT 'received'
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_captures_received ON captures(received_at DESC)")
+        .execute(pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_captures_intent ON captures(intent)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// v63: captures (iOS Share Extension sync). Additive and idempotent.
+pub async fn migrate_v62_to_v63(pool: &Pool<Sqlite>) -> Result<()> {
+    info!("Migrating Spectral schema v62 -> v63 (captures)");
+    apply_captures_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO schema_version (version) VALUES (63)")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -8703,5 +8754,64 @@ mod provider_inventory_model_columns_tests {
         .execute(&pool)
         .await
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod captures_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_v62_to_v63_adds_the_captures_table_idempotently() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE schema_version(version INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate_v62_to_v63(&pool).await.unwrap();
+        migrate_v62_to_v63(&pool).await.unwrap();
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 63);
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='captures'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(exists, 1);
+        // The table itself refuses an intent or content kind it does not know,
+        // and a second row with the same idempotency key.
+        let insert = |key: &'static str, intent: &'static str, kind: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO captures(id, idempotency_key, device_id, content_kind, intent, captured_at, received_at)
+                     VALUES (?, ?, 'd', ?, ?, 't', 't')",
+                )
+                .bind(format!("id-{key}-{intent}"))
+                .bind(key)
+                .bind(kind)
+                .bind(intent)
+                .execute(&pool)
+                .await
+            }
+        };
+        assert!(insert("k1", "save", "url").await.is_ok());
+        assert!(insert("k1", "save", "url").await.is_err(), "duplicate key");
+        assert!(
+            insert("k2", "run_shell", "url").await.is_err(),
+            "unknown intent"
+        );
+        assert!(
+            insert("k3", "save", "image").await.is_err(),
+            "unknown content kind"
+        );
     }
 }

@@ -226,15 +226,17 @@ impl Evidence {
     }
 }
 
-/// `git --since` as a raw Unix timestamp (`@<seconds>`). git's calendar
-/// parser silently IGNORES dates from year 2100 on (every commit then counts),
-/// and RFC 3339 forms vary across versions; `@<seconds>` is exact. A stamp that
-/// cannot be parsed falls back to now, so nothing is verified by accident.
+/// `git --since` as a raw Unix timestamp with an explicit zone (`@<seconds> +0000`).
+/// git's calendar parser silently IGNORES dates from year 2100 on, and RFC 3339 forms
+/// vary across versions. A bare `@<seconds>` is only exact below year 2100 (longer
+/// numbers go through the calendar path, with results that differ by git build); with
+/// the zone it is exact for any value. A stamp that cannot be parsed falls back to
+/// now, so nothing is verified by accident.
 fn git_since(stamp: &str) -> String {
     let secs = chrono::DateTime::parse_from_rfc3339(stamp)
         .map(|t| t.timestamp())
         .unwrap_or_else(|_| chrono::Utc::now().timestamp());
-    format!("@{secs}")
+    format!("@{secs} +0000")
 }
 
 /// The finding's file as a repo-relative path: `file://` and a leading `./`
@@ -541,9 +543,9 @@ mod tests {
 
     #[test]
     fn since_is_an_exact_unix_timestamp_and_a_bad_stamp_means_now() {
-        assert_eq!(git_since("2026-10-14T10:30:00+02:00"), "@1791966600");
+        assert_eq!(git_since("2026-10-14T10:30:00+02:00"), "@1791966600 +0000");
         let now = chrono::Utc::now().timestamp();
-        let got: i64 = git_since("not a date")[1..].parse().unwrap();
+        let got: i64 = git_since("not a date")[1..].trim_end_matches(" +0000").parse().unwrap();
         assert!((got - now).abs() < 5);
     }
 

@@ -3,20 +3,31 @@
 
 import Foundation
 
-struct HubConfig: Codable, Equatable {
-    var baseURL: URL       // http://<magicdns> — via tailscale serve, no port
-    var token: String      // daemon_token (the pairing secret)
-}
-
 enum APIError: Error { case unauthorized, badStatus(Int), notPaired, dictationUnavailable, daemon(String) }
 
 actor APIClient {
     static let shared = APIClient()
     private var config: HubConfig?
 
-    func pair(_ config: HubConfig) {
+    /// Stores the pairing. The in-memory client only switches once the Keychain
+    /// write succeeded, so the two never disagree; false means nothing changed.
+    @discardableResult
+    func pair(_ config: HubConfig) -> Bool {
+        guard KeychainStore.save(config) else { return false }
         self.config = config
-        KeychainStore.save(config)
+        return true
+    }
+
+    /// Add a learned hub id to the pairing the phone holds, ONLY if the Keychain still
+    /// holds exactly `expected` (compare-and-swap). The whole check-and-save runs
+    /// inside the actor with no suspension point, so a re-pair (`pair`) cannot land
+    /// between the check and the write. Returns the saved pairing, or nil when the
+    /// owner re-paired meanwhile (the stale id is dropped) or the Keychain refused.
+    func setHubId(_ hubId: String, ifPairingIs expected: HubConfig) -> HubConfig? {
+        guard let next = PairingHubIdUpdate.updated(current: KeychainStore.loadResult(), expected: expected, hubId: hubId),
+              KeychainStore.save(next) else { return nil }
+        config = next
+        return next
     }
 
     func loadSavedPairing() {
@@ -27,6 +38,26 @@ actor APIClient {
     }
 
     var isPaired: Bool { config != nil }
+
+    enum HubHealth: Equatable { case online, unreachable, rejected }
+
+    /// Short-timeout probe for the "Your Mac" row. Uses a route that REQUIRES the
+    /// bearer (`/status` is public), so a 401 really means "the hub no longer
+    /// accepts this phone"; no answer at all means unreachable.
+    func probeHealth(timeout: TimeInterval = 8) async -> HubHealth {
+        guard let config = currentConfig() else { return .unreachable }
+        var req = URLRequest(url: config.baseURL.appendingPathComponent(HubRoutes.tokenProbe))
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return .unreachable }
+        switch HubRoutes.tokenVerdict(statusCode: http.statusCode) {
+        case .rejected: return .rejected
+        case .accepted: return .online
+        case .unreachable: return .unreachable
+        }
+    }
 
     /// The stored pairing (base URL + bearer token) — for consumers that open
     /// their own connections (the /voice WebSocket does query-param auth).
@@ -902,38 +933,59 @@ struct AnyCodable: Decodable, Sendable {
 
 enum KeychainStore {
     private static let key = "ai.permagent.hub-pairing"
-    static func save(_ config: HubConfig) {
-        guard let data = try? JSONEncoder().encode(config) else { return }
+    @discardableResult
+    static func save(_ config: HubConfig) -> Bool {
+        guard let data = try? JSONEncoder().encode(config) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(query as CFDictionary)
+        // Update in place when an item exists, so a failed write can never
+        // leave the phone with no pairing (delete-then-add would).
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return true }
+        // Add only when there is genuinely no item. Any other update failure
+        // must not fall through to an add that would report "duplicate" and
+        // leave the old pairing in place unnoticed.
+        guard updated == errSecItemNotFound else { return false }
         var add = query
-        add[kSecValueData as String] = data
         // The locked phone is the watch's network relay. Make the pairing
         // credential available after the first device unlock so a
         // WatchConnectivity background launch can authenticate while locked.
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        add.merge(attributes) { _, new in new }
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
     static func load() -> HubConfig? {
+        if case .found(let config) = loadResult() { return config }
+        return nil
+    }
+
+    /// Like `load`, but says WHY there is no pairing: nothing stored
+    /// (`notFound`), or the Keychain could not be read / the item would not decode
+    /// (`unreadable`). Callers that would act on "no pairing" (clear a marker,
+    /// show the pairing screen) must not treat `unreadable` as `notFound`.
+    static func loadResult() -> KeychainLoad {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: key,
             kSecReturnData as String: true,
         ]
         var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        guard let config = try? JSONDecoder().decode(HubConfig.self, from: data) else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status == errSecItemNotFound { return .notFound }
+        guard status == errSecSuccess, let data = out as? Data else { return .unreadable }
+        guard let config = try? JSONDecoder().decode(HubConfig.self, from: data) else { return .unreadable }
         var updateQuery = query
         updateQuery.removeValue(forKey: kSecReturnData as String)
         let accessibility: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         SecItemUpdate(updateQuery as CFDictionary, accessibility as CFDictionary)
-        return config
+        return .found(config)
     }
 }
 

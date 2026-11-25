@@ -18,6 +18,8 @@ struct ControlHubView: View {
                         .foregroundStyle(ChatSurface.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
+                    YourMacCard()
+
                     hubLink(destination: AgentsView(),
                             icon: "person.2.fill",
                             title: "Agents at work",

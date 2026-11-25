@@ -27,6 +27,9 @@ struct HomeView: View {
     @Binding var tab: AppTab
     @State private var snap = HubSnapshot()
     @State private var taps = 0
+    /// The host the health check just tried (host only; never the token).
+    @State private var triedHost: String?
+    @State private var showingRepair = false
 
     var body: some View {
         NavigationStack {
@@ -43,14 +46,35 @@ struct HomeView: View {
                                 Text(DesignPolicy.hubStatus(snap.healthy))
                                     .font(.brandHeadline)
                                     .foregroundStyle(ChatSurface.text)
-                                Text(snap.healthy == nil ? "Checking the connection to your Mac…" : snap.healthy == false
-                                     ? "Check that your Mac is awake and on the tailnet."
-                                     : "Connected to your Mac. Your workspace is within reach.")
+                                Text(hubHint)
                                     .font(.brandCaption)
                                     .foregroundStyle(ChatSurface.muted)
                             }
                             Spacer()
                         }
+                        if snap.healthy == false {
+                            Button {
+                                showingRepair = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "qrcode.viewfinder").font(.caption.weight(.semibold))
+                                    Text("Pair again").font(.subheadline.weight(.semibold))
+                                }
+                                .foregroundStyle(Brand.cyanInk)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: DesignPolicy.controlSize)
+                                .background(ChatSurface.control, in: Capsule())
+                            }
+                            .buttonStyle(.pressable)
+                            .transition(.enterScaleFade)
+                        }
+                    }
+                    .motion(Motion.enter, value: snap.healthy)
+                    .sheet(isPresented: $showingRepair) {
+                        PairingView(repairing: true,
+                                    onCancel: { showingRepair = false },
+                                    onPaired: { showingRepair = false })
+                            .environmentObject(session)
                     }
 
                     // The two numbers that matter — each one a door.
@@ -113,6 +137,9 @@ struct HomeView: View {
                     }
                     .buttonStyle(.pressable)
 
+                    // Captures — what was shared to Permagent from other apps.
+                    CapturesCard()
+
                     // Recent activity (the hub's durable journal). Rows land
                     // where the event lives.
                     RaisedCard {
@@ -160,7 +187,7 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
             .refreshable { await load() }
-            .task { await load() }
+            .task(id: session.pairingEpoch) { await load() }
             // Tactile: navigation taps land with a light tap.
             .sensoryFeedback(.impact(weight: .light), trigger: taps)
         }
@@ -273,7 +300,30 @@ struct HomeView: View {
         }
     }
 
+    private var hubHint: String {
+        switch snap.healthy {
+        case nil: "Checking the connection to your Mac…"
+        case false?:
+            if let triedHost {
+                "Tried \(triedHost). Check that your Mac is awake and on the tailnet, or pair again if its address changed."
+            } else {
+                "Check that your Mac is awake and on the tailnet."
+            }
+        case true?: "Connected to your Mac. Your workspace is within reach."
+        }
+    }
+
     private func load() async {
+        #if DEBUG
+        if let sample = DesignPreview.hubLinkSample {
+            triedHost = sample.host
+            snap.healthy = sample.connected
+            return
+        }
+        #endif
+        if let config = await APIClient.shared.currentConfig() {
+            triedHost = HubAddress.displayHost(for: config.baseURL)
+        }
         // The inbox returns { items, summary:{ total_pending } } — the count
         // lives under summary (was read at top level, so it always showed "–").
         struct Summary: Decodable { let total_pending: Int? }
