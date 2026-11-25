@@ -1036,7 +1036,10 @@ async fn sync_to_calendar(
 ) -> bool {
     // Unit tests must not hit Calendar.app: CI has none, and a local run
     // would otherwise leave fixture events on the developer's calendar.
-    if cfg!(test) || !cfg!(target_os = "macos") {
+    if cfg!(test)
+        || crate::config::base::real_side_effects_forbidden()
+        || !cfg!(target_os = "macos")
+    {
         return false;
     }
     const JXA: &str = r#"
@@ -1219,7 +1222,10 @@ async fn read_calendar_range(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<Vec<CalendarEvent>, String> {
-    if cfg!(test) || !cfg!(target_os = "macos") {
+    if cfg!(test)
+        || crate::config::base::real_side_effects_forbidden()
+        || !cfg!(target_os = "macos")
+    {
         return Ok(Vec::new());
     }
     const JXA: &str = r#"
