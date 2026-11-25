@@ -395,6 +395,11 @@ fn spawn_child(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // The daemon test binaries find libsherpa/onnxruntime through this; the
+    // environment is otherwise cleared.
+    if let Ok(v) = std::env::var("DYLD_LIBRARY_PATH") {
+        cmd.env("DYLD_LIBRARY_PATH", v);
+    }
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
