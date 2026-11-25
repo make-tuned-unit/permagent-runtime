@@ -25,8 +25,8 @@ import { getReduceMotion, getReduceTransparency } from '../../styles/tokens';
 import { MotionCoordinator } from '../../lib/motionCoordinator';
 import { subscribeWindowActivity } from '../../lib/windowActivity';
 import {
-  initialActivityState, reduceActivity,
-  type ActivitySnapshot, type ActivityState, type ActivityTransition,
+  initialActivityState, reduceActivity, resetSource,
+  type ActivitySnapshot, type ActivitySource, type ActivityState, type ActivityTransition,
 } from '../../lib/surfaceActivity';
 
 export const motionCoordinator = new MotionCoordinator({
@@ -92,6 +92,11 @@ export function subscribeSurface(surfaceId: string, sub: SurfaceSubscription): (
 /** Test hook: a fresh window. */
 export function resetSurfaceActivity() {
   activity = initialActivityState;
+}
+
+/** A source whose scope changed (another chat opened): its next snapshot is a silent baseline. */
+export function resetActivitySource(source: ActivitySource) {
+  activity = resetSource(activity, source);
 }
 
 /**

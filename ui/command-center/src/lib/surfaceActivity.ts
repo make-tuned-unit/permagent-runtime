@@ -22,7 +22,7 @@
  *    Callers must pass `progress` only when the source's number is real.
  */
 
-export type ActivitySource = 'sessions' | 'decisions' | 'goals';
+export type ActivitySource = 'sessions' | 'decisions' | 'goals' | 'meetings' | 'tools';
 
 export interface ActivityEntity {
   id: string;
@@ -146,6 +146,13 @@ function dedupeById(list: readonly ActivityEntity[]): ActivityEntity[] {
   const byId = new Map<string, ActivityEntity>();
   for (const e of list) byId.set(e.id, e);
   return [...byId.values()];
+}
+
+/** Forget a source's baseline: the next confirmed snapshot is silent again (a different chat session opened). */
+export function resetSource(state: ActivityState, source: ActivitySource): ActivityState {
+  if (!(source in state.sources)) return state;
+  const { [source]: _gone, ...rest } = state.sources;
+  return { ...state, sources: rest };
 }
 
 /** Whether the last confirmation for a source is in doubt (a refresh failed after it). */
