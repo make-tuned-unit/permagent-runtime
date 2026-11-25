@@ -54,7 +54,7 @@ async fn scheduler(sb: &Sandbox) -> Fx {
     Fx { s, sm }
 }
 
-async fn count(fx: &Fx, sql: &str) -> i64 {
+async fn count(fx: &Fx, sql: &'static str) -> i64 {
     let pool = fx.sm.pool_clone().await.unwrap();
     sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap()
 }
