@@ -36,6 +36,17 @@ use crate::config::Config;
 const QUOTE_BASE: &str = "https://query1.finance.yahoo.com/v8/finance/chart";
 const TIMEOUT: Duration = Duration::from_secs(12);
 
+/// The chart endpoint origin. Always [`QUOTE_BASE`] unless the test-only
+/// `PERMAGENT_MARKET_DATA_BASE_URL` is set (the agent stress suite points it at
+/// a local fake). Unset in production, so behaviour is unchanged.
+fn quote_base() -> String {
+    std::env::var("PERMAGENT_MARKET_DATA_BASE_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| QUOTE_BASE.to_string())
+}
+
 /// financialdatasets.ai key. Same name their own MCP server uses, so a
 /// user who already has one does not have to learn a second name.
 pub const FUNDAMENTALS_KEY: &str = "FINANCIAL_DATASETS_API_KEY";
@@ -350,7 +361,7 @@ async fn chart(symbol: &str, range: &str) -> Result<serde_json::Value, String> {
         .user_agent(USER_AGENT)
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!("{QUOTE_BASE}/{symbol}?interval=1d&range={range}");
+    let url = format!("{}/{symbol}?interval=1d&range={range}", quote_base());
     let resp = client
         .get(&url)
         .send()

@@ -62,7 +62,31 @@ async fn run_once(state: &AppState) {
             return;
         }
     };
-    let report = collect_due(&pool, &fetcher, &knobs, chrono::Local::now()).await;
+    let remote_cfg = permagent::forecaster::remote::RemoteConfig::load();
+    run_pass(
+        &pool,
+        &fetcher,
+        &knobs,
+        &remote_cfg,
+        chrono::Local::now(),
+        chrono::Utc::now(),
+    )
+    .await;
+}
+
+/// One tick's work, with every external dependency injected: the fetcher, the
+/// knobs, the model-host config and both clocks. `run_once` passes the real
+/// ones; the agent stress suite passes fakes. The logic is `run_once`'s,
+/// including the early return when nothing was collected.
+pub async fn run_pass(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    fetcher: &dyn Fetcher,
+    knobs: &Knobs,
+    remote_cfg: &permagent::forecaster::remote::RemoteConfig,
+    now_local: chrono::DateTime<chrono::Local>,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) {
+    let report = collect_due(pool, fetcher, knobs, now_local).await;
     if report.collected == 0 && report.errors.is_empty() {
         // Most passes find nothing due. A log line per tick would bury the
         // ones that actually collected something.
@@ -82,8 +106,7 @@ async fn run_once(state: &AppState) {
     // Forecast whatever is now long enough. Separate from collection so a
     // failing collector cannot stop an existing series being forecast, and a
     // down model host cannot stop collection.
-    let remote_cfg = permagent::forecaster::remote::RemoteConfig::load();
-    let f = forecast_due(&pool, &remote_cfg, chrono::Utc::now()).await;
+    let f = forecast_due(pool, remote_cfg, now_utc).await;
     if f.forecast > 0 || !f.errors.is_empty() {
         tracing::info!(
             target: "permagentd::forecaster",
