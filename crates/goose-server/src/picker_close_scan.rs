@@ -135,6 +135,8 @@ async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
                 .await
                 .unwrap_or_default();
             if candidates.is_empty() {
+                // The scanner ran and nothing cleared the gate: it works.
+                health = HealthOutcome::CleanPass;
                 financier_close::none_pick(
                     &day,
                     "The scanner finished and no name cleared the loop gate. No pick for tomorrow.",

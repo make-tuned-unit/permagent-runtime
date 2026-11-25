@@ -92,7 +92,7 @@ fn measurement_outcome<E: std::fmt::Display>(
         },
         Ok(report) => match report.errors.first() {
             Some(first) => HealthOutcome::failed_from(first),
-            None => HealthOutcome::NothingDue,
+            None => HealthOutcome::CleanPass,
         },
         Err(e) => HealthOutcome::failed_from(&e.to_string()),
     }
@@ -177,7 +177,7 @@ mod tests {
             HealthOutcome::Produced { .. }
         ));
         let idle: Result<_, String> = Ok(sweep::SweepReport::default());
-        assert_eq!(measurement_outcome(&idle), HealthOutcome::NothingDue);
+        assert_eq!(measurement_outcome(&idle), HealthOutcome::CleanPass);
         let errored: Result<_, String> = Ok(sweep::SweepReport {
             errors: vec!["read events: database is locked".into()],
             ..Default::default()

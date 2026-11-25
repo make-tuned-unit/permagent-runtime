@@ -223,12 +223,13 @@ async fn run_pass(
 
 /// How a pass that had work to do ended. Any failed project makes the pass a
 /// failure; hints stored with no failure is the artifact; a clean pass that
-/// distilled nothing is `NothingDue`.
+/// distilled nothing is a `CleanPass`.
 fn pass_outcome(failed: Option<ErrorClass>, stored: usize) -> HealthOutcome {
     match (failed, stored) {
         (Some(class), _) => HealthOutcome::Failed { class },
         (None, n) if n > 0 => HealthOutcome::Produced { artifact: "hints" },
-        (None, _) => HealthOutcome::NothingDue,
+        // The distiller answered and nothing was worth keeping: it works.
+        (None, _) => HealthOutcome::CleanPass,
     }
 }
 
@@ -547,7 +548,7 @@ mod tests {
             pass_outcome(None, 2),
             HealthOutcome::Produced { artifact: "hints" }
         );
-        assert_eq!(pass_outcome(None, 0), HealthOutcome::NothingDue);
+        assert_eq!(pass_outcome(None, 0), HealthOutcome::CleanPass);
     }
 
     use super::*;

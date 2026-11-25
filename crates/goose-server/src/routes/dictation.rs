@@ -213,14 +213,18 @@ async fn transcribe_handler(
     // The deliverable of dictation and of meeting recordings is a transcript.
     // A request that came back 200 with no text, or never reached the model
     // (bad multipart, no model), used to leave no trace anywhere.
-    if let Ok(pool) = state.session_manager().pool_clone().await {
-        permagent::agent_health::record(
-            &pool,
-            permagent::agent_health::TRANSCRIPTION_ID,
-            transcribe_outcome(&result),
-        )
-        .await;
-    }
+    // Spawned: the health write must never sit on the dictation path.
+    let outcome = transcribe_outcome(&result);
+    tokio::spawn(async move {
+        if let Ok(pool) = state.session_manager().pool_clone().await {
+            permagent::agent_health::record(
+                &pool,
+                permagent::agent_health::TRANSCRIPTION_ID,
+                outcome,
+            )
+            .await;
+        }
+    });
     result
 }
 
@@ -230,7 +234,7 @@ fn transcribe_outcome(
 ) -> permagent::agent_health::Outcome {
     use permagent::agent_health::{ErrorClass, Outcome};
     match result {
-        Ok(json) if json.0.text.trim().is_empty() => Outcome::NothingDue,
+        Ok(json) if json.0.text.trim().is_empty() => Outcome::CleanPass,
         Ok(_) => Outcome::Produced {
             artifact: "transcript",
         },
@@ -383,7 +387,7 @@ mod health_tests {
             }
         );
         let silent = Ok(Json(TranscribeResponse { text: "  ".into() }));
-        assert_eq!(transcribe_outcome(&silent), Outcome::NothingDue);
+        assert_eq!(transcribe_outcome(&silent), Outcome::CleanPass);
         // The pump posts text parts before the audio, so the route reads a
         // text field as the clip and the real audio never arrives.
         let bad: Result<Json<TranscribeResponse>, _> =

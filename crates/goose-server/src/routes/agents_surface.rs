@@ -628,7 +628,7 @@ struct HealthInputs {
     oldest_unread_briefing: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-async fn scalar_text(pool: &sqlx::Pool<sqlx::Sqlite>, sql: &str) -> Option<String> {
+async fn scalar_text(pool: &sqlx::Pool<sqlx::Sqlite>, sql: &'static str) -> Option<String> {
     sqlx::query_scalar::<_, Option<String>>(sql)
         .fetch_one(pool)
         .await
@@ -704,6 +704,10 @@ fn health_for(
     match id {
         "scheduler" => {
             live.paused = inputs.scheduler.auto_paused_jobs > 0;
+            // Pauses that predate the table still get a date.
+            if live.paused && row.paused_at.is_none() {
+                row.paused_at = inputs.scheduler.paused_since.clone();
+            }
             agent_health::seed_last_success(&mut row, inputs.scheduler.last_success_at.clone());
             if live.paused && row.consecutive_failures == 0 {
                 row.consecutive_failures = inputs.scheduler.max_failures_before_pause;
@@ -745,8 +749,8 @@ fn pipelines_health(
     PIPELINES
         .iter()
         .map(|(id, display_name)| PipelineHealth {
-            id,
-            display_name,
+            id: *id,
+            display_name: *display_name,
             health: health_for(id, inputs, flags, now),
         })
         .collect()
@@ -1384,6 +1388,7 @@ mod tests {
                 last_run_at: Some(days(1)),
                 auto_paused_jobs: 4,
                 max_failures_before_pause: 3,
+                paused_since: Some(days(12)),
             },
             librarian_enabled: false,
             council_last_success: None,
@@ -1504,14 +1509,14 @@ mod tests {
         );
     }
 
-    /// The real route, end to end over a throwaway data root: health recorded at
-    /// an agent's completion point reaches `/api/agents/roster` on its row.
+    /// Health recorded at an agent's completion point reaches the roster row
+    /// through the same read the route makes (`health_inputs` -> `health_for`),
+    /// over a throwaway data root. The full handler is not driven: it also
+    /// probes worker binaries and reads the secret store, which a unit test has
+    /// no business touching.
     #[tokio::test(flavor = "multi_thread")]
     #[serial_test::serial]
-    async fn the_roster_route_returns_recorded_health_on_the_worker_row() {
-        use axum::body::Body;
-        use axum::http::Request;
-        use tower::ServiceExt;
+    async fn recorded_health_flows_from_the_database_onto_the_worker_row() {
         crate::test_support::test_root();
         let state = AppState::new(true).await.unwrap();
         let pool = state.session_manager().pool_clone().await.unwrap();
@@ -1525,34 +1530,23 @@ mod tests {
             )
             .await;
         }
-        let response = routes(state.clone())
-            .oneshot(
-                Request::builder()
-                    .uri("/api/agents/roster")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
+        let inputs = health_inputs(&state, &[]).await;
+        let flags = all_on();
+        let mut workers = background_workers(Some(0), flags);
+        attach_health(&mut workers, &inputs, flags, chrono::Utc::now());
+        let body = serde_json::to_value(&workers).unwrap();
+        let council = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == "council")
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let workers = body["workers"].as_array().unwrap();
-        assert_eq!(workers.len(), WORKER_DESCRIPTORS.len());
-        let council = workers.iter().find(|w| w["id"] == "council").unwrap();
+        assert_eq!(council["health_state"], "failing");
         assert_eq!(council["last_error_class"], "over_budget");
         assert_eq!(council["consecutive_failures"], 3);
         assert!(council["last_attempt_at"].is_string());
         assert!(council["last_success_at"].is_null());
-        // Whatever the host's switch says, the row carries a derived state.
-        assert!(council["health_state"].is_string());
-        for worker in workers {
-            assert!(worker.get("health_state").is_some(), "{worker}");
-        }
-        let pipelines = body["pipelines"].as_array().unwrap();
-        assert_eq!(pipelines.len(), PIPELINES.len());
+        assert_eq!(pipelines_health(&inputs, flags, chrono::Utc::now()).len(), PIPELINES.len());
     }
 
     #[test]

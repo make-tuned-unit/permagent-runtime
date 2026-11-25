@@ -143,6 +143,14 @@ pub fn spawn(state: Arc<AppState>) {
             }
 
             if state.brain.is_none() {
+                // No Brain means no candidates can ever be gathered: the nudge
+                // half is not running, and it used to say nothing.
+                permagent::agent_health::record_global(
+                    "watcher",
+                    HealthOutcome::Failed {
+                        class: permagent::agent_health::ErrorClass::NotConfigured,
+                    },
+                );
                 continue;
             }
 
@@ -188,7 +196,11 @@ pub fn spawn(state: Arc<AppState>) {
             // Let the Watcher exercise taste: pick one + voice it, decline, or
             // (if no model) fall back to a deterministic pick + template.
             let (idx, message) = match reason(&agent_name, &candidates).await {
-                Reasoned::Silence => continue, // the model judged nothing worth it
+                Reasoned::Silence => {
+                    // The judge answered and chose silence: it works.
+                    permagent::agent_health::record_global("watcher", HealthOutcome::CleanPass);
+                    continue; // the model judged nothing worth it
+                }
                 Reasoned::Pick(i, msg) => (i, msg),
                 Reasoned::Unavailable => {
                     // No judge → no unjudged news, EVER. A dormant-thread
@@ -197,7 +209,15 @@ pub fn spawn(state: Arc<AppState>) {
                     // only the judge can make. Silence over noise.
                     match fallback_pick(&candidates) {
                         Some(i) => (i, candidates[i].message.clone()),
-                        None => continue,
+                        None => {
+                            permagent::agent_health::record_global(
+                                "watcher",
+                                HealthOutcome::Failed {
+                                    class: permagent::agent_health::ErrorClass::ModelUnavailable,
+                                },
+                            );
+                            continue;
+                        }
                     }
                 }
             };

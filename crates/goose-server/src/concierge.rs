@@ -95,7 +95,7 @@ fn triage_outcome(digest: &Option<String>) -> HealthOutcome {
         Some(_) => HealthOutcome::Produced {
             artifact: "triage digest",
         },
-        None => HealthOutcome::NothingDue,
+        None => HealthOutcome::CleanPass,
     }
 }
 
@@ -441,7 +441,7 @@ mod tests {
                 artifact: "triage digest"
             }
         );
-        assert_eq!(triage_outcome(&None), HealthOutcome::NothingDue);
+        assert_eq!(triage_outcome(&None), HealthOutcome::CleanPass);
         // The token-expiry shape the summary predicts (a silent 401 after ~1 h).
         assert_eq!(
             HealthOutcome::failed_from("gmail returned 401 Unauthorized"),

@@ -43,7 +43,8 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let projects = projects::list_projects(&pool, Some("active")).await?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let (mut placed, mut model_down, mut evidence_failed) = (0usize, 0usize, 0usize);
+    let (mut placed, mut model_down, mut evidence_failed, mut composed_empty) =
+        (0usize, 0usize, 0usize, 0usize);
 
     for project in projects {
         // The default Personal bucket isn't a project the Watcher reports on.
@@ -75,6 +76,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         if text.is_empty() {
             // A successful review can find nothing worth interrupting the user
             // for. Remember it so the next tick does not ask the model again.
+            composed_empty += 1;
             record_reviewed(&pool, &project.id, &evidence_key).await?;
             continue;
         }
@@ -114,7 +116,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
     permagent::agent_health::record(
         &pool,
         "watcher",
-        insight_outcome(placed, model_down, evidence_failed),
+        insight_outcome(placed, model_down, evidence_failed, composed_empty),
     )
     .await;
     Ok(())
@@ -124,7 +126,12 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
 /// wanted to write one and had no model, or could not read its evidence, is a
 /// failure: before this, both were `debug` lines and the Watcher simply went
 /// quiet. A pass over unchanged evidence is idle.
-fn insight_outcome(placed: usize, model_down: usize, evidence_failed: usize) -> HealthOutcome {
+fn insight_outcome(
+    placed: usize,
+    model_down: usize,
+    evidence_failed: usize,
+    composed_empty: usize,
+) -> HealthOutcome {
     if placed > 0 {
         HealthOutcome::Produced {
             artifact: "project insight",
@@ -137,6 +144,9 @@ fn insight_outcome(placed: usize, model_down: usize, evidence_failed: usize) -> 
         HealthOutcome::Failed {
             class: ErrorClass::SourceUnreadable,
         }
+    } else if composed_empty > 0 {
+        // The model answered and had nothing worth saying: it works.
+        HealthOutcome::CleanPass
     } else {
         HealthOutcome::NothingDue
     }
@@ -370,22 +380,23 @@ mod tests {
     #[test]
     fn an_insight_pass_is_produced_failed_or_idle() {
         assert!(matches!(
-            insight_outcome(1, 3, 0),
+            insight_outcome(1, 3, 0, 0),
             HealthOutcome::Produced { .. }
         ));
         assert_eq!(
-            insight_outcome(0, 2, 0),
+            insight_outcome(0, 2, 0, 0),
             HealthOutcome::Failed {
                 class: ErrorClass::ModelUnavailable
             }
         );
         assert_eq!(
-            insight_outcome(0, 0, 1),
+            insight_outcome(0, 0, 1, 0),
             HealthOutcome::Failed {
                 class: ErrorClass::SourceUnreadable
             }
         );
-        assert_eq!(insight_outcome(0, 0, 0), HealthOutcome::NothingDue);
+        assert_eq!(insight_outcome(0, 0, 0, 0), HealthOutcome::NothingDue);
+        assert_eq!(insight_outcome(0, 0, 0, 2), HealthOutcome::CleanPass);
     }
 
     fn card(id: &str, title: &str) -> (String, String) {

@@ -7,8 +7,10 @@
 //!
 //! Visibility only. Nothing here changes what an agent does. The rules:
 //!
-//! 1. **Three outcomes, not two** ([`Outcome`]). `Produced` is a run that made
-//!    its artifact. `NothingDue` is a run that found nothing to do. `Failed`
+//! 1. **Four outcomes, not two** ([`Outcome`]). `Produced` is a run that made
+//!    its artifact. `CleanPass` is a run that used its dependency and found
+//!    nothing worth producing (it clears a failure streak). `NothingDue` is a
+//!    run that ended before it needed anything (it clears nothing). `Failed`
 //!    is everything else, INCLUDING a skip caused by a missing dependency (a
 //!    missing model is a failure, not "nothing due").
 //! 2. **Recording is infallible and adds no control flow.** [`record`] returns
@@ -246,9 +248,15 @@ pub enum Outcome {
     /// The run made its artifact. `artifact` is a short fixed noun phrase
     /// ("hints", "scan report", "pick"), never content.
     Produced { artifact: &'static str },
-    /// The run completed and found nothing to do. Does NOT clear a failure
-    /// streak: it never exercised the dependency that was failing.
+    /// The run ended before it needed its dependency (no work waiting, nothing
+    /// due). Does NOT clear a failure streak: it never exercised whatever was
+    /// failing, so it proves nothing about recovery.
     NothingDue,
+    /// The run did exercise its dependency (read the inbox, called the model,
+    /// opened the database) and found nothing worth producing. Proves the
+    /// agent works, so it clears a failure streak, but is not a success: no
+    /// artifact, `last_success_at` is untouched.
+    CleanPass,
     /// The run failed, or was skipped because something it needs is missing.
     Failed { class: ErrorClass },
 }
@@ -493,17 +501,24 @@ pub struct SchedulerRollup {
     pub last_run_at: Option<String>,
     pub auto_paused_jobs: usize,
     pub max_failures_before_pause: u32,
+    /// When the newest auto-pause began: the last failed run recorded in its
+    /// pause episode. Lets a pause that predates this table still show a date.
+    pub paused_since: Option<String>,
 }
 
 pub fn scheduler_rollup(jobs: &[crate::scheduler::ScheduledJob]) -> SchedulerRollup {
     let mut out = SchedulerRollup::default();
     let mut success: Option<DateTime<Utc>> = None;
     let mut run: Option<DateTime<Utc>> = None;
+    let mut since: Option<DateTime<Utc>> = None;
     for job in jobs {
         success = success.max(job.last_success);
         run = run.max(job.last_run);
         if job.paused && job.pause_episode.is_some() {
             out.auto_paused_jobs += 1;
+            if let Some(ep) = &job.pause_episode {
+                since = since.max(ep.failed_runs.iter().map(|r| r.timestamp).max());
+            }
             out.max_failures_before_pause = out.max_failures_before_pause.max(
                 job.consecutive_failures
                     .max(job.pause_episode.as_ref().map_or(0, |e| e.failure_count)),
@@ -512,6 +527,7 @@ pub fn scheduler_rollup(jobs: &[crate::scheduler::ScheduledJob]) -> SchedulerRol
     }
     out.last_success_at = success.map(|t| t.to_rfc3339());
     out.last_run_at = run.map(|t| t.to_rfc3339());
+    out.paused_since = since.map(|t| t.to_rfc3339());
     out
 }
 
@@ -568,7 +584,8 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
                  ON CONFLICT(agent_id) DO UPDATE SET
                     last_attempt_at = ?2, last_success_at = ?2, last_artifact = ?3,
                     consecutive_failures = 0, failing_since = NULL,
-                    last_error_class = NULL, last_error_at = NULL, updated_at = ?2",
+                    last_error_class = NULL, last_error_at = NULL,
+                    paused_at = NULL, paused_reason = NULL, updated_at = ?2",
             )
             .bind(agent_id)
             .bind(&ts)
@@ -582,6 +599,21 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
                  VALUES (?1, ?2, ?2, ?2)
                  ON CONFLICT(agent_id) DO UPDATE SET
                     last_attempt_at = ?2, last_idle_at = ?2, updated_at = ?2",
+            )
+            .bind(agent_id)
+            .bind(&ts)
+            .execute(pool)
+            .await
+        }
+        Outcome::CleanPass => {
+            sqlx::query(
+                "INSERT INTO agent_health (agent_id, last_attempt_at, last_idle_at, updated_at)
+                 VALUES (?1, ?2, ?2, ?2)
+                 ON CONFLICT(agent_id) DO UPDATE SET
+                    last_attempt_at = ?2, last_idle_at = ?2,
+                    consecutive_failures = 0, failing_since = NULL,
+                    last_error_class = NULL, last_error_at = NULL,
+                    paused_at = NULL, paused_reason = NULL, updated_at = ?2",
             )
             .bind(agent_id)
             .bind(&ts)
@@ -613,13 +645,15 @@ pub async fn record_at(pool: &Pool<Sqlite>, agent_id: &str, outcome: Outcome, no
 
 /// Note that the circuit breaker paused this agent's work. The pause itself is
 /// derived from live state at read time; this only keeps the date and reason.
+/// Called once, at the moment of a fresh pause, so a later pause overwrites the
+/// date of an earlier one; a later success or clean pass clears it.
 pub async fn record_paused(pool: &Pool<Sqlite>, agent_id: &str, reason: ErrorClass) {
     let ts = Utc::now().to_rfc3339();
     let result = sqlx::query(
         "INSERT INTO agent_health (agent_id, paused_at, paused_reason, updated_at)
          VALUES (?1, ?2, ?3, ?2)
          ON CONFLICT(agent_id) DO UPDATE SET
-            paused_at = COALESCE(paused_at, ?2), paused_reason = ?3, updated_at = ?2",
+            paused_at = ?2, paused_reason = ?3, updated_at = ?2",
     )
     .bind(agent_id)
     .bind(&ts)
@@ -709,6 +743,16 @@ pub struct NoticeItem {
     pub display_name: String,
     pub state: HealthState,
     pub reason: String,
+    /// Identity of this agent's problem for dedupe: its error class, or empty.
+    /// Never a count or an age, which change on every tick.
+    pub class_key: String,
+}
+
+impl NoticeItem {
+    /// `agent:state:class`. One key per agent problem.
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.agent_id, self.state.as_str(), self.class_key)
+    }
 }
 
 /// The notice, ready to send.
@@ -717,8 +761,8 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub items: Vec<NoticeItem>,
-    /// Identity of the unchanged-state check: sorted `agent:state:class`.
-    /// Deliberately excludes counts and ages, which change every tick.
+    /// Sorted, `|`-joined [`NoticeItem::key`]s. Deliberately excludes counts,
+    /// ages and the reason text, which change every tick.
     pub signature: String,
 }
 
@@ -751,6 +795,13 @@ pub fn notice_item(agent_id: &str, display_name: &str, view: &HealthView) -> Opt
         display_name: display_name.to_string(),
         state: view.state,
         reason,
+        // Only a failing agent's problem is identified by its class; a pause or
+        // a late agent is one problem however its last error varies.
+        class_key: if view.state == HealthState::Failing {
+            view.last_error_class.clone().unwrap_or_default()
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -763,7 +814,7 @@ pub fn build_notice(mut items: Vec<NoticeItem>) -> Option<Notice> {
     items.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
     let signature = items
         .iter()
-        .map(|i| format!("{}:{}:{}", i.agent_id, i.state.as_str(), i.reason))
+        .map(NoticeItem::key)
         .collect::<Vec<_>>()
         .join("|");
     let title = if items.len() == 1 {
@@ -784,31 +835,42 @@ pub fn build_notice(mut items: Vec<NoticeItem>) -> Option<Notice> {
     })
 }
 
-/// Should this notice go out now? At most one per local day, and never the
-/// same unchanged set twice. A clean day clears the stored signature so a
-/// recurrence is news again. `local_day` is `YYYY-MM-DD`.
-pub async fn should_send(pool: &Pool<Sqlite>, notice: Option<&Notice>, local_day: &str) -> bool {
+/// Should this notice go out now? At most one per local day, and only when it
+/// contains an agent problem that was not already announced (so an unchanged
+/// set never repeats, and one agent recovering does not re-announce the
+/// others). A set that only shrank is stored silently, so a recurrence later is
+/// news again. `local_day` is `YYYY-MM-DD`.
+pub async fn should_send(
+    pool: &Pool<Sqlite>,
+    notice: Option<&Notice>,
+    local_day: &str,
+) -> bool {
     let stored = sqlx::query("SELECT signature, sent_on FROM agent_health_notice WHERE id = 1")
         .fetch_optional(pool)
         .await
         .ok()
         .flatten();
-    let (sig, sent_on): (Option<String>, Option<String>) = match &stored {
-        Some(r) => (Some(r.get("signature")), Some(r.get("sent_on"))),
-        None => (None, None),
+    let (sig, sent_on): (String, Option<String>) = match &stored {
+        Some(r) => (r.get("signature"), Some(r.get("sent_on"))),
+        None => (String::new(), None),
     };
-    let Some(notice) = notice else {
-        if sig.as_deref().is_some_and(|s| !s.is_empty()) {
-            let _ = sqlx::query("UPDATE agent_health_notice SET signature = '' WHERE id = 1")
+    let known: std::collections::HashSet<&str> = sig.split('|').filter(|k| !k.is_empty()).collect();
+    let current = notice.map(|n| n.signature.as_str()).unwrap_or("");
+    let has_new = current
+        .split('|')
+        .filter(|k| !k.is_empty())
+        .any(|k| !known.contains(k));
+    if !has_new {
+        // Nothing new. Keep the stored set in step with reality when it shrank.
+        if sig != current && stored.is_some() {
+            let _ = sqlx::query("UPDATE agent_health_notice SET signature = ? WHERE id = 1")
+                .bind(current)
                 .execute(pool)
                 .await;
         }
         return false;
-    };
-    if sent_on.as_deref() == Some(local_day) {
-        return false;
     }
-    sig.as_deref() != Some(notice.signature.as_str())
+    sent_on.as_deref() != Some(local_day)
 }
 
 pub async fn mark_sent(pool: &Pool<Sqlite>, notice: &Notice, local_day: &str) {
@@ -1264,6 +1326,17 @@ mod tests {
         );
         mark_sent(&pool, &n2, "2026-11-25").await;
 
+        // One agent recovering must not re-announce the one still broken.
+        let n_council_only = build_notice(vec![council.clone()]).unwrap();
+        assert!(
+            !should_send(&pool, Some(&n_council_only), "2026-11-26").await,
+            "strix recovered; council is the same problem as before"
+        );
+        // ...but strix breaking AGAIN afterwards is news again.
+        assert!(
+            should_send(&pool, Some(&n2), "2026-11-27").await,
+            "strix is a new problem relative to what is now stored"
+        );
         // Everything recovers, then the council breaks again: news again.
         assert!(!should_send(&pool, None, "2026-11-26").await);
         assert!(should_send(&pool, Some(&n1), "2026-11-27").await);

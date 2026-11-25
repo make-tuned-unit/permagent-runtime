@@ -507,7 +507,7 @@ fn librarian_health_outcome(
 ) -> permagent::agent_health::Outcome {
     use permagent::agent_health::Outcome;
     match result {
-        Ok(0) => Outcome::NothingDue,
+        Ok(0) => Outcome::CleanPass,
         Ok(_) => Outcome::Produced {
             artifact: "memory descriptions",
         },
@@ -895,7 +895,7 @@ mod tests {
                 artifact: "memory descriptions"
             }
         );
-        assert_eq!(librarian_health_outcome(Ok(0)), Outcome::NothingDue);
+        assert_eq!(librarian_health_outcome(Ok(0)), Outcome::CleanPass);
         assert_eq!(
             librarian_health_outcome(Err("connection refused: 127.0.0.1:11434")),
             Outcome::Failed {
