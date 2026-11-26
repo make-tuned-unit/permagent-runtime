@@ -60,20 +60,22 @@ describe('desktop_* labels', () => {
     expect(toolLabel('desktop__desktop_status')).toBe('Desktop status');
   });
 
-  it('uses the arguments when they are there', () => {
+  it('names the app only for desktop_tree, the one call whose app the daemon accepts', () => {
     expect(toolLabel('desktop_tree', { app: 'Notes' })).toBe('Look at Notes');
-    expect(toolLabel('desktop_click', { app: 'Notes', label: 'New Note' })).toBe('Press "New Note" in Notes');
-    expect(toolLabel('desktop_click', { app: 'Notes' })).toBe('Press a control in Notes');
-    expect(toolLabel('desktop_type', { app: 'Notes' })).toBe('Type into Notes');
+  });
+
+  it('ignores model-supplied app and label on desktop_click and desktop_type', () => {
+    expect(toolLabel('desktop_click', { element_id: 'e1', app: 'Notes', label: 'New Note' })).toBe('Press a control in an app');
+    expect(toolLabel('desktop_click', { app: 'Safari' })).toBe('Press a control in an app');
+    expect(toolLabel('desktop_type', { element_id: 'e1', app: 'Notes', label: 'Body' })).toBe('Type into an app');
   });
 
   it('never shows the typed text, and cleans what it does show', () => {
     const secret = 'hunter2-correct-horse';
     const l = toolLabel('desktop_type', { app: 'Notes', text: secret, element_id: 'e4' });
-    expect(l).toBe('Type into Notes');
+    expect(l).toBe('Type into an app');
     expect(l).not.toContain(secret);
-    expect(toolLabel('desktop_type', { text: secret })).not.toContain(secret);
-    expect(toolLabel('desktop_click', { app: 'No\u202etes\n', label: 'x'.repeat(100) }).length).toBeLessThan(80);
+    expect(toolLabel('desktop_tree', { app: 'No\u202etes\n' + 'x'.repeat(100) }).length).toBeLessThan(60);
     expect(toolLabel('desktop_tree', { app: 42 })).toBe('Look at an app');
   });
 });

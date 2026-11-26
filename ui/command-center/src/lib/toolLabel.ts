@@ -175,29 +175,17 @@ function cleanArg(v: unknown, max = 40): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
-/** `desktop_*` labels that use the call's arguments when they carry them:
- *  `desktop_tree {app}` names the app; `desktop_click` / `desktop_type` name
- *  the app and, for a click, the control's label when the caller supplies one
- *  (`app`, `label`). The text typed by `desktop_type` is NEVER shown: it can
- *  be a password, a message, anything. Returns null for any other tool. */
+/** `desktop_*` labels from the call's arguments. Only `desktop_tree {app}` is
+ *  specific: it is the one call whose `app` the daemon accepts. `desktop_click`
+ *  and `desktop_type` take only `element_id` (and `text`), so any `app` or
+ *  `label` on them is model-supplied and unverified: it is IGNORED and the
+ *  generic label is used, so a headline can never claim a target the call does
+ *  not have. The typed text is never shown. Returns null for other tools. */
 function desktopLabel(name: string, args?: Record<string, unknown> | null): string | null {
   const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
-  if (!base.startsWith('desktop_')) return null;
+  if (base !== 'desktop_tree') return null;
   const app = cleanArg(args?.app);
-  switch (base) {
-    case 'desktop_tree':
-      return app ? `Look at ${app}` : null;
-    case 'desktop_click': {
-      const label = cleanArg(args?.label);
-      if (label && app) return `Press "${label}" in ${app}`;
-      if (label) return `Press "${label}"`;
-      return app ? `Press a control in ${app}` : null;
-    }
-    case 'desktop_type':
-      return app ? `Type into ${app}` : null;
-    default:
-      return null;
-  }
+  return app ? `Look at ${app}` : null;
 }
 
 /** The label a tool card shows as its headline. Always succeeds; the raw
