@@ -16,7 +16,7 @@ import { copyText } from '../lib/clipboard';
 import { createNavTimer } from '../lib/navTimer';
 import { departureDirection } from '../lib/voicePresence';
 import { NAV_OVERLAP_MS, reducedMotion } from '../lib/henryDeparture';
-import { EMPTY_TURN_NOTICE_MS, emptyTurnIsSpoken, emptyTurnNotice, speakShort } from '../lib/voiceEmptyTurn';
+import { EMPTY_TURN_NOTICE_MS, emptyTurnNotice, isEchoSuspect, shouldShowEmptyNotice } from '../lib/voiceEmptyTurn';
 import { getStreamToken } from '../lib/streamToken';
 import { markReplySpoken } from '../lib/speakReplies';
 import { meetingSoundBlocked, watchMeetingSound } from '../lib/meetingRecorder';
@@ -815,6 +815,12 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const readyRejectRef = useRef<((err: Error) => void) | null>(null);
   const stateRef = useRef<VoiceState>('idle');
   const keepNoticeUntilRef = useRef(0);
+  // Empty-turn notice gate: last time Henry was playing, the last capture's
+  // facts, and when a notice was last shown (30 s rate limit).
+  const lastPlayingAtRef = useRef(0);
+  const captureEchoSuspectRef = useRef(false);
+  const captureVoicedSeedRef = useRef(0);
+  const lastEmptyNoticeAtRef = useRef<number | null>(null);
   const navTimerRef = useRef(createNavTimer());
   // Last time the daemon showed life (any inbound message) or we entered a
   // busy state — drives the stuck-state watchdog below.
@@ -949,6 +955,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
   }, [fireNav]);
 
   const setStateAndEmit = useCallback((newState: VoiceState) => {
+    if (stateRef.current === 'playing' || newState === 'playing') lastPlayingAtRef.current = Date.now();
     stateRef.current = newState;
     setState(newState);
     emit({ type: 'state_change', state: newState });
@@ -1249,15 +1256,21 @@ export function useVoice(options: UseVoiceOptions = {}) {
             });
             break;
           case 'turn_outcome': {
-            // Empty STT is never silent: show and say a short "didn't catch that".
+            // Empty STT: a short visible notice, only after a REAL failed
+            // attempt (voiced audio, not Henry's echo, once per 30 s). Never
+            // spoken here: the hub speaks its own gated recovery in Henry's voice.
             const notice = emptyTurnNotice(msg.outcome, msg.reason);
-            if (notice) {
-              keepNoticeUntilRef.current = Date.now() + EMPTY_TURN_NOTICE_MS;
+            const nowMs = Date.now();
+            if (notice && shouldShowEmptyNotice({
+              voicedMs: Math.max(0, vadVoicedMsRef.current - captureVoicedSeedRef.current),
+              echoSuspect: captureEchoSuspectRef.current,
+            }, lastEmptyNoticeAtRef.current, nowMs)) {
+              lastEmptyNoticeAtRef.current = nowMs;
+              keepNoticeUntilRef.current = nowMs + EMPTY_TURN_NOTICE_MS;
               setError(notice);
               setTimeout(() => {
                 if (Date.now() >= keepNoticeUntilRef.current) setError(null);
               }, EMPTY_TURN_NOTICE_MS + 50);
-              if (emptyTurnIsSpoken(msg.outcome, msg.reason)) speakShort(notice);
             }
             break;
           }
@@ -1814,6 +1827,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
     activeTurnIdRef.current = turnId;
     activeTurnTriggerRef.current = trigger;
     vadVoicedMsRef.current = trigger === 'vad' || trigger === 'barge' ? 256 : 0;
+    captureVoicedSeedRef.current = vadVoicedMsRef.current;
+    captureEchoSuspectRef.current = isEchoSuspect(trigger, stateRef.current, lastPlayingAtRef.current, Date.now());
     vadPeakRef.current = 0;
     replyTurnIdRef.current = turnId;
     // The surface can change between views mid-session; every turn restates it.

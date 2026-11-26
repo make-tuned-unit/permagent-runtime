@@ -14,18 +14,42 @@ export function emptyTurnNotice(outcome: unknown, reason: unknown): string | nul
   return null;
 }
 
-/** Whether the notice is also spoken: only when words were likely lost. */
-export function emptyTurnIsSpoken(outcome: unknown, reason: unknown): boolean {
-  return outcome === 'empty_stt' && reason === 'finite_signal_no_words';
+/** A failed attempt needs this much real voiced audio (mic above the keepalive floor). */
+export const EMPTY_TURN_MIN_VOICED_MS = 600;
+/** At most one notice per window. */
+export const EMPTY_TURN_RATE_LIMIT_MS = 30_000;
+/** Mic audio this soon after Henry stopped talking is probably his echo. */
+export const EMPTY_TURN_ECHO_TAIL_MS = 1500;
+
+export interface EmptyTurnFacts {
+  /** Voiced ms actually measured in the capture (seed excluded). */
+  voicedMs: number;
+  /** The capture opened while Henry was speaking, via barge-in, or in his echo tail. */
+  echoSuspect: boolean;
 }
 
-export function speakShort(text: string): void {
-  try {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.1;
-    window.speechSynthesis.speak(u);
-  } catch {
-    /* visible notice still shows */
-  }
+export function isEchoSuspect(
+  trigger: string,
+  state: string,
+  lastPlayingAt: number,
+  now: number,
+): boolean {
+  return trigger === 'barge' || state === 'playing' || now - lastPlayingAt < EMPTY_TURN_ECHO_TAIL_MS;
+}
+
+/**
+ * Whether an empty transcript is a REAL failed attempt worth telling the owner
+ * about: enough voiced audio, not Henry's echo, not inside the rate limit.
+ * Text only. The hub already speaks a policy-gated recovery in Henry's own
+ * Kokoro voice, so the client never speaks (no OS `speechSynthesis` voice).
+ */
+export function shouldShowEmptyNotice(
+  facts: EmptyTurnFacts,
+  lastShownAt: number | null,
+  now: number,
+): boolean {
+  if (facts.echoSuspect) return false;
+  if (!(facts.voicedMs >= EMPTY_TURN_MIN_VOICED_MS)) return false;
+  if (lastShownAt !== null && now - lastShownAt < EMPTY_TURN_RATE_LIMIT_MS) return false;
+  return true;
 }
