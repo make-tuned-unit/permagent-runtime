@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { ToolCall } from '../../lib/store';
-import { font, radius, space } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { decisionsClient } from '../dashboard/decisions/client';
@@ -145,10 +145,10 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
     }
   }, [client, decision, outcome]);
 
-  const label: React.CSSProperties = { fontSize: 11, color: colors.textMuted, marginBottom: 2 };
+  const label: React.CSSProperties = { fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.xs };
   const block: React.CSSProperties = {
     margin: 0, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
-    backgroundColor: colors.codeBg, color: colors.text, fontFamily: font.mono, fontSize: 11,
+    backgroundColor: colors.codeBg, color: colors.text, fontFamily: font.mono, fontSize: textSize.micro,
     whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 160, overflowY: 'auto',
   };
 
@@ -160,18 +160,18 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
     >
       <div>
         <div style={label}>Why it asks</div>
-        <div data-testid="tool-approval-reason" style={{ fontSize: 12, color: colors.text, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{reason}</div>
+        <div data-testid="tool-approval-reason" style={{ fontSize: textSize.small, color: colors.text, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{reason}</div>
       </div>
       <div>
         <div style={label}>Exact action</div>
         <pre data-testid="tool-approval-action" style={block}>{exactActionText(call, decision)}</pre>
       </div>
       {outcome ? (
-        <div role="status" data-testid="tool-approval-outcome" style={{ fontSize: 12, color: colors.textMuted }}>
+        <div role="status" data-testid="tool-approval-outcome" style={{ fontSize: textSize.small, color: colors.textMuted }}>
           {outcome === 'approved' ? 'Approved. Continuing.' : 'Denied. The agent is told it was refused.'}
         </div>
       ) : lookup === 'missing' ? (
-        <div role="status" data-testid="tool-approval-missing" style={{ fontSize: 12, color: colors.textMuted }}>
+        <div role="status" data-testid="tool-approval-missing" style={{ fontSize: textSize.small, color: colors.textMuted }}>
           This request is not showing here yet. Answer it in the Decision Inbox on Home.
         </div>
       ) : (
@@ -196,10 +196,10 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
           >
             Deny
           </Button>
-          {lookup === 'searching' && <span style={{ fontSize: 11, color: colors.textDim }}>Finding the request…</span>}
+          {lookup === 'searching' && <span style={{ fontSize: textSize.micro, color: colors.textDim }}>Finding the request…</span>}
         </div>
       )}
-      {error && <div role="alert" data-testid="tool-approval-error" style={{ fontSize: 12, color: colors.danger }}>{error}</div>}
+      {error && <div role="alert" data-testid="tool-approval-error" style={{ fontSize: textSize.small, color: colors.danger }}>{error}</div>}
     </div>
   );
 }
