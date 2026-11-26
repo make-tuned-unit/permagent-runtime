@@ -1500,6 +1500,57 @@ pub async fn ensure_headless_project_root_path(
     }
 }
 
+/// Create (idempotently) a Permagent-managed scratch git repo for a project with
+/// no `root_path`, and persist it as the project's root so later goals reuse it.
+pub(crate) async fn ensure_scratch_project_root(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+) -> Result<PathBuf, String> {
+    let dir = crate::config::paths::Paths::data_dir()
+        .join("scratch")
+        .join(project_id);
+    ensure_scratch_repo(&dir).await?;
+    crate::projects::update_project(
+        pool,
+        project_id,
+        crate::projects::UpdateProject {
+            root_path: Some(Some(dir.to_string_lossy().into_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| format!("could not record the scratch root: {e}"))?;
+    Ok(dir)
+}
+
+pub(crate) async fn ensure_scratch_repo(dir: &std::path::Path) -> Result<(), String> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    if dir.join(".git").exists() {
+        return Ok(());
+    }
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c", "user.name=Permagent", "-c", "user.email=permagent@localhost",
+            "commit", "-q", "--allow-empty", "-m", "Scratch workspace",
+        ],
+    ] {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+    }
+    Ok(())
+}
+
 /// M3-1(b) (harness loop): `create_roadmap`'s own success text used to say
 /// only how many cards were created and how many root goals dispatched —
 /// never the ids. A model that later needed to check on, or manually
@@ -11296,14 +11347,31 @@ pub(crate) async fn dispatch_goal_fn(
         .or_else(|| context.session.as_ref().map(|s| s.working_dir.clone()))
     {
         Some(dir) => dir,
-        None => {
-            return Err(format!(
-                "Cannot dispatch goal '{}': no working directory is known for project '{}' \
-                 (no root_path configured, and no session is attached to derive one from) — \
-                 refusing to fall back to the daemon's own current directory.",
-                card.title, project.id
-            ));
-        }
+        None => match ensure_scratch_project_root(&pool, &project.id).await {
+            // 2026-11-26: a project with no root used to stall the goal in
+            // Triage/Ready with a question. Dispatch into a Permagent-managed
+            // scratch repo instead (never the daemon's cwd) and record it.
+            Ok(dir) => {
+                tracing::warn!(
+                    target: "agent_health",
+                    project_id = %project.id,
+                    scratch = %dir.display(),
+                    "project has no root_path; dispatching goal '{}' into a managed scratch folder",
+                    card.title
+                );
+                dir
+            }
+            Err(why) => {
+                tracing::warn!(target: "agent_health", project_id = %project.id, %why, "scratch folder unavailable for rootless project");
+                return Err(format!(
+                    "Cannot dispatch goal '{}': no working directory is known for project '{}' \
+                     (no root_path configured, no session is attached, and the managed scratch \
+                     folder could not be created: {why}) — refusing to fall back to the \
+                     daemon's own current directory.",
+                    card.title, project.id
+                ));
+            }
+        },
     };
 
     // Y16b: a re-dispatch continues from the PREVIOUS worker session's own
@@ -106426,5 +106494,22 @@ mod l2_finding_repro_tests {
             checks[1],
             serde_json::json!({"lens": "CORRECTNESS", "status": "supported"})
         );
+    }
+}
+
+#[cfg(test)]
+mod scratch_root_tests {
+    #[tokio::test]
+    async fn scratch_repo_is_created_idempotently_with_a_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("scratch").join("p1");
+        super::ensure_scratch_repo(&dir).await.unwrap();
+        super::ensure_scratch_repo(&dir).await.unwrap();
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "scratch repo needs a baseline commit");
     }
 }
