@@ -1121,7 +1121,11 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
 /// says who turns them on instead of inviting the agent to. Each one spends
 /// money per call on its own, so in Auto mode (which asks nothing) "off by
 /// default" is only a gate if the agent cannot flip it.
-pub const OWNER_ENABLED_ONLY: &[&str] = &["media"];
+///
+/// `desktop`, `chrome` and `computercontroller` act on the owner's own machine
+/// (apps, browser, screen). Turning them on is the owner's decision, never the
+/// agent's.
+pub const OWNER_ENABLED_ONLY: &[&str] = &["media", "desktop", "chrome", "computercontroller"];
 
 /// Is `name` (any spelling `name_to_key` normalises) owner-enabled only?
 pub fn is_owner_enabled_only(name: &str) -> bool {
@@ -1293,10 +1297,14 @@ mod required_secret_tests {
         assert!(is_owner_enabled_only("Media"));
         assert!(!is_owner_enabled_only("developer"));
         for name in OWNER_ENABLED_ONLY {
-            let def = PLATFORM_EXTENSIONS
-                .get(name)
-                .expect("a registered extension");
-            assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
+            // `chrome` and `computercontroller` are not platform extensions
+            // (they may be absent or builtin); only registered ones are checked.
+            if let Some(def) = PLATFORM_EXTENSIONS.get(name) {
+                assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
+            }
+        }
+        for name in ["desktop", "Desktop", "chrome", "computercontroller", "Computer Controller"] {
+            assert!(is_owner_enabled_only(name), "{name}");
         }
     }
 

@@ -245,9 +245,9 @@ impl ExtensionManagerClient {
             return Err(ErrorData::new(
                 ErrorCode::INVALID_REQUEST,
                 format!(
-                    "'{extension_name}' can only be switched on by the user: it spends money \
-                     on every call. Ask them to turn it on in Settings → Tools; do not try \
-                     another way."
+                    "'{extension_name}' can only be switched on by the user (it spends money or \
+                     acts on their computer). Ask them to turn it on in Settings → Tools; do \
+                     not try another way."
                 ),
                 None,
             ));
@@ -1262,7 +1262,15 @@ mod tests {
             session: None,
         })
         .unwrap();
-        for name in ["media", "Media"] {
+        for name in [
+            "media",
+            "Media",
+            "desktop",
+            "Desktop",
+            "chrome",
+            "computercontroller",
+            "Computer Controller",
+        ] {
             let error = client
                 .manage_extensions_impl(ManageExtensionAction::Enable, name.to_string())
                 .await
