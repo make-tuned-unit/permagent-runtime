@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBaseUrl } from '../lib/api';
 import { copyText } from '../lib/clipboard';
+import { departureDirection } from '../lib/voicePresence';
+import { NAV_OVERLAP_MS, reducedMotion } from '../lib/henryDeparture';
 import { EMPTY_TURN_NOTICE_MS, emptyTurnIsSpoken, emptyTurnNotice, speakShort } from '../lib/voiceEmptyTurn';
 import { getStreamToken } from '../lib/streamToken';
 import { markReplySpoken } from '../lib/speakReplies';
@@ -907,6 +909,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
         if ('__TAURI_INTERNALS__' in window) {
           const { emit: tauriEmit } = await import('@tauri-apps/api/event');
           await tauriEmit('app_navigate', payload);
+        } else {
+          // Browser build: no Tauri bus, so route in this window directly.
+          const { dispatchNavigate } = await import('./useAppNavigate');
+          dispatchNavigate(payload as Parameters<typeof dispatchNavigate>[0]);
         }
       } catch (e) {
         console.error('[useVoice] deferred nav emit failed:', e);
@@ -925,7 +931,18 @@ export function useVoice(options: UseVoiceOptions = {}) {
     ) {
       const nav = pendingNavRef.current;
       pendingNavRef.current = null;
-      fireNav(nav);
+      const st = useCommandCenter.getState();
+      if (st.worldConversationActive && nav.tool_type !== 'world') {
+        // Henry floats off first; the tab switch lands partway through the
+        // float (immediately under Reduce Motion). Voice is untouched.
+        const reduced = reducedMotion();
+        st.dispatchVoicePresence({
+          type: 'depart', direction: departureDirection(nav.tool_type), fadeOnly: reduced, now: Date.now(),
+        });
+        window.setTimeout(() => fireNav(nav), reduced ? 0 : NAV_OVERLAP_MS);
+      } else {
+        fireNav(nav);
+      }
     }
   }, [fireNav]);
 

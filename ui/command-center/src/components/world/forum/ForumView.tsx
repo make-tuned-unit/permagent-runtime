@@ -339,12 +339,28 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     const store = useCommandCenter.getState();
     store.setWorldConversationActive(conversation && active);
     return () => {
-      const latest = useCommandCenter.getState();
-      const handingOff = latest.worldConversationActive && latest.voiceEngine?.handsFree;
-      latest.setWorldConversationActive(false);
-      if (handingOff && !latest.chatWindowOpen) latest.openChatDock();
+      // Leaving World no longer pops the chat dock: the persistent voice orb
+      // (VoicePresence) stands in while the voice session carries on.
+      useCommandCenter.getState().setWorldConversationActive(false);
     };
   }, [conversation, active]);
+  // Presence: a manual tab switch while talking is the same departure (fade
+  // only, no narration), and coming back brings Henry home.
+  const voiceLiveHere = useCommandCenter(s => !!s.voiceEngine && (s.voiceEngine.handsFree || !['idle', 'error'].includes(s.voiceEngine.state)));
+  useEffect(() => {
+    const st = useCommandCenter.getState();
+    if (!active && conversation && voiceLiveHere) {
+      st.dispatchVoicePresence({ type: 'depart', direction: 'right', fadeOnly: true, now: Date.now() });
+      st.dispatchVoicePresence({ type: 'departed' });
+    } else if (active) {
+      st.dispatchVoicePresence({ type: 'return', now: Date.now() });
+      const t = window.setTimeout(() => useCommandCenter.getState().dispatchVoicePresence({ type: 'returned' }), 300);
+      return () => window.clearTimeout(t);
+    }
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!conversation || !voiceLiveHere) useCommandCenter.getState().dispatchVoicePresence({ type: 'reset' });
+  }, [conversation, voiceLiveHere]);
   const sitWithOrchestrator = () => {
     setSelected('henry'); setDeskOpen(false); setWalking(false); setFlying(false);
     setDirecting(null); setFollow(null); setAgoraOpen(false); setConversation(true);
