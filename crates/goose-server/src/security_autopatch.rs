@@ -773,7 +773,7 @@ async fn mint_ship_card(
             project_id: Some(card.project_id.clone()),
             headline: Some(sa::SHIP_HEADLINE.to_string()),
             detail: Some(sa::ship_detail(st, report, diff, worker)),
-            payload: json!({}),
+            payload: json!({ "completion_check": report.gates.iter().map(|g| format!("{}: {}", g.name, g.detail)).collect::<Vec<_>>().join("; ") }),
             // Not a seeded class: resolves fail-closed to tier 2, the owner alone.
             action_class: Some(sa::SHIP_ACTION_CLASS.to_string()),
             ..Default::default()

@@ -53916,6 +53916,40 @@ mod tests {
         pool
     }
 
+    /// A security fix is dispatched ahead of older Ready goals, through the
+    /// same arbiter every other trigger uses.
+    #[tokio::test]
+    async fn eligible_ready_goals_put_security_fixes_first() {
+        let pool = test_pool().await;
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        let mut ids = Vec::new();
+        for (title, tags) in [
+            ("older plain goal", vec![]),
+            ("newer plain goal", vec![]),
+            ("Security fix: bland title", vec![crate::security_autopatch::GOAL_TAG.to_string()]),
+        ] {
+            let card = crate::goal_transition::insert_roadmap_goal(
+                &pool,
+                project,
+                crate::goal_transition::NewRoadmapGoal {
+                    title: title.into(),
+                    description: None,
+                    acceptance_criteria: vec![],
+                    tags,
+                    depends_on: vec![],
+                },
+                crate::decisions::ACTOR_SYSTEM,
+            )
+            .await
+            .unwrap();
+            ids.push(card.id);
+        }
+        let ready = eligible_ready_goals(&pool, project).await.unwrap();
+        assert_eq!(ready.len(), 3);
+        assert_eq!(ready[0].id, ids[2], "security fix first");
+        assert_eq!(ready[1].id, ids[0], "the rest keep their order");
+    }
+
     // ── Z6 (harness loop M7 P0): roadmap-approval payload must survive its
     // own schema, not just decompose cleanly ──
     //
