@@ -149,7 +149,7 @@ impl GateRunner for LiveRunner {
     ) -> Option<bool> {
         let tmp = worktree
             .parent()?
-            .join(format!(".secfix-base-{}", &head[..head.len().min(10)]));
+            .join(format!(".secfix-base-{}", head.chars().take(10).collect::<String>()));
         let tmp_s = tmp.to_str()?.to_string();
         // A crash can leave the directory behind; clear it or the add fails forever.
         let _ = git(worktree, &["worktree", "remove", "--force", &tmp_s]).await;
@@ -600,7 +600,7 @@ pub fn explains_size(report: &str) -> bool {
     lower
         .find("why this is larger")
         .map(|i| {
-            report[i..]
+            report.get(i..).unwrap_or("")
                 .lines()
                 .skip(1)
                 .collect::<Vec<_>>()
