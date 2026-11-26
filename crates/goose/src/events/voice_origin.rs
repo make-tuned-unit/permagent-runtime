@@ -237,6 +237,9 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "goal_list",
     "goal_status",
     "check_worker",
+    // Guard health, read-only (declared so in its tool metadata; the rescan and
+    // dependency-check tools stay off)
+    "guard_status",
     // people (writes still pass the on-screen confirm gate)
     "create_person",
     "enrich_person",
@@ -273,7 +276,7 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
 ];
 
 /// The most tools a voice turn should ever expose.
-pub const VOICE_MAX_TOOLS: usize = 36;
+pub const VOICE_MAX_TOOLS: usize = 40;
 
 pub(crate) fn pattern_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
@@ -310,7 +313,11 @@ is done until it is. If none of your tools does it, say plainly that you cannot 
 do it from here; never mention a Confirm card you have not asked for. You are \
 not in a coding session here: you cannot run shell commands, edit files, \
 dispatch or advance goals or change board state from voice; for those, say you \
-will set it up in chat.";
+will set it up in chat.
+
+When asked to go to a tab, call navigate_app now; do not ask first. Never say \
+you read or found something without a tool result, and never ask the user to \
+paste or type: offer to put it in chat.";
 
 /// Extras (by `system_prompt_extras` key) a voice turn keeps. Everything else
 /// (skills catalogue, roadmap, repo map, hints, live status) is left out.
@@ -984,6 +991,10 @@ mod tests {
     fn the_voice_prompt_names_the_saved_items_tool() {
         assert!(VOICE_PROMPT_SECTION.contains("find_saved"));
         assert!(VOICE_PROMPT_SECTION.contains("let me look"));
+        assert!(VOICE_PROMPT_SECTION.contains("navigate_app"));
+        assert!(voice_slim_tool_allowed("guard_status"));
+        assert!(!voice_slim_tool_allowed("guard_request_rescan"));
+        assert!(!voice_slim_tool_allowed("guard_check_dependencies"));
         assert!(VOICE_TOOL_ALLOWLIST.len() <= VOICE_MAX_TOOLS);
     }
 

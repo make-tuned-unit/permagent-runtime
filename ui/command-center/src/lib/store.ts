@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { INITIAL_PRESENCE, presenceReducer, type PresenceEvent, type PresenceState } from './voicePresence';
 import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
 import { api, apiFetch, extractSystemNotice, extractText, extractThinking, fileToBase64, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
@@ -797,6 +798,8 @@ interface CommandCenterStore {
   /** The World table supplies voice controls instead of the chat orb. */
   worldConversationActive: boolean;
   setWorldConversationActive: (active: boolean) => void;
+  voicePresence: PresenceState;
+  dispatchVoicePresence: (event: PresenceEvent) => void;
 
   // --- Voice engine (per-window singleton) ---
   // Hosted by VoiceHost at the WINDOW root, not inside ChatView: closing the
@@ -2996,6 +2999,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   setVoiceConversation: (conv) => set({ voiceConversation: conv }),
   worldConversationActive: false,
   setWorldConversationActive: (active) => set({ worldConversationActive: active }),
+  voicePresence: INITIAL_PRESENCE,
+  dispatchVoicePresence: (event) => set(st => {
+    const next = presenceReducer(st.voicePresence, event);
+    return next === st.voicePresence ? st : { voicePresence: next };
+  }),
   voiceEngine: null,
   setVoiceEngine: (engine) => set({ voiceEngine: engine }),
   setChatLauncherSize: (size) => set(s => {

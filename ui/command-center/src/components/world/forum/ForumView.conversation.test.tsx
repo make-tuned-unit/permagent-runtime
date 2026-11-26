@@ -31,7 +31,9 @@ it('takes over an existing voice chat at the table without starting a new sessio
 it('hands active voice controls back to chat when the World is hidden', () => {
   click('Sit with Ada'); act(() => root.render(<ForumView visible={false} />));
   expect(useCommandCenter.getState().worldConversationActive).toBe(false);
-  expect(useCommandCenter.getState().chatDockOpen).toBe(true);
+  // No dock pop-up any more: the persistent orb stands in while Henry is away.
+  expect(useCommandCenter.getState().chatDockOpen).toBe(false);
+  expect(useCommandCenter.getState().voicePresence.phase).toBe('away');
   expect(host.querySelector('[aria-label="One on one with Ada"]')).toBeNull();
   const escape = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
   act(() => document.body.dispatchEvent(escape));

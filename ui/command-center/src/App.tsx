@@ -1,4 +1,5 @@
 import { installCursorLight } from './components/common/cursorLight';
+import { VoicePresence } from './components/voice/VoicePresence';
 import { installDetailsFallback } from './lib/detailsFallback';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useCommandCenter, navigateToTool } from './lib/store';
@@ -432,6 +433,7 @@ function App() {
       <WorkspaceSaveErrorChip />
       {/* Per-window voice engine — survives dock close/detach/view switches. */}
       <VoiceHost />
+      <VoicePresence />
       <VoiceConfirmCard />
       <VoiceConversationFallback />
     </div>

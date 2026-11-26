@@ -2,7 +2,7 @@
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
 use async_trait::async_trait;
-use rmcp::model::{CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult, ServerCapabilities, Tool};
+use rmcp::model::{CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult, ServerCapabilities, Tool, ToolAnnotations};
 use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
@@ -56,7 +56,8 @@ impl GuardStatusClient {
                 "guard_status".to_string(),
                 "Read configured Guard daemon service status and last dependency observation. Does not run a check or a scan.".to_string(),
                 schema.clone(),
-            ),
+            )
+            .annotate(ToolAnnotations::from_raw(Some("Guard status".to_string()), Some(true), Some(false), Some(true), Some(false))),
             Tool::new(
                 "guard_check_dependencies".to_string(),
                 "Check configured Guard SSH/Docker/scanner dependencies with bounded subprocesses. No scan, model call, or local Docker startup. Returns observation timestamp; readiness is not scan completion.".to_string(),
@@ -98,6 +99,12 @@ impl McpClientTrait for GuardStatusClient {
             _ = cancel_token.cancelled() => Err("Guard dependency request cancelled".to_string()),
             result = self.dispatch(name, arguments) => result,
         };
+        // A voice turn goes to a cloud model: no SSH target, no raw error text.
+        let result = if crate::events::voice_origin::is_voice_turn(&_ctx.session_id) {
+            result.map(|v| redact_for_voice(&v))
+        } else {
+            result
+        };
         Ok(match result {
             Ok(value) => CallToolResult::success(vec![Content::text(value.to_string())]),
             Err(error) => CallToolResult::error(vec![Content::text(error)]),
@@ -105,8 +112,46 @@ impl McpClientTrait for GuardStatusClient {
     }
 }
 
+/// Plain status plus a reason class; never the host, user or raw error text.
+pub fn redact_for_voice(value: &serde_json::Value) -> serde_json::Value {
+    let pre = value.get("dependency_preflight").or_else(|| value.get("preflight"));
+    let (checked, ready, error) = match pre {
+        Some(p) if !p.is_null() => (
+            p.get("checked_at").cloned(),
+            p.get("dependencies_ready").and_then(|v| v.as_bool()),
+            p.get("error").and_then(|v| v.as_str()).map(str::to_ascii_lowercase),
+        ),
+        _ => (None, None, None),
+    };
+    let reason = match (ready, error.as_deref()) {
+        (Some(true), _) => "ready",
+        (None, _) => "not_checked",
+        (Some(false), Some(e)) if e.contains("ssh") || e.contains("connect") || e.contains("host") => "remote_unreachable",
+        (Some(false), Some(e)) if e.contains("docker") => "docker_unavailable",
+        (Some(false), Some(e)) if e.contains("scanner") || e.contains("strix") => "scanner_missing",
+        (Some(false), _) => "dependency_check_failed",
+    };
+    let enabled = value.get("service").unwrap_or(value).get("enabled").cloned();
+    serde_json::json!({
+        "service_enabled": enabled,
+        "dependencies_ready": ready,
+        "reason": reason,
+        "checked_at": checked,
+        "note": "last observed dependencies, not continuous monitoring; not a completed scan",
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn voice_redaction_drops_target_and_raw_error() {
+        let v = serde_json::json!({"enabled": true, "target": "root@10.0.0.7", "dependency_preflight":
+            {"checked_at":"t","target":"root@10.0.0.7","dependencies_ready":false,"error":"ssh: connect to host 10.0.0.7 port 22: refused"}});
+        let out = super::redact_for_voice(&v).to_string();
+        assert!(!out.contains("10.0.0.7") && !out.contains("root") && !out.contains("refused"));
+        assert!(out.contains("remote_unreachable"));
+        assert!(super::redact_for_voice(&serde_json::json!({"dependency_preflight":null})).to_string().contains("not_checked"));
+    }
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Default)]

@@ -13,6 +13,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBaseUrl } from '../lib/api';
 import { copyText } from '../lib/clipboard';
+import { createNavTimer } from '../lib/navTimer';
+import { departureDirection } from '../lib/voicePresence';
+import { NAV_OVERLAP_MS, reducedMotion } from '../lib/henryDeparture';
+import { EMPTY_TURN_NOTICE_MS, emptyTurnIsSpoken, emptyTurnNotice, speakShort } from '../lib/voiceEmptyTurn';
 import { getStreamToken } from '../lib/streamToken';
 import { markReplySpoken } from '../lib/speakReplies';
 import { meetingSoundBlocked, watchMeetingSound } from '../lib/meetingRecorder';
@@ -810,6 +814,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const readyResolveRef = useRef<(() => void) | null>(null);
   const readyRejectRef = useRef<((err: Error) => void) | null>(null);
   const stateRef = useRef<VoiceState>('idle');
+  const keepNoticeUntilRef = useRef(0);
+  const navTimerRef = useRef(createNavTimer());
   // Last time the daemon showed life (any inbound message) or we entered a
   // busy state — drives the stuck-state watchdog below.
   const lastActivityRef = useRef(0);
@@ -905,6 +911,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
         if ('__TAURI_INTERNALS__' in window) {
           const { emit: tauriEmit } = await import('@tauri-apps/api/event');
           await tauriEmit('app_navigate', payload);
+        } else {
+          // Browser build: no Tauri bus, so route in this window directly.
+          const { dispatchNavigate } = await import('./useAppNavigate');
+          dispatchNavigate(payload as Parameters<typeof dispatchNavigate>[0]);
         }
       } catch (e) {
         console.error('[useVoice] deferred nav emit failed:', e);
@@ -923,7 +933,18 @@ export function useVoice(options: UseVoiceOptions = {}) {
     ) {
       const nav = pendingNavRef.current;
       pendingNavRef.current = null;
-      fireNav(nav);
+      const st = useCommandCenter.getState();
+      if (st.worldConversationActive && nav.tool_type !== 'world') {
+        // Henry floats off first; the tab switch lands partway through the
+        // float (immediately under Reduce Motion). Voice is untouched.
+        const reduced = reducedMotion();
+        st.dispatchVoicePresence({
+          type: 'depart', direction: departureDirection(nav.tool_type), fadeOnly: reduced, now: Date.now(),
+        });
+        navTimerRef.current.schedule(() => fireNav(nav), reduced ? 0 : NAV_OVERLAP_MS);
+      } else {
+        fireNav(nav);
+      }
     }
   }, [fireNav]);
 
@@ -1227,9 +1248,22 @@ export function useVoice(options: UseVoiceOptions = {}) {
               if (!ok) console.warn('[useVoice] clipboard write failed');
             });
             break;
+          case 'turn_outcome': {
+            // Empty STT is never silent: show and say a short "didn't catch that".
+            const notice = emptyTurnNotice(msg.outcome, msg.reason);
+            if (notice) {
+              keepNoticeUntilRef.current = Date.now() + EMPTY_TURN_NOTICE_MS;
+              setError(notice);
+              setTimeout(() => {
+                if (Date.now() >= keepNoticeUntilRef.current) setError(null);
+              }, EMPTY_TURN_NOTICE_MS + 50);
+              if (emptyTurnIsSpoken(msg.outcome, msg.reason)) speakShort(notice);
+            }
+            break;
+          }
           case 'idle':
             if (stateRef.current === 'recording') teardownCaptureRef.current?.();
-            setError(null);
+            if (Date.now() >= keepNoticeUntilRef.current) setError(null);
             setStateAndEmit('ready');
             break;
           case 'error':
@@ -1661,6 +1695,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
   /** Deactivate voice: release mic + disconnect socket. */
   const deactivate = useCallback(() => {
+    // Ending voice cancels a navigation still waiting out the float-off.
+    navTimerRef.current.cancel();
     activeRef.current = false;
     if (stateRef.current === 'recording') {
       stopRecordingRef.current?.('interruption');
