@@ -60,6 +60,10 @@ pub struct VerificationRecord {
     pub check_results: Vec<CheckResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_commit: Option<String>,
+    /// The worker head this verdict was produced for. A consumer that gates on
+    /// the verdict (the security auto-patch) must see its own head here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
     pub diff_stat: String,
     pub out_of_path_files: Vec<String>,
     pub model: String,
@@ -1715,6 +1719,11 @@ fn aggregate_record(
         rationale,
         check_results,
         baseline_commit,
+        head_commit: meta
+            .get("dispatch_evidence")
+            .and_then(|e| e.get("head_commit"))
+            .and_then(|v| v.as_str())
+            .map(String::from),
         diff_stat: git.diff_stat.clone(),
         out_of_path_files: git.out_of_path_files.clone(),
         model: vr.model.clone(),

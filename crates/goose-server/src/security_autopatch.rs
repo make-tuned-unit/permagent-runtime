@@ -564,6 +564,15 @@ async fn waiting(
     .await;
 }
 
+/// A verdict counts only for the head it was produced for. A verdict that
+/// names no head (written before heads were recorded) is treated as stale.
+pub fn verdict_is_for_head(verdict: &Value, head: Option<&str>) -> bool {
+    match (verdict.get("head_commit").and_then(Value::as_str), head) {
+        (Some(v), Some(h)) => v == h,
+        _ => false,
+    }
+}
+
 /// Does the worker's report explain a change larger than the bound?
 pub fn explains_size(report: &str) -> bool {
     let lower = report.to_ascii_lowercase();
@@ -642,6 +651,14 @@ async fn review(
         return;
     }
     let s = |k: &str| ev.get(k).and_then(Value::as_str).map(str::to_string);
+    if !verdict_is_for_head(&verdict, s("head_commit").as_deref()) {
+        // A verdict for another commit (the round before a retry) proves nothing
+        // about this one. Wait for the verifier to run again.
+        if minutes_since(&st.stage_at) > VERDICT_WAIT_MINUTES {
+            stop(pool, card, st, "The independent check never finished for the final commit, so the fix was not offered to you.".into()).await;
+        }
+        return;
+    }
     let (Some(wt), Some(head)) = (s("worktree_path"), s("head_commit")) else {
         stop(pool, card, st, "The worker left no commit to check.".into()).await;
         return;
@@ -935,7 +952,7 @@ mod tests {
             "worktree_path": "/nonexistent/secfix", "baseline_commit": "base0", "work_base_commit": "base0",
             "head_commit": head, "commits": ["x fix"],
             "worker_summary": "What changed: one line.",
-            "verdict": {"status": if review_passed {"pass"} else {"fail"},
+            "verdict": {"head_commit": head, "status": if review_passed {"pass"} else {"fail"},
                 "independent_review": {"decision": if review_passed {"passed"} else {"rejected"},
                     "cross_family": true, "reviewer": {"model": "other-family-model"}, "reason": "blocked"}}
         });
@@ -1080,6 +1097,22 @@ mod tests {
         // A failed pipeline is never silent on the roster.
         let rows = permagent::agent_health::load_all(&pool).await;
         assert!(rows.get(permagent::strix::STRIX_FEATURE_ID).is_some_and(|r| r.last_attempt_at.is_some()));
+    }
+
+    #[tokio::test]
+    async fn a_verdict_for_another_head_is_not_used() {
+        assert!(verdict_is_for_head(&json!({"head_commit": "h2"}), Some("h2")));
+        assert!(!verdict_is_for_head(&json!({"head_commit": "h1"}), Some("h2")));
+        assert!(!verdict_is_for_head(&json!({}), Some("h2")));
+        let pool = pool().await;
+        let p = project(&pool, "Stale", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")]).await.created.remove(0);
+        into_review(&pool, &id, "h1", true).await;
+        // The evidence moves to a new head but still carries the old verdict.
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_evidence.head_commit','h2') WHERE id=?")
+            .bind(&id).execute(&pool).await.unwrap();
+        advance(&pool, &Stub::good(), &id).await;
+        assert_eq!(ship_cards(&pool, &id).await, 0, "stale verdict mints nothing");
     }
 
     #[test]
