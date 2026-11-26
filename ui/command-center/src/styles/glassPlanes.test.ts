@@ -168,6 +168,14 @@ describe('the look\'s numbers', () => {
     }
     expect(root.getPropertyValue('--pa-canvas-tint')).toBe(canvasTintCss('dark'));
     expect(root.getPropertyValue('--field-over-native')).toContain('radial-gradient');
+    // The window is transparent, so the translucent canvas is switched on in the normal state.
+    expect(document.documentElement.dataset.nativeGlass).toBe('true');
+  });
+  it('Reduce Transparency keeps the opaque canvas (no native glass)', () => {
+    setNativeReduceTransparency(true);
+    setTheme('dark');
+    expect(document.documentElement.dataset.nativeGlass).toBe('false');
+    setNativeReduceTransparency(false);
   });
   it('accent discipline: on glass, links and labels are neutral (cyan is for the one action, the active nav item, live dots)', () => {
     for (const t of THEMES) {

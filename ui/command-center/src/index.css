@@ -159,8 +159,9 @@ html.native-vibrancy [data-pa-rail] .pa-rail-row[aria-current='page'] {
 
 /* Over NATIVE window glass (the owner's wallpaper through Liquid Glass) the
    canvas is a single-hue tint over the system material instead of an opaque
-   field. Nothing sets data-native-glass yet; the rule and its tokens
-   (glassPlanes.ts CANVAS_TINT) wait for the native-glass lane. */
+   field. tokens.ts sets data-native-glass='true' in the normal state (not
+   under Reduce Transparency / Increase Contrast, which keep the opaque
+   field). The window is transparent with macOS vibrancy (tauri.conf.json). */
 html.native-vibrancy[data-native-glass='true'] .pa-canvas {
   background: var(--field-over-native);
 }

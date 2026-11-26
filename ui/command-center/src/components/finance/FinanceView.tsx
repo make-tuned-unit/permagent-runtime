@@ -578,6 +578,15 @@ export function FinanceView() {
     <GlassView style={{ display: 'flex', flexDirection: 'column', height: '100%', fontFamily: font.body, color: colors.text }}>
       <ViewHeader
         title="Finance"
+        tabs={view ? (
+          <nav aria-label="Finance views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
+              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="regular"
+                variant={area === value ? 'ghostOn' : 'ghost'} aria-pressed={area === value}
+                aria-controls={`finance-view-${value}`} onClick={() => setArea(value)}>
+                {{ household: 'Household', holdings: 'Holdings', research: 'Research' }[value]}
+              </Button>)}
+            </nav>
+        ) : undefined}
         subtitle="Holdings, household, and research. Optional desks stay off until you turn them on."
         actions={
           <>
@@ -613,13 +622,6 @@ export function FinanceView() {
         )}
         {view && (
           <div className="pa-fin-layout" style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
-            <nav aria-label="Finance views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="regular"
-                variant={area === value ? 'ghostOn' : 'ghost'} aria-pressed={area === value}
-                aria-controls={`finance-view-${value}`} onClick={() => setArea(value)}>
-                {{ household: 'Household', holdings: 'Holdings', research: 'Research' }[value]}
-              </Button>)}
-            </nav>
             <section id="finance-view-household" hidden={area !== 'household'}>
               <div data-testid="finance-col-household">
                 <HouseholdSection household={view.household} colors={colors} busy={busy} mutate={mutate} setError={setError} />

@@ -168,6 +168,13 @@ const VIEWS: Array<[string, string]> = [
   ['Projects', 'projects/ProjectsView.tsx'],
   ['Build', 'build/BuildView.tsx'],
   ['Automate', 'automate/AutomateView.tsx'],
+  ['People', 'people/PeopleView.tsx'],
+  ['Grow', 'grow/GrowView.tsx'],
+  ['Finance', 'finance/FinanceView.tsx'],
+  ['History', 'history/HistoryView.tsx'],
+  ['Meetings', 'meetings/MeetingsLibrary.tsx'],
+  // Exempt by design: Brain and World are full-bleed 3D scenes with their own
+  // HUD, and Settings is a rail-navigated pane that titles itself in the rail.
 ];
 
 describe('every top-level view uses the shared header', () => {
@@ -211,9 +218,19 @@ describe('Home wears the glass header the rail seam is judged against', () => {
 // that they stayed on the shared mechanic rather than drifting back to a
 // hand-rolled `background` + `position: 'relative'` + `zIndex: 1` trio.
 describe('grow/ and chat/ adopted the shared hard-scroll-edge mechanic', () => {
-  it('GrowView passes `surface` to ViewHeader instead of wrapping it in its own filled div', () => {
+  it('GrowView puts its lenses in ViewHeader `tabs` (own row) and paints no opaque header', () => {
     const source = readFileSync(join(__dirname, '..', 'grow', 'GrowView.tsx'), 'utf8');
-    expect(source).toMatch(/<ViewHeader[\s\S]{0,80}surface=/);
+    expect(source).toMatch(/<ViewHeader[\s\S]{0,40}title="Grow"/);
+    expect(source).not.toMatch(/<ViewHeader[\s\S]{0,80}surface=/);
+    expect(source).toMatch(/tabs=\{[\s\S]{0,1500}role="tablist"/);
+  });
+
+  it('renders `tabs` on their own row below the title and actions', () => {
+    act(() => root.render(<ViewHeader title="T" actions={<button>a</button>} tabs={<button role="tab">x</button>} />));
+    const tabs = container.querySelector('[data-testid="view-tabs"]') as HTMLElement;
+    expect(tabs).toBeTruthy();
+    expect(tabs.style.flex).toContain('100%');
+    expect(tabs.querySelector('[role="tab"]')).toBeTruthy();
   });
 
   it('ChatDock uses hardScrollEdgeSurface for its own (non-ViewHeader) header', () => {
