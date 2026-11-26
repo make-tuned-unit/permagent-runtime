@@ -3642,11 +3642,8 @@ async fn handle_voice_socket(
                                         reason: VoiceTurnOutcomeReason::FiniteSignalNoWords,
                                     }))
                                     .await;
-                                let _ = socket
-                                    .send(send_json(&ServerMessage::Error {
-                                        message: format!("STT failed: {}", e),
-                                    }))
-                                    .await;
+                                // One feedback only: the outcome above; no error toast.
+                                let _ = socket.send(send_json(&ServerMessage::Idle)).await;
                                 continue;
                             }
                             Err(e) => {

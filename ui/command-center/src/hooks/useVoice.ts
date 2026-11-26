@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getApiBaseUrl } from '../lib/api';
 import { copyText } from '../lib/clipboard';
+import { createNavTimer } from '../lib/navTimer';
 import { departureDirection } from '../lib/voicePresence';
 import { NAV_OVERLAP_MS, reducedMotion } from '../lib/henryDeparture';
 import { EMPTY_TURN_NOTICE_MS, emptyTurnIsSpoken, emptyTurnNotice, speakShort } from '../lib/voiceEmptyTurn';
@@ -814,6 +815,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const readyRejectRef = useRef<((err: Error) => void) | null>(null);
   const stateRef = useRef<VoiceState>('idle');
   const keepNoticeUntilRef = useRef(0);
+  const navTimerRef = useRef(createNavTimer());
   // Last time the daemon showed life (any inbound message) or we entered a
   // busy state — drives the stuck-state watchdog below.
   const lastActivityRef = useRef(0);
@@ -939,7 +941,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
         st.dispatchVoicePresence({
           type: 'depart', direction: departureDirection(nav.tool_type), fadeOnly: reduced, now: Date.now(),
         });
-        window.setTimeout(() => fireNav(nav), reduced ? 0 : NAV_OVERLAP_MS);
+        navTimerRef.current.schedule(() => fireNav(nav), reduced ? 0 : NAV_OVERLAP_MS);
       } else {
         fireNav(nav);
       }
@@ -1693,6 +1695,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
   /** Deactivate voice: release mic + disconnect socket. */
   const deactivate = useCallback(() => {
+    // Ending voice cancels a navigation still waiting out the float-off.
+    navTimerRef.current.cancel();
     activeRef.current = false;
     if (stateRef.current === 'recording') {
       stopRecordingRef.current?.('interruption');
