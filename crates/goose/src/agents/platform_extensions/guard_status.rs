@@ -2,7 +2,7 @@
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
 use async_trait::async_trait;
-use rmcp::model::{CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult, ServerCapabilities, Tool};
+use rmcp::model::{CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult, ServerCapabilities, Tool, ToolAnnotations};
 use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
@@ -56,7 +56,8 @@ impl GuardStatusClient {
                 "guard_status".to_string(),
                 "Read configured Guard daemon service status and last dependency observation. Does not run a check or a scan.".to_string(),
                 schema.clone(),
-            ),
+            )
+            .annotate(ToolAnnotations::from_raw(Some("Guard status".to_string()), Some(true), Some(false), Some(true), Some(false))),
             Tool::new(
                 "guard_check_dependencies".to_string(),
                 "Check configured Guard SSH/Docker/scanner dependencies with bounded subprocesses. No scan, model call, or local Docker startup. Returns observation timestamp; readiness is not scan completion.".to_string(),

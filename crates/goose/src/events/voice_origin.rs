@@ -237,6 +237,9 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "goal_list",
     "goal_status",
     "check_worker",
+    // Guard health, read-only (declared so in its tool metadata; the rescan and
+    // dependency-check tools stay off)
+    "guard_status",
     // people (writes still pass the on-screen confirm gate)
     "create_person",
     "enrich_person",
@@ -273,7 +276,7 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
 ];
 
 /// The most tools a voice turn should ever expose.
-pub const VOICE_MAX_TOOLS: usize = 36;
+pub const VOICE_MAX_TOOLS: usize = 40;
 
 pub(crate) fn pattern_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
@@ -984,6 +987,9 @@ mod tests {
     fn the_voice_prompt_names_the_saved_items_tool() {
         assert!(VOICE_PROMPT_SECTION.contains("find_saved"));
         assert!(VOICE_PROMPT_SECTION.contains("let me look"));
+        assert!(voice_slim_tool_allowed("guard_status"));
+        assert!(!voice_slim_tool_allowed("guard_request_rescan"));
+        assert!(!voice_slim_tool_allowed("guard_check_dependencies"));
         assert!(VOICE_TOOL_ALLOWLIST.len() <= VOICE_MAX_TOOLS);
     }
 
