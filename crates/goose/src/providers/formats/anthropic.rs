@@ -1469,7 +1469,7 @@ mod tests {
     fn no_arg_tool_use_is_sent_as_empty_object() -> Result<()> {
         let spec = format_messages(&[no_arg_request_message("call_1")]);
         let input = &spec[0]["content"][0]["input"];
-        assert_eq!(input, &json!({}), "must never be null: {spec}");
+        assert_eq!(input, &json!({}), "must never be null: {spec:?}");
         Ok(())
     }
 
