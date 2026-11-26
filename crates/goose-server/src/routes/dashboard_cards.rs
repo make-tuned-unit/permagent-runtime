@@ -747,6 +747,9 @@ fn parse_calendar_output(out: &str) -> Vec<CardCell> {
     cells
 }
 
+/// Longest the Calendar app read may take. Total card time stays under 5 s.
+const CALENDAR_READ_TIMEOUT: Duration = Duration::from_millis(3500);
+
 async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
     if !cfg!(target_os = "macos") {
         return Ok(Vec::new());
@@ -754,11 +757,21 @@ async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
     let fut = tokio::process::Command::new("osascript")
         .arg("-e")
         .arg(CALENDAR_APPLESCRIPT)
+        // A timed-out osascript used to keep running (and stacking up behind
+        // Calendar); dropping the future must kill it.
+        .kill_on_drop(true)
         .output();
-    let output = match tokio::time::timeout(Duration::from_secs(8), fut).await {
+    // Fail fast: a voice turn waits on this, and a read that takes longer than
+    // a few seconds is Calendar waiting on a permission prompt or still loading.
+    let output = match tokio::time::timeout(CALENDAR_READ_TIMEOUT, fut).await {
         Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
         Ok(Ok(_)) => return Err("Grant Calendar access to see events"),
-        Ok(Err(_)) | Err(_) => return Err("Calendar is unavailable right now"),
+        Ok(Err(_)) => return Err("Calendar could not be started"),
+        Err(_) => {
+            return Err(
+                "Calendar did not answer in time; it may be waiting for permission or still loading",
+            )
+        }
     };
     Ok(parse_calendar_output(&output))
 }
@@ -766,7 +779,11 @@ async fn apple_calendar_cells() -> Result<Vec<CardCell>, &'static str> {
 async fn get_calendar(State(state): State<Arc<AppState>>) -> Json<CardData> {
     if let Ok(pool) = state.session_manager().pool_clone().await {
         let (start, end) = person_meetings::local_today_utc_range();
-        let _ = person_meetings::import_matching_events(&pool, start, end).await;
+        let _ = tokio::time::timeout(
+            Duration::from_millis(1000),
+            person_meetings::import_matching_events(&pool, start, end),
+        )
+        .await;
     }
 
     let (mut cells, apple_note) = match apple_calendar_cells().await {
