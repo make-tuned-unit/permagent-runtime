@@ -151,12 +151,19 @@ impl GateRunner for LiveRunner {
             .parent()?
             .join(format!(".secfix-base-{}", &head[..head.len().min(10)]));
         let tmp_s = tmp.to_str()?.to_string();
+        // A crash can leave the directory behind; clear it or the add fails forever.
+        let _ = git(worktree, &["worktree", "remove", "--force", &tmp_s]).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+        git(worktree, &["worktree", "prune"]).await;
         git(worktree, &["worktree", "add", "--detach", &tmp_s, base]).await?;
         let result = async {
             let mut args = vec!["checkout", head, "--"];
             args.extend(test_files.iter().map(String::as_str));
             git(&tmp, &args).await?;
-            let cmd = test_command(project_meta, &tmp)?;
+            // Only the new tests: a suite that is already red on the base must
+            // not let a test look like it proves the fix.
+            let full = test_command(project_meta, &tmp)?;
+            let cmd = sa::targeted_test_command(&full, test_files)?;
             let (passed, _) = sh(&tmp, &cmd, TEST_TIMEOUT).await?;
             Some(!passed)
         }

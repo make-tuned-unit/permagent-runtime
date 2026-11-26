@@ -391,6 +391,35 @@ pub fn gate_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String
         .collect()
 }
 
+/// The project's test command narrowed to only the given test files, for the
+/// "fails on the base" check: a suite already red on the base must not make a
+/// new test look like it proves the fix. `None` when the command cannot be
+/// narrowed safely, which fails the gate closed.
+pub fn targeted_test_command(base_cmd: &str, files: &[String]) -> Option<String> {
+    if files.is_empty() || files.iter().any(|f| f.chars().any(|c| c.is_whitespace() || "'\"`$;&|<>()\\".contains(c))) {
+        return None;
+    }
+    let base = base_cmd.trim();
+    if base.starts_with("cargo test") {
+        let mut out = String::from("cargo test");
+        for f in files {
+            let name = f.strip_suffix(".rs")?;
+            let (dir, stem) = name.rsplit_once('/')?;
+            if !(dir == "tests" || dir.ends_with("/tests")) {
+                return None;
+            }
+            out.push_str(&format!(" --test {stem}"));
+        }
+        Some(out)
+    } else if base.starts_with("npm test") {
+        Some(format!("npm test --silent -- {}", files.join(" ")))
+    } else if base.starts_with("python -m pytest") {
+        Some(format!("python -m pytest -q {}", files.join(" ")))
+    } else {
+        None
+    }
+}
+
 // ── Worker choice ──────────────────────────────────────────────────────────
 
 /// Claude Code first, Codex second. `None` means neither is available, and the
@@ -1105,6 +1134,22 @@ mod tests {
             assert!(d.contains(g));
         }
         assert!(d.contains("security/abcd1234") && d.contains("nothing has been pushed"));
+    }
+
+    #[test]
+    fn base_check_runs_only_the_new_tests() {
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            targeted_test_command("cargo test", &f(&["tests/a_test.rs", "crates/x/tests/b.rs"])).unwrap(),
+            "cargo test --test a_test --test b"
+        );
+        assert_eq!(targeted_test_command("npm test --silent", &f(&["src/a.test.ts"])).unwrap(), "npm test --silent -- src/a.test.ts");
+        assert_eq!(targeted_test_command("python -m pytest -q", &f(&["tests/test_a.py"])).unwrap(), "python -m pytest -q tests/test_a.py");
+        // Cannot be narrowed: fail closed rather than run the whole suite.
+        assert!(targeted_test_command("cargo test", &f(&["src/lib.rs"])).is_none());
+        assert!(targeted_test_command("make check", &f(&["tests/a.rs"])).is_none());
+        assert!(targeted_test_command("cargo test", &f(&["tests/a b.rs"])).is_none());
+        assert!(targeted_test_command("cargo test", &[]).is_none());
     }
 
     #[test]
