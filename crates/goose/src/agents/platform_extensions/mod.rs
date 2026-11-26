@@ -1139,6 +1139,38 @@ pub fn is_owner_enabled_only(name: &str) -> bool {
 pub const OWNER_ENABLED_ONLY_STATE: &str =
     "off — only the user can turn it on, in Settings → Tools";
 
+/// Where the owner turns `name` on TODAY. Settings → Tools has a switch only
+/// for the extensions in its toggle list (media); for the others the working
+/// step is the config file, so that is what the copy names. Never point the
+/// owner at a switch that does not exist.
+pub fn owner_enable_location(name: &str) -> &'static str {
+    match crate::config::name_to_key(name).as_str() {
+        "desktop" => {
+            "in ~/.permagent/config.yaml: set extensions.desktop.enabled: true and \
+             DESKTOP_CONTROL_ENABLED: true, then restart the daemon"
+        }
+        "chrome" | "computercontroller" => {
+            "in ~/.permagent/config.yaml: set that extension's enabled: true, then restart \
+             the daemon"
+        }
+        _ => "in Settings → Tools",
+    }
+}
+
+/// The inventory state for an owner-only extension that is off, with the
+/// place the owner actually turns it on.
+pub fn owner_enabled_only_state(name: &str) -> &'static str {
+    match crate::config::name_to_key(name).as_str() {
+        "desktop" => {
+            "off — only the user can turn it on, in ~/.permagent/config.yaml (extensions.desktop.enabled and DESKTOP_CONTROL_ENABLED)"
+        }
+        "chrome" | "computercontroller" => {
+            "off — only the user can turn it on, in ~/.permagent/config.yaml"
+        }
+        _ => OWNER_ENABLED_ONLY_STATE,
+    }
+}
+
 /// Global SafeBrain handle, set once by the daemon at startup.
 /// Platform extensions can access this without plumbing Brain through every layer.
 static GLOBAL_BRAIN: std::sync::OnceLock<crate::brain_handle::SafeBrain> =
@@ -1306,6 +1338,14 @@ mod required_secret_tests {
         for name in ["desktop", "Desktop", "chrome", "computercontroller", "Computer Controller"] {
             assert!(is_owner_enabled_only(name), "{name}");
         }
+        // Only media has a Settings → Tools switch; the others name the config step.
+        assert!(owner_enable_location("media").contains("Settings → Tools"));
+        for name in ["desktop", "chrome", "computercontroller"] {
+            assert!(!owner_enable_location(name).contains("Settings"), "{name}");
+            assert!(!owner_enabled_only_state(name).contains("Settings"), "{name}");
+            assert!(owner_enabled_only_state(name).contains("config.yaml"), "{name}");
+        }
+        assert!(owner_enable_location("desktop").contains("DESKTOP_CONTROL_ENABLED"));
     }
 
     #[test]

@@ -246,8 +246,8 @@ impl ExtensionManagerClient {
                 ErrorCode::INVALID_REQUEST,
                 format!(
                     "'{extension_name}' can only be switched on by the user (it spends money or \
-                     acts on their computer). Ask them to turn it on in Settings → Tools; do \
-                     not try another way."
+                     acts on their computer). Ask them to turn it on {}; do not try another way.",
+                    crate::agents::platform_extensions::owner_enable_location(&extension_name)
                 ),
                 None,
             ));
@@ -1275,7 +1275,14 @@ mod tests {
                 .manage_extensions_impl(ManageExtensionAction::Enable, name.to_string())
                 .await
                 .expect_err("owner-only enable must be refused");
-            assert!(error.message.contains("Settings → Tools"), "{}", error.message);
+            let key = crate::config::name_to_key(name);
+            if key == "media" {
+                assert!(error.message.contains("Settings → Tools"), "{}", error.message);
+            } else {
+                // No switch exists for these yet: the copy names the config step.
+                assert!(!error.message.contains("Settings"), "{}", error.message);
+                assert!(error.message.contains("config.yaml"), "{}", error.message);
+            }
         }
     }
 
