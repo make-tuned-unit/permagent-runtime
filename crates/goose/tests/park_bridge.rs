@@ -258,7 +258,7 @@ async fn provider_park_files_decision_and_inbox_answer_unparks_provider() {
                 PermissionConfirmation {
                     principal_type: PrincipalType::Tool,
                     permission: Permission::AllowOnce,
-                },
+                }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
             )
             .await;
         assert!(
@@ -282,7 +282,7 @@ async fn provider_park_files_decision_and_inbox_answer_unparks_provider() {
                 PermissionConfirmation {
                     principal_type: PrincipalType::Tool,
                     permission: Permission::AllowOnce,
-                },
+                }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
             )
             .await;
         assert!(

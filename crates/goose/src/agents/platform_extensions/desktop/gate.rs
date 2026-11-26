@@ -843,6 +843,63 @@ pub fn pre_event_check(
 pub const FOCUS_REGAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How often the frontmost app is re-read while waiting.
 pub const FOCUS_REGAIN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// An approval note is only good for this long.
+const APPROVAL_NOTE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Tool request ids whose approval was JUST delivered (the owner clicked
+/// Allow). Only such a call may wait for its target to come back to the front;
+/// any other call made while Permagent is frontmost refuses at once.
+static APPROVED_REQUESTS: Lazy<Mutex<HashMap<String, std::time::Instant>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Record that an Allow for `request_id` is being delivered.
+pub fn note_approval_delivered(request_id: &str) {
+    if let Ok(mut m) = APPROVED_REQUESTS.lock() {
+        m.retain(|_, t| t.elapsed() < APPROVAL_NOTE_TTL);
+        m.insert(request_id.to_string(), std::time::Instant::now());
+    }
+}
+
+/// Undo [`note_approval_delivered`] when nothing received the answer.
+pub fn forget_approval(request_id: &str) {
+    if let Ok(mut m) = APPROVED_REQUESTS.lock() {
+        m.remove(request_id);
+    }
+}
+
+/// Consume the approval note for this call, once. `false` for a call with no
+/// request id or none noted.
+pub fn take_recent_approval(request_id: Option<&str>) -> bool {
+    let Some(id) = request_id else { return false };
+    APPROVED_REQUESTS
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(id))
+        .is_some_and(|t| t.elapsed() < APPROVAL_NOTE_TTL)
+}
+
+/// What a desktop action may do about focus: whether it may wait for the
+/// target (only after an owner Allow just delivered for THIS call), and the
+/// turn's cancellation token, which stops both the wait and the press.
+#[derive(Clone)]
+pub struct FocusPolicy {
+    pub wait_after_approval: bool,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+impl FocusPolicy {
+    pub fn no_wait(cancel: tokio_util::sync::CancellationToken) -> Self {
+        Self {
+            wait_after_approval: false,
+            cancel,
+        }
+    }
+}
+
+/// The named refusal for a call whose turn was cancelled.
+pub fn cancelled_error() -> String {
+    "desktop_cancelled: the turn was cancelled. Nothing was sent.".to_string()
+}
 
 /// Is Permagent itself the frontmost app? That is what an owner sees right after
 /// clicking Allow inside Permagent's own window.
@@ -856,12 +913,14 @@ fn permagent_is_frontmost(observed: &Result<Observed, String>) -> bool {
 
 /// [`pre_event_check`] with a bounded grace period for the owner's own Allow
 /// click. Approving in Permagent's window makes Permagent frontmost, so the
-/// first look refuses the very action the owner just allowed. When (and only
-/// when) the frontmost app is Permagent, wait up to `wait` for the target to
-/// come back to the front, re-reading focus each `poll`. The target app is
-/// NEVER activated here and nothing is sent into another app: on timeout the
-/// refusal says to click back to the target. Any other mismatch (another app
-/// frontmost, a denied target, an unverifiable probe) refuses immediately.
+/// first look refuses the very action the owner just allowed. When `wait` is
+/// non-zero (only for a call whose approval was just delivered) and the
+/// frontmost app is Permagent, wait up to `wait` for the target to come back,
+/// re-reading focus each `poll`. `cancelled` is checked before every read, so a
+/// cancelled turn never presses after the owner clicks back. The target app is
+/// NEVER activated here and nothing is sent into another app. With a zero
+/// `wait`, or any other mismatch (another app frontmost, a denied target, an
+/// unverifiable probe), the ordinary refusal is returned at once.
 pub fn pre_event_check_waiting(
     target: &Target,
     mut observe: impl FnMut() -> Result<Observed, String>,
@@ -869,7 +928,11 @@ pub fn pre_event_check_waiting(
     wait: std::time::Duration,
     poll: std::time::Duration,
     mut sleep: impl FnMut(std::time::Duration),
+    cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
+    if cancelled() {
+        return Err(cancelled_error());
+    }
     // A denied target never waits: refuse it at once.
     if let Some(why) = policy.check_app(&target.app_name, target.bundle_id.as_deref()) {
         return Err(denied_error(&why));
@@ -877,23 +940,28 @@ pub fn pre_event_check_waiting(
     let mut waited = std::time::Duration::ZERO;
     loop {
         let observed = observe();
-        let waiting = permagent_is_frontmost(&observed);
+        let waiting = !wait.is_zero() && permagent_is_frontmost(&observed);
         match pre_event_check(target, observed, policy) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                // Cancelled while the answer was in flight: do not proceed.
+                return if cancelled() { Err(cancelled_error()) } else { Ok(()) };
+            }
             Err(e) if !waiting => return Err(e),
-            Err(e) => {
+            Err(_) => {
                 if waited >= wait {
-                    drop(e);
                     return Err(format!(
                         "focus_pending: click back to {} to continue. Permagent is in front \
-                         because you approved the action there; the target app must be in \
-                         front for the action to run. Nothing was sent. Once {} is in front, \
-                         take a fresh desktop_tree snapshot and retry.",
+                         after your approval; the target app must be in front for the action \
+                         to run. Nothing was sent. Once {} is in front, take a fresh \
+                         desktop_tree snapshot and retry.",
                         target.app_name, target.app_name
                     ));
                 }
                 sleep(poll);
                 waited += poll;
+                if cancelled() {
+                    return Err(cancelled_error());
+                }
             }
         }
     }
@@ -1924,6 +1992,7 @@ mod tests {
             Duration::from_secs(10),
             Duration::from_millis(250),
             |d| slept += d,
+            || false,
         );
         assert!(r.is_ok());
         assert_eq!(slept, Duration::from_millis(750));
@@ -1941,6 +2010,7 @@ mod tests {
             Duration::from_secs(10),
             Duration::from_millis(250),
             |d| slept += d,
+            || false,
         )
         .unwrap_err();
         assert!(e.contains("click back to TextEdit to continue"), "{e}");
@@ -1959,6 +2029,7 @@ mod tests {
             std::time::Duration::from_secs(10),
             std::time::Duration::from_millis(250),
             |_| panic!("must not wait"),
+            || false,
         )
         .unwrap_err();
         assert!(e.starts_with("desktop_target_denied"), "{e}");
@@ -1976,6 +2047,7 @@ mod tests {
             Duration::from_secs(10),
             Duration::from_millis(250),
             |d| slept += d,
+            || false,
         )
         .unwrap_err();
         assert!(e.starts_with("focus_guard_refused"), "{e}");
@@ -1988,9 +2060,96 @@ mod tests {
             Duration::from_secs(10),
             Duration::from_millis(250),
             |_| panic!("must not wait"),
+            || false,
         )
         .unwrap_err();
         assert!(e.contains("unverifiable"));
+    }
+
+    #[test]
+    fn a_call_without_a_fresh_approval_never_waits_and_does_not_claim_approval() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("ai.permagent.desktop"), Some("Permagent"))),
+            &DenyPolicy::default(),
+            Duration::ZERO,
+            Duration::from_millis(250),
+            |_| panic!("must not wait"),
+            || false,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("focus_guard_refused"), "{e}");
+        assert!(!e.contains("approved") && !e.contains("approval"), "{e}");
+    }
+
+    #[test]
+    fn cancelling_during_the_wait_stops_it_even_if_the_target_comes_back() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let polls = Cell::new(0);
+        let cancel = Cell::new(false);
+        let e = pre_event_check_waiting(
+            &t,
+            || {
+                polls.set(polls.get() + 1);
+                // The owner clicks back on the 3rd read, right after cancelling.
+                Ok(if polls.get() < 3 {
+                    seen(7, Some("ai.permagent.desktop"), Some("Permagent"))
+                } else {
+                    seen(42, Some("com.apple.TextEdit"), Some("note.txt"))
+                })
+            },
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |_| {
+                if polls.get() == 2 {
+                    cancel.set(true);
+                }
+            },
+            || cancel.get(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("desktop_cancelled"), "{e}");
+        assert_eq!(polls.get(), 2, "no further reads once cancelled");
+    }
+
+    #[test]
+    fn cancel_flipping_between_the_last_read_and_the_press_still_refuses() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let reads = Cell::new(0);
+        // `cancelled` is false at entry, then true once the target read is OK.
+        let e = pre_event_check_waiting(
+            &t,
+            || {
+                reads.set(reads.get() + 1);
+                Ok(seen(42, Some("com.apple.TextEdit"), Some("note.txt")))
+            },
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |_| {},
+            || reads.get() >= 1,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("desktop_cancelled"), "{e}");
+    }
+
+    #[test]
+    fn approval_notes_are_per_request_and_consumed_once() {
+        assert!(!take_recent_approval(None));
+        assert!(!take_recent_approval(Some("req-never-noted")));
+        note_approval_delivered("req-A");
+        note_approval_delivered("req-B");
+        forget_approval("req-B");
+        assert!(!take_recent_approval(Some("req-B")));
+        assert!(take_recent_approval(Some("req-A")));
+        assert!(!take_recent_approval(Some("req-A")), "consumed once");
     }
 
     #[test]

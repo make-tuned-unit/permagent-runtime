@@ -562,7 +562,7 @@ mod tests {
                                 permagent::permission::PermissionConfirmation {
                                     principal_type: permagent::permission::permission_confirmation::PrincipalType::Tool,
                                     permission: permagent::permission::Permission::AllowOnce,
-                                }
+                                }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer
                             ).await;
                         }
                     }
@@ -663,7 +663,7 @@ mod tests {
                                     permagent::permission::PermissionConfirmation {
                                         principal_type: permagent::permission::permission_confirmation::PrincipalType::Tool,
                                         permission: permagent::permission::Permission::AllowOnce,
-                                    }
+                                    }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer
                                 ).await;
                             }
                         }

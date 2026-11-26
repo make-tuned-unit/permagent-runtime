@@ -14,7 +14,7 @@
 
 use super::denylist::DenyPolicy;
 use super::focus_guard::Observed;
-use super::gate::{pre_event_check_waiting, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT};
+use super::gate::{pre_event_check_waiting, FocusPolicy, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT};
 use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
 use super::WindowSkip;
 use objc2::runtime::AnyObject;
@@ -647,26 +647,36 @@ pub(super) fn frontmost_app() -> Result<(String, Option<String>), String> {
 /// The deny-list + focus guard, run immediately before the AX event inside
 /// the same `guarded` closure (no gap for a window switch between check and
 /// send beyond the AX call itself).
-fn guard_event(target: &Target) -> Result<(), String> {
+fn guard_event(target: &Target, focus: &FocusPolicy, may_wait: bool) -> Result<(), String> {
     // After an owner Allow inside Permagent's window, Permagent is frontmost:
-    // wait (bounded) for the owner to switch back. Never activates the target.
+    // a call whose approval was just delivered waits (bounded) for the owner to
+    // switch back. Never activates the target. The cancellation token is
+    // checked on every poll and again before returning.
     pre_event_check_waiting(
         target,
         observe_focus,
         &DenyPolicy::from_config(),
-        FOCUS_REGAIN_WAIT,
+        if may_wait && focus.wait_after_approval {
+            FOCUS_REGAIN_WAIT
+        } else {
+            std::time::Duration::ZERO
+        },
         FOCUS_REGAIN_POLL,
         std::thread::sleep,
+        || focus.cancel.is_cancelled(),
     )
 }
 
 /// Perform `AXPress` on the element a locator points at.
-pub(super) fn press_element(target: &Target) -> Result<(), String> {
+pub(super) fn press_element(target: &Target, focus: &FocusPolicy) -> Result<(), String> {
     let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_click", || {
         require_trusted()?;
-        guard_event(target)?;
+        guard_event(target, focus, true)?;
         let element = resolve_element(pid, locator)?;
+        // Re-check right before the event, with no waiting: focus or the turn
+        // may have changed during the wait or the resolution.
+        guard_event(target, focus, false)?;
         let action = cfstr("AXPress");
         let code = unsafe { AXUIElementPerformAction(element.get(), action.get()) };
         if code == 0 {
@@ -678,12 +688,17 @@ pub(super) fn press_element(target: &Target) -> Result<(), String> {
 }
 
 /// Replace the value of a text-input element with `text`.
-pub(super) fn set_element_value(target: &Target, text: &str) -> Result<(), String> {
+pub(super) fn set_element_value(
+    target: &Target,
+    text: &str,
+    focus: &FocusPolicy,
+) -> Result<(), String> {
     let (pid, locator) = (target.pid, &target.locator);
     guarded("desktop_type", || {
         require_trusted()?;
-        guard_event(target)?;
+        guard_event(target, focus, true)?;
         let element = resolve_element(pid, locator)?;
+        guard_event(target, focus, false)?;
         // Re-verify against the LIVE role — never type into a secure field,
         // even if the snapshot raced a field switching to secure entry.
         let role_now = attr_string(element.get(), "AXRole").unwrap_or_default();

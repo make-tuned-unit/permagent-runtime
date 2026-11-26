@@ -79,11 +79,15 @@ mod platform {
         Err(UNSUPPORTED.to_string())
     }
 
-    pub(super) fn press_element(_target: &Target) -> Result<(), String> {
+    pub(super) fn press_element(_target: &Target, _focus: &super::gate::FocusPolicy) -> Result<(), String> {
         Err(UNSUPPORTED.to_string())
     }
 
-    pub(super) fn set_element_value(_target: &Target, _text: &str) -> Result<(), String> {
+    pub(super) fn set_element_value(
+        _target: &Target,
+        _text: &str,
+        _focus: &super::gate::FocusPolicy,
+    ) -> Result<(), String> {
         Err(UNSUPPORTED.to_string())
     }
 }
@@ -119,10 +123,9 @@ fn flag_enabled() -> bool {
 
 fn disabled_message() -> String {
     format!(
-        "Desktop Control is turned off. Only the user can turn it on: tell them to open \
-         Settings → Tools and switch on Desktop Control, or set `extensions.desktop.enabled: true` \
-         and `{FLAG_KEY}: true` in the Permagent config file and restart the daemon. Do not \
-         try to enable it yourself. They also need to grant macOS Accessibility permission \
+        "Desktop Control is turned off. Only the user can turn it on: tell them to set \
+         `extensions.desktop.enabled: true` and `{FLAG_KEY}: true` in \
+         ~/.permagent/config.yaml and restart the daemon. Do not try to enable it yourself. They also need to grant macOS Accessibility permission \
          (desktop_status shows the current state and which program to grant). It ships off \
          by default because it can act on the user's other applications."
     )
@@ -525,6 +528,7 @@ impl DesktopClient {
         &self,
         session_id: &str,
         arguments: Option<JsonObject>,
+        focus: gate::FocusPolicy,
     ) -> std::result::Result<String, String> {
         let params: ClickParams = Self::parse(arguments)?;
         let target = gate::resolve(session_id, &params.element_id)?;
@@ -541,7 +545,7 @@ impl DesktopClient {
         gate::require_judged(session_id, "desktop_click", &params.element_id, &target)?;
         let app_name = target.app_name.clone();
         let t = target.clone();
-        tokio::task::spawn_blocking(move || platform::press_element(&t))
+        tokio::task::spawn_blocking(move || platform::press_element(&t, &focus))
             .await
             .map_err(|e| e.to_string())??;
         Ok(format!(
@@ -555,6 +559,7 @@ impl DesktopClient {
         &self,
         session_id: &str,
         arguments: Option<JsonObject>,
+        focus: gate::FocusPolicy,
     ) -> std::result::Result<String, String> {
         let params: TypeParams = Self::parse(arguments)?;
         let target = gate::resolve(session_id, &params.element_id)?;
@@ -564,7 +569,7 @@ impl DesktopClient {
         gate::require_judged(session_id, "desktop_type", &params.element_id, &target)?;
         let app_name = target.app_name.clone();
         let text = params.text.clone();
-        tokio::task::spawn_blocking(move || platform::set_element_value(&target, &text))
+        tokio::task::spawn_blocking(move || platform::set_element_value(&target, &text, &focus))
             .await
             .map_err(|e| e.to_string())??;
         Ok(format!(
@@ -616,9 +621,16 @@ impl McpClientTrait for DesktopClient {
         ctx: &ToolCallContext,
         name: &str,
         arguments: Option<JsonObject>,
-        _cancellation_token: CancellationToken,
+        cancellation_token: CancellationToken,
     ) -> std::result::Result<CallToolResult, Error> {
         let session_id = &ctx.session_id;
+        // Only a click or type whose approval was JUST delivered may wait for
+        // its target to come back to the front; anything else refuses at once.
+        let focus = gate::FocusPolicy {
+            wait_after_approval: matches!(name, "desktop_click" | "desktop_type")
+                && gate::take_recent_approval(ctx.tool_call_request_id.as_deref()),
+            cancel: cancellation_token,
+        };
         // The flag is THE gate and is re-checked on every call — a stale tool
         // list can never act through a disabled capability.
         let result = match name {
@@ -630,8 +642,8 @@ impl McpClientTrait for DesktopClient {
             }
             "desktop_apps" => self.handle_apps(arguments).await,
             "desktop_tree" => self.handle_tree(session_id, arguments).await,
-            "desktop_click" => self.handle_click(session_id, arguments).await,
-            "desktop_type" => self.handle_type(session_id, arguments).await,
+            "desktop_click" => self.handle_click(session_id, arguments, focus).await,
+            "desktop_type" => self.handle_type(session_id, arguments, focus).await,
             _ => Err(format!("Unknown tool: {name}")),
         };
 
@@ -732,7 +744,8 @@ mod tests {
     #[test]
     fn disabled_message_points_to_settings_and_config_keys() {
         let m = disabled_message();
-        assert!(m.contains("Settings → Tools"));
+        assert!(!m.contains("Settings"), "no switch exists in Settings yet");
+        assert!(m.contains("config.yaml"));
         assert!(m.contains("extensions.desktop.enabled"));
         assert!(m.contains("permagentd"));
     }
