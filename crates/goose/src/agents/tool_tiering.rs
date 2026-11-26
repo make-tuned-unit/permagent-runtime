@@ -161,6 +161,16 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "report_failure",
     "load_feature_lesson",
     "manage_schedule",
+    // 2026-11-26 capability stress: meetings, people and finance turns each
+    // paid a find_tools + enable_tools detour (225k-346k input tokens,
+    // $0.10-0.18 against $0.01-0.03). These five read-only tools add about
+    // 1.0k tokens of definitions to the cached prefix (cache reads cost a
+    // tenth of fresh input), far below one detour.
+    "list_meetings",
+    "list_follow_ups",
+    "search_people",
+    "get_person",
+    "finance_board",
     // detail on demand for the compact capability inventory in the prompt
     "describe_capability",
     // image generation: its extension is default-off, so this only matters
@@ -1140,6 +1150,25 @@ mod tests {
             "list_captures",
         ] {
             assert!(DEFAULT_TEXT_CHAT_TOOLS.contains(&name), "{name}");
+        }
+    }
+
+    /// 2026-11-26 capability stress: the most-used read tools are core, their
+    /// write siblings are not.
+    #[test]
+    fn most_used_read_tools_are_core_20261126() {
+        for name in [
+            "list_meetings",
+            "list_follow_ups",
+            "search_people",
+            "get_person",
+            "finance_board",
+            "navigate_app",
+        ] {
+            assert!(plan().is_core(&tool(name, "d", 0)), "{name}");
+        }
+        for name in ["set_follow_up_done", "set_person_fields", "finance_watchlist_add"] {
+            assert!(!plan().is_core(&tool(name, "d", 0)), "{name}");
         }
     }
 

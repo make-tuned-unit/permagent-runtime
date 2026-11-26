@@ -1495,6 +1495,14 @@ pub fn create_request_split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_arg_tool_call_is_sent_as_empty_object_string_20261126() {
+        let m = Message::assistant()
+            .with_tool_request("t1", Ok(rmcp::model::CallToolRequestParams::new("card_due_list")));
+        let spec = format_messages(&[m], &ImageFormat::OpenAi);
+        assert_eq!(spec[0]["tool_calls"][0]["function"]["arguments"], "{}");
+    }
+
     use super::*;
     use crate::conversation::message::Message;
     use rmcp::model::CallToolResult;
