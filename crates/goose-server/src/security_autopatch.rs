@@ -83,20 +83,34 @@ fn test_command(project_meta: &Value, dir: &Path) -> Option<String> {
     }
 }
 
+/// Run branch code the way a goal worker's shell runs: a scrubbed environment,
+/// and the existing no-outbound-network sandbox when the platform has one.
+fn gate_command(dir: &Path, cmd: &str) -> tokio::process::Command {
+    use permagent::agents::platform_extensions::developer::shell;
+    let mut c = match (cfg!(target_os = "macos"), Path::new("/usr/bin/sandbox-exec").exists()) {
+        (true, true) => {
+            let mut c = tokio::process::Command::new("/usr/bin/sandbox-exec");
+            c.args(["-p", shell::NETWORK_FENCE_PROFILE, "/bin/sh", "-c", cmd]);
+            c
+        }
+        _ => {
+            let mut c = tokio::process::Command::new("/bin/sh");
+            c.arg("-c").arg(cmd);
+            c
+        }
+    };
+    c.current_dir(dir)
+        .env_clear()
+        .envs(sa::gate_env(std::env::vars()))
+        .kill_on_drop(true);
+    c
+}
+
 async fn sh(dir: &Path, cmd: &str, limit: Duration) -> Option<(bool, String)> {
-    let mut c = tokio::process::Command::new("/bin/sh");
-    c.arg("-c").arg(cmd).current_dir(dir).kill_on_drop(true);
-    let out = tokio::time::timeout(limit, c.output()).await.ok()?.ok()?;
+    let out = tokio::time::timeout(limit, gate_command(dir, cmd).output()).await.ok()?.ok()?;
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
-    let tail: String = text
-        .chars()
-        .rev()
-        .take(600)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+    let tail: String = text.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
     Some((out.status.success(), tail))
 }
 
@@ -1113,6 +1127,16 @@ mod tests {
             .bind(&id).execute(&pool).await.unwrap();
         advance(&pool, &Stub::good(), &id).await;
         assert_eq!(ship_cards(&pool, &id).await, 0, "stale verdict mints nothing");
+    }
+
+    #[tokio::test]
+    async fn gates_run_with_a_scrubbed_environment() {
+        std::env::set_var("PERMAGENT_GATE_TEST_SECRET", "leak");
+        let dir = tempfile::tempdir().unwrap();
+        let (ok, out) = sh(dir.path(), "env", Duration::from_secs(20)).await.unwrap();
+        assert!(ok);
+        assert!(!out.contains("PERMAGENT_GATE_TEST_SECRET") && !out.contains("leak"));
+        assert!(out.contains("PATH="));
     }
 
     #[test]

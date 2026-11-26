@@ -374,6 +374,23 @@ pub async fn write_state(
     .map_err(|e| e.to_string())
 }
 
+// ── Gate environment ───────────────────────────────────────────────────────
+
+/// Variables a test run may inherit: where tools live and where to write, never
+/// credentials. Anything else, including every Permagent and provider variable,
+/// is dropped.
+const GATE_ENV_ALLOW: &[&str] = &[
+    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN", "NVM_DIR", "PYENV_ROOT",
+];
+
+/// The minimal environment for running a branch's own code.
+pub fn gate_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter(|(k, _)| GATE_ENV_ALLOW.contains(&k.as_str()))
+        .collect()
+}
+
 // ── Worker choice ──────────────────────────────────────────────────────────
 
 /// Claude Code first, Codex second. `None` means neither is available, and the
@@ -1088,6 +1105,25 @@ mod tests {
             assert!(d.contains(g));
         }
         assert!(d.contains("security/abcd1234") && d.contains("nothing has been pushed"));
+    }
+
+    #[test]
+    fn gate_env_carries_no_secrets() {
+        let env = gate_env(
+            [
+                ("PATH", "/usr/bin"),
+                ("HOME", "/h"),
+                ("PERMAGENT_SECRET_KEY", "x"),
+                ("PERMAGENT_DAEMON_TOKEN", "x"),
+                ("ANTHROPIC_API_KEY", "x"),
+                ("OPENAI_API_KEY", "x"),
+                ("GITHUB_TOKEN", "x"),
+                ("AWS_SECRET_ACCESS_KEY", "x"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["PATH", "HOME"]);
     }
 
     #[test]
