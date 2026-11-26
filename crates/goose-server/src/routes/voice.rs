@@ -4546,6 +4546,39 @@ fn reply_requests_long(reply_so_far: &str) -> Option<bool> {
     )
 }
 
+/// [`reply_requests_long`] over the assistant message that starts at byte
+/// `message_start` of the whole reply.
+fn reply_requests_long_in(full_reply: &str, message_start: usize) -> Option<bool> {
+    reply_requests_long(full_reply.get(message_start..).unwrap_or(""))
+}
+
+/// Tracks the `[long]` decision across the assistant messages of one reply.
+/// Once a message is `[long]` it stays long; otherwise each new message
+/// (text after a tool call) is judged on its own opening.
+#[derive(Default)]
+struct LongTagTracker {
+    decided: Option<bool>,
+    message_start: usize,
+}
+
+impl LongTagTracker {
+    fn start_message(&mut self, reply_len: usize) {
+        if self.decided != Some(true) {
+            self.decided = None;
+            self.message_start = reply_len;
+        }
+    }
+
+    /// True exactly once: when the reply turns out to be `[long]`.
+    fn observe(&mut self, full_reply: &str) -> bool {
+        if self.decided.is_some() {
+            return false;
+        }
+        self.decided = reply_requests_long_in(full_reply, self.message_start);
+        self.decided == Some(true)
+    }
+}
+
 fn max_long_spoken_seconds() -> u32 {
     permagent::config::Config::global()
         .get_param::<u32>(MAX_LONG_SPOKEN_SECONDS_KEY)
@@ -4744,7 +4777,11 @@ fn classify_voice_latency(
     first_audio_ms: Option<u128>,
     total_ms: u128,
 ) -> &'static str {
-    if total_ms >= VOICE_TURN_CRITICAL_MS
+    // `total_ms` runs from capture start and ends when the reply finishes, so it
+    // includes the user's own speech and a long spoken reply. It only means a
+    // stall when no audio ever started (session 20261126_3: a 7 s question and a
+    // 3 s first-audio reply were flagged critical at 21 s).
+    if (first_audio_ms.is_none() && total_ms >= VOICE_TURN_CRITICAL_MS)
         || first_audio_ms.is_some_and(|ms| ms >= VOICE_FIRST_AUDIO_STALL_MS)
     {
         "critical_stall"
@@ -5521,7 +5558,7 @@ async fn stream_reply_with_tts(
     // assistant message (text after a tool call), which needs a separator or
     // the two run together (staging 2026-10-15: "screen.I actually").
     let mut last_text_msg_id: Option<String> = None;
-    let mut long_decided: Option<bool> = None;
+    let mut long_tag = LongTagTracker::default();
     let mut budget =
         SpokenBudget::from_config(surface_copy(ctx.surface, ctx.origin.client).budget_bridge);
     // Henry's speech for this turn: unknown words he says are substituted and
@@ -5858,6 +5895,13 @@ async fn stream_reply_with_tts(
                                     {
                                         full_reply.push_str("\n\n");
                                     }
+                                    // A message after a tool call (after a spoken
+                                    // preamble like "Let me pull up a recipe.") gets
+                                    // its own `[long]` decision. 2026-11-26 session
+                                    // _3: the tag opened the post-tool message, the
+                                    // whole-reply check never saw it, and a recipe
+                                    // was cut at four sentences.
+                                    long_tag.start_message(full_reply.len());
                                     if !text_buf.is_empty()
                                         && !text_buf.ends_with(char::is_whitespace)
                                     {
@@ -5869,20 +5913,17 @@ async fn stream_reply_with_tts(
                                 }
                                 text_buf.push_str(&text_content.text);
                                 full_reply.push_str(&text_content.text);
-                                if long_decided.is_none() {
-                                    long_decided = reply_requests_long(&full_reply);
-                                    if long_decided == Some(true) {
-                                        let secs = max_long_spoken_seconds();
-                                        budget.lift_for_long(secs);
-                                        tracing::info!(
-                                            target: "permagentd::voice",
-                                            event = "voice_long_reply",
-                                            turn_id = ctx.turn_id,
-                                            session_id = ctx.session_id.unwrap_or("voice-anon"),
-                                            max_seconds = secs,
-                                            "reply marked [long]: spoken in full"
-                                        );
-                                    }
+                                if long_tag.observe(&full_reply) {
+                                    let secs = max_long_spoken_seconds();
+                                    budget.lift_for_long(secs);
+                                    tracing::info!(
+                                        target: "permagentd::voice",
+                                        event = "voice_long_reply",
+                                        turn_id = ctx.turn_id,
+                                        session_id = ctx.session_id.unwrap_or("voice-anon"),
+                                        max_seconds = secs,
+                                        "reply marked [long]: spoken in full"
+                                    );
                                 }
                                 enqueue_ready_sentences(
                                     &mut text_buf,
@@ -8161,6 +8202,10 @@ mod tests {
             "critical_stall"
         );
         assert_eq!(
+            classify_voice_latency(Some(120), None, None, 25_000),
+            "critical_stall"
+        );
+        assert_eq!(
             classify_voice_latency(Some(2_100), Some(1_000), Some(2_500), 4_000),
             "slow_stt"
         );
@@ -8174,6 +8219,15 @@ mod tests {
         );
         assert_eq!(
             classify_voice_latency(Some(100), Some(1_000), Some(1_900), 2_500),
+            "healthy"
+        );
+    }
+
+    #[test]
+    fn long_capture_and_reply_with_prompt_first_audio_is_not_a_stall() {
+        // Turn 20 of session 20261126_3: 2.7 s to first audio, 21 s total.
+        assert_eq!(
+            classify_voice_latency(Some(121), Some(1_520), Some(2_674), 21_172),
             "healthy"
         );
     }
@@ -8632,6 +8686,37 @@ mod tests {
         assert_eq!(reply_requests_long("[LONG]Once"), Some(true));
         assert_eq!(reply_requests_long("Sure. [long]"), Some(false));
         assert_eq!(reply_requests_long("[warm] Hi"), Some(false));
+    }
+
+    #[test]
+    fn long_tracker_lifts_once_for_a_post_tool_message() {
+        let mut t = LongTagTracker::default();
+        let mut full = String::from("Let me pull up a recipe.");
+        assert!(!t.observe(&full), "preamble is not long");
+        full.push_str("\n\n");
+        t.start_message(full.len());
+        full.push_str("[lo");
+        assert!(!t.observe(&full), "undecided mid-tag");
+        full.push_str("ng] First, mix the paste.");
+        assert!(t.observe(&full), "tag after a tool call lifts the budget");
+        assert!(!t.observe(&full), "lifts only once");
+        t.start_message(full.len());
+        assert!(!t.observe("anything"), "a long reply stays long");
+    }
+
+    #[test]
+    fn long_tag_after_a_tool_preamble_is_honoured() {
+        // Session 20261126_3: "Let me pull up a recipe." then a tool call, then a
+        // second message opening with [long]. Judged over the whole reply this
+        // was Some(false) and the recipe was cut at four sentences.
+        let preamble = "Let me pull up a recipe.";
+        let full = format!("{preamble}\n\n[long] I found a good one.");
+        assert_eq!(reply_requests_long(&full), Some(false));
+        assert_eq!(
+            reply_requests_long_in(&full, preamble.len() + 2),
+            Some(true)
+        );
+        assert_eq!(reply_requests_long_in(&full, 0), Some(false));
     }
 
     #[test]
@@ -9309,6 +9394,23 @@ mod tests {
         assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
         join_tts_provider_warm(key, tts, None).await;
         assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stale_warm_is_redone_after_two_minutes_idle() {
+        let _serial = WARM_TEST_SERIAL.lock().await;
+        warm_test_setup().await;
+        let fake = WarmTestFakeTts::recording();
+        let calls = fake.calls.clone();
+        let tts = fake.arc();
+        let key = warm_key(None);
+        join_tts_provider_warm(key.clone(), tts.clone(), None).await;
+        advance_test_warm_clock(std::time::Duration::from_secs(60));
+        join_tts_provider_warm(key.clone(), tts.clone(), None).await;
+        assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
+        advance_test_warm_clock(std::time::Duration::from_secs(61));
+        join_tts_provider_warm(key, tts, None).await;
+        assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 2);
     }
 
     #[tokio::test]

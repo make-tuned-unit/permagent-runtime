@@ -4386,6 +4386,14 @@ impl Agent {
                         &working_dir,
                     ).await
                 };
+                // Voice turns carry earlier tool results at most 2 KB each
+                // (the current turn's own results are untouched).
+                let conversation_with_moim =
+                    if crate::events::voice_origin::is_voice_turn(&session_config.id) {
+                        crate::events::voice_origin::compact_voice_history(conversation_with_moim)
+                    } else {
+                        conversation_with_moim
+                    };
 
                 // Prompt-cache observability. The prefix hash is emitted BEFORE
                 // the request so a turn that errors out still leaves the hash in

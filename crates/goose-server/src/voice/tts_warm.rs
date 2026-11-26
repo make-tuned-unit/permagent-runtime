@@ -26,14 +26,41 @@ pub fn generation_key(provider_generation: u64, voice_id: Option<String>) -> Str
     )
 }
 
+/// A warm older than this is stale: the engine has cooled (session 20261126_3:
+/// the first chunk after 11 idle minutes took 1.8 s against 0.4-0.6 s warm).
+const WARM_STALE_AFTER: Duration = Duration::from_secs(120);
+
 struct GenerationWarmSlot {
     warmed: bool,
+    warmed_at: Option<Instant>,
     failed_attempts: u8,
     last_failure_at: Option<Instant>,
     in_flight: Option<SharedWarmFuture>,
 }
 
 impl GenerationWarmSlot {
+    fn new() -> Self {
+        Self {
+            warmed: false,
+            warmed_at: None,
+            failed_attempts: 0,
+            last_failure_at: None,
+            in_flight: None,
+        }
+    }
+
+    /// Drop a stale warm so the next join re-warms the engine.
+    fn expire_if_stale(&mut self, now: Instant) {
+        if self.warmed
+            && self
+                .warmed_at
+                .is_some_and(|t| now.saturating_duration_since(t) >= WARM_STALE_AFTER)
+        {
+            self.warmed = false;
+            self.failed_attempts = 0;
+        }
+    }
+
     fn may_start_attempt(&self, now: Instant) -> bool {
         if self.warmed || self.in_flight.is_some() {
             return false;
@@ -131,15 +158,11 @@ async fn finish_warm_attempt(generation_key: &str, started_at: Instant, success:
     let slot = reg
         .slots
         .entry(generation_key.to_string())
-        .or_insert_with(|| GenerationWarmSlot {
-            warmed: false,
-            failed_attempts: 0,
-            last_failure_at: None,
-            in_flight: None,
-        });
+        .or_insert_with(GenerationWarmSlot::new);
     slot.in_flight = None;
     if success {
         slot.warmed = true;
+        slot.warmed_at = Some(warm_now());
         tracing::info!(
             target: "permagentd::voice",
             event = "voice_tts_warm",
@@ -204,12 +227,8 @@ pub async fn join_tts_provider_warm(
             let slot =
                 reg.slots
                     .entry(generation_key.clone())
-                    .or_insert_with(|| GenerationWarmSlot {
-                        warmed: false,
-                        failed_attempts: 0,
-                        last_failure_at: None,
-                        in_flight: None,
-                    });
+                    .or_insert_with(GenerationWarmSlot::new);
+            slot.expire_if_stale(warm_now());
             if slot.warmed {
                 return;
             }
