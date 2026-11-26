@@ -36,7 +36,20 @@ pub const DEFAULT_APP_RULES: &[(&str, &str)] = &[
     ("com.dashlane.*", "password manager"),
     ("io.enpass.*", "password manager"),
     ("me.proton.pass*", "password manager"),
+    // Permagent itself and the permission pane: LOCKED, see `LOCKED_REASONS`.
+    ("ai.permagent.*", "Permagent itself"),
+    ("Permagent*", "Permagent itself"),
+    ("permagentd", "Permagent itself"),
+    ("com.apple.systempreferences", "System Settings"),
+    ("com.apple.systemsettings", "System Settings"),
+    ("System Settings", "System Settings"),
+    ("System Preferences", "System Settings"),
 ];
+
+/// Reasons in `DEFAULT_APP_RULES` that `DESKTOP_DENY_EXEMPT` can never lift.
+/// The agent must not read or press Permagent's own controls, nor grant itself
+/// permissions in System Settings, whatever the owner's exemption list says.
+pub const LOCKED_REASONS: &[&str] = &["Permagent itself", "System Settings"];
 
 /// `(bundle glob, window-title glob, why)`: a window of an otherwise allowed
 /// app that is denied. Checked against the LIVE window title at action time.
@@ -120,12 +133,20 @@ impl DenyPolicy {
 
     /// `Some(reason)` when the app must not be read or acted on.
     pub fn check_app(&self, name: &str, bundle: Option<&str>) -> Option<String> {
+        let hit = |g: &str| glob_match(g, name) || bundle.is_some_and(|b| glob_match(g, b));
+        // Locked entries come first: no exemption lifts them.
+        if let Some((_, why)) = DEFAULT_APP_RULES
+            .iter()
+            .find(|(g, why)| LOCKED_REASONS.contains(why) && hit(g))
+        {
+            return Some(format!("{name} is on the deny-list ({why})"));
+        }
         if self.exempted(name, bundle) {
             return None;
         }
         let why = DEFAULT_APP_RULES
             .iter()
-            .find(|(g, _)| glob_match(g, name) || bundle.is_some_and(|b| glob_match(g, b)))
+            .find(|(g, _)| hit(g))
             .map(|(_, why)| (*why).to_string())
             .or_else(|| {
                 Self::matches_any(&self.extra, name, bundle)
@@ -157,8 +178,8 @@ impl DenyPolicy {
 pub fn denied_error(reason: &str) -> String {
     format!(
         "desktop_target_denied: {reason}. Desktop Control never reads or acts on this target \
-         (password managers, Keychain Access, the Passwords app and the Passwords settings pane are \
-         off limits). Tell the user; do not try another route to it. The owner can adjust the \
+         (password managers, Keychain Access, the Passwords app, System Settings and Permagent \
+         itself are off limits). Tell the user; do not try another route to it. The owner can adjust the \
          list with {DENY_APPS_KEY} / {DENY_EXEMPT_KEY}."
     )
 }
@@ -250,8 +271,8 @@ mod tests {
             .is_some());
         assert_eq!(p.check_window("System Settings", b, Some("Wi-Fi")), None);
         assert_eq!(p.check_window("System Settings", b, None), None);
-        // The app itself is not denied, only that pane.
-        assert_eq!(p.check_app("System Settings", b), None);
+        // The whole app is denied too (locked), the pane rule is defence in depth.
+        assert!(p.check_app("System Settings", b).is_some());
         // A password-titled window of another app is not this rule's business.
         assert_eq!(
             p.check_window(
@@ -259,6 +280,31 @@ mod tests {
                 Some("com.apple.TextEdit"),
                 Some("passwords.txt")
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn permagent_and_system_settings_are_denied_and_exemptions_cannot_lift_them() {
+        let cases = [
+            ("Permagent", Some("ai.permagent.desktop")),
+            ("Permagent Helper", Some("ai.permagent.helper")),
+            ("permagentd", None),
+            ("System Settings", Some("com.apple.systempreferences")),
+            ("System Settings", None),
+            ("System Preferences", None),
+        ];
+        let sneaky = DenyPolicy::new(
+            vec![],
+            vec!["*".into(), "ai.permagent.*".into(), "Permagent*".into(), "System*".into()],
+        );
+        for (name, bundle) in cases {
+            assert!(DenyPolicy::default().check_app(name, bundle).is_some(), "{name}");
+            assert!(sneaky.check_app(name, bundle).is_some(), "{name} despite exemption");
+        }
+        // The wildcard exemption still lifts an ordinary default (owner's call).
+        assert_eq!(
+            sneaky.check_app("Bitwarden", Some("com.bitwarden.desktop")),
             None
         );
     }
