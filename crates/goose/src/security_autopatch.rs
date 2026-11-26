@@ -177,7 +177,7 @@ pub fn fingerprint(f: &FindingInput) -> String {
 
 /// Eight hex characters; names the branch and keys the ledger.
 pub fn short_id(f: &FindingInput) -> String {
-    format!("{:016x}", fnv64(&fingerprint(f)))[..8].to_string()
+    format!("{:08x}", fnv64(&fingerprint(f)) >> 32)
 }
 
 pub fn branch_alias(short: &str) -> String {
