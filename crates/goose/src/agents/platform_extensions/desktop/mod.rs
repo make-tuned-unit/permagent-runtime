@@ -628,7 +628,7 @@ impl McpClientTrait for DesktopClient {
         // its target to come back to the front; anything else refuses at once.
         let focus = gate::FocusPolicy {
             wait_after_approval: matches!(name, "desktop_click" | "desktop_type")
-                && gate::take_recent_approval(ctx.tool_call_request_id.as_deref()),
+                && gate::take_recent_approval(session_id, ctx.tool_call_request_id.as_deref()),
             cancel: cancellation_token,
         };
         // The flag is THE gate and is re-checked on every call — a stale tool

@@ -1328,7 +1328,14 @@ async fn deliver_tool_confirmation(
         .await
         .map_err(|e| format!("no agent for session {}: {}", session_id, e))?;
 
-    let delivered = agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await;
+    let delivered = agent
+        .handle_confirmation_in_session(
+            &session_id,
+            request_id,
+            confirmation,
+            permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+        )
+        .await;
 
     delivery_effect(delivered, effect_msg)
 }

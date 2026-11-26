@@ -202,6 +202,18 @@ pub fn classify_locator(tool: &str, locator: &Locator) -> Option<&'static str> {
     }
 }
 
+/// Longest element label shown in an approval description.
+const DESCRIBE_LABEL_MAX: usize = 60;
+
+fn cap_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max - 1).collect();
+    t.push('…');
+    t
+}
+
 fn describe_locator(target: &Target) -> String {
     let l = &target.locator;
     let label = l
@@ -210,6 +222,9 @@ fn describe_locator(target: &Target) -> String {
         .filter(|t| !t.is_empty())
         .or(l.description.as_deref())
         .unwrap_or("(unlabelled)");
+    // The label is the target app's own text and unbounded: cap it so the app
+    // name and role always survive a downstream length cap.
+    let label = &cap_chars(label, DESCRIBE_LABEL_MAX);
     match l.context_title.as_deref() {
         Some(ctx) if l.in_sheet => {
             format!(
@@ -844,37 +859,49 @@ pub const FOCUS_REGAIN_WAIT: std::time::Duration = std::time::Duration::from_sec
 /// How often the frontmost app is re-read while waiting.
 pub const FOCUS_REGAIN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// An approval note is only good for this long.
-const APPROVAL_NOTE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const APPROVAL_NOTE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Tool request ids whose approval was JUST delivered (the owner clicked
 /// Allow). Only such a call may wait for its target to come back to the front;
 /// any other call made while Permagent is frontmost refuses at once.
-static APPROVED_REQUESTS: Lazy<Mutex<HashMap<String, std::time::Instant>>> =
+static APPROVED_REQUESTS: Lazy<Mutex<HashMap<(String, String), std::time::Instant>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-/// Record that an Allow for `request_id` is being delivered.
-pub fn note_approval_delivered(request_id: &str) {
+/// Record that an Allow for (`session_id`, `request_id`) is being delivered.
+/// An empty id (a caller that does not know the session) records nothing.
+pub fn note_approval_delivered(session_id: &str, request_id: &str) {
+    if session_id.is_empty() || request_id.is_empty() {
+        return;
+    }
     if let Ok(mut m) = APPROVED_REQUESTS.lock() {
         m.retain(|_, t| t.elapsed() < APPROVAL_NOTE_TTL);
-        m.insert(request_id.to_string(), std::time::Instant::now());
+        m.insert(
+            (session_id.to_string(), request_id.to_string()),
+            std::time::Instant::now(),
+        );
     }
 }
 
 /// Undo [`note_approval_delivered`] when nothing received the answer.
-pub fn forget_approval(request_id: &str) {
+pub fn forget_approval(session_id: &str, request_id: &str) {
     if let Ok(mut m) = APPROVED_REQUESTS.lock() {
-        m.remove(request_id);
+        m.remove(&(session_id.to_string(), request_id.to_string()));
     }
 }
 
 /// Consume the approval note for this call, once. `false` for a call with no
-/// request id or none noted.
-pub fn take_recent_approval(request_id: Option<&str>) -> bool {
-    let Some(id) = request_id else { return false };
+/// (or an empty) request id or none noted for this session.
+pub fn take_recent_approval(session_id: &str, request_id: Option<&str>) -> bool {
+    let Some(id) = request_id.filter(|i| !i.is_empty()) else {
+        return false;
+    };
+    if session_id.is_empty() {
+        return false;
+    }
     APPROVED_REQUESTS
         .lock()
         .ok()
-        .and_then(|mut m| m.remove(id))
+        .and_then(|mut m| m.remove(&(session_id.to_string(), id.to_string())))
         .is_some_and(|t| t.elapsed() < APPROVAL_NOTE_TTL)
 }
 
@@ -2141,15 +2168,38 @@ mod tests {
     }
 
     #[test]
-    fn approval_notes_are_per_request_and_consumed_once() {
-        assert!(!take_recent_approval(None));
-        assert!(!take_recent_approval(Some("req-never-noted")));
-        note_approval_delivered("req-A");
-        note_approval_delivered("req-B");
-        forget_approval("req-B");
-        assert!(!take_recent_approval(Some("req-B")));
-        assert!(take_recent_approval(Some("req-A")));
-        assert!(!take_recent_approval(Some("req-A")), "consumed once");
+    fn long_element_labels_are_capped_so_app_and_role_survive() {
+        let mut t = target_for(Some("com.apple.TextEdit"), Some("w"));
+        t.locator.title = Some("x".repeat(5000));
+        let d = describe_locator(&t);
+        assert!(d.contains("\"TextEdit\""), "{d}");
+        assert!(d.contains("AXButton"), "{d}");
+        assert!(d.chars().count() < 120, "{}", d.chars().count());
+        assert!(d.contains('…'));
+        // A short label is untouched.
+        t.locator.title = Some("Save".into());
+        assert!(describe_locator(&t).starts_with("\"Save\" in"));
+    }
+
+    #[test]
+    fn approval_notes_are_per_session_and_request_and_consumed_once() {
+        assert!(!take_recent_approval("s1", None));
+        assert!(!take_recent_approval("s1", Some("")));
+        assert!(!take_recent_approval("s1", Some("req-never-noted")));
+        note_approval_delivered("s1", "req-A");
+        note_approval_delivered("s1", "req-B");
+        forget_approval("s1", "req-B");
+        assert!(!take_recent_approval("s1", Some("req-B")));
+        // The same request id in another session is not this approval.
+        assert!(!take_recent_approval("s2", Some("req-A")));
+        assert!(take_recent_approval("s1", Some("req-A")));
+        assert!(!take_recent_approval("s1", Some("req-A")), "consumed once");
+        // Empty ids record and match nothing.
+        note_approval_delivered("", "req-C");
+        note_approval_delivered("s1", "");
+        assert!(!take_recent_approval("", Some("req-C")));
+        assert!(!take_recent_approval("s1", Some("")));
+        assert_eq!(APPROVAL_NOTE_TTL, std::time::Duration::from_secs(30));
     }
 
     #[test]

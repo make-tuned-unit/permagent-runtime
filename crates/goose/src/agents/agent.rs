@@ -3600,6 +3600,22 @@ impl Agent {
         // Which channel the answer came on. Recorded, not enforced yet.
         provenance: crate::permission::permission_confirmation::ConfirmationProvenance,
     ) -> bool {
+        // No session known: the answer is delivered, but no focus-wait note is
+        // made (it needs session id AND request id).
+        self.handle_confirmation_in_session("", request_id, confirmation, provenance)
+            .await
+    }
+
+    /// [`Self::handle_confirmation`] for a caller that knows the session. Only
+    /// this form lets a just-allowed Desktop Control call wait for its target
+    /// to come back to the front.
+    pub async fn handle_confirmation_in_session(
+        &self,
+        session_id: &str,
+        request_id: String,
+        confirmation: PermissionConfirmation,
+        provenance: crate::permission::permission_confirmation::ConfirmationProvenance,
+    ) -> bool {
         let _ = provenance;
         // A Desktop Control action the owner just allowed may wait (bounded)
         // for its target to be frontmost again. Mark BEFORE delivery, because
@@ -3609,13 +3625,16 @@ impl Agent {
             crate::permission::Permission::AllowOnce | crate::permission::Permission::AlwaysAllow
         );
         if allows {
-            crate::agents::platform_extensions::desktop::gate::note_approval_delivered(&request_id);
+            crate::agents::platform_extensions::desktop::gate::note_approval_delivered(
+                session_id,
+                &request_id,
+            );
         }
         let delivered = self
             .handle_confirmation_inner(request_id.clone(), confirmation)
             .await;
         if allows && !delivered {
-            crate::agents::platform_extensions::desktop::gate::forget_approval(&request_id);
+            crate::agents::platform_extensions::desktop::gate::forget_approval(session_id, &request_id);
         }
         delivered
     }
