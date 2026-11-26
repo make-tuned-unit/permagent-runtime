@@ -14,7 +14,8 @@
 //!   every call — the `LIBRARIAN_ATOMS_ENABLED` pattern. The extension is
 //!   also `default_enabled: false` in the registry.
 //! - **OS permission**: macOS Accessibility (TCC) must be granted; the AX
-//!   API fails closed without it and `desktop_status` explains how to grant.
+//!   API fails closed without it and `desktop_status` explains how to grant
+//!   (to the daemon binary `permagentd`, a separate launchd process).
 //! - **Approval seam**: the action tools are annotated non-read-only /
 //!   destructive / open-world exactly like `shell`, so the existing
 //!   permission inspector routes them to confirmation (Decision Inbox) under
@@ -22,7 +23,7 @@
 //!   content-aware [`gate::DesktopGateInspector`] asks first when the target
 //!   reads as delete / send / purchase / submit / system.
 //! - **Deny-list + focus guard**: [`denylist`] refuses password managers,
-//!   Keychain Access, the Passwords app and the Passwords settings pane (named
+//!   Keychain Access, the Passwords app, System Settings and Permagent itself (named
 //!   error `desktop_target_denied`); [`focus_guard`] refuses any event unless
 //!   the frontmost app and focused window are the action's target.
 //! - **Element identity**: actions re-resolve the element by recorded path
@@ -118,10 +119,12 @@ fn flag_enabled() -> bool {
 
 fn disabled_message() -> String {
     format!(
-        "Desktop Control is disabled. Ask the user to set {FLAG_KEY}=true (config or \
-         environment) to enable it, and to grant macOS Accessibility permission \
-         (desktop_status shows the current state). It ships off by default because it \
-         can act on the user's other applications."
+        "Desktop Control is turned off. Only the user can turn it on: tell them to open \
+         Settings → Tools and switch on Desktop Control, or set `extensions.desktop.enabled: true` \
+         and `{FLAG_KEY}: true` in the Permagent config file and restart the daemon. Do not \
+         try to enable it yourself. They also need to grant macOS Accessibility permission \
+         (desktop_status shows the current state and which program to grant). It ships off \
+         by default because it can act on the user's other applications."
     )
 }
 
@@ -142,9 +145,12 @@ fn render_status(supported: bool, flag_on: bool, trusted: Option<bool>) -> Strin
     match trusted {
         Some(true) => out.push_str("- macOS Accessibility permission: granted\n"),
         Some(false) => out.push_str(
-            "- macOS Accessibility permission: NOT granted — grant it to Permagent in \
-             System Settings → Privacy & Security → Accessibility (the permission \
-             attaches to the app bundle, covering the bundled daemon), then retry\n",
+            "- macOS Accessibility permission: NOT granted — the check runs in the Permagent \
+             daemon, `permagentd`, a separate background process (not the Permagent app \
+             window), so the grant must name it. In System Settings → Privacy & Security → \
+             Accessibility add and enable `permagentd` (inside the app bundle at \
+             Contents/MacOS/permagentd; use + then Cmd-Shift-G to type the path), granting \
+             only the Permagent app may not cover it. Then retry\n",
         ),
         None => out.push_str("- macOS Accessibility permission: n/a (unsupported platform)\n"),
     }
@@ -721,6 +727,23 @@ mod tests {
     fn disabled_message_names_the_flag() {
         assert!(disabled_message().contains(FLAG_KEY));
         assert!(disabled_message().contains("desktop_status"));
+    }
+
+    #[test]
+    fn disabled_message_points_to_settings_and_config_keys() {
+        let m = disabled_message();
+        assert!(m.contains("Settings → Tools"));
+        assert!(m.contains("extensions.desktop.enabled"));
+        assert!(m.contains("permagentd"));
+    }
+
+    #[test]
+    fn not_granted_status_names_the_daemon_and_makes_no_bundle_claim() {
+        let s = render_status(true, true, Some(false));
+        assert!(s.contains("permagentd"));
+        assert!(s.contains("separate"));
+        assert!(!s.contains("attaches to the app bundle"));
+        assert!(!s.contains("covering the bundled daemon"));
     }
 
     fn loc(role: &str, secure: bool, text_input: bool) -> tree::Locator {
