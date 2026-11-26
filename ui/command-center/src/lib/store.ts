@@ -51,6 +51,10 @@ export interface ToolCall {
   /** What the approval gate said about the parked call: the reason it asks
    *  (`prompt`) as the daemon wrote it. Display text, untrusted. */
   approvalPrompt?: string;
+  /** The owner answered Approve for this parked call. The turn is no longer
+   *  waiting on them; the call has not finished yet (a desktop action may still
+   *  be waiting for its target app to come back to the front). */
+  approvalAnswered?: boolean;
 }
 
 /** One image from a tool result. Either the bytes (`data`, base64) or, when
@@ -332,6 +336,8 @@ interface CommandCenterStore {
   /** A current-session change the dock has not yet followed (deferred while a
    *  reply or voice turn is in flight). VoiceHost flushes it when idle. */
   pendingFollowSessionId: string | null;
+  /** Mark a parked tool call as answered by the owner (Approve). */
+  markApprovalAnswered: (callId: string) => void;
   /** Apply a `current_chat_session_changed` frame (or a fetched value). */
   applyCurrentChatSession: (sessionId: string) => void;
   /** Dock "new chat": create a plain chat, make it current suite-wide, show it. */
@@ -981,7 +987,7 @@ export function isToolResultCarrier(msg: DaemonMessage): boolean {
  *  a result-less call from it must never read as running in a later turn. */
 function endLiveCalls(messages: ChatMessage[]): ChatMessage[] {
   return messages.map(m => (m.tool_calls?.some(c => c.live || c.awaitingApproval)
-    ? { ...m, tool_calls: m.tool_calls.map(({ live: _l, awaitingApproval: _a, ...c }) => c) }
+    ? { ...m, tool_calls: m.tool_calls.map(({ live: _l, awaitingApproval: _a, approvalAnswered: _b, ...c }) => c) }
     : m));
 }
 
@@ -1371,6 +1377,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   chatSessionRouteEvidence: false,
   currentChatSessionId: null,
   pendingFollowSessionId: null,
+  markApprovalAnswered: (callId) => {
+    set(st => ({
+      chatMessages: st.chatMessages.map(m => (m.tool_calls?.some(c => c.id === callId)
+        ? { ...m, tool_calls: m.tool_calls.map(c => (c.id === callId ? { ...c, approvalAnswered: true } : c)) }
+        : m)),
+    }));
+  },
   applyCurrentChatSession: (sessionId) => {
     set({ currentChatSessionId: sessionId });
     setCachedCurrentChatSession(sessionId);

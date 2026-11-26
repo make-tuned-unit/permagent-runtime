@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { font, ease } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { isDesktopCall } from '../tool-results/ToolApprovalActions';
 
 // Staged status copy so a long wait never reads as a crash (ruling
 // 2026-07-28): the label escalates with elapsed time instead of sitting on
@@ -9,6 +10,8 @@ import { useTheme } from '../../styles/useTheme';
 /** Copy while the turn is parked on the owner. Never "not stuck": it IS stuck,
  *  on the owner, and says what to do. */
 export const WAITING_FOR_OWNER_LABEL = 'Waiting for you — approve or deny above';
+/** After Approve on a desktop call: the owner may need to switch back. */
+export const CONTINUING_DESKTOP_LABEL = 'Continuing — switch back to the app';
 
 function stageLabel(elapsed: number): string {
   if (elapsed < 6) return 'Thinking';
@@ -22,9 +25,16 @@ export function StreamingIndicator() {
   const agentName = useCommandCenter(s => s.agentName);
   const [elapsed, setElapsed] = useState(0);
   // A live call parked for the owner's approval: the turn is blocked on them.
-  const waitingForOwner = useCommandCenter(s => s.chatMessages.some(m => m.tool_calls?.some(
-    c => c.live === true && c.awaitingApproval === true && c.result === undefined,
-  )));
+  const parkedCalls = (st: { chatMessages: Array<{ tool_calls?: Array<{ live?: boolean; awaitingApproval?: boolean; result?: string; approvalAnswered?: boolean; name: string }> }> }) =>
+    st.chatMessages.flatMap(m => m.tool_calls ?? []).filter(c => c.live === true && c.awaitingApproval === true && c.result === undefined);
+  // Waiting on the owner only until they answer; once answered the turn is
+  // working again (and a desktop call may be waiting for them to switch back).
+  // Primitive selectors: a fresh array per call would loop the store.
+  const waitingForOwner = useCommandCenter(s => parkedCalls(s).some(c => c.approvalAnswered !== true));
+  const continuingDesktop = useCommandCenter(s => {
+    const p = parkedCalls(s);
+    return !p.some(c => c.approvalAnswered !== true) && p.some(c => isDesktopCall(c.name));
+  });
 
   useEffect(() => {
     const started = Date.now();
@@ -56,7 +66,7 @@ export function StreamingIndicator() {
             {agentName}
           </span>
           <span className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textDim }}>
-            {waitingForOwner ? WAITING_FOR_OWNER_LABEL : stageLabel(elapsed)}
+            {waitingForOwner ? WAITING_FOR_OWNER_LABEL : continuingDesktop ? CONTINUING_DESKTOP_LABEL : stageLabel(elapsed)}
           </span>
           <div className="flex gap-1 ml-1">
             {waitingForOwner ? (

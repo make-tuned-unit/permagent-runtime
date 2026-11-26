@@ -68,6 +68,24 @@ export function sanitizeApprovalText(raw: string, max: number, multiline = false
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
+/** A Desktop Control call: after Approve it may still wait for its target app
+ *  to be frontmost again (the owner just clicked in Permagent). */
+export function isDesktopCall(name: string): boolean {
+  const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
+  return base === 'desktop_click' || base === 'desktop_type';
+}
+
+/** The target app named in the gate's reason (`"label" in "App" (Role)`): the
+ *  LAST ` in "…" (` match, so a label cannot supply it. Sanitised, short. */
+export function approvalTargetApp(prompt: string | undefined): string | null {
+  if (!prompt) return null;
+  const re = / in "((?:[^"\\]|\\.)*)" \(/g;
+  let last: string | null = null;
+  for (let m = re.exec(prompt); m; m = re.exec(prompt)) last = m[1];
+  const app = last ? sanitizeApprovalText(last.replace(/\\(.)/g, '$1'), 40) : '';
+  return app || null;
+}
+
 /** The exact action: the tool and its arguments, bounded. */
 export function exactActionText(call: ToolCall, decision: Decision | null): string {
   const raw = (decision ? toolArgumentsText(decision) : null) ?? safeJson(call.arguments);
@@ -82,6 +100,7 @@ function safeJson(v: unknown): string {
 export function ToolApprovalActions({ call, client = decisionsClient, sessionId }: { call: ToolCall; client?: Pick<DecisionsClient, 'list' | 'answer'>; sessionId?: string | null }) {
   const { colors } = useTheme();
   const storeSession = useCommandCenter(s => s.chatSessionId);
+  const markAnswered = useCommandCenter(s => s.markApprovalAnswered);
   const session = sessionId ?? storeSession;
   const [lookup, setLookup] = useState<Lookup>('searching');
   const [decision, setDecision] = useState<Decision | null>(null);
@@ -137,13 +156,14 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
         return false;
       }
       setOutcome(kind === 'approve' ? 'approved' : 'denied');
+      if (call.id) markAnswered(call.id);
       return true;
     } catch {
       setError('That did not go through. Try again, or answer it in the Decision Inbox on Home.');
       inFlight.current = false;
       return false;
     }
-  }, [client, decision, outcome]);
+  }, [client, decision, outcome, call.id, markAnswered]);
 
   const label: React.CSSProperties = { fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.xs };
   const block: React.CSSProperties = {
@@ -168,7 +188,11 @@ export function ToolApprovalActions({ call, client = decisionsClient, sessionId 
       </div>
       {outcome ? (
         <div role="status" data-testid="tool-approval-outcome" style={{ fontSize: textSize.small, color: colors.textMuted }}>
-          {outcome === 'approved' ? 'Approved. Continuing.' : 'Denied. The agent is told it was refused.'}
+          {outcome === 'denied'
+            ? 'Denied. The agent is told it was refused.'
+            : isDesktopCall(call.name)
+              ? `Approved — click back to ${approvalTargetApp(call.approvalPrompt) ?? 'the app'} to continue.`
+              : 'Approved. Continuing.'}
         </div>
       ) : lookup === 'missing' ? (
         <div role="status" data-testid="tool-approval-missing" style={{ fontSize: textSize.small, color: colors.textMuted }}>

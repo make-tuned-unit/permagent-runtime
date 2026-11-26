@@ -9,8 +9,8 @@ import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToolResult } from './ToolResult';
-import { ToolApprovalActions, ARM_DELAY_MS, sanitizeApprovalText } from './ToolApprovalActions';
-import { StreamingIndicator, WAITING_FOR_OWNER_LABEL } from '../chat/StreamingIndicator';
+import { ToolApprovalActions, ARM_DELAY_MS, sanitizeApprovalText, approvalTargetApp } from './ToolApprovalActions';
+import { StreamingIndicator, WAITING_FOR_OWNER_LABEL, CONTINUING_DESKTOP_LABEL } from '../chat/StreamingIndicator';
 import type { ToolCall } from '../../lib/store';
 import type { Decision, DecisionsClient } from '../dashboard/decisions/types';
 
@@ -218,6 +218,64 @@ describe('StreamingIndicator pill', () => {
     act(() => { root.render(<StreamingIndicator />); });
     expect(container.textContent).toContain('Thinking');
     expect(container.textContent).not.toContain('Waiting for you');
+    act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
+  });
+});
+
+describe('after Approve (R2)', () => {
+  const desktopCall: ToolCall = { ...call, approvalPrompt: 'Press "Delete" in "Notes" (AXButton): this deletes a note.' };
+  const msg = (calls: ToolCall[]) => ({ id: 'live', role: 'assistant', content: '', timestamp: 't', tool_calls: calls });
+
+  it('a desktop call says to click back to the target app, never just "Continuing"', async () => {
+    const client = fakeClient();
+    act(() => { root.render(<ToolApprovalActions call={desktopCall} client={client} sessionId="sess-1" />); });
+    await flush();
+    await arm();
+    await act(async () => { q('tool-approval-approve')!.click(); });
+    await flush();
+    const t = q('tool-approval-outcome')!.textContent!;
+    expect(t).toContain('Approved — click back to Notes to continue');
+    expect(t).not.toContain('Continuing');
+  });
+
+  it('falls back to "the app", and a non-desktop call keeps the plain copy', async () => {
+    const client = fakeClient();
+    act(() => { root.render(<ToolApprovalActions call={{ ...call, approvalPrompt: undefined }} client={client} sessionId="sess-1" />); });
+    await flush();
+    await arm();
+    await act(async () => { q('tool-approval-approve')!.click(); });
+    await flush();
+    expect(q('tool-approval-outcome')!.textContent).toContain('click back to the app to continue');
+    act(() => { root.unmount(); root = createRoot(container); });
+    const shell: ToolCall = { id: 'call-1', name: 'developer__shell', arguments: {}, live: true, awaitingApproval: true };
+    act(() => { root.render(<ToolApprovalActions call={shell} client={fakeClient()} sessionId="sess-1" />); });
+    await flush();
+    await arm();
+    await act(async () => { q('tool-approval-approve')!.click(); });
+    await flush();
+    expect(q('tool-approval-outcome')!.textContent).toBe('Approved. Continuing.');
+  });
+
+  it('the target app comes from the reason\'s LAST in-"App" part, so a label cannot supply it', () => {
+    expect(approvalTargetApp('Press "x in \\"Evil\\" (" in "Notes" (AXButton)')).toBe('Notes');
+    expect(approvalTargetApp(undefined)).toBeNull();
+    expect(approvalTargetApp('no app here')).toBeNull();
+  });
+
+  it('answering marks the call in the store; the pill stops saying Waiting for you', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ chatMessages: [msg([desktopCall])] } as never); });
+    act(() => { root.render(<StreamingIndicator />); });
+    expect(container.textContent).toContain(WAITING_FOR_OWNER_LABEL);
+    act(() => { useCommandCenter.getState().markApprovalAnswered('call-1'); });
+    expect(useCommandCenter.getState().chatMessages[0].tool_calls![0].approvalAnswered).toBe(true);
+    expect(container.textContent).not.toContain('Waiting for you');
+    expect(container.textContent).toContain(CONTINUING_DESKTOP_LABEL);
+    // A non-desktop call, once answered, is just the normal working copy.
+    act(() => { useCommandCenter.setState({ chatMessages: [msg([{ ...call, name: 'developer__shell', approvalAnswered: true }])] } as never); });
+    expect(container.textContent).not.toContain('Waiting for you');
+    expect(container.textContent).not.toContain(CONTINUING_DESKTOP_LABEL);
+    expect(container.textContent).toContain('Thinking');
     act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
   });
 });
