@@ -9363,6 +9363,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stale_warm_is_redone_after_two_minutes_idle() {
+        let _serial = WARM_TEST_SERIAL.lock().await;
+        warm_test_setup().await;
+        let fake = WarmTestFakeTts::recording();
+        let calls = fake.calls.clone();
+        let tts = fake.arc();
+        let key = warm_key(None);
+        join_tts_provider_warm(key.clone(), tts.clone(), None).await;
+        advance_test_warm_clock(std::time::Duration::from_secs(60));
+        join_tts_provider_warm(key.clone(), tts.clone(), None).await;
+        assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
+        advance_test_warm_clock(std::time::Duration::from_secs(61));
+        join_tts_provider_warm(key, tts, None).await;
+        assert_eq!(calls.lock().unwrap_or_else(|e| e.into_inner()).len(), 2);
+    }
+
+    #[tokio::test]
     async fn failed_warm_retries_once_not_before_sixty_seconds() {
         let _serial = WARM_TEST_SERIAL.lock().await;
         warm_test_setup().await;
