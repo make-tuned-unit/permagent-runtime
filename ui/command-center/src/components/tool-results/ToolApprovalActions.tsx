@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCommandCenter } from '../../lib/store';
 import type { ToolCall } from '../../lib/store';
 import { font, radius, space } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -18,6 +19,15 @@ import type { Decision, DecisionsClient } from '../dashboard/decisions/types';
  * found the buttons stay disabled, and if it never turns up the card says
  * where to answer instead of leaving the owner with a bare "Approval requested".
  *
+ * Guards against an accidental or spoofed approval: the reason is sanitised
+ * (bidi, zero-width and control characters stripped, length capped), the
+ * request is matched on session id AND request id, the buttons ignore input for
+ * ARM_DELAY_MS after they appear, nothing takes focus, Approve and Deny carry
+ * equal visual weight, and no key handler answers (Enter in the composer never
+ * reaches here). Until the owner channel ships, an approval prompt guards
+ * against model mistakes and ordinary injection, not against an agent using its
+ * shell to answer its own prompt.
+ *
  * One click, one answer: a ref (not state) guards the in-flight request, so a
  * double click, or Approve then Deny in the same tick, sends exactly one.
  *
@@ -26,6 +36,10 @@ import type { Decision, DecisionsClient } from '../dashboard/decisions/types';
  * shared press feedback. All text is rendered as React text nodes.
  */
 
+/** Both buttons ignore input this long after the panel appears or its reason
+ *  changes, so a click aimed at something else cannot land on them. */
+export const ARM_DELAY_MS = 500;
+const REASON_MAX = 300;
 const LOOKUP_TRIES = 6;
 const LOOKUP_EVERY_MS = 1500;
 const ACTION_MAX = 600;
@@ -33,25 +47,42 @@ const ACTION_MAX = 600;
 type Lookup = 'searching' | 'found' | 'missing';
 type Outcome = null | 'approved' | 'denied';
 
-function findApproval(decisions: Decision[], requestId: string): Decision | null {
-  return decisions.find(d => d.kind === 'tool_approval' && d.status === 'open'
-    && (d.payload as { request_id?: unknown } | null)?.request_id === requestId) ?? null;
+/** The open approval for THIS call in THIS session: both ids must match, so a
+ *  request id reused in another session can never be answered from here. */
+function findApproval(decisions: Decision[], requestId: string, sessionId: string): Decision | null {
+  return decisions.find(d => {
+    const p = d.payload as { request_id?: unknown; session_id?: unknown } | null;
+    return d.kind === 'tool_approval' && d.status === 'open'
+      && p?.request_id === requestId && p?.session_id === sessionId;
+  }) ?? null;
+}
+
+/** Display-safe text for untrusted strings (the gate's reason embeds an app's
+ *  or page's own label): bidi overrides, zero-width and control characters are
+ *  removed; newlines are kept only when `multiline`; length is capped. */
+export function sanitizeApprovalText(raw: string, max: number, multiline = false): string {
+  // eslint-disable-next-line no-control-regex
+  let t = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
+  t = multiline ? t.replace(/\r\n?/g, '\n') : t.replace(/\s+/g, ' ');
+  t = t.trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
 /** The exact action: the tool and its arguments, bounded. */
 export function exactActionText(call: ToolCall, decision: Decision | null): string {
   const raw = (decision ? toolArgumentsText(decision) : null) ?? safeJson(call.arguments);
   const args = raw && raw !== '{}' ? raw : '';
-  const text = `${humanToolName(call.name)}${args ? `\n${args}` : ''}`;
-  return text.length > ACTION_MAX ? `${text.slice(0, ACTION_MAX - 1)}…` : text;
+  return sanitizeApprovalText(`${humanToolName(call.name)}${args ? `\n${args}` : ''}`, ACTION_MAX, true);
 }
 
 function safeJson(v: unknown): string {
   try { return JSON.stringify(v, null, 2) ?? ''; } catch { return ''; }
 }
 
-export function ToolApprovalActions({ call, client = decisionsClient }: { call: ToolCall; client?: Pick<DecisionsClient, 'list' | 'answer'> }) {
+export function ToolApprovalActions({ call, client = decisionsClient, sessionId }: { call: ToolCall; client?: Pick<DecisionsClient, 'list' | 'answer'>; sessionId?: string | null }) {
   const { colors } = useTheme();
+  const storeSession = useCommandCenter(s => s.chatSessionId);
+  const session = sessionId ?? storeSession;
   const [lookup, setLookup] = useState<Lookup>('searching');
   const [decision, setDecision] = useState<Decision | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
@@ -59,13 +90,13 @@ export function ToolApprovalActions({ call, client = decisionsClient }: { call: 
   const inFlight = useRef(false);
 
   useEffect(() => {
-    if (!call.id) { setLookup('missing'); return; }
+    if (!call.id || !session) { setLookup('missing'); return; }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const attempt = async (n: number) => {
       let found: Decision | null = null;
       try {
-        found = findApproval((await client.list()).decisions, call.id as string);
+        found = findApproval((await client.list()).decisions, call.id as string, session);
       } catch { /* retry below */ }
       if (cancelled) return;
       if (found) { setDecision(found); setLookup('found'); return; }
@@ -74,10 +105,28 @@ export function ToolApprovalActions({ call, client = decisionsClient }: { call: 
     };
     void attempt(0);
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [call.id, client]);
+  }, [call.id, client, session]);
+
+  const reason = sanitizeApprovalText(
+    call.approvalPrompt ?? decision?.summary ?? decision?.headline ?? 'This action needs your okay before it runs.',
+    REASON_MAX,
+  );
+
+  // Armed only ARM_DELAY_MS after the panel shows, and again after its reason
+  // or request changes. A ref mirrors it so a click that beats the re-render
+  // is ignored too.
+  const [armed, setArmed] = useState(false);
+  const armedRef = useRef(false);
+  useEffect(() => {
+    armedRef.current = false;
+    setArmed(false);
+    if (lookup !== 'found') return undefined;
+    const t = setTimeout(() => { armedRef.current = true; setArmed(true); }, ARM_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [lookup, decision?.id, reason]);
 
   const answer = useCallback(async (kind: 'approve' | 'reject') => {
-    if (!decision || inFlight.current || outcome) return false;
+    if (!decision || !armedRef.current || inFlight.current || outcome) return false;
     inFlight.current = true;
     setError(null);
     try {
@@ -95,11 +144,6 @@ export function ToolApprovalActions({ call, client = decisionsClient }: { call: 
       return false;
     }
   }, [client, decision, outcome]);
-
-  const reason = call.approvalPrompt
-    ?? decision?.summary
-    ?? decision?.headline
-    ?? 'This action needs your okay before it runs.';
 
   const label: React.CSSProperties = { fontSize: 11, color: colors.textMuted, marginBottom: 2 };
   const block: React.CSSProperties = {
@@ -134,9 +178,9 @@ export function ToolApprovalActions({ call, client = decisionsClient }: { call: 
         <div className="flex items-center gap-2">
           <Button
             colors={colors}
-            variant="primary"
+            variant="ghost"
             size="small"
-            disabled={lookup !== 'found'}
+            disabled={lookup !== 'found' || !armed}
             onClick={() => answer('approve')}
             data-testid="tool-approval-approve"
           >
@@ -146,7 +190,7 @@ export function ToolApprovalActions({ call, client = decisionsClient }: { call: 
             colors={colors}
             variant="ghost"
             size="small"
-            disabled={lookup !== 'found'}
+            disabled={lookup !== 'found' || !armed}
             onClick={() => answer('reject')}
             data-testid="tool-approval-deny"
           >

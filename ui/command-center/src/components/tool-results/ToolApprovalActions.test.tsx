@@ -9,7 +9,7 @@ import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToolResult } from './ToolResult';
-import { ToolApprovalActions } from './ToolApprovalActions';
+import { ToolApprovalActions, ARM_DELAY_MS, sanitizeApprovalText } from './ToolApprovalActions';
 import { StreamingIndicator, WAITING_FOR_OWNER_LABEL } from '../chat/StreamingIndicator';
 import type { ToolCall } from '../../lib/store';
 import type { Decision, DecisionsClient } from '../dashboard/decisions/types';
@@ -30,12 +30,13 @@ afterEach(() => {
 });
 
 const flush = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); };
+const arm = async () => { await act(async () => { await new Promise(r => setTimeout(r, ARM_DELAY_MS + 60)); }); };
 
 function decision(requestId: string): Decision {
   return {
     id: 'dec-1', kind: 'tool_approval', goal_id: null, project_id: null, tier: 2,
     headline: 'Permagent wants to press Delete in Notes', detail: '', status: 'open',
-    payload: { request_id: requestId, tool_name: 'desktop__desktop_click', arguments: { element_id: 'e12' } },
+    payload: { request_id: requestId, session_id: 'sess-1', tool_name: 'desktop__desktop_click', arguments: { element_id: 'e12' } },
     rank: null, answer: null, answer_note: null, answer_choice_id: null, answer_input: null,
     acted_by: null, created_at: '2026-11-25T00:00:00Z', resolved_at: null,
   };
@@ -57,8 +58,9 @@ const q = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HT
 describe('ToolApprovalActions', () => {
   it('shows the reason, the exact action and Approve / Deny', async () => {
     const client = fakeClient();
-    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
     await flush();
+    await arm();
     expect(q('tool-approval-reason')!.textContent).toContain('this deletes a note');
     expect(q('tool-approval-action')!.textContent).toContain('desktop click');
     expect(q('tool-approval-action')!.textContent).toContain('e12');
@@ -66,10 +68,58 @@ describe('ToolApprovalActions', () => {
     expect(q('tool-approval-deny')!.disabled).toBe(false);
   });
 
+  it('ignores clicks until 500 ms after it appears, never autofocuses, and Enter answers nothing', async () => {
+    const client = fakeClient();
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
+    await flush();
+    expect(q('tool-approval-approve')!.disabled).toBe(true);
+    await act(async () => { q('tool-approval-approve')!.click(); q('tool-approval-deny')!.click(); });
+    expect(client.answer).not.toHaveBeenCalled();
+    await arm();
+    expect(q('tool-approval-approve')!.disabled).toBe(false);
+    expect(document.activeElement === q('tool-approval-approve') || document.activeElement === q('tool-approval-deny')).toBe(false);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    });
+    expect(client.answer).not.toHaveBeenCalled();
+  });
+
+  it('does not match a request id from another session', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeClient();
+      act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="some-other-session" />); });
+      for (let i = 0; i < 8; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(1600); }); }
+      expect(q('tool-approval-missing')).not.toBeNull();
+      expect(client.answer).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('Approve and Deny carry equal visual weight', async () => {
+    const client = fakeClient();
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
+    await flush();
+    expect(q('tool-approval-approve')!.className).toBe(q('tool-approval-deny')!.className);
+  });
+
+  it('cleans the reason: strips bidi, zero-width and control characters and caps the length', async () => {
+    expect(sanitizeApprovalText('Press \u202eDelete\u202c in\u200b No\u0007tes\n\nnow', 300)).toBe('Press Delete in Notes now');
+    expect(sanitizeApprovalText('x'.repeat(1000), 300).length).toBe(300);
+    const client = fakeClient();
+    const spoof: ToolCall = { ...call, approvalPrompt: 'Press "Cancel"\u202e in Notes \u0000' + 'y'.repeat(900) };
+    act(() => { root.render(<ToolApprovalActions call={spoof} client={client} sessionId="sess-1" />); });
+    await flush();
+    const text = q('tool-approval-reason')!.textContent!;
+    expect(text).not.toMatch(/[\u202e\u0000]/);
+    expect(text.length).toBeLessThanOrEqual(300);
+  });
+
   it('answers through the decision route: Approve sends approve, Deny sends reject', async () => {
     const client = fakeClient();
-    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
     await flush();
+    await arm();
     await act(async () => { q('tool-approval-deny')!.click(); });
     await flush();
     expect(client.answer).toHaveBeenCalledTimes(1);
@@ -81,8 +131,9 @@ describe('ToolApprovalActions', () => {
   it('repeated clicks cause exactly one answer, even Approve then Deny', async () => {
     let release: (v: unknown) => void = () => {};
     const client = fakeClient({ answer: vi.fn(() => new Promise(r => { release = r; })) as never });
-    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
     await flush();
+    await arm();
     const approve = q('tool-approval-approve')!;
     const deny = q('tool-approval-deny')!;
     await act(async () => { approve.click(); approve.click(); approve.click(); deny.click(); });
@@ -99,8 +150,9 @@ describe('ToolApprovalActions', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ kind: 'answered', decision: decision('x'), effect: null, effect_error: null });
     const client = fakeClient({ answer: answer as never });
-    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
     await flush();
+    await arm();
     await act(async () => { q('tool-approval-approve')!.click(); });
     await flush();
     expect(q('tool-approval-error')!.textContent).toContain('did not go through');
@@ -116,7 +168,7 @@ describe('ToolApprovalActions', () => {
     vi.useFakeTimers();
     try {
       const client = fakeClient({ list: vi.fn(async () => ({ decisions: [] }) as never) });
-      act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+      act(() => { root.render(<ToolApprovalActions call={call} client={client} sessionId="sess-1" />); });
       for (let i = 0; i < 8; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(1600); }); }
       expect(q('tool-approval-missing')!.textContent).toContain('Decision Inbox');
       expect(q('tool-approval-approve')).toBeNull();
