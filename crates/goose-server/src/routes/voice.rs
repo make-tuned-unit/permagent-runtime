@@ -3617,7 +3617,31 @@ async fn handle_voice_socket(
                                     stt_ms,
                                     "voice transcription failed"
                                 );
+                                tracing::warn!(
+                                    target: "permagentd::voice",
+                                    event = "voice_empty_turn",
+                                    reason = "stt_error",
+                                    turn_id,
+                                    socket_epoch,
+                                    capture_health = completed_health.label(),
+                                    capture_rms_millionths = completed_health.rms_millionths(),
+                                    capture_ms = telemetry
+                                        .client_stop
+                                        .as_ref()
+                                        .and_then(|stop| stop.capture_duration_ms),
+                                    stt_ms,
+                                    stt_error = %e,
+                                    "voice turn lost: transcription failed"
+                                );
                                 telemetry.log_outcome("stt_error");
+                                // The owner always gets a visible and spoken
+                                // "I didn't catch that", never silence.
+                                let _ = socket
+                                    .send(send_json(&ServerMessage::TurnOutcome {
+                                        outcome: VoiceTurnOutcome::EmptyStt,
+                                        reason: VoiceTurnOutcomeReason::FiniteSignalNoWords,
+                                    }))
+                                    .await;
                                 let _ = socket
                                     .send(send_json(&ServerMessage::Error {
                                         message: format!("STT failed: {}", e),
@@ -3665,6 +3689,21 @@ async fn handle_voice_socket(
                             // auto-started noise turns) flashed "No speech detected".
                             // Return to ready with no toast.
                             telemetry.set_empty_reason(empty_stt_reason(&completed_health));
+                            tracing::info!(
+                                target: "permagentd::voice",
+                                event = "voice_empty_turn",
+                                reason = empty_stt_reason(&completed_health),
+                                turn_id,
+                                socket_epoch,
+                                capture_rms_millionths = completed_health.rms_millionths(),
+                                capture_ms = telemetry
+                                    .client_stop
+                                    .as_ref()
+                                    .and_then(|stop| stop.capture_duration_ms),
+                                stt_ms,
+                                stt_error = "none",
+                                "voice turn transcribed empty"
+                            );
                             telemetry.log_outcome("empty_stt");
                             let outcome_reason = empty_stt_wire_reason(&completed_health);
                             let _ = socket
