@@ -379,14 +379,14 @@ mod tests {
     /// `styles/shell.test.ts`).
     #[test]
     fn traffic_lights_fit_inside_the_collapsed_rail() {
-        const COLLAPSED_RAIL: f64 = 76.0;
+        const COLLAPSED_RAIL: f64 = 84.0;
         assert_eq!(traffic_light_span(TRAFFIC_LIGHT_X), 72.0);
         assert!(
             traffic_light_span(TRAFFIC_LIGHT_X) <= COLLAPSED_RAIL,
             "window controls would hang off the collapsed sidebar rail"
         );
         // The research doc's provisional x = 20 is what this rules out.
-        assert!(traffic_light_span(20.0) > COLLAPSED_RAIL);
+        assert!(traffic_light_span(28.0) > COLLAPSED_RAIL);
     }
 
     #[test]

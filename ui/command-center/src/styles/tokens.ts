@@ -694,7 +694,7 @@ export function concentric(outer: number, padding: number, min = 0): number {
  * inset is `y - 9`. y = 22 puts a 14pt button 13pt down, centred in the 40pt
  * `titlebar` band.
  *
- * `rail.collapsed` is 76 rather than the 64 it was before the rail went
+ * `rail.collapsed` is 84 (72pt button span plus an equal 12pt right margin) rather than the 64 it was before the rail went
  * full-height: the three window buttons span `x + 60 = 72pt` and now sit
  * INSIDE the rail, so anything narrower hangs the zoom button over the rail's
  * edge onto the content pane. That constraint is what fixed x at 12.
@@ -705,7 +705,7 @@ export const shell = {
   /** Native window-control geometry. Mirrors `chrome.rs` / `tauri.conf.json`. */
   trafficLights: { x: 12, y: 22, buttonSize: 14, spacing: 23 },
   /** Sidebar rail width, open and collapsed. */
-  rail: { open: 208, collapsed: 76 },
+  rail: { open: 208, collapsed: 84 },
 } as const;
 
 /** Window-left edge to the right edge of the zoom button, in px. */

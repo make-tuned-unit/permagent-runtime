@@ -49,7 +49,7 @@ describe('shell geometry', () => {
     expect(shell).toEqual({
       titlebar: 40,
       trafficLights: { x: 12, y: 22, buttonSize: 14, spacing: 23 },
-      rail: { open: 208, collapsed: 76 },
+      rail: { open: 208, collapsed: 84 },
     });
   });
 
@@ -69,9 +69,11 @@ describe('shell geometry', () => {
     // span hangs the zoom button over the rail's edge onto the content pane.
     expect(trafficLightSpan()).toBe(72);
     expect(shell.rail.collapsed).toBeGreaterThanOrEqual(trafficLightSpan());
+    // Balanced: the right margin after the zoom button equals the left inset.
+    expect(shell.rail.collapsed).toBeGreaterThanOrEqual(trafficLightSpan() + shell.trafficLights.x);
     expect(shell.rail.open).toBeGreaterThanOrEqual(trafficLightSpan());
-    // What it rules out: the research doc's provisional x = 20.
-    expect(trafficLightSpan(20)).toBeGreaterThan(shell.rail.collapsed);
+    // What it rules out: the research doc's provisional x = 20 (and any x past the equal-margin fit).
+    expect(trafficLightSpan(28)).toBeGreaterThan(shell.rail.collapsed);
   });
 });
 

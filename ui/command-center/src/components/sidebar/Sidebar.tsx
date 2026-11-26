@@ -320,7 +320,7 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
   // The rail's silhouette now runs the full height of the window, so its
   // collapsed width is no longer a free choice: the native traffic lights sit
   // INSIDE it and span 72px (`trafficLightSpan()`), which is why
-  // `shell.rail.collapsed` is 76 and not the 64 it was while a title strip sat
+  // `shell.rail.collapsed` is 84 and not the 64 it was while a title strip sat
   // above the rail. `styles/shell.test.ts` fails if the two ever cross.
   const W = open ? shell.rail.open : shell.rail.collapsed;
 
