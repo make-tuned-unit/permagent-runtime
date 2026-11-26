@@ -481,16 +481,11 @@ pub async fn advance(pool: &Pool<Sqlite>, runner: &dyn GateRunner, card_id: &str
                 .unwrap_or(
                     "the worker and its one retry did not produce a fix that passes the checks.",
                 );
-            stop(
-                pool,
-                &card,
-                &mut st,
-                format!(
-                    "The automatic fix for \"{}\" did not pass after a second try: {why}",
-                    st.title
-                ),
-            )
-            .await;
+            let message = format!(
+                "The automatic fix for \"{}\" did not pass after a second try: {why}",
+                st.title
+            );
+            stop(pool, &card, &mut st, message).await;
         }
         "complete" if st.stage != sa::Stage::Shipped => {
             set_stage(pool, &card.id, &mut st, sa::Stage::Shipped).await;
@@ -552,7 +547,8 @@ async fn waiting(
         "waiting: no coding agent (Claude Code or Codex) has been able to start it"
     };
     st.notified = true;
-    set_stage(pool, &card.id, st, st.stage).await;
+    let stage = st.stage;
+    set_stage(pool, &card.id, st, stage).await;
     permagent::agent_health::record(
         pool,
         permagent::strix::STRIX_FEATURE_ID,
@@ -1082,17 +1078,6 @@ mod tests {
         // A failed pipeline is never silent on the roster.
         let rows = permagent::agent_health::load_all(&pool).await;
         assert!(rows.get(permagent::strix::STRIX_FEATURE_ID).is_some_and(|r| r.last_attempt_at.is_some()));
-    }
-
-    #[tokio::test]
-    async fn security_work_is_never_pushed() {
-        // The marker the engine writes is honoured by the completion path.
-        let dir = tempfile::tempdir().unwrap();
-        let sh = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(dir.path()).status().unwrap().success());
-        sh(&["init", "-q", "-b", "main"]);
-        let git_dir = dir.path().join(".git");
-        std::fs::write(git_dir.join(sa::NO_PUSH_MARKER), b"x").unwrap();
-        assert!(git_dir.join(sa::NO_PUSH_MARKER).exists());
     }
 
     #[test]

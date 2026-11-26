@@ -1064,10 +1064,13 @@ mod tests {
             title: "Unescaped value".into(),
             branch_alias: branch_alias("abcd1234"),
             stage: Stage::Ready,
+            stage_at: String::new(),
             retries: 0,
             gates: None,
             stopped_reason: None,
             retry_context: None,
+            last_failed_head: None,
+            notified: false,
         };
         let r = evaluate_gates(&Settings::default(), &all_pass());
         let d = ship_detail(

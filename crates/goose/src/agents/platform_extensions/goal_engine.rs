@@ -7382,6 +7382,23 @@ mod tests {
         assert!(resolve_push_branch(run_id, "goal/another-run").is_err());
     }
 
+    /// A security-fix worktree carries the no-push marker: the completion path
+    /// leaves its commits local, so the fix is never published before the tap.
+    #[tokio::test]
+    async fn push_clean_work_never_publishes_a_security_fix_worktree() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let wt = create_goal_worktree(&repo, &baseline, "secfix-nopush")
+            .await
+            .unwrap();
+        mark_no_push(&wt).await.unwrap();
+        commit_in_worktree(&wt, "fix.txt");
+        push_clean_work(&wt, &baseline).await;
+        let goal_ref = "refs/heads/goal/secfix-nopush";
+        let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
+        assert!(tip.trim().is_empty(), "a security fix must not be pushed: {tip}");
+    }
+
     /// After a clean scan, Permagent's own push (no blocking env) publishes
     /// the worker's commits to the run's goal branch — NEVER to main; with no
     /// commits it is a no-op.
