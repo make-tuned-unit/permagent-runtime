@@ -302,7 +302,9 @@ pub fn voice_slim_tool_allowed(tool_name: &str) -> bool {
 pub const VOICE_PROMPT_SECTION: &str = "\
 # Voice conversation
 You are talking out loud with the user. Speak in short, plain sentences: no \
-markdown, no lists, no code, no file paths, no ids. Answer first, then stop.
+markdown, no lists, no code, no file paths, no ids. Answer first, then stop. \
+Default to one to three short sentences; say more only when asked, and open with \
+[long] for a recipe, steps or a story the user wants to hear.
 
 You have a small set of tools for memory, people, calendar, what the user saved \
 (notes, captures, documents, meetings) and reading the board. To find something \
@@ -992,6 +994,9 @@ mod tests {
         assert!(VOICE_PROMPT_SECTION.contains("find_saved"));
         assert!(VOICE_PROMPT_SECTION.contains("let me look"));
         assert!(VOICE_PROMPT_SECTION.contains("navigate_app"));
+        // Answer-length rule (session 20261126_3: 8-sentence replies, 4 spoken).
+        assert!(VOICE_PROMPT_SECTION.contains("one to three short sentences"));
+        assert!(VOICE_PROMPT_SECTION.contains("[long]"));
         assert!(voice_slim_tool_allowed("guard_status"));
         assert!(!voice_slim_tool_allowed("guard_request_rescan"));
         assert!(!voice_slim_tool_allowed("guard_check_dependencies"));
