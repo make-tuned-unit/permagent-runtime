@@ -3663,6 +3663,7 @@ async fn await_external_child_watched(
 /// The streaming equivalent of `Child::wait_with_output`: drain stdout and
 /// stderr concurrently while waiting, retaining every byte for the existing
 /// completion/evidence path. Only stdout produces progress events.
+#[cfg(test)]
 async fn collect_child_output(
     child: tokio::process::Child,
     output_tx: Option<mpsc::UnboundedSender<WorkerOutputEvent>>,

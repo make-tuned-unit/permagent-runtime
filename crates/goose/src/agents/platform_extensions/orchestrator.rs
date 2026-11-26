@@ -1500,6 +1500,19 @@ pub async fn ensure_headless_project_root_path(
     }
 }
 
+/// Rootless-project fallback. Disabled under `cfg(test)` so refusal-path
+/// tests never create directories in the real Permagent data dir; the
+/// scratch-repo creation itself is covered by `scratch_root_tests`.
+async fn scratch_fallback_for_rootless_project(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+) -> Result<PathBuf, String> {
+    if cfg!(test) {
+        return Err("scratch fallback disabled in unit tests".to_string());
+    }
+    ensure_scratch_project_root(pool, project_id).await
+}
+
 /// Create (idempotently) a Permagent-managed scratch git repo for a project with
 /// no `root_path`, and persist it as the project's root so later goals reuse it.
 pub(crate) async fn ensure_scratch_project_root(
@@ -11347,7 +11360,7 @@ pub(crate) async fn dispatch_goal_fn(
         .or_else(|| context.session.as_ref().map(|s| s.working_dir.clone()))
     {
         Some(dir) => dir,
-        None => match ensure_scratch_project_root(&pool, &project.id).await {
+        None => match scratch_fallback_for_rootless_project(&pool, &project.id).await {
             // 2026-11-26: a project with no root used to stall the goal in
             // Triage/Ready with a question. Dispatch into a Permagent-managed
             // scratch repo instead (never the daemon's cwd) and record it.
