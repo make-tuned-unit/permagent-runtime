@@ -1500,6 +1500,86 @@ pub async fn ensure_headless_project_root_path(
     }
 }
 
+thread_local! {
+    /// Test override for the scratch base directory (see [`scratch_base_dir`]).
+    #[cfg(test)]
+    static SCRATCH_BASE_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Base directory for managed scratch repos. Under `cfg(test)` there is no
+/// default (so refusal-path tests never write to the real data dir); a test
+/// opts in by setting `SCRATCH_BASE_OVERRIDE`.
+fn scratch_base_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        SCRATCH_BASE_OVERRIDE.with(|o| o.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        Some(crate::config::paths::Paths::data_dir().join("scratch"))
+    }
+}
+
+/// Rootless-project fallback: scratch repo under [`scratch_base_dir`].
+async fn scratch_fallback_for_rootless_project(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+) -> Result<PathBuf, String> {
+    let base = scratch_base_dir().ok_or_else(|| "no scratch base directory".to_string())?;
+    ensure_scratch_project_root(pool, project_id, &base).await
+}
+
+/// Create (idempotently) a Permagent-managed scratch git repo for a project with
+/// no `root_path`, and persist it as the project's root so later goals reuse it.
+pub(crate) async fn ensure_scratch_project_root(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+    base: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let dir = base.join(project_id);
+    ensure_scratch_repo(&dir).await?;
+    crate::projects::update_project(
+        pool,
+        project_id,
+        crate::projects::UpdateProject {
+            root_path: Some(Some(dir.to_string_lossy().into_owned())),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|e| format!("could not record the scratch root: {e}"))?;
+    Ok(dir)
+}
+
+pub(crate) async fn ensure_scratch_repo(dir: &std::path::Path) -> Result<(), String> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    if dir.join(".git").exists() {
+        return Ok(());
+    }
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c", "user.name=Permagent", "-c", "user.email=permagent@localhost",
+            "commit", "-q", "--allow-empty", "-m", "Scratch workspace",
+        ],
+    ] {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+    }
+    Ok(())
+}
+
 /// M3-1(b) (harness loop): `create_roadmap`'s own success text used to say
 /// only how many cards were created and how many root goals dispatched —
 /// never the ids. A model that later needed to check on, or manually
@@ -11296,14 +11376,31 @@ pub(crate) async fn dispatch_goal_fn(
         .or_else(|| context.session.as_ref().map(|s| s.working_dir.clone()))
     {
         Some(dir) => dir,
-        None => {
-            return Err(format!(
-                "Cannot dispatch goal '{}': no working directory is known for project '{}' \
-                 (no root_path configured, and no session is attached to derive one from) — \
-                 refusing to fall back to the daemon's own current directory.",
-                card.title, project.id
-            ));
-        }
+        None => match scratch_fallback_for_rootless_project(&pool, &project.id).await {
+            // 2026-11-26: a project with no root used to stall the goal in
+            // Triage/Ready with a question. Dispatch into a Permagent-managed
+            // scratch repo instead (never the daemon's cwd) and record it.
+            Ok(dir) => {
+                tracing::warn!(
+                    target: "agent_health",
+                    project_id = %project.id,
+                    scratch = %dir.display(),
+                    "project has no root_path; dispatching goal '{}' into a managed scratch folder",
+                    card.title
+                );
+                dir
+            }
+            Err(why) => {
+                tracing::warn!(target: "agent_health", project_id = %project.id, %why, "scratch folder unavailable for rootless project");
+                return Err(format!(
+                    "Cannot dispatch goal '{}': no working directory is known for project '{}' \
+                     (no root_path configured, no session is attached, and the managed scratch \
+                     folder could not be created: {why}) — refusing to fall back to the \
+                     daemon's own current directory.",
+                    card.title, project.id
+                ));
+            }
+        },
     };
 
     // Y16b: a re-dispatch continues from the PREVIOUS worker session's own
@@ -84691,6 +84788,48 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// unpaused project's dispatch is untouched by R57a — it fails, or
     /// succeeds, for exactly the reasons it did before.
     #[tokio::test]
+    async fn rootless_project_dispatch_gets_scratch_repo_and_saved_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("scratch");
+        super::SCRATCH_BASE_OVERRIDE.with(|o| *o.borrow_mut() = Some(base.clone()));
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let card = setup_goal_in_state(&pool, "ready", 0).await;
+        assert!(crate::projects::get_project(&pool, &card.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_path
+            .is_none());
+        let context = super::PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm.clone(),
+            session: None,
+        };
+        let probe_cache = super::ProbeCache::new();
+        let res = super::dispatch_goal_fn(&context, &probe_cache, &card.id, None, None).await;
+        super::SCRATCH_BASE_OVERRIDE.with(|o| *o.borrow_mut() = None);
+        if let Err(e) = &res {
+            assert!(!e.contains("no working directory is known"), "must not refuse: {e}");
+        }
+        let expected = base.join(&card.project_id);
+        assert!(expected.join(".git").exists(), "scratch repo created");
+        let root = crate::projects::get_project(&pool, &card.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_path;
+        let expected_canon = std::fs::canonicalize(&expected).unwrap();
+        assert_eq!(
+            root.as_deref().map(std::path::Path::new),
+            Some(expected_canon.as_path()),
+            "saved root_path is the (canonicalized) scratch repo"
+        );
+    }
+
+    #[tokio::test]
     #[serial_test::serial(receipts_global_registry)]
     async fn dispatch_of_an_unpaused_projects_goal_is_untouched_by_the_pause_gate() {
         let tmp = tempfile::tempdir().unwrap();
@@ -106427,4 +106566,22 @@ mod l2_finding_repro_tests {
             serde_json::json!({"lens": "CORRECTNESS", "status": "supported"})
         );
     }
+}
+
+#[cfg(test)]
+mod scratch_root_tests {
+    #[tokio::test]
+    async fn scratch_repo_is_created_idempotently_with_a_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("scratch").join("p1");
+        super::ensure_scratch_repo(&dir).await.unwrap();
+        super::ensure_scratch_repo(&dir).await.unwrap();
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "scratch repo needs a baseline commit");
+    }
+
 }

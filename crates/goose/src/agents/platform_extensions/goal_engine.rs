@@ -1675,90 +1675,93 @@ impl InternalSubagentEngine {
         }
         prepared.start = Some(Box::new(move || {
             Box::pin(async move {
-        let join = tokio::spawn(async move {
-            // Keep the first model call behind the dispatch journal/session binding.
-            // A cancelled or failed dispatch must not leave this task waiting forever.
-            if let Err(error) = wait_for_dispatch_start(dispatch_start_signal, &cancel_token).await
-            {
-                return GoalOutcome::Blocked { reason: error };
-            }
-            // The orchestrator persists the dispatch journal before opening
-            // this gate. If inventory/config changed during provider setup,
-            // never let the stale selected provider make its first request.
-            if applied_route_generation.is_some_and(|expected| {
-                crate::cost_router::inventory::decision_generation() != expected
-            }) {
-                if let Some(receipt) = applied_route_receipt.clone() {
-                    let _ = crate::cost_router::laya_routing::refuse_applied_route_before_send(
-                        receipt,
-                        "inventory generation changed before the first worker request",
-                    );
-                }
-                return GoalOutcome::Failed(applied_route_stale_failure(
+                let join = tokio::spawn(async move {
+                    // Keep the first model call behind the dispatch journal/session binding.
+                    // A cancelled or failed dispatch must not leave this task waiting forever.
+                    if let Err(error) =
+                        wait_for_dispatch_start(dispatch_start_signal, &cancel_token).await
+                    {
+                        return GoalOutcome::Blocked { reason: error };
+                    }
+                    // The orchestrator persists the dispatch journal before opening
+                    // this gate. If inventory/config changed during provider setup,
+                    // never let the stale selected provider make its first request.
+                    if applied_route_generation.is_some_and(|expected| {
+                        crate::cost_router::inventory::decision_generation() != expected
+                    }) {
+                        if let Some(receipt) = applied_route_receipt.clone() {
+                            let _ =
+                                crate::cost_router::laya_routing::refuse_applied_route_before_send(
+                                    receipt,
+                                    "inventory generation changed before the first worker request",
+                                );
+                        }
+                        return GoalOutcome::Failed(applied_route_stale_failure(
                     "inventory generation changed before the first worker request; no request was sent; retry with a fresh route",
                 ));
-            }
-            // GM6 (dagK): `return_last_only: true` makes the Ok value the
-            // worker's own closing message — the in-process counterpart to
-            // what `worker_closing_summary` extracts for the external-CLI
-            // engine. It used to be discarded with `.map(|_| ())`, so every
-            // in-process subagent's Evidence panel showed the literal string
-            // "in-process subagent run" instead of what the worker actually
-            // said it did.
-            let run_params = SubagentRunParams {
-                config: agent_config,
-                recipe,
-                task_config,
-                return_last_only: true,
-                session_id: run_session_id,
-                cancellation_token: Some(cancel_token),
-                on_message: Some(on_message),
-                notification_tx: None,
-                persona_override,
-            };
-            let (run, request_guard) =
-                crate::cost_router::applied_route_guard::with_first_request_guard(
-                    applied_route_generation,
-                    run_subagent_task(run_params),
-                )
-                .await;
-            if request_guard
-                .as_ref()
-                .is_some_and(|guard| guard.was_refused_before_send())
-            {
-                let reason = request_guard
-                    .as_ref()
-                    .expect("refused guard is present")
-                    .refusal_reason();
-                if let Some(receipt) = applied_route_receipt {
-                    let _ = crate::cost_router::laya_routing::refuse_applied_route_before_send(
-                        receipt, &reason,
-                    );
-                }
-                return GoalOutcome::Failed(applied_route_stale_failure(format!(
+                    }
+                    // GM6 (dagK): `return_last_only: true` makes the Ok value the
+                    // worker's own closing message — the in-process counterpart to
+                    // what `worker_closing_summary` extracts for the external-CLI
+                    // engine. It used to be discarded with `.map(|_| ())`, so every
+                    // in-process subagent's Evidence panel showed the literal string
+                    // "in-process subagent run" instead of what the worker actually
+                    // said it did.
+                    let run_params = SubagentRunParams {
+                        config: agent_config,
+                        recipe,
+                        task_config,
+                        return_last_only: true,
+                        session_id: run_session_id,
+                        cancellation_token: Some(cancel_token),
+                        on_message: Some(on_message),
+                        notification_tx: None,
+                        persona_override,
+                    };
+                    let (run, request_guard) =
+                        crate::cost_router::applied_route_guard::with_first_request_guard(
+                            applied_route_generation,
+                            run_subagent_task(run_params),
+                        )
+                        .await;
+                    if request_guard
+                        .as_ref()
+                        .is_some_and(|guard| guard.was_refused_before_send())
+                    {
+                        let reason = request_guard
+                            .as_ref()
+                            .expect("refused guard is present")
+                            .refusal_reason();
+                        if let Some(receipt) = applied_route_receipt {
+                            let _ =
+                                crate::cost_router::laya_routing::refuse_applied_route_before_send(
+                                    receipt, &reason,
+                                );
+                        }
+                        return GoalOutcome::Failed(applied_route_stale_failure(format!(
                     "route refused before first request; no request was sent; retry with a fresh route: {reason}"
                 )));
-            }
-            let run = run.map_err(|e| {
-                internal_run_failure_text(
-                    e.to_string(),
-                    ended_at_turn_stop.lock().ok().and_then(|slot| *slot),
-                )
-            });
-            let worker_plan = captured_plan.lock().unwrap().0.clone();
-            finalize_internal_run(&worktree, &baseline, run, worker_plan).await
-        });
+                    }
+                    let run = run.map_err(|e| {
+                        internal_run_failure_text(
+                            e.to_string(),
+                            ended_at_turn_stop.lock().ok().and_then(|slot| *slot),
+                        )
+                    });
+                    let worker_plan = captured_plan.lock().unwrap().0.clone();
+                    finalize_internal_run(&worktree, &baseline, run, worker_plan).await
+                });
 
-        Ok(DispatchedWork {
-            run_id: session_id,
-            process_id: None,
-            join,
-            kill,
-            // In-process subagents have no stdin protocol; steering them is a
-            // different seam (session message), not built yet.
-            steer: None,
-            served_model,
-        })
+                Ok(DispatchedWork {
+                    run_id: session_id,
+                    process_id: None,
+                    join,
+                    kill,
+                    // In-process subagents have no stdin protocol; steering them is a
+                    // different seam (session message), not built yet.
+                    steer: None,
+                    served_model,
+                })
             })
         }));
         Ok(slot.take().expect("prepared work was just inserted"))
@@ -3479,7 +3482,101 @@ async fn await_external_child(
     output_tx: Option<mpsc::UnboundedSender<WorkerOutputEvent>>,
     steer: Option<std::sync::Arc<SteerHandle>>,
 ) -> GoalOutcome {
-    match tokio::time::timeout(timeout, collect_child_output(child, output_tx, steer)).await {
+    await_external_child_watched(
+        child,
+        pid,
+        bin,
+        working_dir,
+        baseline,
+        timeout,
+        output_tx,
+        steer,
+        WorkerWatchdog::default(),
+    )
+    .await
+}
+
+/// Completion/idle watchdog for an external-CLI worker (2026-11-26).
+///
+/// Root cause it guards: `claude -p --input-format stream-json` only exits
+/// once stdin closes, and it (plus its MCP children) can linger after the
+/// `result` event. Completion used to be detected only on process exit, so a
+/// lingering worker pinned the goal in InProgress forever.
+/// - `result_grace`: after a `result` event, how long the process may take to
+///   exit on its own before its group is killed and the run counts as done.
+/// - `idle`: no stdout for this long without a result. With commits past the
+///   baseline the deliverable exists and the run is finalized; without any,
+///   it fails honestly with a reason.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorkerWatchdog {
+    pub result_grace: Duration,
+    pub idle: Duration,
+}
+
+impl Default for WorkerWatchdog {
+    fn default() -> Self {
+        Self {
+            result_grace: Duration::from_secs(20),
+            idle: Duration::from_secs(600),
+        }
+    }
+}
+
+/// Marker error text for an idle-watchdog trip (see [`WorkerWatchdog`]).
+const IDLE_WATCHDOG_MARKER: &str = "worker idle watchdog";
+
+/// Commits on HEAD past `baseline` — the "deliverable exists" check.
+async fn has_commits_past_baseline(working_dir: &Path, baseline: &str) -> bool {
+    let out = tokio::process::Command::new("git")
+        .args(["rev-list", "--count", &format!("{baseline}..HEAD")])
+        .current_dir(working_dir)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(0)
+                > 0
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn await_external_child_watched(
+    child: tokio::process::Child,
+    pid: Option<u32>,
+    bin: String,
+    working_dir: PathBuf,
+    baseline: String,
+    timeout: Duration,
+    output_tx: Option<mpsc::UnboundedSender<WorkerOutputEvent>>,
+    steer: Option<std::sync::Arc<SteerHandle>>,
+    watchdog: WorkerWatchdog,
+) -> GoalOutcome {
+    let collected = tokio::time::timeout(
+        timeout,
+        collect_child_output_watched(child, pid, output_tx, steer, watchdog),
+    )
+    .await;
+    // Idle trip with a deliverable on the branch: finalize as done.
+    let collected = match collected {
+        Ok(Err(e))
+            if e.to_string().contains(IDLE_WATCHDOG_MARKER)
+                && has_commits_past_baseline(&working_dir, &baseline).await =>
+        {
+            Ok(Ok(std::process::Output {
+                status: exit_status_success(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }))
+        }
+        other => other,
+    };
+    match collected {
         Ok(Ok(output)) => {
             if output.status.success() {
                 // #508: deterministic credential guard. Scan the worker's
@@ -3566,11 +3663,47 @@ async fn await_external_child(
 /// The streaming equivalent of `Child::wait_with_output`: drain stdout and
 /// stderr concurrently while waiting, retaining every byte for the existing
 /// completion/evidence path. Only stdout produces progress events.
+#[cfg(test)]
 async fn collect_child_output(
-    mut child: tokio::process::Child,
+    child: tokio::process::Child,
     output_tx: Option<mpsc::UnboundedSender<WorkerOutputEvent>>,
     steer: Option<std::sync::Arc<SteerHandle>>,
 ) -> std::io::Result<std::process::Output> {
+    let pid = child.id();
+    collect_child_output_watched(child, pid, output_tx, steer, WorkerWatchdog::default()).await
+}
+
+#[cfg(unix)]
+fn exit_status_success() -> std::process::ExitStatus {
+    std::os::unix::process::ExitStatusExt::from_raw(0)
+}
+#[cfg(not(unix))]
+fn exit_status_success() -> std::process::ExitStatus {
+    std::process::Command::new("cmd")
+        .args(["/C", "exit 0"])
+        .status()
+        .expect("synthesize success status")
+}
+
+/// Whether one complete stdout line is the CLI's `result` event. (The old
+/// check compared 16-byte windows against a 15-byte literal, so it never
+/// matched and stdin was never closed: the 2026-11-26 never-finishing goals.)
+fn is_result_event_line(line: &[u8]) -> bool {
+    const NEEDLE: &[u8] = b"\"type\":\"result\"";
+    line.windows(NEEDLE.len()).any(|w| w == NEEDLE)
+}
+
+/// Drain stdout/stderr while waiting, enforcing the [`WorkerWatchdog`]. The
+/// worker's process group is killed on every exit path so MCP servers and
+/// other tool children are never orphaned.
+async fn collect_child_output_watched(
+    mut child: tokio::process::Child,
+    pid: Option<u32>,
+    output_tx: Option<mpsc::UnboundedSender<WorkerOutputEvent>>,
+    steer: Option<std::sync::Arc<SteerHandle>>,
+    watchdog: WorkerWatchdog,
+) -> std::io::Result<std::process::Output> {
+    use std::sync::atomic::{AtomicU64, Ordering};
     let mut stdout = child.stdout.take().ok_or_else(|| {
         std::io::Error::other("external worker stdout was not configured as piped")
     })?;
@@ -3578,12 +3711,14 @@ async fn collect_child_output(
         std::io::Error::other("external worker stderr was not configured as piped")
     })?;
 
-    let read_stdout = async move {
+    let started = std::time::Instant::now();
+    let result_at = std::sync::Arc::new(AtomicU64::new(0)); // ms since start + 1; 0 = none
+    let last_out = std::sync::Arc::new(AtomicU64::new(0));
+    let (result_at_w, last_out_w) = (result_at.clone(), last_out.clone());
+
+    let read_stdout = tokio::spawn(async move {
         let mut accumulated = Vec::new();
         let mut buffer = [0_u8; 8192];
-        // Byte offset of the first not-yet-line-scanned byte: `result`-event
-        // detection must see each COMPLETE line exactly once, chunk boundaries
-        // notwithstanding.
         let mut scanned_to = 0usize;
         loop {
             let read = stdout.read(&mut buffer).await?;
@@ -3591,14 +3726,13 @@ async fn collect_child_output(
                 break;
             }
             accumulated.extend_from_slice(&buffer[..read]);
-            if let Some(steer) = &steer {
-                while let Some(nl) = accumulated[scanned_to..].iter().position(|b| *b == b'\n') {
-                    let line = &accumulated[scanned_to..scanned_to + nl];
-                    scanned_to += nl + 1;
-                    // Cheap containment test on the raw line: the CLI emits one
-                    // JSON object per line, and only result events carry this
-                    // key at the top level.
-                    if line.windows(16).any(|w| w == b"\"type\":\"result\"") {
+            last_out_w.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
+            while let Some(nl) = accumulated[scanned_to..].iter().position(|b| *b == b'\n') {
+                let line = &accumulated[scanned_to..scanned_to + nl];
+                scanned_to += nl + 1;
+                if is_result_event_line(line) {
+                    result_at_w.store(started.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
+                    if let Some(steer) = &steer {
                         steer.close_unless_steered().await;
                     }
                 }
@@ -3610,16 +3744,69 @@ async fn collect_child_output(
             }
         }
         Ok::<_, std::io::Error>(accumulated)
-    };
-    let read_stderr = async move {
+    });
+    let read_stderr = tokio::spawn(async move {
         let mut accumulated = Vec::new();
         stderr.read_to_end(&mut accumulated).await?;
         Ok::<_, std::io::Error>(accumulated)
-    };
+    });
 
-    let (status, stdout, stderr) = tokio::try_join!(child.wait(), read_stdout, read_stderr)?;
+    // Wait for exit, or trip the watchdog.
+    let tick = Duration::from_millis(200)
+        .min(watchdog.result_grace)
+        .max(Duration::from_millis(10));
+    let mut forced_done = false;
+    let mut idle_trip = false;
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status?,
+            _ = tokio::time::sleep(tick) => {
+                let now = started.elapsed().as_millis() as u64;
+                let r = result_at.load(Ordering::SeqCst);
+                if r > 0 && now.saturating_sub(r - 1) >= watchdog.result_grace.as_millis() as u64 {
+                    forced_done = true;
+                } else if r == 0
+                    && now.saturating_sub(last_out.load(Ordering::SeqCst)) >= watchdog.idle.as_millis() as u64
+                {
+                    idle_trip = true;
+                }
+                if forced_done || idle_trip {
+                    if let Some(p) = pid { kill_process_group(p); }
+                    let _ = child.kill().await;
+                    break child.wait().await?;
+                }
+            }
+        }
+    };
+    // Reap the whole tree on every path (MCP servers / background children).
+    if let Some(p) = pid {
+        kill_process_group(p);
+    }
+    // Grandchildren may have held the pipes open; bound the drain.
+    let drain = |h: tokio::task::JoinHandle<std::io::Result<Vec<u8>>>| async move {
+        let abort = h.abort_handle();
+        match tokio::time::timeout(Duration::from_secs(2), h).await {
+            Ok(Ok(r)) => r,
+            _ => {
+                abort.abort();
+                Ok(Vec::new())
+            }
+        }
+    };
+    let stdout = drain(read_stdout).await?;
+    let stderr = drain(read_stderr).await?;
+    if idle_trip {
+        return Err(std::io::Error::other(format!(
+            "{IDLE_WATCHDOG_MARKER}: no output for {}s and no result event; worker killed",
+            watchdog.idle.as_secs()
+        )));
+    }
     Ok(std::process::Output {
-        status,
+        status: if forced_done {
+            exit_status_success()
+        } else {
+            status
+        },
         stdout,
         stderr,
     })
@@ -5870,6 +6057,184 @@ mod tests {
         );
     }
 
+    // ---- completion watchdog (2026-11-26): fake worker scripts, never a real CLI ----
+
+    #[test]
+    fn result_event_line_is_detected() {
+        assert!(is_result_event_line(
+            br#"{"type":"result","subtype":"success"}"#
+        ));
+        assert!(!is_result_event_line(br#"{"type":"assistant"}"#));
+    }
+
+    #[cfg(unix)]
+    fn watched_repo() -> (tempfile::TempDir, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(d)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(d)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        (tmp, head)
+    }
+
+    #[cfg(unix)]
+    async fn run_fake(
+        script: &str,
+        dir: &Path,
+        baseline: &str,
+        timeout: Duration,
+        wd: WorkerWatchdog,
+    ) -> GoalOutcome {
+        let mut cmd = build_cli_command(
+            "/bin/sh",
+            &["-c".to_string(), script.to_string()],
+            dir,
+            false,
+        )
+        .expect("resolve sh");
+        let child = cmd.spawn().expect("spawn fake worker");
+        let pid = child.id();
+        await_external_child_watched(
+            child,
+            pid,
+            "fake".into(),
+            dir.to_path_buf(),
+            baseline.into(),
+            timeout,
+            None,
+            None,
+            wd,
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    fn pid_alive_in(file: &Path) -> bool {
+        let pid: u32 = std::fs::read_to_string(file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        external_process_is_alive(pid)
+    }
+
+    const FAST: WorkerWatchdog = WorkerWatchdog {
+        result_grace: Duration::from_millis(500),
+        idle: Duration::from_secs(2),
+    };
+
+    /// (a) does the work, emits `result`, then lingers with a background child.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watchdog_finalizes_lingering_worker_and_leaves_no_orphans() {
+        let (tmp, base) = watched_repo();
+        let pidfile = tmp.path().join("bg.pid");
+        let script = format!(
+            "echo hi > hello.txt; git add hello.txt; git -c user.name=t -c user.email=t@t commit -qm w; \
+             printf '{{\"type\":\"result\"}}\\n'; sleep 300 & echo $! > {}; sleep 300",
+            pidfile.display()
+        );
+        let t0 = std::time::Instant::now();
+        let outcome = run_fake(&script, tmp.path(), &base, Duration::from_secs(60), FAST).await;
+        assert!(
+            matches!(outcome, GoalOutcome::Success(_)),
+            "got {outcome:?}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "must not wait for the lingering sleep"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!pid_alive_in(&pidfile), "background child was orphaned");
+    }
+
+    /// (b) does the work and exits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watchdog_clean_exit_is_success() {
+        let (tmp, base) = watched_repo();
+        let script = "printf '{\"type\":\"result\"}\\n'";
+        let outcome = run_fake(script, tmp.path(), &base, Duration::from_secs(30), FAST).await;
+        assert!(
+            matches!(outcome, GoalOutcome::Success(_)),
+            "got {outcome:?}"
+        );
+    }
+
+    /// (c) hangs without working: honest failure, process tree reaped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watchdog_idle_without_deliverable_fails_honestly() {
+        let (tmp, base) = watched_repo();
+        let pidfile = tmp.path().join("bg.pid");
+        let script = format!("sleep 300 & echo $! > {}; sleep 300", pidfile.display());
+        let outcome = run_fake(&script, tmp.path(), &base, Duration::from_secs(60), FAST).await;
+        match outcome {
+            GoalOutcome::Failed(m) => assert!(m.contains("idle watchdog"), "msg: {m}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!pid_alive_in(&pidfile), "background child was orphaned");
+    }
+
+    /// Committed work but never emitted `result` and went silent: finalize.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watchdog_idle_with_commit_finalizes() {
+        let (tmp, base) = watched_repo();
+        let script = "echo hi > a.txt; git add a.txt; git -c user.name=t -c user.email=t@t commit -qm w; sleep 300";
+        let outcome = run_fake(script, tmp.path(), &base, Duration::from_secs(60), FAST).await;
+        assert!(
+            matches!(outcome, GoalOutcome::Success(_)),
+            "got {outcome:?}"
+        );
+    }
+
+    /// Hard timeout still ends in TimedOut.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn watchdog_hard_timeout_still_applies() {
+        let (tmp, base) = watched_repo();
+        let wd = WorkerWatchdog {
+            result_grace: Duration::from_secs(30),
+            idle: Duration::from_secs(30),
+        };
+        let outcome = run_fake("sleep 300", tmp.path(), &base, Duration::from_secs(1), wd).await;
+        assert!(
+            matches!(outcome, GoalOutcome::TimedOut { secs: 1 }),
+            "got {outcome:?}"
+        );
+    }
+
     #[tokio::test]
     async fn external_cli_times_out_and_reports_timeout() {
         // `sleep 5` bounded by a 1s timeout must yield TimedOut, killing the proc.
@@ -7965,8 +8330,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_partner_copy_refuses_primary_claim_before_any_dispatch() {
-        let (_tmp, _pool, _goal, _root, _baseline, _engine, task) =
-            failing_prepare_fixture().await;
+        let (_tmp, _pool, _goal, _root, _baseline, _engine, task) = failing_prepare_fixture().await;
         let claim = task.start_permit.as_ref().unwrap().claim_id.clone();
         let error = match task.independent_copy() {
             Ok(_) => panic!("native partner must not receive an unclaimed task"),
