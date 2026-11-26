@@ -68,6 +68,14 @@ const TOOL_LABELS: Record<string, string> = {
   get_page_snapshot: 'List page elements',
   act_on_page: 'Act on the page',
 
+  // Desktop Control (desktop/mod.rs). Without arguments these read generally;
+  // `toolLabel(name, args)` names the app and the control when it can.
+  desktop_status: 'Desktop status',
+  desktop_apps: 'List open apps',
+  desktop_tree: 'Look at an app',
+  desktop_click: 'Press a control in an app',
+  desktop_type: 'Type into an app',
+
   // Developer
   read: 'Read a file',
   write: 'Write a file',
@@ -157,6 +165,41 @@ export function genericToolLabel(name: string): string {
   return ordered.map((w, i) => (i === 0 ? capitalize(w) : w)).join(' ');
 }
 
+/** A short, single-line, display-safe version of a model- or screen-supplied
+ *  string (an app name, a control's label): control and bidi characters
+ *  removed, whitespace collapsed, bounded. Empty in, empty out. */
+function cleanArg(v: unknown, max = 40): string {
+  if (typeof v !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  const t = v.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/** `desktop_*` labels that use the call's arguments when they carry them:
+ *  `desktop_tree {app}` names the app; `desktop_click` / `desktop_type` name
+ *  the app and, for a click, the control's label when the caller supplies one
+ *  (`app`, `label`). The text typed by `desktop_type` is NEVER shown: it can
+ *  be a password, a message, anything. Returns null for any other tool. */
+function desktopLabel(name: string, args?: Record<string, unknown> | null): string | null {
+  const base = name.includes('__') ? name.slice(name.lastIndexOf('__') + 2) : name;
+  if (!base.startsWith('desktop_')) return null;
+  const app = cleanArg(args?.app);
+  switch (base) {
+    case 'desktop_tree':
+      return app ? `Look at ${app}` : null;
+    case 'desktop_click': {
+      const label = cleanArg(args?.label);
+      if (label && app) return `Press "${label}" in ${app}`;
+      if (label) return `Press "${label}"`;
+      return app ? `Press a control in ${app}` : null;
+    }
+    case 'desktop_type':
+      return app ? `Type into ${app}` : null;
+    default:
+      return null;
+  }
+}
+
 /** The label a tool card shows as its headline. Always succeeds; the raw
  *  `name` stays available to the caller for a tooltip or an expanded-detail
  *  line — this function only ever returns a display string, never the raw
@@ -166,7 +209,9 @@ export function genericToolLabel(name: string): string {
  *  stripped — `developer__shell` should read the same as the bare `shell`
  *  the override map already names, not fall past it into the mechanical
  *  fallback just because an extension prefixed it. */
-export function toolLabel(name: string): string {
+export function toolLabel(name: string, args?: Record<string, unknown> | null): string {
+  const specific = desktopLabel(name, args);
+  if (specific) return specific;
   if (TOOL_LABELS[name]) return TOOL_LABELS[name];
   if (name.includes('__')) {
     const stripped = name.slice(name.lastIndexOf('__') + 2);

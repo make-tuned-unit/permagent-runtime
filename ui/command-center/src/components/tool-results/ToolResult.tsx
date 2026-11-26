@@ -152,7 +152,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
             className="rounded px-1.5 py-0.5 text-pa-micro shrink-0"
             style={{ backgroundColor: alpha(colors.cyan, 0.102), color: colors.accentText }}
           >
-            {toolLabel(call.name)}
+            {toolLabel(call.name, call.arguments)}
           </span>
         </Tooltip>
         <span className="flex-1" />

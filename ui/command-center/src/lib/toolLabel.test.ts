@@ -50,3 +50,30 @@ describe('genericToolLabel fallback', () => {
     expect(toolLabel('some_unmapped_tool_name')).toBe(genericToolLabel('some_unmapped_tool_name'));
   });
 });
+
+describe('desktop_* labels', () => {
+  it('names the tools without arguments', () => {
+    expect(toolLabel('desktop_status')).toBe('Desktop status');
+    expect(toolLabel('desktop_tree')).toBe('Look at an app');
+    expect(toolLabel('desktop_click')).toBe('Press a control in an app');
+    expect(toolLabel('desktop_type')).toBe('Type into an app');
+    expect(toolLabel('desktop__desktop_status')).toBe('Desktop status');
+  });
+
+  it('uses the arguments when they are there', () => {
+    expect(toolLabel('desktop_tree', { app: 'Notes' })).toBe('Look at Notes');
+    expect(toolLabel('desktop_click', { app: 'Notes', label: 'New Note' })).toBe('Press "New Note" in Notes');
+    expect(toolLabel('desktop_click', { app: 'Notes' })).toBe('Press a control in Notes');
+    expect(toolLabel('desktop_type', { app: 'Notes' })).toBe('Type into Notes');
+  });
+
+  it('never shows the typed text, and cleans what it does show', () => {
+    const secret = 'hunter2-correct-horse';
+    const l = toolLabel('desktop_type', { app: 'Notes', text: secret, element_id: 'e4' });
+    expect(l).toBe('Type into Notes');
+    expect(l).not.toContain(secret);
+    expect(toolLabel('desktop_type', { text: secret })).not.toContain(secret);
+    expect(toolLabel('desktop_click', { app: 'No\u202etes\n', label: 'x'.repeat(100) }).length).toBeLessThan(80);
+    expect(toolLabel('desktop_tree', { app: 42 })).toBe('Look at an app');
+  });
+});
