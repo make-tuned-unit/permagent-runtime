@@ -4552,6 +4552,33 @@ fn reply_requests_long_in(full_reply: &str, message_start: usize) -> Option<bool
     reply_requests_long(full_reply.get(message_start..).unwrap_or(""))
 }
 
+/// Tracks the `[long]` decision across the assistant messages of one reply.
+/// Once a message is `[long]` it stays long; otherwise each new message
+/// (text after a tool call) is judged on its own opening.
+#[derive(Default)]
+struct LongTagTracker {
+    decided: Option<bool>,
+    message_start: usize,
+}
+
+impl LongTagTracker {
+    fn start_message(&mut self, reply_len: usize) {
+        if self.decided != Some(true) {
+            self.decided = None;
+            self.message_start = reply_len;
+        }
+    }
+
+    /// True exactly once: when the reply turns out to be `[long]`.
+    fn observe(&mut self, full_reply: &str) -> bool {
+        if self.decided.is_some() {
+            return false;
+        }
+        self.decided = reply_requests_long_in(full_reply, self.message_start);
+        self.decided == Some(true)
+    }
+}
+
 fn max_long_spoken_seconds() -> u32 {
     permagent::config::Config::global()
         .get_param::<u32>(MAX_LONG_SPOKEN_SECONDS_KEY)
@@ -5531,10 +5558,7 @@ async fn stream_reply_with_tts(
     // assistant message (text after a tool call), which needs a separator or
     // the two run together (staging 2026-10-15: "screen.I actually").
     let mut last_text_msg_id: Option<String> = None;
-    let mut long_decided: Option<bool> = None;
-    // Byte offset in `full_reply` where the current assistant message starts:
-    // `[long]` is judged per message, not once per reply.
-    let mut message_start = 0usize;
+    let mut long_tag = LongTagTracker::default();
     let mut budget =
         SpokenBudget::from_config(surface_copy(ctx.surface, ctx.origin.client).budget_bridge);
     // Henry's speech for this turn: unknown words he says are substituted and
@@ -5877,10 +5901,7 @@ async fn stream_reply_with_tts(
                                     // _3: the tag opened the post-tool message, the
                                     // whole-reply check never saw it, and a recipe
                                     // was cut at four sentences.
-                                    if long_decided != Some(true) {
-                                        long_decided = None;
-                                        message_start = full_reply.len();
-                                    }
+                                    long_tag.start_message(full_reply.len());
                                     if !text_buf.is_empty()
                                         && !text_buf.ends_with(char::is_whitespace)
                                     {
@@ -5892,20 +5913,17 @@ async fn stream_reply_with_tts(
                                 }
                                 text_buf.push_str(&text_content.text);
                                 full_reply.push_str(&text_content.text);
-                                if long_decided.is_none() {
-                                    long_decided = reply_requests_long_in(&full_reply, message_start);
-                                    if long_decided == Some(true) {
-                                        let secs = max_long_spoken_seconds();
-                                        budget.lift_for_long(secs);
-                                        tracing::info!(
-                                            target: "permagentd::voice",
-                                            event = "voice_long_reply",
-                                            turn_id = ctx.turn_id,
-                                            session_id = ctx.session_id.unwrap_or("voice-anon"),
-                                            max_seconds = secs,
-                                            "reply marked [long]: spoken in full"
-                                        );
-                                    }
+                                if long_tag.observe(&full_reply) {
+                                    let secs = max_long_spoken_seconds();
+                                    budget.lift_for_long(secs);
+                                    tracing::info!(
+                                        target: "permagentd::voice",
+                                        event = "voice_long_reply",
+                                        turn_id = ctx.turn_id,
+                                        session_id = ctx.session_id.unwrap_or("voice-anon"),
+                                        max_seconds = secs,
+                                        "reply marked [long]: spoken in full"
+                                    );
                                 }
                                 enqueue_ready_sentences(
                                     &mut text_buf,
@@ -8668,6 +8686,22 @@ mod tests {
         assert_eq!(reply_requests_long("[LONG]Once"), Some(true));
         assert_eq!(reply_requests_long("Sure. [long]"), Some(false));
         assert_eq!(reply_requests_long("[warm] Hi"), Some(false));
+    }
+
+    #[test]
+    fn long_tracker_lifts_once_for_a_post_tool_message() {
+        let mut t = LongTagTracker::default();
+        let mut full = String::from("Let me pull up a recipe.");
+        assert!(!t.observe(&full), "preamble is not long");
+        full.push_str("\n\n");
+        t.start_message(full.len());
+        full.push_str("[lo");
+        assert!(!t.observe(&full), "undecided mid-tag");
+        full.push_str("ng] First, mix the paste.");
+        assert!(t.observe(&full), "tag after a tool call lifts the budget");
+        assert!(!t.observe(&full), "lifts only once");
+        t.start_message(full.len());
+        assert!(!t.observe("anything"), "a long reply stays long");
     }
 
     #[test]
