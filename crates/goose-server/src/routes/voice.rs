@@ -4750,7 +4750,11 @@ fn classify_voice_latency(
     first_audio_ms: Option<u128>,
     total_ms: u128,
 ) -> &'static str {
-    if total_ms >= VOICE_TURN_CRITICAL_MS
+    // `total_ms` runs from capture start and ends when the reply finishes, so it
+    // includes the user's own speech and a long spoken reply. It only means a
+    // stall when no audio ever started (session 20261126_3: a 7 s question and a
+    // 3 s first-audio reply were flagged critical at 21 s).
+    if (first_audio_ms.is_none() && total_ms >= VOICE_TURN_CRITICAL_MS)
         || first_audio_ms.is_some_and(|ms| ms >= VOICE_FIRST_AUDIO_STALL_MS)
     {
         "critical_stall"
@@ -8180,6 +8184,10 @@ mod tests {
             "critical_stall"
         );
         assert_eq!(
+            classify_voice_latency(Some(120), None, None, 25_000),
+            "critical_stall"
+        );
+        assert_eq!(
             classify_voice_latency(Some(2_100), Some(1_000), Some(2_500), 4_000),
             "slow_stt"
         );
@@ -8193,6 +8201,15 @@ mod tests {
         );
         assert_eq!(
             classify_voice_latency(Some(100), Some(1_000), Some(1_900), 2_500),
+            "healthy"
+        );
+    }
+
+    #[test]
+    fn long_capture_and_reply_with_prompt_first_audio_is_not_a_stall() {
+        // Turn 20 of session 20261126_3: 2.7 s to first audio, 21 s total.
+        assert_eq!(
+            classify_voice_latency(Some(121), Some(1_520), Some(2_674), 21_172),
             "healthy"
         );
     }
