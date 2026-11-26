@@ -10091,6 +10091,32 @@ pub(crate) async fn dispatch_goal_fn(
     // arm needs it too now (fx08).
     let restrict_to_internal_engine =
         policy.is_some_and(|p| p.restrict_ranked_selection_to_internal_engine);
+    // A security fix goes to Claude Code, else Codex, whichever is configured
+    // and available. If neither is, say so: never a silent cheaper worker.
+    let requested_worker = if requested_worker.is_none()
+        && crate::security_autopatch::is_security_goal(&card.metadata_json)
+    {
+        let config = agent_identity::load_agent_config();
+        let available = |key: &str| {
+            config
+                .workers
+                .get(key)
+                .is_some_and(|persona| probed_worker_available(probe_cache, key, persona))
+        };
+        match crate::security_autopatch::pick_worker(available("claude_code"), available("codex"))
+        {
+            Some(key) => Some(key),
+            None => {
+                return Err(
+                    "this security fix needs Claude Code or Codex, and neither is available; \
+                     the goal stays Ready"
+                        .to_string(),
+                )
+            }
+        }
+    } else {
+        requested_worker
+    };
     let selection = match requested_worker {
         Some(requested) => {
             select_requested_worker(
@@ -18898,7 +18924,12 @@ async fn eligible_ready_goals(
     // (guarded tier-0 transitions; parked goals are skipped).
     goal_transition::promote_eligible_dependents(pool, project_id).await?;
 
-    cards::list_cards(pool, project_id, Some("goal"), Some(&ready_col.id)).await
+    let mut ready = cards::list_cards(pool, project_id, Some("goal"), Some(&ready_col.id)).await?;
+    // Security fixes jump the queue. Same arbiter, one more ordering key.
+    crate::security_autopatch::sort_security_first(&mut ready, |c| {
+        crate::security_autopatch::is_security_goal(&c.metadata_json)
+    });
+    Ok(ready)
 }
 
 /// The same pause rule [`eligible_ready_goals`] applies to every AUTOMATIC
@@ -22279,6 +22310,9 @@ async fn adopt_orphaned_review(
     let Ok(Some(card)) = cards::get_card(pool, card_id).await else {
         return false;
     };
+    if crate::security_autopatch::is_security_goal(&card.metadata_json) {
+        return false;
+    }
     let minted: Result<i64, sqlx::Error> = sqlx::query_scalar(
         "SELECT COUNT(*) FROM decisions WHERE goal_id = ? AND kind = 'approve_review'",
     )
@@ -22503,9 +22537,12 @@ async fn handle_goal_completion_for_attempt(
             .map_err(String::from)?;
 
             // Surface the review as a decision so it lands in the inbox.
-            if decisions::find_open_decision_for_goal(pool, card_id, "approve_review")
-                .await?
-                .is_none()
+            // A security fix gets no standard review card: its ship card is minted
+            // by the security pipeline only after every gate has passed.
+            if !crate::security_autopatch::is_security_goal(&card.metadata_json)
+                && decisions::find_open_decision_for_goal(pool, card_id, "approve_review")
+                    .await?
+                    .is_none()
             {
                 // The goal has already moved to Review — a failure to surface
                 // it in the inbox must not fail (or retry) the completion, but

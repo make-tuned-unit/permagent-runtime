@@ -54,6 +54,7 @@ pub mod pricing_refresh;
 pub mod routes;
 pub mod session_event_bus;
 pub mod state;
+pub mod security_autopatch;
 pub mod strix;
 #[cfg(test)]
 mod test_support;

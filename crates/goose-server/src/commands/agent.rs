@@ -266,6 +266,10 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // says so in the log either way.
     crate::strix::spawn(app_state.clone());
 
+    // Security fixes: Guard finding -> verified fix -> one tap to ship. Quiet
+    // until the Guard reports a new finding on a project that has not opted out.
+    crate::security_autopatch::spawn(app_state.clone());
+
     // The Steward's git-health sweep. Detect/propose only (cleanup is
     // user-only via the Decision Inbox); no-ops unless `steward_scan_enabled`
     // is set, and says so in the log either way.
