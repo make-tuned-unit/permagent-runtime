@@ -246,6 +246,23 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
     "calendar__*",
     "notes__*",
     "note__*",
+    // what the owner saved, read-only (2026-11-25: "it could not reach my notes
+    // or captures"). find_saved is the one call that spans all four stores;
+    // the rest open a single item. Nothing here changes what the owner sees
+    // (get_meeting only backfills its own index row, idempotently).
+    "find_saved",
+    "project_notes_list",
+    "project_note_read",
+    "project_notes_search",
+    "list_captures",
+    "search_captures",
+    "get_capture",
+    "project_documents_list",
+    "project_document_read",
+    // meetings (reads only; set_follow_up_done and the like stay off)
+    "list_meetings",
+    "get_meeting",
+    "list_follow_ups",
     // scratch list + the one web read a quick factual question needs
     "todo_write",
     "read_webpage",
@@ -256,7 +273,7 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
 ];
 
 /// The most tools a voice turn should ever expose.
-pub const VOICE_MAX_TOOLS: usize = 25;
+pub const VOICE_MAX_TOOLS: usize = 36;
 
 pub(crate) fn pattern_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
@@ -284,8 +301,9 @@ pub const VOICE_PROMPT_SECTION: &str = "\
 You are talking out loud with the user. Speak in short, plain sentences: no \
 markdown, no lists, no code, no file paths, no ids. Answer first, then stop.
 
-You have a small set of tools for memory, people, calendar, notes and reading \
-the board. When the user clearly asks you to add or change a person, an event or \
+You have a small set of tools for memory, people, calendar, what the user saved \
+(notes, captures, documents, meetings) and reading the board. To find something \
+they saved, say \"let me look\", then call find_saved first. When the user clearly asks you to add or change a person, an event or \
 a note and one of your tools does it, call that tool: it pauses for the user to \
 tap Confirm on their screen, so say that in one short sentence and never say it \
 is done until it is. If none of your tools does it, say plainly that you cannot \
@@ -767,6 +785,8 @@ mod tests {
         }
         assert!(voice_slim_tool_allowed("chatrecall__chatrecall"));
         assert!(voice_slim_tool_allowed("calendar__list_events"));
+        assert!(voice_slim_tool_allowed("projectmanager__find_saved"));
+        assert!(voice_slim_tool_allowed("captures__list_captures"));
         // Even if every catalogue entry were loaded, the profile caps the set.
         let exposed = catalogue
             .iter()
@@ -900,6 +920,71 @@ mod tests {
         );
         assert_eq!(confirm_summary("shell"), "Allow shell from voice?");
         assert_eq!(confirm_summary("__"), "Allow this action from voice?");
+    }
+
+    /// 2026-11-25: the owner's voice agent could not reach saved notes, captures,
+    /// documents or meetings. Every reader is allowed, in both the bare and the
+    /// extension-prefixed form, and is NOT side-effecting; the writes next to
+    /// them stay off the list or behind the confirm card.
+    #[test]
+    fn voice_can_read_what_the_owner_saved_but_not_change_it() {
+        let readers = [
+            "find_saved",
+            "project_notes_list",
+            "project_note_read",
+            "project_notes_search",
+            "list_captures",
+            "search_captures",
+            "get_capture",
+            "project_documents_list",
+            "project_document_read",
+            "list_meetings",
+            "get_meeting",
+            "list_follow_ups",
+            "list_pending_decisions",
+        ];
+        for tool in readers {
+            assert!(voice_slim_tool_allowed(tool), "{tool} should be allowed");
+            let prefixed = format!("projectmanager__{tool}");
+            assert!(voice_slim_tool_allowed(&prefixed), "{prefixed}");
+            assert!(!is_side_effecting(tool), "{tool} must not be gated as a write");
+            assert!(!is_side_effecting(&prefixed), "{prefixed}");
+        }
+        for writer in [
+            "project_note_create",
+            "set_follow_up_done",
+            "link_meeting_attendee",
+            "answer_decisions",
+            "project_update",
+            "save_project_document",
+            "card_create",
+            "shell",
+        ] {
+            assert!(
+                !voice_slim_tool_allowed(writer),
+                "{writer} must stay off the voice list"
+            );
+        }
+        // Reads pass the gate; an unlisted write is unavailable, not confirmable.
+        let sid = "voice-reads-1";
+        bind_voice(sid);
+        let args = serde_json::json!({"query": "paint"});
+        assert!(matches!(
+            gate_tool_call(sid, "find_saved", &args),
+            VoiceGate::Allow
+        ));
+        assert!(matches!(
+            gate_tool_call(sid, "projectmanager__project_notes_search", &args),
+            VoiceGate::Allow
+        ));
+        end(sid);
+    }
+
+    #[test]
+    fn the_voice_prompt_names_the_saved_items_tool() {
+        assert!(VOICE_PROMPT_SECTION.contains("find_saved"));
+        assert!(VOICE_PROMPT_SECTION.contains("let me look"));
+        assert!(VOICE_TOOL_ALLOWLIST.len() <= VOICE_MAX_TOOLS);
     }
 
     /// Staging 2026-10-15: most platform tools are exposed unprefixed, so the

@@ -406,6 +406,34 @@ impl SafeBrain {
         })
     }
 
+    /// [`recall_cascade`](Self::recall_cascade) with the recall-to-feedback
+    /// write-back switched off: no auto-reinforce and no retrieval-event log. A
+    /// lookup the owner asked for ("find what I saved") must not strengthen
+    /// whatever it happened to return, and a tool annotated read-only must not
+    /// write. Same pipeline and ranking otherwise.
+    pub async fn recall_cascade_read_only(
+        &self,
+        query: &str,
+        context: &spectral::graph::RecognitionContext,
+    ) -> anyhow::Result<CascadeHits> {
+        let brain = self.inner.clone();
+        let query = query.to_string();
+        let context = context.clone();
+        let config = spectral::graph::cascade_layers::CascadePipelineConfig {
+            spread: acr_spread_config(),
+            write_back: false,
+            ..Default::default()
+        };
+        let result =
+            tokio::task::spawn_blocking(move || brain.recall_cascade(&query, &context, &config))
+                .await
+                .map_err(|e| anyhow::anyhow!("brain task panicked: recall_cascade_read_only: {e}"))?
+                .map_err(anyhow::Error::from)?;
+        Ok(CascadeHits {
+            merged_hits: result.merged_hits,
+        })
+    }
+
     /// Read-only retrieval that returns a receipt (`Brain::turn`).
     ///
     /// Unlike [`recall_cascade`](Self::recall_cascade), this reinforces NOTHING

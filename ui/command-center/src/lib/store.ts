@@ -250,6 +250,13 @@ export interface ProviderInfo {
    *  "Custom" marks a user-defined provider (added via the custom-provider flow),
    *  which is the only type that can be removed from the UI. */
   providerType: string;
+  /** Who makes the models (`anthropic`, `openai`...). Pickers group on it so a
+   *  custom entry sits under its vendor. Absent from a daemon without the field. */
+  vendor?: string;
+  /** The wire engine: `anthropic`, `openai`, `ollama`. */
+  engine?: string;
+  /** A user-defined provider (`custom_*`). */
+  isCustom?: boolean;
 }
 
 interface CommandCenterStore {
@@ -1327,6 +1334,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           isConfigured: p.is_configured,
           isDefault: p.is_default ?? false,
           providerType: p.provider_type,
+          vendor: p.vendor,
+          engine: p.engine,
+          isCustom: p.is_custom,
         })),
       });
     } catch {

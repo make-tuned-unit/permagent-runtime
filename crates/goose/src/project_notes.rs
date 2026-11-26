@@ -919,6 +919,159 @@ pub async fn update_note_body_if_version(
     })
 }
 
+/// A note together with the project it belongs to, for reads that span projects.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NoteWithProject {
+    #[serde(flatten)]
+    pub note: ProjectNote,
+    pub project_name: String,
+    pub project_slug: String,
+}
+
+const NOTE_WITH_PROJECT_SELECT: &str = "SELECT n.id, n.project_id, n.title, n.body, n.memory_key, \
+     n.created_at, n.updated_at, p.name AS project_name, p.slug AS project_slug \
+     FROM project_notes n JOIN projects p ON p.id = n.project_id";
+
+fn row_to_note_with_project(r: &sqlx::sqlite::SqliteRow) -> NoteWithProject {
+    NoteWithProject {
+        note: row_to_note(r),
+        project_name: r.get("project_name"),
+        project_slug: r.get("project_slug"),
+    }
+}
+
+/// Newest notes first, optionally within one project and/or created at or after
+/// `since` (an RFC 3339 instant). `limit` is clamped to 1..=200.
+pub async fn list_recent_notes(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    since: Option<&str>,
+    limit: i64,
+) -> Result<Vec<NoteWithProject>, String> {
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE 1=1");
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    if since.is_some() {
+        sql.push_str(" AND n.created_at >= ?");
+    }
+    sql.push_str(" ORDER BY n.created_at DESC, n.id ASC LIMIT ?");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    if let Some(s) = since {
+        q = q.bind(s.to_string());
+    }
+    let rows = q
+        .bind(limit.clamp(1, 200))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(row_to_note_with_project).collect())
+}
+
+/// Search notes by meaning-free text match: any search term in the title or
+/// body qualifies a note; the order is relevance blended with recency. Returns
+/// at most `limit` notes, best first, each with its relevance (`0.0..=1.0`).
+pub async fn search_notes(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(NoteWithProject, f64)>, String> {
+    let terms = crate::saved_search::search_terms(query);
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE (");
+    for i in 0..terms.len() {
+        if i > 0 {
+            sql.push_str(" OR ");
+        }
+        sql.push_str("instr(lower(coalesce(n.title, '') || ' ' || n.body), ?) > 0");
+    }
+    sql.push(')');
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    // A bounded candidate set keeps the scan cheap; ranking happens below.
+    sql.push_str(" ORDER BY n.created_at DESC LIMIT 300");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for t in &terms {
+        q = q.bind(t.clone());
+    }
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now();
+    let mut scored: Vec<(NoteWithProject, f64, f64)> = rows
+        .iter()
+        .map(row_to_note_with_project)
+        .map(|n| {
+            let rel = crate::saved_search::relevance(
+                &terms,
+                n.note.title.as_deref().unwrap_or(""),
+                &n.note.body,
+            );
+            let rec = crate::saved_search::recency(&n.note.created_at, now);
+            (n, rel, crate::saved_search::blended(rel, rec))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.note.created_at.cmp(&a.0.note.created_at))
+    });
+    scored.truncate(limit);
+    Ok(scored.into_iter().map(|(n, rel, _)| (n, rel)).collect())
+}
+
+/// One note by exact id, or by a unique id prefix of at least 6 characters
+/// (a spoken or truncated id). `Ok(None)` when nothing matches or the prefix
+/// is ambiguous.
+pub async fn get_note_by_id_or_prefix(
+    pool: &Pool<Sqlite>,
+    project_id: Option<&str>,
+    id: &str,
+) -> Result<Option<NoteWithProject>, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE n.id = ?");
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id.to_string());
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    if let Some(row) = q.fetch_optional(pool).await.map_err(|e| e.to_string())? {
+        return Ok(Some(row_to_note_with_project(&row)));
+    }
+    if id.chars().count() < 6 {
+        return Ok(None);
+    }
+    let mut sql = format!("{NOTE_WITH_PROJECT_SELECT} WHERE substr(n.id, 1, ?) = ?");
+    if project_id.is_some() {
+        sql.push_str(" AND n.project_id = ?");
+    }
+    sql.push_str(" LIMIT 2");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id.chars().count() as i64)
+        .bind(id.to_string());
+    if let Some(p) = project_id {
+        q = q.bind(p.to_string());
+    }
+    let rows = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    Ok(match rows.as_slice() {
+        [only] => Some(row_to_note_with_project(only)),
+        _ => None,
+    })
+}
+
 fn row_to_note(r: &sqlx::sqlite::SqliteRow) -> ProjectNote {
     ProjectNote {
         id: r.get("id"),

@@ -12,6 +12,7 @@ import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
 import { listenOutsideClick } from '../../lib/outsideClick';
+import { groupByVendor } from '../../lib/providerGroups';
 
 export type ProviderModelValue = { provider: string | null; model: string | null };
 
@@ -137,6 +138,10 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
       || p.displayName.toLowerCase().includes(q.toLowerCase())
       || (modelsFor[p.name] ?? []).some(m => matchesQuery(m, q)));
   }, [configured, query, modelsFor]);
+
+  // One group per vendor: a custom entry (custom_anthropic_haiku55) nests under
+  // its vendor's native provider instead of getting a section of its own.
+  const groups = useMemo(() => groupByVendor(visible), [visible]);
 
   // Open on the provider you are already using. Making someone expand the
   // section their own current model lives in, every single time, is how a
@@ -308,7 +313,10 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           } as CSSProperties}
         >Use session model {sessionActive && <FiCheck size={13} />}</button>}
 
-        {visible.map(provider => {
+        {groups.map(group => {
+          const nestedGroup = group.providers.length > 1;
+          const rows = group.providers.map(provider => {
+          const nested = nestedGroup && provider.isCustom === true;
           const all = modelsFor[provider.name] ?? [];
           const q = query.trim();
           const providerNameMatches = !!q
@@ -317,7 +325,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           const entries = q && !providerNameMatches ? all.filter(m => matchesQuery(m, q)) : all;
           const isExpanded = expanded === provider.name;
           const unpriced = new Set((provider.discoveredModels ?? []).filter(m => !m.priced).map(m => m.id));
-          return <div key={provider.name}>
+          return <div key={provider.name} style={nested ? { marginLeft: space.lg, borderLeft: `1px solid ${colors.border}` } : undefined}>
             <button
               type="button"
               aria-expanded={isExpanded}
@@ -332,7 +340,9 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
                 fontFamily: font.body,
               } as CSSProperties}
             >
-              <span>{provider.displayName}</span>
+              <span>{provider.displayName}{nested && <span
+                style={{ ...typeScale.micro, fontFamily: font.body, color: colors.textMuted, marginLeft: space.md }}
+              >custom</span>}</span>
               <span className="flex items-center gap-2" style={{ color: colors.textDim, ...typeScale.micro }}>
                 {loading === provider.name
                   ? <FiLoader className="animate-spin" size={11} />
@@ -400,6 +410,16 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
               style={{ paddingLeft: space.huge, ...typeScale.micro, fontFamily: font.body, color: colors.textMuted }}
             >No models match.</div>}
           </div>;
+          });
+          return nestedGroup
+            ? <div key={group.vendor} role="group" aria-label={group.label}>
+              <div
+                className="px-3 pt-2 pb-1"
+                style={{ ...typeScale.micro, fontFamily: font.body, color: colors.textMuted }}
+              >{group.label}</div>
+              {rows}
+            </div>
+            : rows;
         })}
 
         {visible.length === 0 && <div

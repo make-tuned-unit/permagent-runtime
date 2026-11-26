@@ -102,6 +102,15 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "project_create",
     "project_update",
     "project_note_create",
+    // reading what the owner saved: a deferred reader made "find my note"
+    // answer "not searchable" (2026-11-25 voice diagnosis)
+    "find_saved",
+    "project_notes_list",
+    "project_notes_search",
+    "project_note_read",
+    "list_captures",
+    "search_captures",
+    "get_capture",
     "project_launch",
     "card_list",
     "card_due_list",
@@ -1104,6 +1113,7 @@ mod tests {
             "council_status",
             "card_create",
             "project_note_create",
+            "project_notes_search",
             // named by the compact capability inventory
             "describe_capability",
         ] {
@@ -1111,6 +1121,21 @@ mod tests {
                 DEFAULT_TEXT_CHAT_TOOLS.contains(&needed),
                 "{needed} must stay in the default set"
             );
+        }
+    }
+
+    /// 2026-11-25 voice diagnosis: the agent could not read the owner's saved
+    /// notes. The readers must be sent without a `find_tools` round trip.
+    #[test]
+    fn note_readers_are_core_by_default_20261125() {
+        for name in [
+            "find_saved",
+            "project_notes_list",
+            "project_notes_search",
+            "project_note_read",
+            "list_captures",
+        ] {
+            assert!(DEFAULT_TEXT_CHAT_TOOLS.contains(&name), "{name}");
         }
     }
 

@@ -47,6 +47,18 @@ const STATE_LABELS: Record<VoiceState, string> = {
   error: 'Error',
 };
 
+/**
+ * The composer mic is voice push-to-talk with the agent, NOT dictation into the
+ * message box (owner report, 2026-11-25: it "did nothing" as a dictation mic).
+ * The idle and ready tooltips say so; the busy states keep their short labels.
+ */
+export function micTooltip(state: VoiceState, agentName: string): string {
+  if (state === 'idle') return `Voice chat with ${agentName}, not dictation into the box. Click to turn on (spacebar to talk)`;
+  if (state === 'ready') return `Hold to talk to ${agentName} (spacebar). Voice chat: your words are not typed into the box`;
+  if (isInterruptibleState(state)) return `Stop ${agentName} — click or press space to interrupt`;
+  return STATE_LABELS[state];
+}
+
 function stateColorMap(colors: ThemeColors): Record<VoiceState, string> {
   return {
     idle: colors.textDim,
@@ -203,11 +215,7 @@ export function VoiceButton() {
           ? { bg: colors.cyanSoft, fg: colors.cyan, border: alpha(colors.cyan, 0.502), fgHover: colors.cyan }
           : { bg: colors.fillSubtle, fg: colors.textMuted, border: colors.border, fgHover: colors.text };
 
-  const micTip =
-    state === 'idle' ? 'Enable voice (spacebar to talk)'
-    : state === 'ready' ? 'Hold to talk (spacebar)'
-    : isInterruptibleState(state) ? `Stop ${agentName} — click or press space to interrupt`
-    : STATE_LABELS[state];
+  const micTip = micTooltip(state, agentName);
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: space.xs }}>
