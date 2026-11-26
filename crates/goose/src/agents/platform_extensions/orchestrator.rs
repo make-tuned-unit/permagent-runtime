@@ -1500,17 +1500,34 @@ pub async fn ensure_headless_project_root_path(
     }
 }
 
-/// Rootless-project fallback. Disabled under `cfg(test)` so refusal-path
-/// tests never create directories in the real Permagent data dir; the
-/// scratch-repo creation itself is covered by `scratch_root_tests`.
+thread_local! {
+    /// Test override for the scratch base directory (see [`scratch_base_dir`]).
+    #[cfg(test)]
+    static SCRATCH_BASE_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Base directory for managed scratch repos. Under `cfg(test)` there is no
+/// default (so refusal-path tests never write to the real data dir); a test
+/// opts in by setting `SCRATCH_BASE_OVERRIDE`.
+fn scratch_base_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        SCRATCH_BASE_OVERRIDE.with(|o| o.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        Some(crate::config::paths::Paths::data_dir().join("scratch"))
+    }
+}
+
+/// Rootless-project fallback: scratch repo under [`scratch_base_dir`].
 async fn scratch_fallback_for_rootless_project(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     project_id: &str,
 ) -> Result<PathBuf, String> {
-    if cfg!(test) {
-        return Err("scratch fallback disabled in unit tests".to_string());
-    }
-    ensure_scratch_project_root(pool, project_id).await
+    let base = scratch_base_dir().ok_or_else(|| "no scratch base directory".to_string())?;
+    ensure_scratch_project_root(pool, project_id, &base).await
 }
 
 /// Create (idempotently) a Permagent-managed scratch git repo for a project with
@@ -1518,10 +1535,9 @@ async fn scratch_fallback_for_rootless_project(
 pub(crate) async fn ensure_scratch_project_root(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     project_id: &str,
+    base: &std::path::Path,
 ) -> Result<PathBuf, String> {
-    let dir = crate::config::paths::Paths::data_dir()
-        .join("scratch")
-        .join(project_id);
+    let dir = base.join(project_id);
     ensure_scratch_repo(&dir).await?;
     crate::projects::update_project(
         pool,
@@ -84772,6 +84788,48 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// unpaused project's dispatch is untouched by R57a — it fails, or
     /// succeeds, for exactly the reasons it did before.
     #[tokio::test]
+    async fn rootless_project_dispatch_gets_scratch_repo_and_saved_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("scratch");
+        super::SCRATCH_BASE_OVERRIDE.with(|o| *o.borrow_mut() = Some(base.clone()));
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let card = setup_goal_in_state(&pool, "ready", 0).await;
+        assert!(crate::projects::get_project(&pool, &card.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_path
+            .is_none());
+        let context = super::PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm.clone(),
+            session: None,
+        };
+        let probe_cache = super::ProbeCache::new();
+        let res = super::dispatch_goal_fn(&context, &probe_cache, &card.id, None, None).await;
+        super::SCRATCH_BASE_OVERRIDE.with(|o| *o.borrow_mut() = None);
+        if let Err(e) = &res {
+            assert!(!e.contains("no working directory is known"), "must not refuse: {e}");
+        }
+        let expected = base.join(&card.project_id);
+        assert!(expected.join(".git").exists(), "scratch repo created");
+        let root = crate::projects::get_project(&pool, &card.project_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .root_path;
+        let expected_canon = std::fs::canonicalize(&expected).unwrap();
+        assert_eq!(
+            root.as_deref().map(std::path::Path::new),
+            Some(expected_canon.as_path()),
+            "saved root_path is the (canonicalized) scratch repo"
+        );
+    }
+
+    #[tokio::test]
     #[serial_test::serial(receipts_global_registry)]
     async fn dispatch_of_an_unpaused_projects_goal_is_untouched_by_the_pause_gate() {
         let tmp = tempfile::tempdir().unwrap();
@@ -106525,4 +106583,5 @@ mod scratch_root_tests {
             .unwrap();
         assert!(out.status.success(), "scratch repo needs a baseline commit");
     }
+
 }
