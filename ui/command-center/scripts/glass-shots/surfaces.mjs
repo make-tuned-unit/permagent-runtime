@@ -125,6 +125,7 @@ export const SURFACES = [
   { id: 'people-list', group: 'Workspaces', how: 'People, "List" segment (directory)', run: async (p) => { await go(p, 'People'); await clickText(p, 'List'); await p.waitForTimeout(800); } },
   { id: 'person-detail-modal', group: 'Modals', how: 'People, List, click a person (PersonDetailModal)', run: async (p) => { await go(p, 'People'); await clickText(p, 'List'); await p.waitForTimeout(800); await p.getByText('Mira Okafor').first().click(); await p.waitForTimeout(1200); } },
   { id: 'build', group: 'Workspaces', how: 'Sidebar Build', run: async (p) => { await go(p, 'Build'); } },
+  { id: 'grow-scrolled', group: 'Workspaces', how: 'Grow, Analytics, panel scrolled to the bottom (content must clip at the header, not pass under it)', run: async (p) => { await go(p, 'Grow'); await clickText(p, 'Analytics'); await p.waitForTimeout(800); await p.locator('[role="tabpanel"]').first().evaluate((e) => { e.style.minHeight = '0'; const f = document.createElement('div'); f.style.height = '1200px'; e.appendChild(f); e.scrollTop = 400; }); await p.waitForTimeout(400); } },
   grow('Actions'), grow('Results'), grow('Strategy'), grow('Calendar'), grow('Analytics'),
   { id: 'finance-household', group: 'Workspaces', how: 'Sidebar Finance, "Household" tab', run: async (p) => { await go(p, 'Finance'); await clickText(p, 'Household'); } },
   { id: 'finance-holdings', group: 'Workspaces', how: 'Finance, "Holdings" tab', run: async (p) => { await go(p, 'Finance'); await clickText(p, 'Holdings'); } },

@@ -225,6 +225,15 @@ describe('grow/ and chat/ adopted the shared hard-scroll-edge mechanic', () => {
     expect(source).toMatch(/tabs=\{[\s\S]{0,1500}role="tablist"/);
   });
 
+  it('the header is a fixed sibling ABOVE the scroller, so nothing scrolls under it', () => {
+    const grow = readFileSync(join(__dirname, '..', 'grow', 'GrowView.tsx'), 'utf8');
+    expect(grow.indexOf('<ViewHeader')).toBeLessThan(grow.indexOf('role="tabpanel"'));
+    expect(grow).not.toMatch(/<ViewHeader[\s\S]*?<\/ViewHeader>/); // self-closing, never wraps the scroller
+    const src = readFileSync(join(__dirname, 'ViewHeader.tsx'), 'utf8');
+    expect(src).toContain('flexShrink: 0');
+    expect(src).not.toMatch(/position: 'sticky'/);
+  });
+
   it('renders `tabs` on their own row below the title and actions', () => {
     act(() => root.render(<ViewHeader title="T" actions={<button>a</button>} tabs={<button role="tab">x</button>} />));
     const tabs = container.querySelector('[data-testid="view-tabs"]') as HTMLElement;

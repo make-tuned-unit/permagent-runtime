@@ -171,6 +171,14 @@ describe('the look\'s numbers', () => {
     // The window is transparent, so the translucent canvas is switched on in the normal state.
     expect(document.documentElement.dataset.nativeGlass).toBe('true');
   });
+  it('Increase Contrast falls back to the opaque field (no native glass)', () => {
+    setNativeIncreaseContrast(true);
+    setTheme('dark');
+    expect(document.documentElement.dataset.nativeGlass).toBe('false');
+    expect(document.documentElement.style.getPropertyValue('--field')).toBe(fieldFor('dark', 'contrast'));
+    expect(fieldFor('dark', 'contrast')).toContain('#');
+    setNativeIncreaseContrast(false);
+  });
   it('Reduce Transparency keeps the opaque canvas (no native glass)', () => {
     setNativeReduceTransparency(true);
     setTheme('dark');
