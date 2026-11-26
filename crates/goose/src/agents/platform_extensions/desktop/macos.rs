@@ -14,7 +14,7 @@
 
 use super::denylist::DenyPolicy;
 use super::focus_guard::Observed;
-use super::gate::{pre_event_check, Target};
+use super::gate::{pre_event_check_waiting, Target, FOCUS_REGAIN_POLL, FOCUS_REGAIN_WAIT};
 use super::tree::{is_secure, AppInfo, Frame, Locator, RawElement};
 use super::WindowSkip;
 use objc2::runtime::AnyObject;
@@ -648,7 +648,16 @@ pub(super) fn frontmost_app() -> Result<(String, Option<String>), String> {
 /// the same `guarded` closure (no gap for a window switch between check and
 /// send beyond the AX call itself).
 fn guard_event(target: &Target) -> Result<(), String> {
-    pre_event_check(target, observe_focus(), &DenyPolicy::from_config())
+    // After an owner Allow inside Permagent's window, Permagent is frontmost:
+    // wait (bounded) for the owner to switch back. Never activates the target.
+    pre_event_check_waiting(
+        target,
+        observe_focus,
+        &DenyPolicy::from_config(),
+        FOCUS_REGAIN_WAIT,
+        FOCUS_REGAIN_POLL,
+        std::thread::sleep,
+    )
 }
 
 /// Perform `AXPress` on the element a locator points at.

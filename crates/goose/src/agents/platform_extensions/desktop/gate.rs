@@ -839,6 +839,66 @@ pub fn pre_event_check(
     Ok(())
 }
 
+/// How long an approved action waits for the owner to switch back.
+pub const FOCUS_REGAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often the frontmost app is re-read while waiting.
+pub const FOCUS_REGAIN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Is Permagent itself the frontmost app? That is what an owner sees right after
+/// clicking Allow inside Permagent's own window.
+fn permagent_is_frontmost(observed: &Result<Observed, String>) -> bool {
+    observed
+        .as_ref()
+        .ok()
+        .and_then(|o| o.bundle_id.as_deref())
+        .is_some_and(|b| super::denylist::glob_match("ai.permagent.*", b))
+}
+
+/// [`pre_event_check`] with a bounded grace period for the owner's own Allow
+/// click. Approving in Permagent's window makes Permagent frontmost, so the
+/// first look refuses the very action the owner just allowed. When (and only
+/// when) the frontmost app is Permagent, wait up to `wait` for the target to
+/// come back to the front, re-reading focus each `poll`. The target app is
+/// NEVER activated here and nothing is sent into another app: on timeout the
+/// refusal says to click back to the target. Any other mismatch (another app
+/// frontmost, a denied target, an unverifiable probe) refuses immediately.
+pub fn pre_event_check_waiting(
+    target: &Target,
+    mut observe: impl FnMut() -> Result<Observed, String>,
+    policy: &DenyPolicy,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<(), String> {
+    // A denied target never waits: refuse it at once.
+    if let Some(why) = policy.check_app(&target.app_name, target.bundle_id.as_deref()) {
+        return Err(denied_error(&why));
+    }
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        let observed = observe();
+        let waiting = permagent_is_frontmost(&observed);
+        match pre_event_check(target, observed, policy) {
+            Ok(()) => return Ok(()),
+            Err(e) if !waiting => return Err(e),
+            Err(e) => {
+                if waited >= wait {
+                    drop(e);
+                    return Err(format!(
+                        "focus_pending: click back to {} to continue. Permagent is in front \
+                         because you approved the action there; the target app must be in \
+                         front for the action to run. Nothing was sent. Once {} is in front, \
+                         take a fresh desktop_tree snapshot and retry.",
+                        target.app_name, target.app_name
+                    ));
+                }
+                sleep(poll);
+                waited += poll;
+            }
+        }
+    }
+}
+
 // ── the inspector ───────────────────────────────────────────────────────────
 
 pub struct DesktopGateInspector {
@@ -1841,6 +1901,96 @@ mod tests {
             &p
         )
         .is_ok());
+    }
+
+    #[test]
+    fn approved_action_waits_for_the_target_to_return_to_front() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let p = DenyPolicy::default();
+        let mut calls = 0;
+        let mut slept = Duration::ZERO;
+        let r = pre_event_check_waiting(
+            &t,
+            || {
+                calls += 1;
+                Ok(if calls < 4 {
+                    seen(7, Some("ai.permagent.desktop"), Some("Permagent"))
+                } else {
+                    seen(42, Some("com.apple.TextEdit"), Some("note.txt"))
+                })
+            },
+            &p,
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |d| slept += d,
+        );
+        assert!(r.is_ok());
+        assert_eq!(slept, Duration::from_millis(750));
+    }
+
+    #[test]
+    fn focus_never_regained_reports_click_back_and_is_bounded() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let mut slept = Duration::ZERO;
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("ai.permagent.desktop"), Some("Permagent"))),
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |d| slept += d,
+        )
+        .unwrap_err();
+        assert!(e.contains("click back to TextEdit to continue"), "{e}");
+        assert!(e.contains("Nothing was sent"));
+        assert_eq!(slept, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn denied_target_refuses_at_once_even_with_permagent_in_front() {
+        let mut t = target_for(Some("com.apple.keychainaccess"), Some("x"));
+        t.app_name = "Keychain Access".into();
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("ai.permagent.desktop"), Some("Permagent"))),
+            &DenyPolicy::default(),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(250),
+            |_| panic!("must not wait"),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("desktop_target_denied"), "{e}");
+    }
+
+    #[test]
+    fn another_frontmost_app_does_not_wait_and_never_passes() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let mut slept = Duration::ZERO;
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("com.apple.Terminal"), Some("zsh"))),
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |d| slept += d,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("focus_guard_refused"), "{e}");
+        assert_eq!(slept, Duration::ZERO);
+        // An unverifiable probe refuses at once as well.
+        let e = pre_event_check_waiting(
+            &t,
+            || Err("AX timeout".into()),
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |_| panic!("must not wait"),
+        )
+        .unwrap_err();
+        assert!(e.contains("unverifiable"));
     }
 
     #[test]
