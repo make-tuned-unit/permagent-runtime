@@ -487,6 +487,19 @@ pub fn from_bedrock_json(document: &Document) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_arg_tool_use_is_sent_as_empty_object_20261126() -> Result<()> {
+        use crate::conversation::message::MessageContent;
+        let m = MessageContent::tool_request(
+            "t1",
+            Ok(rmcp::model::CallToolRequestParams::new("card_due_list")),
+        );
+        let block = to_bedrock_message_content(&m)?;
+        let bedrock::ContentBlock::ToolUse(tu) = block else { panic!("not tool use") };
+        assert_eq!(tu.input(), &to_bedrock_json(&serde_json::json!({})));
+        Ok(())
+    }
+
     use super::*;
     use anyhow::Result;
     use goose_test_support::TEST_IMAGE_B64;

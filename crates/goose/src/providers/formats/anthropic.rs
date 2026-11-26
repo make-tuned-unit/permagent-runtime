@@ -190,7 +190,7 @@ pub fn format_messages(messages: &[Message]) -> Vec<Value> {
                                 TYPE_FIELD: TOOL_USE_TYPE,
                                 ID_FIELD: sanitize_tool_use_id(&tool_request.id),
                                 NAME_FIELD: tool_call.name,
-                                INPUT_FIELD: tool_call.arguments
+                                INPUT_FIELD: tool_input(&tool_call.arguments)
                             }));
                         }
                         Err(_tool_error) => {
@@ -279,7 +279,7 @@ pub fn format_messages(messages: &[Message]) -> Vec<Value> {
                             TYPE_FIELD: TOOL_USE_TYPE,
                             ID_FIELD: sanitize_tool_use_id(&tool_request.id),
                             NAME_FIELD: tool_call.name,
-                            INPUT_FIELD: tool_call.arguments
+                            INPUT_FIELD: tool_input(&tool_call.arguments)
                         }));
                     }
                 }
@@ -389,6 +389,13 @@ fn append_turn_context_to_last_user(messages: &mut [Value], volatile_suffix: &st
         TEXT_TYPE: wrap_turn_context(volatile_suffix),
     }));
     true
+}
+
+/// Anthropic rejects `tool_use.input: null` (400). A call with no arguments
+/// is stored without them; always send an object, which also heals histories
+/// already holding such calls.
+fn tool_input(arguments: &Option<JsonObject>) -> Value {
+    Value::Object(arguments.clone().unwrap_or_default())
 }
 
 fn anthropic_flavored_input_schema(input_schema: Arc<JsonObject>) -> Arc<JsonObject> {
@@ -1452,6 +1459,36 @@ where
 
 #[cfg(test)]
 mod tests {
+    fn no_arg_request_message(id: &str) -> Message {
+        let mut call = CallToolRequestParams::new("card_due_list");
+        call.arguments = None;
+        Message::assistant().with_tool_request(id, Ok(call))
+    }
+
+    #[test]
+    fn no_arg_tool_use_is_sent_as_empty_object() -> Result<()> {
+        let spec = format_messages(&[no_arg_request_message("call_1")]);
+        let input = &spec[0]["content"][0]["input"];
+        assert_eq!(input, &json!({}), "must never be null: {spec}");
+        Ok(())
+    }
+
+    /// A session already poisoned with a stored no-arg tool_use (missing or
+    /// null `arguments`) recovers: the stored message is sent with `{}`.
+    #[test]
+    fn stored_tool_use_with_null_arguments_is_healed_on_send() -> Result<()> {
+        for stored in [
+            json!({"name": "card_due_list", "arguments": null}),
+            json!({"name": "card_due_list"}),
+        ] {
+            let params: CallToolRequestParams = serde_json::from_value(stored)?;
+            let msg = Message::assistant().with_tool_request("call_2", Ok(params));
+            let spec = format_messages(&[msg]);
+            assert_eq!(spec[0]["content"][0]["input"], json!({}));
+        }
+        Ok(())
+    }
+
     use super::*;
     use crate::conversation::message::Message;
     use crate::model::ModelConfig;

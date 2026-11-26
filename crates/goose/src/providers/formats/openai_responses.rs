@@ -1172,6 +1172,16 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_arg_tool_call_is_sent_as_empty_object_string_20261126() {
+        let m = Message::assistant()
+            .with_tool_request("t1", Ok(CallToolRequestParams::new("card_due_list")));
+        let mut items = Vec::new();
+        add_message_items(&mut items, &[m]);
+        let call = items.iter().find(|v| v["type"] == "function_call").expect("call");
+        assert_eq!(call["arguments"], "{}");
+    }
+
     use super::*;
     use crate::conversation::message::MessageContent;
     use crate::model::ModelConfig;
