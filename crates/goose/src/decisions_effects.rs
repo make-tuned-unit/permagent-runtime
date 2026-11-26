@@ -2575,6 +2575,9 @@ async fn reopen_refused_review(pool: &Pool<Sqlite>, decision: &Decision) {
             headline: Some(decision.headline.clone()),
             detail: Some(decision.detail.clone()),
             payload: decision.payload.clone(),
+            // The ship card is tier 2 by its action class; the copy must be too.
+            action_class: (decision.headline == crate::security_autopatch::SHIP_HEADLINE)
+                .then(|| crate::security_autopatch::SHIP_ACTION_CLASS.to_string()),
             ..Default::default()
         },
     )
@@ -4622,6 +4625,34 @@ mod tests {
         let (landing, note) = land_approved_goal(&pool, &card.id, None, false).await;
         assert!(landing.is_none());
         assert!(note.unwrap().contains("no passing verification record"));
+    }
+
+    #[tokio::test]
+    async fn a_reopened_ship_card_stays_tier_two() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("h1")).await;
+        let d = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "approve_review".into(),
+                goal_id: Some(card.id.clone()),
+                project_id: Some(card.project_id.clone()),
+                headline: Some(crate::security_autopatch::SHIP_HEADLINE.into()),
+                detail: Some("evidence".into()),
+                payload: serde_json::json!({}),
+                action_class: Some(crate::security_autopatch::SHIP_ACTION_CLASS.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        decisions::supersede_decision(&pool, &d.id, "refused once").await.unwrap();
+        reopen_refused_review(&pool, &d).await;
+        let again = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+            .await
+            .unwrap()
+            .expect("reopened");
+        assert_eq!(again.tier, 2);
     }
 
     #[tokio::test]
