@@ -8,6 +8,7 @@ import { SectionLabel } from '../common/Card';
 import { Tooltip } from '../common/Tooltip';
 import { useCommandCenter } from '../../lib/store';
 import { toolLabel } from '../../lib/toolLabel';
+import { ToolApprovalActions } from './ToolApprovalActions';
 import { GmailSearchResult } from './GmailSearchResult';
 import { GmailReadResult } from './GmailReadResult';
 import { FileReadResult } from './FileReadResult';
@@ -152,7 +153,7 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
             className="rounded px-1.5 py-0.5 text-pa-micro shrink-0"
             style={{ backgroundColor: alpha(colors.cyan, 0.102), color: colors.accentText }}
           >
-            {toolLabel(call.name)}
+            {toolLabel(call.name, call.arguments)}
           </span>
         </Tooltip>
         <span className="flex-1" />
@@ -171,6 +172,8 @@ export function ToolResult({ call, activityId }: { call: ToolCall; activityId?: 
           ) : null}
         </span>
       </button>
+
+      {awaiting && <ToolApprovalActions call={call} />}
 
       {call.images && call.images.length > 0 && (
         <ToolResultImages images={call.images} alt={`Image from ${toolLabel(call.name)}`} />

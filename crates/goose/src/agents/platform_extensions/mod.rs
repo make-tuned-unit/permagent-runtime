@@ -1121,7 +1121,11 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
 /// says who turns them on instead of inviting the agent to. Each one spends
 /// money per call on its own, so in Auto mode (which asks nothing) "off by
 /// default" is only a gate if the agent cannot flip it.
-pub const OWNER_ENABLED_ONLY: &[&str] = &["media"];
+///
+/// `desktop`, `chrome` and `computercontroller` act on the owner's own machine
+/// (apps, browser, screen). Turning them on is the owner's decision, never the
+/// agent's.
+pub const OWNER_ENABLED_ONLY: &[&str] = &["media", "desktop", "chrome", "computercontroller"];
 
 /// Is `name` (any spelling `name_to_key` normalises) owner-enabled only?
 pub fn is_owner_enabled_only(name: &str) -> bool {
@@ -1134,6 +1138,38 @@ pub fn is_owner_enabled_only(name: &str) -> bool {
 /// The inventory state for an owner-only extension that is off.
 pub const OWNER_ENABLED_ONLY_STATE: &str =
     "off — only the user can turn it on, in Settings → Tools";
+
+/// Where the owner turns `name` on TODAY. Settings → Tools has a switch only
+/// for the extensions in its toggle list (media); for the others the working
+/// step is the config file, so that is what the copy names. Never point the
+/// owner at a switch that does not exist.
+pub fn owner_enable_location(name: &str) -> &'static str {
+    match crate::config::name_to_key(name).as_str() {
+        "desktop" => {
+            "in ~/.permagent/config.yaml: set extensions.desktop.enabled: true and \
+             DESKTOP_CONTROL_ENABLED: true, then restart the daemon"
+        }
+        "chrome" | "computercontroller" => {
+            "in ~/.permagent/config.yaml: set that extension's enabled: true, then restart \
+             the daemon"
+        }
+        _ => "in Settings → Tools",
+    }
+}
+
+/// The inventory state for an owner-only extension that is off, with the
+/// place the owner actually turns it on.
+pub fn owner_enabled_only_state(name: &str) -> &'static str {
+    match crate::config::name_to_key(name).as_str() {
+        "desktop" => {
+            "off — only the user can turn it on, in ~/.permagent/config.yaml"
+        }
+        "chrome" | "computercontroller" => {
+            "off — only the user can turn it on, in ~/.permagent/config.yaml"
+        }
+        _ => OWNER_ENABLED_ONLY_STATE,
+    }
+}
 
 /// Global SafeBrain handle, set once by the daemon at startup.
 /// Platform extensions can access this without plumbing Brain through every layer.
@@ -1293,11 +1329,23 @@ mod required_secret_tests {
         assert!(is_owner_enabled_only("Media"));
         assert!(!is_owner_enabled_only("developer"));
         for name in OWNER_ENABLED_ONLY {
-            let def = PLATFORM_EXTENSIONS
-                .get(name)
-                .expect("a registered extension");
-            assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
+            // `chrome` and `computercontroller` are not platform extensions
+            // (they may be absent or builtin); only registered ones are checked.
+            if let Some(def) = PLATFORM_EXTENSIONS.get(name) {
+                assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
+            }
         }
+        for name in ["desktop", "Desktop", "chrome", "computercontroller", "Computer Controller"] {
+            assert!(is_owner_enabled_only(name), "{name}");
+        }
+        // Only media has a Settings → Tools switch; the others name the config step.
+        assert!(owner_enable_location("media").contains("Settings → Tools"));
+        for name in ["desktop", "chrome", "computercontroller"] {
+            assert!(!owner_enable_location(name).contains("Settings"), "{name}");
+            assert!(!owner_enabled_only_state(name).contains("Settings"), "{name}");
+            assert!(owner_enabled_only_state(name).contains("config.yaml"), "{name}");
+        }
+        assert!(owner_enable_location("desktop").contains("DESKTOP_CONTROL_ENABLED"));
     }
 
     #[test]

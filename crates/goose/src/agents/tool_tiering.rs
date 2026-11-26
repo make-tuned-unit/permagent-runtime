@@ -167,6 +167,10 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     // once the user switched it on, and then "make me a picture" must not
     // need a find_tools round trip first
     "generate_image",
+    // Desktop Control's read-only status: its extension is owner-enabled and
+    // off by default, so this only matters once the user switched it on; the
+    // model then checks the state before claiming it cannot see or drive an app.
+    "desktop_status",
 ];
 
 /// Each session's enabled tools, in the order they were first enabled.
@@ -1143,6 +1147,14 @@ mod tests {
     /// delegate tells the model to call for its result), are sent without
     /// `find_tools`/`enable_tools`, so delegating needs no enable and no
     /// tools-array change. `delegate_many` stays deferred.
+    #[test]
+    fn desktop_status_is_core_but_desktop_actions_stay_deferred() {
+        assert!(plan().is_core(&tool("desktop_status", "d", 0)));
+        for n in ["desktop_click", "desktop_type", "desktop_tree", "desktop_apps"] {
+            assert!(!plan().is_core(&tool(n, "d", 0)), "{n}");
+        }
+    }
+
     #[test]
     fn delegate_and_load_are_core_by_default_20261117() {
         let delegate = tool("delegate", "Delegate a task to a sub-agent.", 0);

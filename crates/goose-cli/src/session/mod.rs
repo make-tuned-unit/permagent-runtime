@@ -2523,7 +2523,7 @@ impl CliSession {
                                     cancellable(&cancel_token_clone, self.agent.handle_confirmation(id.clone(), PermissionConfirmation {
                                         principal_type: PrincipalType::Tool,
                                         permission: Permission::DenyOnce,
-                                    })).await;
+                                    }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer)).await;
                                     let mut response_message = Message::user();
                                     response_message.content.push(MessageContent::tool_response(
                                         id,
@@ -2546,7 +2546,7 @@ impl CliSession {
                                 cancellable(&cancel_token_clone, self.agent.handle_confirmation(id, PermissionConfirmation {
                                     principal_type: PrincipalType::Tool,
                                     permission,
-                                })).await;
+                                }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer)).await;
                             } else if let Some((request_id, arguments)) = find_memory_access_request(&message) {
                                 // Lane R61a: the model asked for memories
                                 // beyond this repo. The agent is parked on the

@@ -668,7 +668,7 @@ impl SelfKnowledgeBuilder {
             let state = if active {
                 "active"
             } else if owner_only {
-                crate::agents::platform_extensions::OWNER_ENABLED_ONLY_STATE
+                crate::agents::platform_extensions::owner_enabled_only_state(def.name)
             } else {
                 "available — enable to use"
             };
@@ -1204,7 +1204,7 @@ pub fn describe_capability(name: &str, flags: FeatureFlags) -> Option<String> {
                 let state = if active {
                     "active"
                 } else if crate::agents::platform_extensions::is_owner_enabled_only(d.id) {
-                    crate::agents::platform_extensions::OWNER_ENABLED_ONLY_STATE
+                    crate::agents::platform_extensions::owner_enabled_only_state(d.id)
                 } else {
                     "available — enable to use"
                 };

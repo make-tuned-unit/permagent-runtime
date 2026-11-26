@@ -36,15 +36,18 @@ pub async fn confirm_tool_action(
     State(state): State<Arc<AppState>>,
     Json(request): Json<ConfirmToolActionRequest>,
 ) -> Result<Json<Value>, ErrorResponse> {
-    let agent = state.get_agent_for_route(request.session_id).await?;
+    let agent = state
+        .get_agent_for_route(request.session_id.clone())
+        .await?;
 
     let delivered = agent
-        .handle_confirmation(
+        .handle_confirmation_in_session(
+            &request.session_id,
             request.id.clone(),
             PermissionConfirmation {
                 principal_type: request.principal_type,
                 permission: request.action,
-            },
+            }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
         )
         .await;
 

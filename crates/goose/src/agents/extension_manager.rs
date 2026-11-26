@@ -2495,9 +2495,12 @@ impl ExtensionManager {
                 let owner_only =
                     crate::agents::platform_extensions::is_owner_enabled_only(&config.name());
                 let note = if owner_only {
-                    " (only the user can turn this on, in Settings → Tools)"
+                    format!(
+                        " (only the user can turn this on {})",
+                        crate::agents::platform_extensions::owner_enable_location(&config.name())
+                    )
                 } else {
-                    ""
+                    String::new()
                 };
                 disabled_extensions.push(format!("- {} - {}{note}", config.name(), description));
             }

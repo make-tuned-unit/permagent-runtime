@@ -551,7 +551,7 @@ impl ProviderFixture {
                                     PermissionConfirmation {
                                         principal_type: PrincipalType::Tool,
                                         permission: permission.clone(),
-                                    },
+                                    }, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
                                 )
                                 .await;
                         }

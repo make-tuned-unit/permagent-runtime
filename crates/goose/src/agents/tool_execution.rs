@@ -903,7 +903,7 @@ impl Agent {
                         PermissionConfirmation {
                             principal_type: PrincipalType::Tool,
                             permission: Permission::DenyOnce,
-                        },
+                        }, crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
                     )
                     .await;
                 tracing::info!(
@@ -2017,7 +2017,7 @@ mod tests {
                     PermissionConfirmation {
                         principal_type: PrincipalType::Tool,
                         permission: Permission::DenyOnce,
-                    },
+                    }, crate::permission::permission_confirmation::ConfirmationProvenance::Bearer,
                 )
                 .await;
             assert!(delivered, "router must deliver to the parked await");

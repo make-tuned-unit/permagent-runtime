@@ -1328,7 +1328,14 @@ async fn deliver_tool_confirmation(
         .await
         .map_err(|e| format!("no agent for session {}: {}", session_id, e))?;
 
-    let delivered = agent.handle_confirmation(request_id, confirmation).await;
+    let delivered = agent
+        .handle_confirmation_in_session(
+            &session_id,
+            request_id,
+            confirmation,
+            permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer,
+        )
+        .await;
 
     delivery_effect(delivered, effect_msg)
 }
@@ -2046,7 +2053,7 @@ mod tests {
             let (_sid, request_id, confirmation, _msg) =
                 tool_confirmation_from_decision(&answered).unwrap();
             assert!(
-                agent.handle_confirmation(request_id, confirmation).await,
+                agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await,
                 "a parked waiter must report delivered=true"
             );
             let delivered = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
@@ -2068,7 +2075,7 @@ mod tests {
             let (_sid, request_id, confirmation, _msg) =
                 tool_confirmation_from_decision(&answered).unwrap();
             assert!(
-                agent.handle_confirmation(request_id, confirmation).await,
+                agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await,
                 "a parked waiter must report delivered=true"
             );
             let delivered = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
@@ -2117,7 +2124,7 @@ mod tests {
         let (_sid, request_id, confirmation, effect_msg) =
             tool_confirmation_from_decision(&answered).unwrap();
 
-        let delivered = agent.handle_confirmation(request_id, confirmation).await;
+        let delivered = agent.handle_confirmation(request_id, confirmation, permagent::permission::permission_confirmation::ConfirmationProvenance::Bearer).await;
         assert!(!delivered, "no registered waiter must report false");
 
         let effect = delivery_effect(delivered, effect_msg)

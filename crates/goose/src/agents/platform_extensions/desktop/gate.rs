@@ -202,6 +202,18 @@ pub fn classify_locator(tool: &str, locator: &Locator) -> Option<&'static str> {
     }
 }
 
+/// Longest element label shown in an approval description.
+const DESCRIBE_LABEL_MAX: usize = 60;
+
+fn cap_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max - 1).collect();
+    t.push('…');
+    t
+}
+
 fn describe_locator(target: &Target) -> String {
     let l = &target.locator;
     let label = l
@@ -210,6 +222,9 @@ fn describe_locator(target: &Target) -> String {
         .filter(|t| !t.is_empty())
         .or(l.description.as_deref())
         .unwrap_or("(unlabelled)");
+    // The label is the target app's own text and unbounded: cap it so the app
+    // name and role always survive a downstream length cap.
+    let label = &cap_chars(label, DESCRIBE_LABEL_MAX);
     match l.context_title.as_deref() {
         Some(ctx) if l.in_sheet => {
             format!(
@@ -837,6 +852,146 @@ pub fn pre_event_check(
         return Err(denied_error(&why));
     }
     Ok(())
+}
+
+/// How long an approved action waits for the owner to switch back.
+pub const FOCUS_REGAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often the frontmost app is re-read while waiting.
+pub const FOCUS_REGAIN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+/// An approval note is only good for this long.
+const APPROVAL_NOTE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Tool request ids whose approval was JUST delivered (the owner clicked
+/// Allow). Only such a call may wait for its target to come back to the front;
+/// any other call made while Permagent is frontmost refuses at once.
+static APPROVED_REQUESTS: Lazy<Mutex<HashMap<(String, String), std::time::Instant>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Record that an Allow for (`session_id`, `request_id`) is being delivered.
+/// An empty id (a caller that does not know the session) records nothing.
+pub fn note_approval_delivered(session_id: &str, request_id: &str) {
+    if session_id.is_empty() || request_id.is_empty() {
+        return;
+    }
+    if let Ok(mut m) = APPROVED_REQUESTS.lock() {
+        m.retain(|_, t| t.elapsed() < APPROVAL_NOTE_TTL);
+        m.insert(
+            (session_id.to_string(), request_id.to_string()),
+            std::time::Instant::now(),
+        );
+    }
+}
+
+/// Undo [`note_approval_delivered`] when nothing received the answer.
+pub fn forget_approval(session_id: &str, request_id: &str) {
+    if let Ok(mut m) = APPROVED_REQUESTS.lock() {
+        m.remove(&(session_id.to_string(), request_id.to_string()));
+    }
+}
+
+/// Consume the approval note for this call, once. `false` for a call with no
+/// (or an empty) request id or none noted for this session.
+pub fn take_recent_approval(session_id: &str, request_id: Option<&str>) -> bool {
+    let Some(id) = request_id.filter(|i| !i.is_empty()) else {
+        return false;
+    };
+    if session_id.is_empty() {
+        return false;
+    }
+    APPROVED_REQUESTS
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(&(session_id.to_string(), id.to_string())))
+        .is_some_and(|t| t.elapsed() < APPROVAL_NOTE_TTL)
+}
+
+/// What a desktop action may do about focus: whether it may wait for the
+/// target (only after an owner Allow just delivered for THIS call), and the
+/// turn's cancellation token, which stops both the wait and the press.
+#[derive(Clone)]
+pub struct FocusPolicy {
+    pub wait_after_approval: bool,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+impl FocusPolicy {
+    pub fn no_wait(cancel: tokio_util::sync::CancellationToken) -> Self {
+        Self {
+            wait_after_approval: false,
+            cancel,
+        }
+    }
+}
+
+/// The named refusal for a call whose turn was cancelled.
+pub fn cancelled_error() -> String {
+    "desktop_cancelled: the turn was cancelled. Nothing was sent.".to_string()
+}
+
+/// Is Permagent itself the frontmost app? That is what an owner sees right after
+/// clicking Allow inside Permagent's own window.
+fn permagent_is_frontmost(observed: &Result<Observed, String>) -> bool {
+    observed
+        .as_ref()
+        .ok()
+        .and_then(|o| o.bundle_id.as_deref())
+        .is_some_and(|b| super::denylist::glob_match("ai.permagent.*", b))
+}
+
+/// [`pre_event_check`] with a bounded grace period for the owner's own Allow
+/// click. Approving in Permagent's window makes Permagent frontmost, so the
+/// first look refuses the very action the owner just allowed. When `wait` is
+/// non-zero (only for a call whose approval was just delivered) and the
+/// frontmost app is Permagent, wait up to `wait` for the target to come back,
+/// re-reading focus each `poll`. `cancelled` is checked before every read, so a
+/// cancelled turn never presses after the owner clicks back. The target app is
+/// NEVER activated here and nothing is sent into another app. With a zero
+/// `wait`, or any other mismatch (another app frontmost, a denied target, an
+/// unverifiable probe), the ordinary refusal is returned at once.
+pub fn pre_event_check_waiting(
+    target: &Target,
+    mut observe: impl FnMut() -> Result<Observed, String>,
+    policy: &DenyPolicy,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+    mut sleep: impl FnMut(std::time::Duration),
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    if cancelled() {
+        return Err(cancelled_error());
+    }
+    // A denied target never waits: refuse it at once.
+    if let Some(why) = policy.check_app(&target.app_name, target.bundle_id.as_deref()) {
+        return Err(denied_error(&why));
+    }
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        let observed = observe();
+        let waiting = !wait.is_zero() && permagent_is_frontmost(&observed);
+        match pre_event_check(target, observed, policy) {
+            Ok(()) => {
+                // Cancelled while the answer was in flight: do not proceed.
+                return if cancelled() { Err(cancelled_error()) } else { Ok(()) };
+            }
+            Err(e) if !waiting => return Err(e),
+            Err(_) => {
+                if waited >= wait {
+                    return Err(format!(
+                        "focus_pending: click back to {} to continue. Permagent is in front \
+                         after your approval; the target app must be in front for the action \
+                         to run. Nothing was sent. Once {} is in front, take a fresh \
+                         desktop_tree snapshot and retry.",
+                        target.app_name, target.app_name
+                    ));
+                }
+                sleep(poll);
+                waited += poll;
+                if cancelled() {
+                    return Err(cancelled_error());
+                }
+            }
+        }
+    }
 }
 
 // ── the inspector ───────────────────────────────────────────────────────────
@@ -1844,6 +1999,210 @@ mod tests {
     }
 
     #[test]
+    fn approved_action_waits_for_the_target_to_return_to_front() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let p = DenyPolicy::default();
+        let mut calls = 0;
+        let mut slept = Duration::ZERO;
+        let r = pre_event_check_waiting(
+            &t,
+            || {
+                calls += 1;
+                Ok(if calls < 4 {
+                    seen(7, Some("ai.permagent.desktop"), Some("Permagent"))
+                } else {
+                    seen(42, Some("com.apple.TextEdit"), Some("note.txt"))
+                })
+            },
+            &p,
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |d| slept += d,
+            || false,
+        );
+        assert!(r.is_ok());
+        assert_eq!(slept, Duration::from_millis(750));
+    }
+
+    #[test]
+    fn focus_never_regained_reports_click_back_and_is_bounded() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let mut slept = Duration::ZERO;
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("ai.permagent.desktop"), Some("Permagent"))),
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |d| slept += d,
+            || false,
+        )
+        .unwrap_err();
+        assert!(e.contains("click back to TextEdit to continue"), "{e}");
+        assert!(e.contains("Nothing was sent"));
+        assert_eq!(slept, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn denied_target_refuses_at_once_even_with_permagent_in_front() {
+        let mut t = target_for(Some("com.apple.keychainaccess"), Some("x"));
+        t.app_name = "Keychain Access".into();
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("ai.permagent.desktop"), Some("Permagent"))),
+            &DenyPolicy::default(),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(250),
+            |_| panic!("must not wait"),
+            || false,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("desktop_target_denied"), "{e}");
+    }
+
+    #[test]
+    fn another_frontmost_app_does_not_wait_and_never_passes() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let mut slept = Duration::ZERO;
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("com.apple.Terminal"), Some("zsh"))),
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |d| slept += d,
+            || false,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("focus_guard_refused"), "{e}");
+        assert_eq!(slept, Duration::ZERO);
+        // An unverifiable probe refuses at once as well.
+        let e = pre_event_check_waiting(
+            &t,
+            || Err("AX timeout".into()),
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |_| panic!("must not wait"),
+            || false,
+        )
+        .unwrap_err();
+        assert!(e.contains("unverifiable"));
+    }
+
+    #[test]
+    fn a_call_without_a_fresh_approval_never_waits_and_does_not_claim_approval() {
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let e = pre_event_check_waiting(
+            &t,
+            || Ok(seen(7, Some("ai.permagent.desktop"), Some("Permagent"))),
+            &DenyPolicy::default(),
+            Duration::ZERO,
+            Duration::from_millis(250),
+            |_| panic!("must not wait"),
+            || false,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("focus_guard_refused"), "{e}");
+        assert!(!e.contains("approved") && !e.contains("approval"), "{e}");
+    }
+
+    #[test]
+    fn cancelling_during_the_wait_stops_it_even_if_the_target_comes_back() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let polls = Cell::new(0);
+        let cancel = Cell::new(false);
+        let e = pre_event_check_waiting(
+            &t,
+            || {
+                polls.set(polls.get() + 1);
+                // The owner clicks back on the 3rd read, right after cancelling.
+                Ok(if polls.get() < 3 {
+                    seen(7, Some("ai.permagent.desktop"), Some("Permagent"))
+                } else {
+                    seen(42, Some("com.apple.TextEdit"), Some("note.txt"))
+                })
+            },
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |_| {
+                if polls.get() == 2 {
+                    cancel.set(true);
+                }
+            },
+            || cancel.get(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("desktop_cancelled"), "{e}");
+        assert_eq!(polls.get(), 2, "no further reads once cancelled");
+    }
+
+    #[test]
+    fn cancel_flipping_between_the_last_read_and_the_press_still_refuses() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
+        let reads = Cell::new(0);
+        // `cancelled` is false at entry, then true once the target read is OK.
+        let e = pre_event_check_waiting(
+            &t,
+            || {
+                reads.set(reads.get() + 1);
+                Ok(seen(42, Some("com.apple.TextEdit"), Some("note.txt")))
+            },
+            &DenyPolicy::default(),
+            Duration::from_secs(10),
+            Duration::from_millis(250),
+            |_| {},
+            || reads.get() >= 1,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("desktop_cancelled"), "{e}");
+    }
+
+    #[test]
+    fn long_element_labels_are_capped_so_app_and_role_survive() {
+        let mut t = target_for(Some("com.apple.TextEdit"), Some("w"));
+        t.locator.title = Some("x".repeat(5000));
+        let d = describe_locator(&t);
+        assert!(d.contains("\"TextEdit\""), "{d}");
+        assert!(d.contains("AXButton"), "{d}");
+        assert!(d.chars().count() < 120, "{}", d.chars().count());
+        assert!(d.contains('…'));
+        // A short label is untouched.
+        t.locator.title = Some("Save".into());
+        assert!(describe_locator(&t).starts_with("\"Save\" in"));
+    }
+
+    #[test]
+    fn approval_notes_are_per_session_and_request_and_consumed_once() {
+        assert!(!take_recent_approval("s1", None));
+        assert!(!take_recent_approval("s1", Some("")));
+        assert!(!take_recent_approval("s1", Some("req-never-noted")));
+        note_approval_delivered("s1", "req-A");
+        note_approval_delivered("s1", "req-B");
+        forget_approval("s1", "req-B");
+        assert!(!take_recent_approval("s1", Some("req-B")));
+        // The same request id in another session is not this approval.
+        assert!(!take_recent_approval("s2", Some("req-A")));
+        assert!(take_recent_approval("s1", Some("req-A")));
+        assert!(!take_recent_approval("s1", Some("req-A")), "consumed once");
+        // Empty ids record and match nothing.
+        note_approval_delivered("", "req-C");
+        note_approval_delivered("s1", "");
+        assert!(!take_recent_approval("", Some("req-C")));
+        assert!(!take_recent_approval("s1", Some("")));
+        assert_eq!(APPROVAL_NOTE_TTL, std::time::Duration::from_secs(30));
+    }
+
+    #[test]
     fn pre_event_check_refuses_with_named_errors() {
         let t = target_for(Some("com.apple.TextEdit"), Some("note.txt"));
         let p = DenyPolicy::default();
@@ -1904,38 +2263,21 @@ mod tests {
     }
 
     #[test]
-    fn live_passwords_pane_is_refused_at_action_time() {
-        let mut t = target_for(Some("com.apple.systempreferences"), Some("Wi-Fi"));
-        t.app_name = "System Settings".into();
-        // The window title the snapshot saw was benign, but the pane switched:
-        // the focus guard refuses (this case is the focus guard's, not the list's).
-        let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
+    fn system_settings_is_denied_whole_at_action_time() {
+        // System Settings is a locked default deny: every pane, including a
+        // Passwords pane the snapshot did not see, is refused before focus.
+        for snapshot_title in [Some("Wi-Fi"), Some("Passwords"), None] {
+            let mut t = target_for(Some("com.apple.systempreferences"), snapshot_title);
+            t.app_name = "System Settings".into();
+            let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
+            let e = pre_event_check(&t, Ok(obs), &DenyPolicy::default()).unwrap_err();
+            assert!(e.starts_with("desktop_target_denied"), "{e}");
+        }
+        // The focus guard's own wrong-window refusal, on an ordinary app.
+        let t = target_for(Some("com.apple.TextEdit"), Some("a.txt"));
+        let obs = seen(42, Some("com.apple.TextEdit"), Some("b.txt"));
         let e = pre_event_check(&t, Ok(obs), &DenyPolicy::default()).unwrap_err();
         assert!(e.contains("wrong_window"), "{e}");
-        // The deny-list's own window rule, isolated from the focus guard: the
-        // snapshot named no window (so the guard has no title to compare) and
-        // the live pane is Passwords. Only `check_window` can refuse this; it
-        // passes the focus guard and fails without the rule.
-        let mut untitled = target_for(Some("com.apple.systempreferences"), None);
-        untitled.app_name = "System Settings".into();
-        let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
-        assert!(focus_guard::check(
-            &focus_guard::expectation_for(
-                untitled.pid,
-                untitled.bundle_id.as_deref(),
-                untitled.locator.window_title.as_deref()
-            ),
-            &obs
-        )
-        .is_ok());
-        let e = pre_event_check(&untitled, Ok(obs), &DenyPolicy::default()).unwrap_err();
-        assert!(e.starts_with("desktop_target_denied"), "{e}");
-        // And when the snapshot itself was of that pane, the deny wins.
-        let mut t2 = target_for(Some("com.apple.systempreferences"), Some("Passwords"));
-        t2.app_name = "System Settings".into();
-        let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
-        let e = pre_event_check(&t2, Ok(obs), &DenyPolicy::default()).unwrap_err();
-        assert!(e.starts_with("desktop_target_denied"), "{e}");
     }
 
     #[test]
