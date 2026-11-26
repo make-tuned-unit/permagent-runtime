@@ -6,6 +6,10 @@ import { useTheme } from '../../styles/useTheme';
 // Staged status copy so a long wait never reads as a crash (ruling
 // 2026-07-28): the label escalates with elapsed time instead of sitting on
 // three silent dots forever.
+/** Copy while the turn is parked on the owner. Never "not stuck": it IS stuck,
+ *  on the owner, and says what to do. */
+export const WAITING_FOR_OWNER_LABEL = 'Waiting for you — approve or deny above';
+
 function stageLabel(elapsed: number): string {
   if (elapsed < 6) return 'Thinking';
   if (elapsed < 18) return 'Still thinking — working through it';
@@ -17,6 +21,10 @@ export function StreamingIndicator() {
   const { colors, reduceMotion } = useTheme();
   const agentName = useCommandCenter(s => s.agentName);
   const [elapsed, setElapsed] = useState(0);
+  // A live call parked for the owner's approval: the turn is blocked on them.
+  const waitingForOwner = useCommandCenter(s => s.chatMessages.some(m => m.tool_calls?.some(
+    c => c.live === true && c.awaitingApproval === true && c.result === undefined,
+  )));
 
   useEffect(() => {
     const started = Date.now();
@@ -30,7 +38,7 @@ export function StreamingIndicator() {
         className="rounded-xl px-3.5 py-2.5 relative overflow-hidden"
         style={{ backgroundColor: colors.surface, boxShadow: colors.cardShadow }}
       >
-        {!reduceMotion && (
+        {!reduceMotion && !waitingForOwner && (
           <div
             className="absolute inset-0 opacity-[0.08]"
             style={{
@@ -48,10 +56,17 @@ export function StreamingIndicator() {
             {agentName}
           </span>
           <span className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textDim }}>
-            {stageLabel(elapsed)}
+            {waitingForOwner ? WAITING_FOR_OWNER_LABEL : stageLabel(elapsed)}
           </span>
           <div className="flex gap-1 ml-1">
-            {reduceMotion ? (
+            {waitingForOwner ? (
+              // Blocked on the owner, not busy: nothing moves.
+              <span data-testid="streaming-dots-waiting" className="flex gap-1">
+                {[0, 1, 2].map(i => (
+                  <span key={i} className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: colors.textDim }} />
+                ))}
+              </span>
+            ) : reduceMotion ? (
               // C6: under Reduce Motion the dots stop bouncing but keep
               // breathing in place (opacity only) — a busy indicator that
               // freezes reads as stuck (HIG: keep progress indicators moving).

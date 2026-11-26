@@ -48,6 +48,9 @@ export interface ToolCall {
   /** The agent has asked the owner to approve this call and it has not been
    *  answered: it is parked, not running. */
   awaitingApproval?: boolean;
+  /** What the approval gate said about the parked call: the reason it asks
+   *  (`prompt`) as the daemon wrote it. Display text, untrusted. */
+  approvalPrompt?: string;
 }
 
 /** One image from a tool result. Either the bytes (`data`, base64) or, when
@@ -2557,10 +2560,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           // A call parked for the owner's approval: the stream says so with a
           // confirmation request (or its action-required form) naming the call.
           const confirmations = new Set<string>();
+          const prompts = new Map<string, string>();
           for (const c of msg.content) {
-            const x = c as { type: string; id?: string; data?: { actionType?: string; id?: string } };
-            if (x.type === 'toolConfirmationRequest' && x.id) confirmations.add(x.id);
-            else if (x.type === 'actionRequired' && x.data?.actionType === 'toolConfirmation' && x.data.id) confirmations.add(x.data.id);
+            const x = c as { type: string; id?: string; prompt?: unknown; data?: { actionType?: string; id?: string; prompt?: unknown } };
+            if (x.type === 'toolConfirmationRequest' && x.id) {
+              confirmations.add(x.id);
+              if (typeof x.prompt === 'string' && x.prompt) prompts.set(x.id, x.prompt);
+            } else if (x.type === 'actionRequired' && x.data?.actionType === 'toolConfirmation' && x.data.id) {
+              confirmations.add(x.data.id);
+              if (typeof x.data.prompt === 'string' && x.data.prompt) prompts.set(x.data.id, x.data.prompt);
+            }
           }
           if (requests.length > 0 || responses.length > 0 || confirmations.size > 0) {
             const liveId = get()._streamingMessageId;
@@ -2579,7 +2588,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
                 }
                 if (calls && onLive && confirmations.size > 0) {
                   calls = calls.map(c => (c.id && confirmations.has(c.id) && c.live && c.result === undefined && !c.awaitingApproval
-                    ? { ...c, awaitingApproval: true } : c));
+                    ? { ...c, awaitingApproval: true, ...(prompts.has(c.id) ? { approvalPrompt: prompts.get(c.id) } : {}) } : c));
                 }
                 if (calls && responses.length > 0) {
                   calls = calls.map(c => {

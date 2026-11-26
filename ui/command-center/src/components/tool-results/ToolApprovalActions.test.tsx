@@ -1,0 +1,171 @@
+/** @vitest-environment jsdom
+ *
+ * A tool card parked for the owner's approval used to say "Approval requested"
+ * with no way to answer, while the status pill said "not stuck". The card now
+ * shows the reason and the exact action with Approve / Deny, answered through
+ * the Decision Inbox route; the pill says the turn is waiting on the owner.
+ */
+import { act } from 'react-dom/test-utils';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToolResult } from './ToolResult';
+import { ToolApprovalActions } from './ToolApprovalActions';
+import { StreamingIndicator, WAITING_FOR_OWNER_LABEL } from '../chat/StreamingIndicator';
+import type { ToolCall } from '../../lib/store';
+import type { Decision, DecisionsClient } from '../dashboard/decisions/types';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+const flush = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); };
+
+function decision(requestId: string): Decision {
+  return {
+    id: 'dec-1', kind: 'tool_approval', goal_id: null, project_id: null, tier: 2,
+    headline: 'Permagent wants to press Delete in Notes', detail: '', status: 'open',
+    payload: { request_id: requestId, tool_name: 'desktop__desktop_click', arguments: { element_id: 'e12' } },
+    rank: null, answer: null, answer_note: null, answer_choice_id: null, answer_input: null,
+    acted_by: null, created_at: '2026-11-25T00:00:00Z', resolved_at: null,
+  };
+}
+
+function fakeClient(over: Partial<Pick<DecisionsClient, 'list' | 'answer'>> = {}) {
+  const answer = vi.fn(async () => ({ kind: 'answered', decision: decision('x'), effect: null, effect_error: null }) as never);
+  const list = vi.fn(async () => ({ decisions: [decision('call-1')] }) as never);
+  return { list, answer, ...over } as Pick<DecisionsClient, 'list' | 'answer'> & { answer: typeof answer; list: typeof list };
+}
+
+const call: ToolCall = {
+  id: 'call-1', name: 'desktop__desktop_click', arguments: { element_id: 'e12' },
+  live: true, awaitingApproval: true, approvalPrompt: 'Press "Delete" in Notes: this deletes a note.',
+};
+
+const q = (id: string) => container.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement | null;
+
+describe('ToolApprovalActions', () => {
+  it('shows the reason, the exact action and Approve / Deny', async () => {
+    const client = fakeClient();
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    await flush();
+    expect(q('tool-approval-reason')!.textContent).toContain('this deletes a note');
+    expect(q('tool-approval-action')!.textContent).toContain('desktop click');
+    expect(q('tool-approval-action')!.textContent).toContain('e12');
+    expect(q('tool-approval-approve')!.disabled).toBe(false);
+    expect(q('tool-approval-deny')!.disabled).toBe(false);
+  });
+
+  it('answers through the decision route: Approve sends approve, Deny sends reject', async () => {
+    const client = fakeClient();
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    await flush();
+    await act(async () => { q('tool-approval-deny')!.click(); });
+    await flush();
+    expect(client.answer).toHaveBeenCalledTimes(1);
+    expect(client.answer).toHaveBeenCalledWith('dec-1', { answer: 'reject' });
+    expect(q('tool-approval-outcome')!.textContent).toContain('Denied');
+    expect(q('tool-approval-approve')).toBeNull();
+  });
+
+  it('repeated clicks cause exactly one answer, even Approve then Deny', async () => {
+    let release: (v: unknown) => void = () => {};
+    const client = fakeClient({ answer: vi.fn(() => new Promise(r => { release = r; })) as never });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    await flush();
+    const approve = q('tool-approval-approve')!;
+    const deny = q('tool-approval-deny')!;
+    await act(async () => { approve.click(); approve.click(); approve.click(); deny.click(); });
+    expect(client.answer).toHaveBeenCalledTimes(1);
+    expect(client.answer).toHaveBeenCalledWith('dec-1', { answer: 'approve' });
+    await act(async () => { release({ kind: 'answered', decision: decision('x'), effect: null, effect_error: null }); });
+    await flush();
+    expect(q('tool-approval-outcome')!.textContent).toContain('Approved');
+    expect(client.answer).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed answer says so and allows one more try', async () => {
+    const answer = vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ kind: 'answered', decision: decision('x'), effect: null, effect_error: null });
+    const client = fakeClient({ answer: answer as never });
+    act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+    await flush();
+    await act(async () => { q('tool-approval-approve')!.click(); });
+    await flush();
+    expect(q('tool-approval-error')!.textContent).toContain('did not go through');
+    // The shared Button holds its pending phase for at least 700 ms.
+    await act(async () => { await new Promise(r => setTimeout(r, 900)); });
+    await act(async () => { q('tool-approval-approve')!.click(); });
+    await flush();
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(q('tool-approval-outcome')!.textContent).toContain('Approved');
+  });
+
+  it('when no request is found it points to the Decision Inbox instead of dead buttons', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeClient({ list: vi.fn(async () => ({ decisions: [] }) as never) });
+      act(() => { root.render(<ToolApprovalActions call={call} client={client} />); });
+      for (let i = 0; i < 8; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(1600); }); }
+      expect(q('tool-approval-missing')!.textContent).toContain('Decision Inbox');
+      expect(q('tool-approval-approve')).toBeNull();
+      expect(client.answer).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('ToolResult wiring', () => {
+  it('a card parked for approval shows the controls; a running or finished card does not', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ isStreaming: true } as never); });
+    act(() => { root.render(<ToolResult call={call} activityId="m:call-1" />); });
+    expect(container.textContent).toContain('Approval requested');
+    expect(q('tool-approval')).not.toBeNull();
+    act(() => { root.render(<ToolResult call={{ ...call, awaitingApproval: false }} activityId="m:call-1" />); });
+    expect(q('tool-approval')).toBeNull();
+    act(() => { root.render(<ToolResult call={{ ...call, result: 'ok', success: true }} activityId="m:call-1" />); });
+    expect(q('tool-approval')).toBeNull();
+    act(() => { useCommandCenter.setState({ isStreaming: false } as never); });
+  });
+});
+
+describe('StreamingIndicator pill', () => {
+  const msg = (calls: ToolCall[]) => ({ id: 'live', role: 'assistant', content: '', timestamp: 't', tool_calls: calls });
+
+  it('says "Waiting for you" while a call is parked on approval, never "not stuck"', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    vi.useFakeTimers();
+    try {
+      act(() => { useCommandCenter.setState({ chatMessages: [msg([call])] } as never); });
+      act(() => { root.render(<StreamingIndicator />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); // past the "longer task" stage
+      expect(container.textContent).toContain(WAITING_FOR_OWNER_LABEL);
+      expect(container.textContent).toContain('approve or deny above');
+      expect(container.textContent).not.toContain('not stuck');
+      expect(container.querySelector('[data-testid="streaming-dots-waiting"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
+    }
+  });
+
+  it('keeps the staged copy when nothing is waiting on the owner', async () => {
+    const { useCommandCenter } = await import('../../lib/store');
+    act(() => { useCommandCenter.setState({ chatMessages: [msg([{ ...call, awaitingApproval: false }])] } as never); });
+    act(() => { root.render(<StreamingIndicator />); });
+    expect(container.textContent).toContain('Thinking');
+    expect(container.textContent).not.toContain('Waiting for you');
+    act(() => { useCommandCenter.setState({ chatMessages: [] } as never); });
+  });
+});
