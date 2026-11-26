@@ -68,6 +68,9 @@ pub const PROTECTED_GOAL_METADATA_KEYS: &[&str] = &[
     // once by `owner_handoff::mint_owner_handoff_goal`; the durable record is
     // the `owner_handoff_goals` row, and no agent tool may rewrite the tag.
     "owner_handoff",
+    // The security auto-patch gate record. Only `security_autopatch::write_state`
+    // may write it; a worker must not be able to mark its own fix as verified.
+    "security_fix",
     "program",
     "program_receipts",
     "program_transition",

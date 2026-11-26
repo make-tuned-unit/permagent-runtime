@@ -579,6 +579,63 @@ async fn land_approved_goal(
     land_approved_goal_with_approval(pool, goal_id, project_id, headless_auto_land, None).await
 }
 
+/// `Some(reason)` when `card` is a security fix whose gates do not clear its
+/// current head. Not a security goal: `None`.
+fn security_landing_refusal(card: &crate::cards::Card) -> Option<String> {
+    if !crate::security_autopatch::is_security_goal(&card.metadata_json) {
+        return None;
+    }
+    let head = card
+        .metadata_json
+        .pointer("/dispatch_evidence/head_commit")
+        .and_then(|v| v.as_str());
+    if crate::security_autopatch::gates_cleared_for(&card.metadata_json, head) {
+        None
+    } else {
+        Some(
+            "refused: this security fix has no passing verification record for its current \
+             commit, so nothing was merged"
+                .to_string(),
+        )
+    }
+}
+
+/// The owner declined a security fix: record the fingerprint so the Guard never
+/// pitches it again, and cancel the goal (its branch stays on disk, unmerged).
+async fn decline_security_fix(
+    pool: &Pool<Sqlite>,
+    card: &crate::cards::Card,
+    acted_by: &str,
+) -> Result<EffectResult, GuardError> {
+    if let Some(mut state) = crate::security_autopatch::state_of(&card.metadata_json) {
+        let entry = crate::security_autopatch::LedgerEntry {
+            finding_id: state.finding_id.clone(),
+            state: crate::security_autopatch::LedgerState::Rejected,
+            goal_id: Some(card.id.clone()),
+            at: chrono::Utc::now().to_rfc3339(),
+        };
+        crate::security_autopatch::record_ledger(pool, &card.project_id, &state.short_id, &entry)
+            .await
+            .map_err(GuardError::Db)?;
+        state.stage = crate::security_autopatch::Stage::Rejected;
+        crate::security_autopatch::write_state(pool, &card.id, &state)
+            .await
+            .map_err(GuardError::Db)?;
+    }
+    if goal_state(pool, &card.id).await?.as_deref() == Some("review") {
+        goal_transition::advance_goal_checked(
+            pool,
+            &card.id,
+            GoalAction::Cancel,
+            acted_by,
+            None,
+            TransitionEffects::default(),
+        )
+        .await?;
+    }
+    already_applied("security fix declined: archived, and it will not be offered again")
+}
+
 async fn park_landing_refusal(
     pool: &Pool<Sqlite>,
     card: &crate::cards::Card,
@@ -628,6 +685,12 @@ async fn land_approved_goal_with_approval(
     let Some(mut card) = crate::cards::get_card(pool, goal_id).await.ok().flatten() else {
         return (None, None);
     };
+    // A security fix lands only with a stored all-pass gate record for the very
+    // head that would merge. Defence in depth: the ship card is minted only
+    // after the gates pass, but landing does not trust that.
+    if let Some(refusal) = security_landing_refusal(&card) {
+        return (None, Some(refusal));
+    }
     let project_id = project_id.unwrap_or(card.project_id.as_str()).to_string();
     let configured_root = crate::projects::get_project_by_id_or_slug(pool, &project_id)
         .await
@@ -2512,6 +2575,9 @@ async fn reopen_refused_review(pool: &Pool<Sqlite>, decision: &Decision) {
             headline: Some(decision.headline.clone()),
             detail: Some(decision.detail.clone()),
             payload: decision.payload.clone(),
+            // The ship card is tier 2 by its action class; the copy must be too.
+            action_class: (decision.headline == crate::security_autopatch::SHIP_HEADLINE)
+                .then(|| crate::security_autopatch::SHIP_ACTION_CLASS.to_string()),
             ..Default::default()
         },
     )
@@ -2644,6 +2710,14 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             let Some(goal_id) = decision.goal_id.as_deref() else {
                 return Ok((None, None));
             };
+            if let Some(card) = crate::cards::get_card(pool, goal_id)
+                .await
+                .map_err(GuardError::Db)?
+            {
+                if let Some(refusal) = security_landing_refusal(&card) {
+                    return Err(GuardError::Denied(refusal));
+                }
+            }
             // A decision/outbox replay has no in-memory native Approved review
             // capability. It must never recreate one from PASS/Complete display
             // metadata, including after a strict landing refusal.
@@ -2928,6 +3002,15 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             let Some(goal_id) = decision.goal_id.as_deref() else {
                 return Ok((None, None));
             };
+            // A declined security fix is archived and remembered, never reworked.
+            if let Some(card) = crate::cards::get_card(pool, goal_id)
+                .await
+                .map_err(GuardError::Db)?
+            {
+                if crate::security_autopatch::is_security_goal(&card.metadata_json) {
+                    return decline_security_fix(pool, &card, &acted_by).await;
+                }
+            }
             // Option A: sending the work back stops a running owner review.
             // Spend already made is not refunded; nothing it reviewed lands
             // (its landing needs this decision still open).
@@ -4466,6 +4549,146 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    async fn security_goal(pool: &Pool<Sqlite>, gates_head: Option<&str>) -> crate::cards::Card {
+        use crate::security_autopatch as sa;
+        let card = goal_in_review(pool).await;
+        sqlx::query("UPDATE cards SET metadata_json = json_set(metadata_json, '$.tags', json('[\"security_fix\"]'), '$.dispatch_evidence.head_commit', 'h1') WHERE id = ?")
+            .bind(&card.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        let state = sa::SecurityFixState {
+            finding_id: "CWE-79:src/a.rs".into(),
+            short_id: "abcd1234".into(),
+            fingerprint: "CWE-79|src/a.rs".into(),
+            severity: "high".into(),
+            title: "Unescaped value".into(),
+            branch_alias: sa::branch_alias("abcd1234"),
+            stage: sa::Stage::Ready,
+            stage_at: String::new(),
+            retries: 0,
+            gates: gates_head.map(|h| sa::GateRecord {
+                passed: true,
+                head_commit: h.into(),
+                evaluated_at: "t".into(),
+                not_surgical: false,
+                gates: vec![],
+            }),
+            stopped_reason: None,
+            retry_context: None,
+            last_failed_head: None,
+            notified: false,
+        };
+        sa::write_state(pool, &card.id, &state).await.unwrap();
+        crate::cards::get_card(pool, &card.id).await.unwrap().unwrap()
+    }
+
+    async fn answered_review(pool: &Pool<Sqlite>, card: &crate::cards::Card, answer: &str) -> decisions::Decision {
+        let d = decisions::create_decision(
+            pool,
+            NewDecision {
+                kind: "approve_review".into(),
+                goal_id: Some(card.id.clone()),
+                project_id: Some(card.project_id.clone()),
+                headline: Some("Ship security fix?".into()),
+                detail: Some("evidence".into()),
+                payload: serde_json::json!({}),
+                action_class: Some(crate::security_autopatch::SHIP_ACTION_CLASS.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(d.tier, 2, "the ship card is owner-only");
+        decisions::answer_decision(
+            pool,
+            &d.id,
+            &DecisionAnswer { answer: answer.into(), ..Default::default() },
+            ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        decisions::get_decision(pool, &d.id).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_security_fix_without_a_passing_gate_record_never_lands() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, None).await;
+        let answered = answered_review(&pool, &card, "approve").await;
+        let proof = DecisionProof::from_answered_row(&answered).unwrap();
+        let out = apply_decision_effect(&pool, &answered, proof, "approve_review").await;
+        assert!(matches!(out, Err(GuardError::Denied(_))), "{out:?}");
+        assert_eq!(goal_state_of(&pool, &card.id).await, "review", "still in Review");
+        let (landing, note) = land_approved_goal(&pool, &card.id, None, false).await;
+        assert!(landing.is_none());
+        assert!(note.unwrap().contains("no passing verification record"));
+    }
+
+    #[tokio::test]
+    async fn a_reopened_ship_card_stays_tier_two() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("h1")).await;
+        let d = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "approve_review".into(),
+                goal_id: Some(card.id.clone()),
+                project_id: Some(card.project_id.clone()),
+                headline: Some(crate::security_autopatch::SHIP_HEADLINE.into()),
+                detail: Some("evidence".into()),
+                payload: serde_json::json!({}),
+                action_class: Some(crate::security_autopatch::SHIP_ACTION_CLASS.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        decisions::supersede_decision(&pool, &d.id, "refused once").await.unwrap();
+        reopen_refused_review(&pool, &d).await;
+        let again = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+            .await
+            .unwrap()
+            .expect("reopened");
+        assert_eq!(again.tier, 2);
+    }
+
+    #[tokio::test]
+    async fn gates_bound_to_an_older_head_do_not_clear_landing() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("older")).await;
+        assert!(security_landing_refusal(&card).is_some());
+        let card = security_goal(&pool, Some("h1")).await;
+        assert!(security_landing_refusal(&card).is_none());
+    }
+
+    #[tokio::test]
+    async fn declining_a_security_fix_archives_it_and_is_remembered() {
+        let pool = test_pool().await;
+        let card = security_goal(&pool, Some("h1")).await;
+        let answered = answered_review(&pool, &card, "reject").await;
+        let proof = DecisionProof::from_answered_row(&answered).unwrap();
+        let (effect, _) = apply_decision_effect(&pool, &answered, proof, "approve_review")
+            .await
+            .unwrap();
+        assert!(effect.unwrap().contains("will not be offered again"));
+        assert_eq!(goal_state_of(&pool, &card.id).await, "cancelled", "archived, not reworked");
+        let project = crate::projects::get_project(&pool, &card.project_id).await.unwrap().unwrap();
+        let entry = crate::security_autopatch::ledger_entry(&project.metadata_json, "abcd1234").unwrap();
+        assert_eq!(entry.state, crate::security_autopatch::LedgerState::Rejected);
+        let f = crate::security_autopatch::FindingInput {
+            id: "CWE-79:src/a.rs".into(),
+            severity: "high".into(),
+            ..Default::default()
+        };
+        assert!(crate::security_autopatch::decide_trigger(
+            &crate::security_autopatch::Settings::default(),
+            &f,
+            Some(&entry)
+        )
+        .is_err());
     }
 
     #[tokio::test]

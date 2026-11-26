@@ -1113,6 +1113,13 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
                         }
                     }
                     brief_new_findings(&pool, project, &rec.fresh).await;
+                    // A new finding earns at most one verified-fix goal.
+                    let fresh_inputs: Vec<_> = rec
+                        .fresh
+                        .iter()
+                        .map(crate::security_autopatch::finding_input)
+                        .collect();
+                    crate::security_autopatch::pitch(&pool, project, &fresh_inputs).await;
                     brief_confirmed_fixed(&pool, project, &rec.confirmed_fixed).await;
                     brief_reopened(&pool, project, &rec.reopened).await;
                     announce("available");
@@ -2278,6 +2285,47 @@ async fn wait_supervised(
                 }
             }
         }
+    }
+}
+
+/// Re-check one finding on a fix branch's worktree. The worktree sits beside
+/// the project, outside the scan roots, so the usual scope check does not
+/// apply; the egress audit and sovereign mode still do. A scan that cannot run
+/// is `ran: false`, which blocks the gate rather than passing it.
+pub(crate) async fn recheck_clear(
+    project_name: &str,
+    worktree: &std::path::Path,
+    fingerprint: &str,
+) -> permagent::security_autopatch::Recheck {
+    use permagent::security_autopatch::Recheck;
+    let not_run = |detail: &str| Recheck {
+        ran: false,
+        still_reported: false,
+        detail: detail.to_string(),
+    };
+    if permagent::sovereignty::global_sovereign_mode() {
+        return not_run("sovereign mode is on");
+    }
+    if !permagent::sovereignty::guard_outbound_egress(
+        permagent::sovereignty::EgressKind::CodeScan,
+        &strix_model(),
+        project_name,
+    )
+    .await
+    {
+        return not_run("the egress audit refused the scan");
+    }
+    match scan_project(worktree).await {
+        Ok(found) => Recheck {
+            ran: true,
+            still_reported: found.iter().any(|f| {
+                permagent::security_autopatch::fingerprint(
+                    &crate::security_autopatch::finding_input(f),
+                ) == fingerprint
+            }),
+            detail: String::new(),
+        },
+        Err(e) => not_run(&e),
     }
 }
 

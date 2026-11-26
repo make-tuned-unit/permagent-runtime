@@ -3351,6 +3351,9 @@ pub fn summarize_decision(
              unfinished work."
                 .to_string(),
         ),
+        "approve_review" if headline == crate::security_autopatch::SHIP_HEADLINE => Some(
+            "Security fix ready — tests pass, independent review approved. Ship?".to_string(),
+        ),
         "approve_review" => Some("The work is finished and waiting for your review.".to_string()),
         // No persona name in these: the agent's name is per-user
         // (`PrimaryPersona::display_name()`), and the sentences read fine

@@ -2090,6 +2090,17 @@ impl ExternalCliEngine {
             cleanup.created = true;
             cleanup.baseline = Some(baseline.clone());
         }
+        // A security fix is never published by the completion path: it reaches
+        // the owner as a local branch and ships only through the ship card.
+        if let (Some(goal_id), Ok(pool)) =
+            (task.goal_id.as_deref(), self.session_manager.pool_clone().await)
+        {
+            if let Ok(Some(card)) = crate::cards::get_card(&pool, goal_id).await {
+                if crate::security_autopatch::is_security_goal(&card.metadata_json) {
+                    mark_no_push(&worktree).await?;
+                }
+            }
+        }
 
         // Fix (#523): install the work-base capture hooks BEFORE the worker runs,
         // so the parent of its first commit (its true fork point) is recorded the
@@ -3877,7 +3888,40 @@ fn resolve_push_branch(run_id: &str, head_branch: &str) -> Result<String, String
 /// review-in-worktree; it never fails the goal and never bypasses the scan.
 /// A worktree left on any branch other than the run's own (see
 /// [`resolve_push_branch`]) is refused outright — no fallback name, no push.
+/// Write the no-push marker into a worktree's git dir. Fails closed: if the
+/// marker cannot be written the worker is not started.
+pub(crate) async fn mark_no_push(worktree: &Path) -> Result<(), String> {
+    let dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"])
+        .await
+        .trim()
+        .to_string();
+    if dir.is_empty() {
+        return Err("could not find the worktree's git directory to mark it unpublishable".into());
+    }
+    std::fs::write(
+        Path::new(&dir).join(crate::security_autopatch::NO_PUSH_MARKER),
+        b"security fix: never push\n",
+    )
+    .map_err(|e| format!("could not mark the security worktree unpublishable: {e}"))
+}
+
+async fn is_marked_no_push(worktree: &Path) -> bool {
+    let dir = git_text(worktree, &["rev-parse", "--absolute-git-dir"]).await;
+    let dir = dir.trim();
+    !dir.is_empty()
+        && Path::new(dir)
+            .join(crate::security_autopatch::NO_PUSH_MARKER)
+            .exists()
+}
+
 pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
+    if is_marked_no_push(worktree).await {
+        tracing::info!(
+            worktree = %worktree.display(),
+            "security fix worktree: completion path does not publish it"
+        );
+        return;
+    }
     let range = format!("{}..HEAD", baseline);
     let committed = git_text(worktree, &["rev-list", "--count", &range])
         .await
@@ -7701,6 +7745,23 @@ mod tests {
         assert!(main_error.contains(run_id));
         assert!(main_error.contains("`main`"));
         assert!(resolve_push_branch(run_id, "goal/another-run").is_err());
+    }
+
+    /// A security-fix worktree carries the no-push marker: the completion path
+    /// leaves its commits local, so the fix is never published before the tap.
+    #[tokio::test]
+    async fn push_clean_work_never_publishes_a_security_fix_worktree() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let wt = create_goal_worktree(&repo, &baseline, "secfix-nopush")
+            .await
+            .unwrap();
+        mark_no_push(&wt).await.unwrap();
+        commit_in_worktree(&wt, "fix.txt");
+        push_clean_work(&wt, &baseline).await;
+        let goal_ref = "refs/heads/goal/secfix-nopush";
+        let tip = String::from_utf8(git(&repo, &["ls-remote", "origin", goal_ref]).stdout).unwrap();
+        assert!(tip.trim().is_empty(), "a security fix must not be pushed: {tip}");
     }
 
     /// After a clean scan, Permagent's own push (no blocking env) publishes

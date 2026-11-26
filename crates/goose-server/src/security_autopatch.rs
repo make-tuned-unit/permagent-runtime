@@ -1,0 +1,1155 @@
+//! Security finding -> verified fix -> one tap to ship: the daemon half.
+//!
+//! The policy (what earns a goal, what the worker is told, which gates must
+//! pass) is `permagent::security_autopatch`. This module wires it to the
+//! Guard's sweep and to the goal board, runs the gates that need a process,
+//! and mints the ship card. It adds no merge or push path: the ship card is an
+//! ordinary `approve_review` decision, so approval lands through the project's
+//! existing landing path.
+
+use crate::state::AppState;
+use async_trait::async_trait;
+use permagent::security_autopatch as sa;
+use sa::{DiffStats, FindingInput, GateInputs, NewTestEvidence, Recheck, TestRun};
+use serde_json::{json, Value};
+use sqlx::{Pool, Sqlite};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+const TICK: Duration = Duration::from_secs(60);
+const TEST_TIMEOUT: Duration = Duration::from_secs(25 * 60);
+/// A goal that has not left Ready (paused, no worker, spend stop) is said out
+/// loud after this long.
+const WAITING_AFTER_MINUTES: i64 = 30;
+/// A worker that has run this long without finishing is called stuck.
+const STUCK_AFTER_HOURS: i64 = 4;
+/// Review reached, but the verifier never produced a verdict.
+const VERDICT_WAIT_MINUTES: i64 = 45;
+
+// ── Gate runner ────────────────────────────────────────────────────────────
+
+/// Everything that needs a process. Stubbed in tests; the real one never runs
+/// a coding agent, only the project's own test command, git and the Guard.
+#[async_trait]
+pub trait GateRunner: Send + Sync {
+    async fn run_tests(&self, project_meta: &Value, worktree: &Path) -> Option<TestRun>;
+    /// Run the suite on `base` with only the branch's test files overlaid.
+    async fn tests_fail_on_base(
+        &self,
+        project_meta: &Value,
+        worktree: &Path,
+        base: &str,
+        head: &str,
+        test_files: &[String],
+    ) -> Option<bool>;
+    async fn changed_files(&self, worktree: &Path, base: &str, head: &str) -> Option<Vec<String>>;
+    async fn diff_stats(&self, worktree: &Path, base: &str, head: &str) -> Option<DiffStats>;
+    async fn recheck(&self, project_name: &str, worktree: &Path, fingerprint: &str) -> Recheck;
+    /// A local branch name for the fix. Never pushed.
+    async fn alias_branch(&self, worktree: &Path, alias: &str, head: &str) -> Result<(), String>;
+}
+
+pub struct LiveRunner;
+
+fn looks_like_test(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.contains("/tests/")
+        || p.starts_with("tests/")
+        || p.contains("/test/")
+        || p.starts_with("test/")
+        || p.contains("__tests__")
+        || p.contains(".test.")
+        || p.contains(".spec.")
+        || p.contains("_test.")
+        || p.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
+}
+
+fn test_command(project_meta: &Value, dir: &Path) -> Option<String> {
+    if let Some(c) = project_meta.get("test_command").and_then(Value::as_str) {
+        if !c.trim().is_empty() {
+            return Some(c.trim().to_string());
+        }
+    }
+    if dir.join("Cargo.toml").exists() {
+        Some("cargo test".into())
+    } else if dir.join("package.json").exists() {
+        Some("npm test --silent".into())
+    } else if dir.join("pyproject.toml").exists() || dir.join("pytest.ini").exists() {
+        Some("python -m pytest -q".into())
+    } else {
+        None
+    }
+}
+
+/// Run branch code the way a goal worker's shell runs: a scrubbed environment,
+/// and the existing no-outbound-network sandbox when the platform has one.
+fn gate_command(dir: &Path, cmd: &str) -> tokio::process::Command {
+    use permagent::agents::platform_extensions::developer::shell;
+    let mut c = match (cfg!(target_os = "macos"), Path::new("/usr/bin/sandbox-exec").exists()) {
+        (true, true) => {
+            let mut c = tokio::process::Command::new("/usr/bin/sandbox-exec");
+            c.args(["-p", shell::NETWORK_FENCE_PROFILE, "/bin/sh", "-c", cmd]);
+            c
+        }
+        _ => {
+            let mut c = tokio::process::Command::new("/bin/sh");
+            c.arg("-c").arg(cmd);
+            c
+        }
+    };
+    c.current_dir(dir)
+        .env_clear()
+        .envs(sa::gate_env(std::env::vars()))
+        .kill_on_drop(true);
+    c
+}
+
+async fn sh(dir: &Path, cmd: &str, limit: Duration) -> Option<(bool, String)> {
+    let out = tokio::time::timeout(limit, gate_command(dir, cmd).output()).await.ok()?.ok()?;
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    let tail: String = text.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+    Some((out.status.success(), tail))
+}
+
+async fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .await
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[async_trait]
+impl GateRunner for LiveRunner {
+    async fn run_tests(&self, project_meta: &Value, worktree: &Path) -> Option<TestRun> {
+        let cmd = test_command(project_meta, worktree)?;
+        let (passed, tail) = sh(worktree, &cmd, TEST_TIMEOUT).await?;
+        Some(TestRun {
+            passed,
+            command: cmd,
+            summary: tail,
+        })
+    }
+
+    async fn tests_fail_on_base(
+        &self,
+        project_meta: &Value,
+        worktree: &Path,
+        base: &str,
+        head: &str,
+        test_files: &[String],
+    ) -> Option<bool> {
+        let tmp = worktree
+            .parent()?
+            .join(format!(".secfix-base-{}", &head[..head.len().min(10)]));
+        let tmp_s = tmp.to_str()?.to_string();
+        // A crash can leave the directory behind; clear it or the add fails forever.
+        let _ = git(worktree, &["worktree", "remove", "--force", &tmp_s]).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+        git(worktree, &["worktree", "prune"]).await;
+        git(worktree, &["worktree", "add", "--detach", &tmp_s, base]).await?;
+        let result = async {
+            let mut args = vec!["checkout", head, "--"];
+            args.extend(test_files.iter().map(String::as_str));
+            git(&tmp, &args).await?;
+            // Only the new tests: a suite that is already red on the base must
+            // not let a test look like it proves the fix.
+            let full = test_command(project_meta, &tmp)?;
+            let cmd = sa::targeted_test_command(&full, test_files)?;
+            let (passed, _) = sh(&tmp, &cmd, TEST_TIMEOUT).await?;
+            Some(!passed)
+        }
+        .await;
+        let _ = git(worktree, &["worktree", "remove", "--force", &tmp_s]).await;
+        result
+    }
+
+    async fn changed_files(&self, worktree: &Path, base: &str, head: &str) -> Option<Vec<String>> {
+        let out = git(
+            worktree,
+            &["diff", "--name-only", &format!("{base}..{head}")],
+        )
+        .await?;
+        Some(
+            out.lines()
+                .map(str::to_string)
+                .filter(|l| !l.is_empty())
+                .collect(),
+        )
+    }
+
+    async fn diff_stats(&self, worktree: &Path, base: &str, head: &str) -> Option<DiffStats> {
+        let out = git(worktree, &["diff", "--numstat", &format!("{base}..{head}")]).await?;
+        let mut s = DiffStats::default();
+        for l in out.lines() {
+            let mut it = l.split_whitespace();
+            let (a, d) = (it.next()?, it.next()?);
+            s.files += 1;
+            s.lines += a.parse::<usize>().unwrap_or(0) + d.parse::<usize>().unwrap_or(0);
+        }
+        Some(s)
+    }
+
+    async fn recheck(&self, project_name: &str, worktree: &Path, fingerprint: &str) -> Recheck {
+        crate::strix::recheck_clear(project_name, worktree, fingerprint).await
+    }
+
+    async fn alias_branch(&self, worktree: &Path, alias: &str, head: &str) -> Result<(), String> {
+        git(worktree, &["branch", "-f", alias, head])
+            .await
+            .map(|_| ())
+            .ok_or_else(|| format!("could not create the local branch {alias}"))
+    }
+}
+
+// ── Trigger ────────────────────────────────────────────────────────────────
+
+pub fn finding_input(f: &crate::strix::Finding) -> FindingInput {
+    FindingInput {
+        id: f.id.clone(),
+        title: f.title.clone(),
+        severity: f.severity.clone(),
+        cwe: f.cwe.clone(),
+        location: f.location.clone(),
+        remediation: f.remediation.clone(),
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PitchSummary {
+    pub created: Vec<String>,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// A scan reported these findings as NEW. Create at most one fix goal per
+/// finding, never for an excluded project, never again for one handled.
+pub async fn pitch(
+    pool: &Pool<Sqlite>,
+    project: &permagent::projects::Project,
+    fresh: &[FindingInput],
+) -> PitchSummary {
+    let mut summary = PitchSummary::default();
+    let settings = sa::Settings::from_project_meta(&project.metadata_json);
+    for f in fresh {
+        let short = sa::short_id(f);
+        // Re-read each time: an earlier finding in this batch may share a file.
+        let meta = match permagent::projects::get_project(pool, &project.id).await {
+            Ok(Some(p)) => p.metadata_json,
+            _ => project.metadata_json.clone(),
+        };
+        let ledger = sa::ledger_entry(&meta, &short);
+        if sa::decide_trigger(&settings, f, ledger.as_ref()).is_err() {
+            summary.skipped += 1;
+            continue;
+        }
+        match create_goal(pool, project, f, &settings).await {
+            Ok(id) => summary.created.push(id),
+            Err(e) => {
+                summary.failed += 1;
+                tracing::warn!(target: "permagentd::security_autopatch", project = %project.name, "could not create the fix goal: {e}");
+                permagent::agent_health::record(
+                    pool,
+                    permagent::strix::STRIX_FEATURE_ID,
+                    permagent::agent_health::Outcome::failed_from(&format!(
+                        "security fix goal not created: {e}"
+                    )),
+                )
+                .await;
+            }
+        }
+    }
+    summary
+}
+
+async fn create_goal(
+    pool: &Pool<Sqlite>,
+    project: &permagent::projects::Project,
+    f: &FindingInput,
+    settings: &sa::Settings,
+) -> Result<String, String> {
+    let short = sa::short_id(f);
+    let card = permagent::goal_transition::insert_roadmap_goal(
+        pool,
+        &project.id,
+        permagent::goal_transition::NewRoadmapGoal {
+            title: sa::goal_title(f),
+            description: Some(sa::task_description(f, settings)),
+            acceptance_criteria: sa::acceptance_criteria(),
+            tags: vec![sa::GOAL_TAG.to_string()],
+            depends_on: vec![],
+        },
+        permagent::decisions::ACTOR_SYSTEM,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let state = sa::SecurityFixState {
+        finding_id: f.id.clone(),
+        short_id: short.clone(),
+        fingerprint: sa::fingerprint(f),
+        severity: f.severity.clone(),
+        title: f
+            .title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect(),
+        branch_alias: sa::branch_alias(&short),
+        stage: sa::Stage::Created,
+        stage_at: chrono::Utc::now().to_rfc3339(),
+        retries: 0,
+        gates: None,
+        stopped_reason: None,
+        retry_context: None,
+        last_failed_head: None,
+        notified: false,
+    };
+    sa::write_state(pool, &card.id, &state).await?;
+    // The one retry the pipeline owns: the verifier's own rework budget is one.
+    permagent::cards::merge_card_metadata(pool, &card.id, json!({ "refinement_budget": 1 }), false)
+        .await
+        .map_err(|e| e.to_string())?;
+    sa::record_ledger(
+        pool,
+        &project.id,
+        &short,
+        &sa::LedgerEntry {
+            finding_id: f.id.clone(),
+            state: sa::LedgerState::Pitched,
+            goal_id: Some(card.id.clone()),
+            at: chrono::Utc::now().to_rfc3339(),
+        },
+    )
+    .await?;
+    if let Some(card) = permagent::cards::get_card(pool, &card.id)
+        .await
+        .ok()
+        .flatten()
+    {
+        // Same arbiter as every other trigger: pause, spend and column gates apply.
+        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+            pool,
+            &project.id,
+            &card,
+        )
+        .await;
+    }
+    Ok(card.id)
+}
+
+// ── Pipeline ───────────────────────────────────────────────────────────────
+
+static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct FlightGuard(String);
+impl FlightGuard {
+    fn take(id: &str) -> Option<Self> {
+        IN_FLIGHT
+            .lock()
+            .ok()?
+            .insert(id.to_string())
+            .then(|| FlightGuard(id.to_string()))
+    }
+}
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut s) = IN_FLIGHT.lock() {
+            s.remove(&self.0);
+        }
+    }
+}
+
+fn minutes_since(stamp: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(stamp)
+        .map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes())
+        .unwrap_or(0)
+}
+
+async fn set_stage(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    st: &mut sa::SecurityFixState,
+    stage: sa::Stage,
+) {
+    if st.stage != stage {
+        st.stage = stage;
+        st.stage_at = chrono::Utc::now().to_rfc3339();
+        st.notified = false;
+    }
+    if let Err(e) = sa::write_state(pool, card_id, st).await {
+        tracing::warn!(target: "permagentd::security_autopatch", card_id, "stage not recorded: {e}");
+    }
+}
+
+async fn tell_owner(
+    pool: &Pool<Sqlite>,
+    card: &permagent::cards::Card,
+    summary: String,
+    detail: String,
+) {
+    permagent::briefings::file_briefing(
+        pool,
+        permagent::briefings::NewBriefing {
+            from_agent: permagent::strix::STRIX_FEATURE_ID.to_string(),
+            kind: "security_fix_stopped".to_string(),
+            severity: permagent::briefings::Severity::Attention,
+            summary,
+            detail: Some(detail),
+            ref_kind: Some("project".to_string()),
+            ref_id: Some(card.project_id.clone()),
+        },
+    )
+    .await;
+}
+
+/// Stop, once: stage, ledger, briefing and a failed health outcome on the Guard.
+async fn stop(
+    pool: &Pool<Sqlite>,
+    card: &permagent::cards::Card,
+    st: &mut sa::SecurityFixState,
+    reason: String,
+) {
+    st.stopped_reason = Some(reason.clone());
+    let first = st.stage != sa::Stage::Failed;
+    set_stage(pool, &card.id, st, sa::Stage::Failed).await;
+    if !first {
+        return;
+    }
+    let _ = sa::record_ledger(
+        pool,
+        &card.project_id,
+        &st.short_id,
+        &sa::LedgerEntry {
+            finding_id: st.finding_id.clone(),
+            state: sa::LedgerState::Failed,
+            goal_id: Some(card.id.clone()),
+            at: chrono::Utc::now().to_rfc3339(),
+        },
+    )
+    .await;
+    permagent::agent_health::record(
+        pool,
+        permagent::strix::STRIX_FEATURE_ID,
+        permagent::agent_health::Outcome::failed_from(&format!("security fix stopped: {reason}")),
+    )
+    .await;
+    tell_owner(
+        pool,
+        card,
+        format!("Security fix stopped: {}", st.title),
+        format!("{reason} Nothing was merged or pushed. The finding is still open on the project's Overview."),
+    )
+    .await;
+}
+
+/// One pass over one security goal. Idempotent: every branch checks the stage.
+pub async fn advance(pool: &Pool<Sqlite>, runner: &dyn GateRunner, card_id: &str) {
+    let Some(_flight) = FlightGuard::take(card_id) else {
+        return;
+    };
+    let Ok(Some(card)) = permagent::cards::get_card(pool, card_id).await else {
+        return;
+    };
+    let Some(mut st) = sa::state_of(&card.metadata_json) else {
+        return;
+    };
+    let goal_state = card
+        .metadata_json
+        .get("goal_state")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    match goal_state.as_str() {
+        "triage" | "ready" => waiting(pool, &card, &mut st).await,
+        "in_progress" => {
+            if matches!(
+                st.stage,
+                sa::Stage::Created | sa::Stage::Retrying | sa::Stage::Verifying
+            ) {
+                set_stage(pool, &card.id, &mut st, sa::Stage::Working).await;
+            } else if st.stage == sa::Stage::Working
+                && !st.notified
+                && minutes_since(&st.stage_at) > STUCK_AFTER_HOURS * 60
+            {
+                st.notified = true;
+                set_stage(pool, &card.id, &mut st, sa::Stage::Working).await;
+                permagent::agent_health::record(
+                    pool,
+                    permagent::strix::STRIX_FEATURE_ID,
+                    permagent::agent_health::Outcome::failed_from(
+                        "security fix is stuck: the worker has run for hours without finishing",
+                    ),
+                )
+                .await;
+                tell_owner(pool, &card, format!("Security fix looks stuck: {}", st.title), "The coding agent has been working for hours without finishing. Nothing was merged.".into()).await;
+            }
+        }
+        "review" => review(pool, runner, &card, &mut st).await,
+        "failed" => {
+            let why = card
+                .metadata_json
+                .get("last_error")
+                .and_then(Value::as_str)
+                .unwrap_or(
+                    "the worker and its one retry did not produce a fix that passes the checks.",
+                );
+            let message = format!(
+                "The automatic fix for \"{}\" did not pass after a second try: {why}",
+                st.title
+            );
+            stop(pool, &card, &mut st, message).await;
+        }
+        "complete" if st.stage != sa::Stage::Shipped => {
+            set_stage(pool, &card.id, &mut st, sa::Stage::Shipped).await;
+            let _ = sa::record_ledger(
+                pool,
+                &card.project_id,
+                &st.short_id,
+                &sa::LedgerEntry {
+                    finding_id: st.finding_id.clone(),
+                    state: sa::LedgerState::Shipped,
+                    goal_id: Some(card.id.clone()),
+                    at: chrono::Utc::now().to_rfc3339(),
+                },
+            )
+            .await;
+        }
+        "cancelled" if st.stage != sa::Stage::Rejected => {
+            // Cancelled from the board is as final as declining the card.
+            set_stage(pool, &card.id, &mut st, sa::Stage::Rejected).await;
+            let _ = sa::record_ledger(
+                pool,
+                &card.project_id,
+                &st.short_id,
+                &sa::LedgerEntry {
+                    finding_id: st.finding_id.clone(),
+                    state: sa::LedgerState::Rejected,
+                    goal_id: Some(card.id.clone()),
+                    at: chrono::Utc::now().to_rfc3339(),
+                },
+            )
+            .await;
+        }
+        _ => {}
+    }
+}
+
+async fn waiting(
+    pool: &Pool<Sqlite>,
+    card: &permagent::cards::Card,
+    st: &mut sa::SecurityFixState,
+) {
+    // Keep nudging the one dispatch arbiter; it applies pause and spend rules.
+    permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+        pool,
+        &card.project_id,
+        card,
+    )
+    .await;
+    if st.notified || minutes_since(&st.stage_at) < WAITING_AFTER_MINUTES {
+        return;
+    }
+    let paused = permagent::projects::list_tags(pool, &card.project_id)
+        .await
+        .map(|t| t.iter().any(|x| x == "roadmap_paused"))
+        .unwrap_or(false);
+    let why = if paused {
+        "waiting: this project's roadmap is paused"
+    } else {
+        "waiting: no coding agent (Claude Code or Codex) has been able to start it"
+    };
+    st.notified = true;
+    let stage = st.stage;
+    set_stage(pool, &card.id, st, stage).await;
+    permagent::agent_health::record(
+        pool,
+        permagent::strix::STRIX_FEATURE_ID,
+        permagent::agent_health::Outcome::failed_from(why),
+    )
+    .await;
+    tell_owner(
+        pool,
+        card,
+        format!("Security fix is waiting: {}", st.title),
+        format!("{why}. It will start by itself as soon as it can."),
+    )
+    .await;
+}
+
+/// A verdict counts only for the head it was produced for. A verdict that
+/// names no head (written before heads were recorded) is treated as stale.
+pub fn verdict_is_for_head(verdict: &Value, head: Option<&str>) -> bool {
+    match (verdict.get("head_commit").and_then(Value::as_str), head) {
+        (Some(v), Some(h)) => v == h,
+        _ => false,
+    }
+}
+
+/// Does the worker's report explain a change larger than the bound?
+pub fn explains_size(report: &str) -> bool {
+    let lower = report.to_ascii_lowercase();
+    lower
+        .find("why this is larger")
+        .map(|i| {
+            report[i..]
+                .lines()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim()
+                .chars()
+                .count()
+                >= 40
+        })
+        .unwrap_or(false)
+}
+
+fn review_input(verdict: &Value) -> Option<sa::ReviewInput> {
+    let ir = verdict.get("independent_review")?;
+    let decision = ir.get("decision").and_then(Value::as_str).unwrap_or("");
+    let status = verdict.get("status").and_then(Value::as_str).unwrap_or("");
+    let reviewer = ir
+        .pointer("/reviewer/model")
+        .or_else(|| ir.get("reviewer"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(sa::ReviewInput {
+        approved: decision == "passed" && status == "pass",
+        cross_family: ir
+            .get("cross_family")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        reviewer,
+        reason: ir
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or(decision)
+            .to_string(),
+    })
+}
+
+async fn review(
+    pool: &Pool<Sqlite>,
+    runner: &dyn GateRunner,
+    card: &permagent::cards::Card,
+    st: &mut sa::SecurityFixState,
+) {
+    if matches!(
+        st.stage,
+        sa::Stage::Ready | sa::Stage::Failed | sa::Stage::Shipped | sa::Stage::Rejected
+    ) {
+        return;
+    }
+    let ev = card
+        .metadata_json
+        .get("dispatch_evidence")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let verdict = ev.get("verdict").cloned().unwrap_or(Value::Null);
+    if st.stage != sa::Stage::Verifying {
+        set_stage(pool, &card.id, st, sa::Stage::Verifying).await;
+    }
+    if verdict.is_null() {
+        if minutes_since(&st.stage_at) > VERDICT_WAIT_MINUTES {
+            stop(
+                pool,
+                card,
+                st,
+                "The independent check never finished, so the fix was not offered to you.".into(),
+            )
+            .await;
+        }
+        return;
+    }
+    let s = |k: &str| ev.get(k).and_then(Value::as_str).map(str::to_string);
+    if !verdict_is_for_head(&verdict, s("head_commit").as_deref()) {
+        // A verdict for another commit (the round before a retry) proves nothing
+        // about this one. Wait for the verifier to run again.
+        if minutes_since(&st.stage_at) > VERDICT_WAIT_MINUTES {
+            stop(pool, card, st, "The independent check never finished for the final commit, so the fix was not offered to you.".into()).await;
+        }
+        return;
+    }
+    let (Some(wt), Some(head)) = (s("worktree_path"), s("head_commit")) else {
+        stop(pool, card, st, "The worker left no commit to check.".into()).await;
+        return;
+    };
+    let base = s("work_base_commit")
+        .or_else(|| s("baseline_commit"))
+        .unwrap_or_default();
+    if st.last_failed_head.as_deref() == Some(head.as_str()) {
+        stop(pool, card, st, "The retry added no new commit.".into()).await;
+        return;
+    }
+    let project = permagent::projects::get_project(pool, &card.project_id)
+        .await
+        .ok()
+        .flatten();
+    let pmeta = project
+        .as_ref()
+        .map(|p| p.metadata_json.clone())
+        .unwrap_or(Value::Null);
+    let pname = project.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+    let settings = sa::Settings::from_project_meta(&pmeta);
+    let wt = PathBuf::from(wt);
+
+    let mut inputs = GateInputs {
+        review: review_input(&verdict),
+        ..Default::default()
+    };
+    inputs.tests = runner.run_tests(&pmeta, &wt).await;
+    inputs.diff = runner.diff_stats(&wt, &base, &head).await;
+    inputs.size_explanation = ev
+        .get("worker_summary")
+        .and_then(Value::as_str)
+        .is_some_and(explains_size);
+    if let Some(files) = runner.changed_files(&wt, &base, &head).await {
+        let test_files: Vec<String> = files.into_iter().filter(|f| looks_like_test(f)).collect();
+        let on_branch = inputs.tests.as_ref().map(|t| t.passed);
+        let fails = if test_files.is_empty() {
+            None
+        } else {
+            runner
+                .tests_fail_on_base(&pmeta, &wt, &base, &head, &test_files)
+                .await
+        };
+        inputs.new_test = Some(NewTestEvidence {
+            test_files,
+            fails_on_base: fails,
+            passes_on_branch: on_branch,
+        });
+    }
+    inputs.recheck = Some(runner.recheck(&pname, &wt, &st.fingerprint).await);
+
+    let report = sa::evaluate_gates(&settings, &inputs);
+    let record = sa::GateRecord {
+        passed: report.passed,
+        head_commit: head.clone(),
+        evaluated_at: chrono::Utc::now().to_rfc3339(),
+        not_surgical: report.not_surgical,
+        gates: report.gates.clone(),
+    };
+    st.gates = Some(record);
+
+    if report.passed {
+        if let Err(e) = runner.alias_branch(&wt, &st.branch_alias, &head).await {
+            tracing::warn!(target: "permagentd::security_autopatch", "{e}");
+        }
+        let worker = card
+            .metadata_json
+            .get("worker_key")
+            .and_then(Value::as_str)
+            .unwrap_or("the coding agent")
+            .to_string();
+        mint_ship_card(pool, card, st, &report, inputs.diff, &worker).await;
+        return;
+    }
+
+    st.last_failed_head = Some(head);
+    st.retry_context = Some(sa::retry_instruction(&report));
+    match permagent::goal_refinement::apply(
+        pool,
+        &card.id,
+        &card.project_id,
+        &card.title,
+        &card.metadata_json,
+        &sa::retry_instruction(&report),
+        1,
+    )
+    .await
+    {
+        Ok(permagent::goal_refinement::Applied::Requeued { .. }) => {
+            st.retries += 1;
+            set_stage(pool, &card.id, st, sa::Stage::Retrying).await;
+            if let Ok(Some(c)) = permagent::cards::get_card(pool, &card.id).await {
+                permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(pool, &card.project_id, &c).await;
+            }
+        }
+        _ => {
+            let msg = sa::stopped_message(&st.title, &report);
+            stop(pool, card, st, msg).await;
+        }
+    }
+}
+
+async fn mint_ship_card(
+    pool: &Pool<Sqlite>,
+    card: &permagent::cards::Card,
+    st: &mut sa::SecurityFixState,
+    report: &sa::GateReport,
+    diff: Option<DiffStats>,
+    worker: &str,
+) {
+    if permagent::decisions::find_open_decision_for_goal(pool, &card.id, "approve_review")
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        set_stage(pool, &card.id, st, sa::Stage::Ready).await;
+        return;
+    }
+    let made = permagent::decisions::create_decision(
+        pool,
+        permagent::decisions::NewDecision {
+            kind: "approve_review".to_string(),
+            goal_id: Some(card.id.clone()),
+            project_id: Some(card.project_id.clone()),
+            headline: Some(sa::SHIP_HEADLINE.to_string()),
+            detail: Some(sa::ship_detail(st, report, diff, worker)),
+            payload: json!({ "completion_check": report.gates.iter().map(|g| format!("{}: {}", g.name, g.detail)).collect::<Vec<_>>().join("; ") }),
+            // Not a seeded class: resolves fail-closed to tier 2, the owner alone.
+            action_class: Some(sa::SHIP_ACTION_CLASS.to_string()),
+            ..Default::default()
+        },
+    )
+    .await;
+    match made {
+        Ok(_) => {
+            set_stage(pool, &card.id, st, sa::Stage::Ready).await;
+            permagent::agent_health::record(
+                pool,
+                permagent::strix::STRIX_FEATURE_ID,
+                permagent::agent_health::Outcome::Produced {
+                    artifact: "security fix",
+                },
+            )
+            .await;
+        }
+        Err(e) => {
+            stop(
+                pool,
+                card,
+                st,
+                format!("The fix passed its checks but the ship card could not be created: {e}"),
+            )
+            .await
+        }
+    }
+}
+
+/// One tick: every live security goal, in order.
+pub async fn tick(pool: &Pool<Sqlite>, runner: &dyn GateRunner) {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM cards WHERE card_type='goal' AND archived_at IS NULL \
+         AND json_extract(metadata_json,'$.security_fix') IS NOT NULL \
+         AND COALESCE(json_extract(metadata_json,'$.security_fix.stage'),'') NOT IN ('shipped','rejected','failed') \
+         ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for id in ids {
+        advance(pool, runner, &id).await;
+    }
+}
+
+pub fn spawn(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(TICK).await;
+            if let Ok(pool) = state.session_manager().pool_clone().await {
+                tick(&pool, &LiveRunner).await;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Stub {
+        tests_pass: bool,
+        fails_on_base: Option<bool>,
+        files: Vec<String>,
+        stats: Option<DiffStats>,
+        recheck_clear: bool,
+        aliased: AtomicUsize,
+    }
+
+    impl Stub {
+        fn good() -> Self {
+            Stub {
+                tests_pass: true,
+                fails_on_base: Some(true),
+                files: vec!["src/a.rs".into(), "tests/a_test.rs".into()],
+                stats: Some(DiffStats { files: 2, lines: 30 }),
+                recheck_clear: true,
+                aliased: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl GateRunner for Stub {
+        async fn run_tests(&self, _: &Value, _: &Path) -> Option<TestRun> {
+            Some(TestRun { passed: self.tests_pass, command: "stub test".into(), summary: "stub".into() })
+        }
+        async fn tests_fail_on_base(&self, _: &Value, _: &Path, _: &str, _: &str, _: &[String]) -> Option<bool> {
+            self.fails_on_base
+        }
+        async fn changed_files(&self, _: &Path, _: &str, _: &str) -> Option<Vec<String>> {
+            Some(self.files.clone())
+        }
+        async fn diff_stats(&self, _: &Path, _: &str, _: &str) -> Option<DiffStats> {
+            self.stats
+        }
+        async fn recheck(&self, _: &str, _: &Path, _: &str) -> Recheck {
+            Recheck { ran: true, still_reported: !self.recheck_clear, detail: String::new() }
+        }
+        async fn alias_branch(&self, _: &Path, _: &str, _: &str) -> Result<(), String> {
+            self.aliased.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    async fn pool() -> Pool<Sqlite> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool).await.unwrap();
+        permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
+        permagent::agent_health::apply_schema(&pool).await.unwrap();
+        pool
+    }
+
+    async fn project(pool: &Pool<Sqlite>, name: &str, meta: Value) -> permagent::projects::Project {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let p = permagent::projects::create_project(
+            pool,
+            permagent::projects::CreateProject {
+                name: name.into(),
+                root_path: Some(dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        if !meta.is_null() {
+            permagent::projects::update_project(
+                pool,
+                &p.id,
+                permagent::projects::UpdateProject { metadata_json: Some(meta), ..Default::default() },
+            )
+            .await
+            .unwrap();
+        }
+        permagent::projects::get_project(pool, &p.id).await.unwrap().unwrap()
+    }
+
+    fn finding(id: &str, sev: &str, loc: &str) -> FindingInput {
+        FindingInput {
+            id: id.into(),
+            title: "Unescaped value in a template".into(),
+            severity: sev.into(),
+            cwe: Some("CWE-79".into()),
+            location: Some(loc.into()),
+            remediation: None,
+        }
+    }
+
+    async fn goal_count(pool: &Pool<Sqlite>) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM cards WHERE card_type='goal'").fetch_one(pool).await.unwrap()
+    }
+
+    /// Put a freshly pitched goal in Review with the worker's evidence and a
+    /// verifier verdict, as the completion path and verifier would.
+    async fn into_review(pool: &Pool<Sqlite>, card_id: &str, head: &str, review_passed: bool) {
+        let ev = json!({
+            "worktree_path": "/nonexistent/secfix", "baseline_commit": "base0", "work_base_commit": "base0",
+            "head_commit": head, "commits": ["x fix"],
+            "worker_summary": "What changed: one line.",
+            "verdict": {"head_commit": head, "status": if review_passed {"pass"} else {"fail"},
+                "independent_review": {"decision": if review_passed {"passed"} else {"rejected"},
+                    "cross_family": true, "reviewer": {"model": "other-family-model"}, "reason": "blocked"}}
+        });
+        let project_id: String = sqlx::query_scalar("SELECT project_id FROM cards WHERE id=?").bind(card_id).fetch_one(pool).await.unwrap();
+        sqlx::query("UPDATE cards SET column_id=(SELECT id FROM board_columns WHERE project_id=? AND state_binding='review'), metadata_json=json_set(metadata_json,'$.goal_state','review','$.dispatch_evidence',json(?)) WHERE id=?")
+            .bind(project_id).bind(ev.to_string()).bind(card_id).execute(pool).await.unwrap();
+    }
+
+    async fn ship_cards(pool: &Pool<Sqlite>, card_id: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM decisions WHERE goal_id=? AND kind='approve_review' AND status='open'")
+            .bind(card_id).fetch_one(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_goal_per_finding_and_no_duplicate_on_rescan() {
+        let pool = pool().await;
+        let p = project(&pool, "Dedupe", Value::Null).await;
+        let f = finding("CWE-79:src/a.rs", "high", "src/a.rs");
+        let first = pitch(&pool, &p, &[f.clone()]).await;
+        assert_eq!(first.created.len(), 1);
+        // Same finding again, and the same file with a drifted line.
+        let again = pitch(&pool, &p, &[f.clone(), finding("CWE-79:src/a.rs:44", "high", "src/a.rs:44")]).await;
+        assert!(again.created.is_empty() && again.skipped == 2);
+        assert_eq!(goal_count(&pool).await, 1);
+        let card = permagent::cards::get_card(&pool, &first.created[0]).await.unwrap().unwrap();
+        assert!(sa::is_security_goal(&card.metadata_json));
+        assert!(card.description.contains("RUN THE FULL TEST SUITE"), "task template is the description");
+        // Another file is another finding.
+        let other = pitch(&pool, &p, &[finding("CWE-79:src/b.rs", "high", "src/b.rs")]).await;
+        assert_eq!(other.created.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn excluded_projects_and_low_severity_never_get_a_goal() {
+        let pool = pool().await;
+        let ex = project(&pool, "Excluded", json!({"security_autopatch": {"excluded": true}})).await;
+        assert!(pitch(&pool, &ex, &[finding("CWE-1:a", "critical", "a")]).await.created.is_empty());
+        let p = project(&pool, "Normal", Value::Null).await;
+        assert!(pitch(&pool, &p, &[finding("CWE-1:a", "low", "a")]).await.created.is_empty());
+        assert_eq!(goal_count(&pool).await, 0);
+        // The threshold is configurable.
+        let strict = project(&pool, "Strict", json!({"security_autopatch": {"min_severity": "high"}})).await;
+        assert!(pitch(&pool, &strict, &[finding("CWE-2:b", "medium", "b")]).await.created.is_empty());
+        assert_eq!(pitch(&pool, &strict, &[finding("CWE-2:b", "high", "b")]).await.created.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_security_goal_outranks_older_goals_in_the_ready_queue() {
+        let pool = pool().await;
+        let p = project(&pool, "Queue", Value::Null).await;
+        let plain = permagent::goal_transition::insert_roadmap_goal(
+            &pool,
+            &p.id,
+            permagent::goal_transition::NewRoadmapGoal { title: "Older plain goal".into(), description: None, acceptance_criteria: vec![], tags: vec![], depends_on: vec![] },
+            permagent::decisions::ACTOR_SYSTEM,
+        )
+        .await
+        .unwrap();
+        let made = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")]).await;
+        let mut ready = permagent::cards::list_cards(&pool, &p.id, Some("goal"), None).await.unwrap();
+        sa::sort_security_first(&mut ready, |c| sa::is_security_goal(&c.metadata_json));
+        assert_eq!(ready[0].id, made.created[0]);
+        assert_eq!(ready[1].id, plain.id);
+    }
+
+    #[tokio::test]
+    async fn all_gates_passing_mints_one_tier2_ship_card_and_merges_nothing() {
+        let pool = pool().await;
+        let p = project(&pool, "Ship", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")]).await.created.remove(0);
+        into_review(&pool, &id, "h1", true).await;
+        let stub = Stub::good();
+        advance(&pool, &stub, &id).await;
+        assert_eq!(ship_cards(&pool, &id).await, 1);
+        let d = permagent::decisions::find_open_decision_for_goal(&pool, &id, "approve_review").await.unwrap().unwrap();
+        assert_eq!(d.tier, 2);
+        assert_eq!(d.headline, "Ship security fix?");
+        assert!(d.detail.contains("Security fix ready — tests pass, independent review approved. Ship?"));
+        assert!(d.detail.contains("security/"));
+        let card = permagent::cards::get_card(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(card.metadata_json["goal_state"], "review", "no tap, no merge: still in Review");
+        assert!(sa::gates_cleared_for(&card.metadata_json, Some("h1")));
+        assert_eq!(stub.aliased.load(Ordering::SeqCst), 1);
+        // A second pass does not mint a second card.
+        advance(&pool, &stub, &id).await;
+        assert_eq!(ship_cards(&pool, &id).await, 1);
+    }
+
+    #[tokio::test]
+    async fn each_failing_gate_blocks_the_card() {
+        type Tweak = fn(&mut Stub);
+        let cases: Vec<(&str, Tweak, bool)> = vec![
+            ("tests fail", |s| s.tests_pass = false, true),
+            ("new test passes on base", |s| s.fails_on_base = Some(false), true),
+            ("no test added", |s| s.files = vec!["src/a.rs".into()], true),
+            ("finding still reported", |s| s.recheck_clear = false, true),
+            ("not surgical", |s| s.stats = Some(DiffStats { files: 12, lines: 900 }), true),
+            ("diff unmeasured", |s| s.stats = None, true),
+            ("review rejects", |_| {}, false),
+        ];
+        for (name, tweak, review_ok) in cases {
+            let pool = pool().await;
+            let p = project(&pool, "Gate", Value::Null).await;
+            let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")]).await.created.remove(0);
+            into_review(&pool, &id, "h1", review_ok).await;
+            let mut stub = Stub::good();
+            tweak(&mut stub);
+            advance(&pool, &stub, &id).await;
+            assert_eq!(ship_cards(&pool, &id).await, 0, "{name}: no ship card");
+            let card = permagent::cards::get_card(&pool, &id).await.unwrap().unwrap();
+            assert!(!sa::gates_cleared_for(&card.metadata_json, Some("h1")), "{name}: landing stays closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_retries_once_with_context_then_stops_and_tells_the_owner() {
+        let pool = pool().await;
+        let p = project(&pool, "Retry", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")]).await.created.remove(0);
+        into_review(&pool, &id, "h1", true).await;
+        let mut stub = Stub::good();
+        stub.recheck_clear = false;
+        advance(&pool, &stub, &id).await;
+        let card = permagent::cards::get_card(&pool, &id).await.unwrap().unwrap();
+        let st = sa::state_of(&card.metadata_json).unwrap();
+        assert_eq!(st.stage, sa::Stage::Retrying);
+        assert!(st.retry_context.unwrap().contains("re-check"));
+        assert_eq!(card.metadata_json["goal_state"], "ready", "requeued for the one retry");
+        // The retry fails again, on a new commit.
+        into_review(&pool, &id, "h2", true).await;
+        advance(&pool, &stub, &id).await;
+        let card = permagent::cards::get_card(&pool, &id).await.unwrap().unwrap();
+        let st = sa::state_of(&card.metadata_json).unwrap();
+        assert_eq!(ship_cards(&pool, &id).await, 0);
+        assert_ne!(card.metadata_json["goal_state"], "ready", "no third try");
+        assert!(matches!(st.stage, sa::Stage::Failed), "{:?}", st.stage);
+        let told: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_briefings WHERE kind='security_fix_stopped'").fetch_one(&pool).await.unwrap();
+        assert_eq!(told, 1, "the owner is told plainly, once");
+        let project = permagent::projects::get_project(&pool, &p.id).await.unwrap().unwrap();
+        let e = sa::ledger_entry(&project.metadata_json, &st.short_id).unwrap();
+        assert_eq!(e.state, sa::LedgerState::Failed);
+        // A failed pipeline is never silent on the roster.
+        let rows = permagent::agent_health::load_all(&pool).await;
+        assert!(rows.get(permagent::strix::STRIX_FEATURE_ID).is_some_and(|r| r.last_attempt_at.is_some()));
+    }
+
+    #[tokio::test]
+    async fn a_verdict_for_another_head_is_not_used() {
+        assert!(verdict_is_for_head(&json!({"head_commit": "h2"}), Some("h2")));
+        assert!(!verdict_is_for_head(&json!({"head_commit": "h1"}), Some("h2")));
+        assert!(!verdict_is_for_head(&json!({}), Some("h2")));
+        let pool = pool().await;
+        let p = project(&pool, "Stale", Value::Null).await;
+        let id = pitch(&pool, &p, &[finding("CWE-79:src/a.rs", "high", "src/a.rs")]).await.created.remove(0);
+        into_review(&pool, &id, "h1", true).await;
+        // The evidence moves to a new head but still carries the old verdict.
+        sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_evidence.head_commit','h2') WHERE id=?")
+            .bind(&id).execute(&pool).await.unwrap();
+        advance(&pool, &Stub::good(), &id).await;
+        assert_eq!(ship_cards(&pool, &id).await, 0, "stale verdict mints nothing");
+    }
+
+    #[tokio::test]
+    async fn gates_run_with_a_scrubbed_environment() {
+        std::env::set_var("PERMAGENT_GATE_TEST_SECRET", "leak");
+        let dir = tempfile::tempdir().unwrap();
+        let (ok, out) = sh(dir.path(), "env", Duration::from_secs(20)).await.unwrap();
+        assert!(ok);
+        assert!(!out.contains("PERMAGENT_GATE_TEST_SECRET") && !out.contains("leak"));
+        assert!(out.contains("PATH="));
+    }
+
+    #[test]
+    fn size_explanation_needs_real_words_under_its_heading() {
+        assert!(!explains_size("What changed: x"));
+        assert!(!explains_size("Why this is larger than the usual bound\nbecause"));
+        assert!(explains_size("Why this is larger than the usual bound\nThe sanitiser is shared by four templates and each needed the same escape."));
+    }
+}
