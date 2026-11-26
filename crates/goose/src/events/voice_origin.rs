@@ -321,6 +321,77 @@ When asked to go to a tab, call navigate_app now; do not ask first. Never say \
 you read or found something without a tool result, and never ask the user to \
 paste or type: offer to put it in chat.";
 
+/// Largest tool-result text a voice session carries into LATER turns.
+/// Session 20261126_3: a 32 KB weather JSON (about 10k tokens) rode along in
+/// every later voice request. The turn that first uses a result is untouched.
+pub const VOICE_HISTORY_TOOL_RESULT_MAX_CHARS: usize = 2_000;
+
+/// Truncate text tool results from turns before the current one.
+///
+/// The current turn starts at the last user message that carries no tool
+/// response; everything from there on is returned unchanged.
+pub fn compact_voice_history(
+    conversation: crate::conversation::Conversation,
+) -> crate::conversation::Conversation {
+    use crate::conversation::message::MessageContent;
+    use rmcp::model::{RawContent, Role};
+
+    let max = VOICE_HISTORY_TOOL_RESULT_MAX_CHARS;
+    let msgs = conversation.messages();
+    let turn_start = msgs
+        .iter()
+        .rposition(|m| {
+            m.role == Role::User
+                && !m
+                    .content
+                    .iter()
+                    .any(|c| matches!(c, MessageContent::ToolResponse(_)))
+        })
+        .unwrap_or(0);
+    let oversized = |m: &crate::conversation::message::Message| {
+        m.content.iter().any(|c| match c {
+            MessageContent::ToolResponse(r) => r.tool_result.as_ref().is_ok_and(|res| {
+                res.content.iter().any(
+                    |item| matches!(&item.raw, RawContent::Text(t) if t.text.chars().count() > max),
+                )
+            }),
+            _ => false,
+        })
+    };
+    if !msgs[..turn_start].iter().any(oversized) {
+        return conversation;
+    }
+    let out: Vec<_> = msgs
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if i >= turn_start || !oversized(m) {
+                return m.clone();
+            }
+            let mut m = m.clone();
+            for c in m.content.iter_mut() {
+                if let MessageContent::ToolResponse(r) = c {
+                    if let Ok(res) = r.tool_result.as_mut() {
+                        for item in res.content.iter_mut() {
+                            if let RawContent::Text(t) = &mut item.raw {
+                                if t.text.chars().count() > max {
+                                    let cut: String = t.text.chars().take(max).collect();
+                                    let total = t.text.chars().count();
+                                    t.text = format!(
+                                        "{cut}\n[truncated: this earlier tool result was {total} characters; only the first {max} are kept]"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    crate::conversation::Conversation::new_unvalidated(out)
+}
+
 /// Extras (by `system_prompt_extras` key) a voice turn keeps. Everything else
 /// (skills catalogue, roadmap, repo map, hints, live status) is left out.
 pub const VOICE_PROMPT_EXTRA_KEYS: &[&str] = &[
@@ -987,6 +1058,49 @@ mod tests {
             VoiceGate::Allow
         ));
         end(sid);
+    }
+
+    #[test]
+    fn voice_history_truncates_old_tool_results_but_not_the_current_turn() {
+        use crate::conversation::message::Message;
+        use crate::conversation::Conversation;
+        use rmcp::model::{CallToolResult, Content};
+        let big = "x".repeat(32_000);
+        let resp = |id: &str| {
+            Message::user().with_tool_response(
+                id,
+                Ok(CallToolResult::success(vec![Content::text(big.clone())])),
+            )
+        };
+        let convo = Conversation::new_unvalidated(vec![
+            Message::user().with_text("weather?"),
+            resp("a"),
+            Message::assistant().with_text("sunny"),
+            Message::user().with_text("and a recipe?"),
+            resp("b"),
+        ]);
+        let out = compact_voice_history(convo);
+        let text_of = |m: &Message| -> String {
+            m.content
+                .iter()
+                .filter_map(|c| match c {
+                    crate::conversation::message::MessageContent::ToolResponse(r) => {
+                        r.tool_result.as_ref().ok().map(|x| {
+                            x.content
+                                .iter()
+                                .filter_map(|i| i.as_text().map(|t| t.text.clone()))
+                                .collect::<String>()
+                        })
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let msgs = out.messages();
+        let old = text_of(&msgs[1]);
+        assert!(old.len() < VOICE_HISTORY_TOOL_RESULT_MAX_CHARS + 200, "old={}", old.len());
+        assert!(old.contains("[truncated"));
+        assert_eq!(text_of(&msgs[4]).len(), 32_000, "current turn untouched");
     }
 
     #[test]
