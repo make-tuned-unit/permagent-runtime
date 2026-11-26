@@ -337,7 +337,6 @@ export function GrowView() {
           the view's one accented action (D8). It said nothing the title
           does not. */}
       <ViewHeader
-        surface={colors.bg}
         title="Grow"
         subtitle={
           <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'nowrap', minWidth: 0, whiteSpace: 'nowrap' }}>
@@ -378,7 +377,7 @@ export function GrowView() {
             </span>
           </span>
         }
-        actions={<>
+        tabs={<>
       {/* VIEW axis — segmented tab toggle (mirrors the Kanban/overview toggle) */}
       {/* The strip is the container and each tab is its child, so the tab's
           radius is the strip's minus the strip's padding — `concentric()`,
@@ -409,6 +408,8 @@ export function GrowView() {
           );
         })}
       </div>
+        </>}
+        actions={<>
       {/* C6: the Field primitive's Select (24px, rim, hover rim, the ring). */}
       <Select
         value={pendingId ?? activeId ?? ''}

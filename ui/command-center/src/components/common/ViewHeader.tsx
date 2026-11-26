@@ -62,6 +62,10 @@ export interface ViewHeaderProps {
    *  pinned to the far edge (Build's project picker). Kept left of the flex
    *  spacer so it stays next to the name instead of drifting right. */
   afterTitle?: ReactNode;
+  /** Section tabs, on their OWN row below the title and actions: every view
+   *  with sections (Grow lenses, Finance areas) puts them here, so the header
+   *  reads the same on every tab. */
+  tabs?: ReactNode;
   /** Controls pinned to the right edge (search, buttons, indicators). */
   actions?: ReactNode;
   /** Opaque fill that turns this header into D11's hard scroll edge — see
@@ -77,7 +81,7 @@ export interface ViewHeaderProps {
   hardEdge?: boolean;
 }
 
-export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
+export function ViewHeader({ title, subtitle, leading, afterTitle, actions, tabs, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
   const { colors, theme } = useTheme();
   const surface = surfaceProp ?? (hardEdge ? colors.bg : undefined);
   // "There is no liquid glass anywhere": the one bar every view wears was
@@ -194,6 +198,12 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
       {actions && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: space.md, flex: '0 1 auto', minWidth: 0, maxWidth: '100%', flexWrap: 'wrap' }}>
           {actions}
+        </div>
+      )}
+
+      {tabs && (
+        <div data-testid="view-tabs" style={{ flex: '1 1 100%', minWidth: 0, display: 'flex', flexWrap: 'wrap', gap: space.md }}>
+          {tabs}
         </div>
       )}
     </div>

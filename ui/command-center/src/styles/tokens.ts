@@ -1717,6 +1717,10 @@ function _syncCssVars() {
   const ds = document.documentElement.dataset;
   ds.reduceTransparency = getReduceTransparency() ? 'true' : 'false';
   ds.increaseContrast = getIncreaseContrast() ? 'true' : 'false';
+  // Native glass: the canvas is a tint over the window material (the wallpaper
+  // reads through) in the normal state; Reduce Transparency and Increase
+  // Contrast keep the opaque field. Only read under html.native-vibrancy.
+  ds.nativeGlass = !getReduceTransparency() && !getIncreaseContrast() ? 'true' : 'false';
   // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
   // already collapsed to the flat surface with no filter under Reduce
   // Transparency — a CSS file cannot call getReduceTransparency().
