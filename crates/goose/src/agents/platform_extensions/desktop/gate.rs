@@ -2213,38 +2213,21 @@ mod tests {
     }
 
     #[test]
-    fn live_passwords_pane_is_refused_at_action_time() {
-        let mut t = target_for(Some("com.apple.systempreferences"), Some("Wi-Fi"));
-        t.app_name = "System Settings".into();
-        // The window title the snapshot saw was benign, but the pane switched:
-        // the focus guard refuses (this case is the focus guard's, not the list's).
-        let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
+    fn system_settings_is_denied_whole_at_action_time() {
+        // System Settings is a locked default deny: every pane, including a
+        // Passwords pane the snapshot did not see, is refused before focus.
+        for snapshot_title in [Some("Wi-Fi"), Some("Passwords"), None] {
+            let mut t = target_for(Some("com.apple.systempreferences"), snapshot_title);
+            t.app_name = "System Settings".into();
+            let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
+            let e = pre_event_check(&t, Ok(obs), &DenyPolicy::default()).unwrap_err();
+            assert!(e.starts_with("desktop_target_denied"), "{e}");
+        }
+        // The focus guard's own wrong-window refusal, on an ordinary app.
+        let t = target_for(Some("com.apple.TextEdit"), Some("a.txt"));
+        let obs = seen(42, Some("com.apple.TextEdit"), Some("b.txt"));
         let e = pre_event_check(&t, Ok(obs), &DenyPolicy::default()).unwrap_err();
         assert!(e.contains("wrong_window"), "{e}");
-        // The deny-list's own window rule, isolated from the focus guard: the
-        // snapshot named no window (so the guard has no title to compare) and
-        // the live pane is Passwords. Only `check_window` can refuse this; it
-        // passes the focus guard and fails without the rule.
-        let mut untitled = target_for(Some("com.apple.systempreferences"), None);
-        untitled.app_name = "System Settings".into();
-        let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
-        assert!(focus_guard::check(
-            &focus_guard::expectation_for(
-                untitled.pid,
-                untitled.bundle_id.as_deref(),
-                untitled.locator.window_title.as_deref()
-            ),
-            &obs
-        )
-        .is_ok());
-        let e = pre_event_check(&untitled, Ok(obs), &DenyPolicy::default()).unwrap_err();
-        assert!(e.starts_with("desktop_target_denied"), "{e}");
-        // And when the snapshot itself was of that pane, the deny wins.
-        let mut t2 = target_for(Some("com.apple.systempreferences"), Some("Passwords"));
-        t2.app_name = "System Settings".into();
-        let obs = seen(42, Some("com.apple.systempreferences"), Some("Passwords"));
-        let e = pre_event_check(&t2, Ok(obs), &DenyPolicy::default()).unwrap_err();
-        assert!(e.starts_with("desktop_target_denied"), "{e}");
     }
 
     #[test]

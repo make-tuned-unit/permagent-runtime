@@ -1162,7 +1162,7 @@ pub fn owner_enable_location(name: &str) -> &'static str {
 pub fn owner_enabled_only_state(name: &str) -> &'static str {
     match crate::config::name_to_key(name).as_str() {
         "desktop" => {
-            "off — only the user can turn it on, in ~/.permagent/config.yaml (extensions.desktop.enabled and DESKTOP_CONTROL_ENABLED)"
+            "off — only the user can turn it on, in ~/.permagent/config.yaml"
         }
         "chrome" | "computercontroller" => {
             "off — only the user can turn it on, in ~/.permagent/config.yaml"

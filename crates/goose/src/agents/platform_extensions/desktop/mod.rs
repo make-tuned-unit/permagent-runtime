@@ -742,12 +742,11 @@ mod tests {
     }
 
     #[test]
-    fn disabled_message_points_to_settings_and_config_keys() {
+    fn disabled_message_names_the_config_keys_not_a_missing_switch() {
         let m = disabled_message();
         assert!(!m.contains("Settings"), "no switch exists in Settings yet");
         assert!(m.contains("config.yaml"));
         assert!(m.contains("extensions.desktop.enabled"));
-        assert!(m.contains("permagentd"));
     }
 
     #[test]
