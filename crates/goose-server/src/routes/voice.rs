@@ -4546,6 +4546,12 @@ fn reply_requests_long(reply_so_far: &str) -> Option<bool> {
     )
 }
 
+/// [`reply_requests_long`] over the assistant message that starts at byte
+/// `message_start` of the whole reply.
+fn reply_requests_long_in(full_reply: &str, message_start: usize) -> Option<bool> {
+    reply_requests_long(full_reply.get(message_start..).unwrap_or(""))
+}
+
 fn max_long_spoken_seconds() -> u32 {
     permagent::config::Config::global()
         .get_param::<u32>(MAX_LONG_SPOKEN_SECONDS_KEY)
@@ -5522,6 +5528,9 @@ async fn stream_reply_with_tts(
     // the two run together (staging 2026-10-15: "screen.I actually").
     let mut last_text_msg_id: Option<String> = None;
     let mut long_decided: Option<bool> = None;
+    // Byte offset in `full_reply` where the current assistant message starts:
+    // `[long]` is judged per message, not once per reply.
+    let mut message_start = 0usize;
     let mut budget =
         SpokenBudget::from_config(surface_copy(ctx.surface, ctx.origin.client).budget_bridge);
     // Henry's speech for this turn: unknown words he says are substituted and
@@ -5858,6 +5867,16 @@ async fn stream_reply_with_tts(
                                     {
                                         full_reply.push_str("\n\n");
                                     }
+                                    // A message after a tool call (after a spoken
+                                    // preamble like "Let me pull up a recipe.") gets
+                                    // its own `[long]` decision. 2026-11-26 session
+                                    // _3: the tag opened the post-tool message, the
+                                    // whole-reply check never saw it, and a recipe
+                                    // was cut at four sentences.
+                                    if long_decided != Some(true) {
+                                        long_decided = None;
+                                        message_start = full_reply.len();
+                                    }
                                     if !text_buf.is_empty()
                                         && !text_buf.ends_with(char::is_whitespace)
                                     {
@@ -5870,7 +5889,7 @@ async fn stream_reply_with_tts(
                                 text_buf.push_str(&text_content.text);
                                 full_reply.push_str(&text_content.text);
                                 if long_decided.is_none() {
-                                    long_decided = reply_requests_long(&full_reply);
+                                    long_decided = reply_requests_long_in(&full_reply, message_start);
                                     if long_decided == Some(true) {
                                         let secs = max_long_spoken_seconds();
                                         budget.lift_for_long(secs);
@@ -8632,6 +8651,21 @@ mod tests {
         assert_eq!(reply_requests_long("[LONG]Once"), Some(true));
         assert_eq!(reply_requests_long("Sure. [long]"), Some(false));
         assert_eq!(reply_requests_long("[warm] Hi"), Some(false));
+    }
+
+    #[test]
+    fn long_tag_after_a_tool_preamble_is_honoured() {
+        // Session 20261126_3: "Let me pull up a recipe." then a tool call, then a
+        // second message opening with [long]. Judged over the whole reply this
+        // was Some(false) and the recipe was cut at four sentences.
+        let preamble = "Let me pull up a recipe.";
+        let full = format!("{preamble}\n\n[long] I found a good one.");
+        assert_eq!(reply_requests_long(&full), Some(false));
+        assert_eq!(
+            reply_requests_long_in(&full, preamble.len() + 2),
+            Some(true)
+        );
+        assert_eq!(reply_requests_long_in(&full, 0), Some(false));
     }
 
     #[test]
