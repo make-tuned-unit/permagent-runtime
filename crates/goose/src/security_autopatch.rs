@@ -39,6 +39,10 @@ pub const DEFAULT_MAX_FILES: usize = 5;
 pub const DEFAULT_MAX_LINES: usize = 200;
 /// Automatic retries after a failed gate round.
 pub const MAX_RETRIES: u32 = 1;
+pub const DEFAULT_PER_PROJECT: usize = 1;
+pub const DEFAULT_GLOBAL: usize = 2;
+/// Env override for the global cap.
+pub const GLOBAL_CAP_ENV: &str = "PERMAGENT_SECFIX_MAX_GLOBAL";
 
 // ── Severity, settings ─────────────────────────────────────────────────────
 
@@ -59,6 +63,8 @@ pub struct Settings {
     pub min_severity: String,
     pub max_files: usize,
     pub max_lines: usize,
+    /// Security-fix workers in flight at once in this project.
+    pub max_in_flight: usize,
 }
 
 impl Default for Settings {
@@ -69,6 +75,7 @@ impl Default for Settings {
             min_severity: "medium".into(),
             max_files: DEFAULT_MAX_FILES,
             max_lines: DEFAULT_MAX_LINES,
+            max_in_flight: DEFAULT_PER_PROJECT,
         }
     }
 }
@@ -97,6 +104,9 @@ impl Settings {
         }
         if let Some(n) = cfg.get("max_lines").and_then(Value::as_u64) {
             s.max_lines = (n as usize).max(1);
+        }
+        if let Some(n) = cfg.get("max_in_flight").and_then(Value::as_u64) {
+            s.max_in_flight = (n as usize).max(1);
         }
         s
     }
@@ -372,6 +382,68 @@ pub async fn write_state(
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+// ── Concurrency cap ────────────────────────────────────────────────────────
+
+/// Free worker slots, given the caps and what is already running.
+pub fn free_slots(per_project: usize, global: usize, running_project: usize, running_global: usize) -> usize {
+    per_project
+        .saturating_sub(running_project)
+        .min(global.saturating_sub(running_global))
+}
+
+fn queue_key(c: &crate::cards::Card) -> (u8, String) {
+    let sev = state_of(&c.metadata_json)
+        .map(|s| severity_rank(&s.severity))
+        .unwrap_or(0);
+    (4 - sev.min(4), c.created_at.clone())
+}
+
+/// Security goals first (most severe, then oldest), and only as many as there
+/// are free slots: a first sweep of a project with a backlog starts one worker
+/// and queues the rest. Other goals keep their place, after the security ones.
+pub async fn apply_caps(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    ready: Vec<crate::cards::Card>,
+) -> Vec<crate::cards::Card> {
+    let (mut sec, rest): (Vec<_>, Vec<_>) = ready
+        .into_iter()
+        .partition(|c| is_security_goal(&c.metadata_json));
+    if sec.is_empty() {
+        return rest;
+    }
+    sec.sort_by_key(queue_key);
+    let count = |sql: &'static str, bind: Option<&str>| {
+        let mut q = sqlx::query_scalar::<_, i64>(sql);
+        if let Some(b) = bind {
+            q = q.bind(b.to_string());
+        }
+        q.fetch_one(pool)
+    };
+    const RUNNING: &str = "SELECT COUNT(*) FROM cards WHERE card_type='goal' AND archived_at IS NULL \
+        AND json_extract(metadata_json,'$.goal_state')='in_progress' \
+        AND metadata_json LIKE '%\"security_fix\"%'";
+    let running_global = count(RUNNING, None).await.unwrap_or(0).max(0) as usize;
+    let running_project = {
+        // `RUNNING` plus a project filter, as a second static string.
+        const P: &str = "SELECT COUNT(*) FROM cards WHERE card_type='goal' AND archived_at IS NULL \
+            AND project_id=? AND json_extract(metadata_json,'$.goal_state')='in_progress' \
+            AND metadata_json LIKE '%\"security_fix\"%'";
+        count(P, Some(project_id)).await.unwrap_or(0).max(0) as usize
+    };
+    let per_project = match crate::projects::get_project(pool, project_id).await {
+        Ok(Some(p)) => Settings::from_project_meta(&p.metadata_json).max_in_flight,
+        _ => DEFAULT_PER_PROJECT,
+    };
+    let global = std::env::var(GLOBAL_CAP_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_GLOBAL);
+    sec.truncate(free_slots(per_project, global, running_project, running_global));
+    sec.extend(rest);
+    sec
 }
 
 // ── Gate environment ───────────────────────────────────────────────────────
@@ -1150,6 +1222,15 @@ mod tests {
         assert!(targeted_test_command("make check", &f(&["tests/a.rs"])).is_none());
         assert!(targeted_test_command("cargo test", &f(&["tests/a b.rs"])).is_none());
         assert!(targeted_test_command("cargo test", &[]).is_none());
+    }
+
+    #[test]
+    fn free_slots_respect_both_caps() {
+        assert_eq!(free_slots(1, 2, 0, 0), 1);
+        assert_eq!(free_slots(1, 2, 1, 1), 0);
+        assert_eq!(free_slots(3, 2, 0, 2), 0);
+        assert_eq!(free_slots(3, 2, 1, 1), 1);
+        assert_eq!(free_slots(1, 2, 5, 9), 0);
     }
 
     #[test]

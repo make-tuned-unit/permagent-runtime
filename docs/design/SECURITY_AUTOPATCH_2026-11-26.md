@@ -42,6 +42,8 @@ template, gate evaluation, ledger, copy), and one daemon module,
    arbiter, no second one). `dispatch_goal_fn` pins `claude_code`, else `codex`, by the probe
    cache; with neither available it refuses plainly and the goal waits. The pause tag and the
    spend governor still apply, and a wait is reported after 30 minutes.
+   A cap applies in the same arbiter: one security worker per project and two overall
+   (`max_in_flight`, `PERMAGENT_SECFIX_MAX_GLOBAL`); the rest queue by severity, then age.
 3. **Assignment.** The goal description is the template: surgical, test first, full suite,
    verification report, commit trailer `Guard: fixes <id>`, no push. Scanner text is quoted in a
    length-capped `<<<UNTRUSTED ... >>>` block with fences neutralised.

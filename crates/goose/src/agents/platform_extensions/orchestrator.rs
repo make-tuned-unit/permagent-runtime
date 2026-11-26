@@ -18924,11 +18924,10 @@ async fn eligible_ready_goals(
     // (guarded tier-0 transitions; parked goals are skipped).
     goal_transition::promote_eligible_dependents(pool, project_id).await?;
 
-    let mut ready = cards::list_cards(pool, project_id, Some("goal"), Some(&ready_col.id)).await?;
-    // Security fixes jump the queue. Same arbiter, one more ordering key.
-    crate::security_autopatch::sort_security_first(&mut ready, |c| {
-        crate::security_autopatch::is_security_goal(&c.metadata_json)
-    });
+    let ready = cards::list_cards(pool, project_id, Some("goal"), Some(&ready_col.id)).await?;
+    // Security fixes jump the queue (most severe, then oldest) but are capped:
+    // one worker per project and two overall, the rest wait their turn.
+    let ready = crate::security_autopatch::apply_caps(pool, project_id, ready).await;
     Ok(ready)
 }
 
@@ -53948,6 +53947,61 @@ mod tests {
         assert_eq!(ready.len(), 3);
         assert_eq!(ready[0].id, ids[2], "security fix first");
         assert_eq!(ready[1].id, ids[0], "the rest keep their order");
+    }
+
+    /// A backlog of findings starts ONE worker; the rest queue by severity, then age.
+    #[tokio::test]
+    async fn five_security_goals_start_only_one_and_queue_in_order() {
+        let pool = test_pool().await;
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        let sevs = ["medium", "critical", "high", "critical", "medium"];
+        let mut ids = Vec::new();
+        for (i, sev) in sevs.iter().enumerate() {
+            let card = crate::goal_transition::insert_roadmap_goal(
+                &pool,
+                project,
+                crate::goal_transition::NewRoadmapGoal {
+                    title: format!("Security fix: n{i}"),
+                    description: None,
+                    acceptance_criteria: vec![],
+                    tags: vec![crate::security_autopatch::GOAL_TAG.to_string()],
+                    depends_on: vec![],
+                },
+                crate::decisions::ACTOR_SYSTEM,
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE cards SET created_at = ? WHERE id = ?")
+                .bind(format!("2026-11-26T00:00:0{i}Z"))
+                .bind(&card.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE cards SET metadata_json = json_set(metadata_json,'$.security_fix',json(?)) WHERE id=?")
+                .bind(format!(r#"{{"finding_id":"f{i}","short_id":"0000000{i}","fingerprint":"x","severity":"{sev}","title":"t","branch_alias":"b","stage":"created"}}"#))
+                .bind(&card.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            ids.push(card.id);
+        }
+        // Most severe first, oldest among equals: n1 (critical), n3, n2, n0, n4.
+        let order = [1usize, 3, 2, 0, 4];
+        for (turn, want) in order.iter().enumerate() {
+            let ready = eligible_ready_goals(&pool, project).await.unwrap();
+            assert_eq!(ready.len(), 1, "turn {turn}: one worker at a time");
+            assert_eq!(ready[0].id, ids[*want], "turn {turn}");
+            // It starts, then finishes; the next one is released.
+            sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.goal_state','in_progress') WHERE id=?")
+                .bind(&ids[*want]).execute(&pool).await.unwrap();
+            assert!(
+                eligible_ready_goals(&pool, project).await.unwrap().is_empty()
+                    || eligible_ready_goals(&pool, project).await.unwrap().iter().all(|c| !ids.contains(&c.id) || c.id == ids[*want]),
+                "no second worker while one runs"
+            );
+            sqlx::query("UPDATE cards SET archived_at=datetime('now') WHERE id=?")
+                .bind(&ids[*want]).execute(&pool).await.unwrap();
+        }
     }
 
     // ── Z6 (harness loop M7 P0): roadmap-approval payload must survive its
