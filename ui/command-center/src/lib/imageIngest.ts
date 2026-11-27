@@ -78,9 +78,9 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /**
- * Prepare one image for a native image block. Animated GIFs and images already
- * within budget pass through untouched; anything that fails to decode or
- * re-encode also passes through (fail open: never lose the user's image).
+ * Prepare one image for a native image block. Only verified in-limit images
+ * may pass through; decode or resize failures reject instead of sending an
+ * oversized original. Oversized GIFs become a resized still image.
  */
 export async function prepareImageForVision(
   file: File,
@@ -93,17 +93,21 @@ export async function prepareImageForVision(
     downscaled: false,
     originalBytes: file.size,
   });
-  if (file.type === 'image/gif') return passthrough();
+  const img = await (opts.codec ?? canvasCodec).decode(file);
+  if (![img.width, img.height].every(n => Number.isFinite(n) && n > 0)) {
+    throw new Error('Cannot verify image dimensions');
+  }
+  const maxEdge = opts.maxEdge === undefined ? VISION_MAX_EDGE : Math.min(opts.maxEdge, VISION_MAX_EDGE);
+  if (!Number.isFinite(maxEdge) || maxEdge < 1) throw new Error('Invalid image size limit');
+  const plan = planDownscale(img.width, img.height, maxEdge);
+  if (!plan.scaled && (file.type === 'image/gif' || file.size <= PASSTHROUGH_BYTES)) return passthrough();
   try {
-    const img = await (opts.codec ?? canvasCodec).decode(file);
-    const plan = planDownscale(img.width, img.height, opts.maxEdge);
-    // Small AND small-on-disk: nothing to gain. Large PNG within the edge limit
-    // still gets re-encoded when it is heavy.
-    if (!plan.scaled && file.size <= PASSTHROUGH_BYTES) return passthrough();
     const blob = await img.draw(plan.width, plan.height);
-    if (!blob || blob.size >= file.size) return passthrough();
-    return { data: await encode(blob), mime_type: blob.type || 'image/jpeg', downscaled: true, originalBytes: file.size };
-  } catch {
+    if (!blob || !blob.size) throw new Error('Image resize failed');
+    if (!plan.scaled && blob.size >= file.size) return passthrough();
+    return { data: await encode(blob), mime_type: blob.type || 'image/jpeg', downscaled: plan.scaled, originalBytes: file.size };
+  } catch (error) {
+    if (plan.scaled) throw error;
     return passthrough();
   }
 }

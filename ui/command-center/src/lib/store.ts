@@ -1741,8 +1741,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));
           attachmentWarnings.push(IMAGE_UNTRUSTED_NOTE);
         } catch (err) {
-          console.error('[send] native image prepare failed, using Reader:', err);
-          readerFiles.push(...nativeImages);
+          console.error('[send] native image prepare failed:', err);
+          set(s => ({
+            attachmentStatus: null,
+            chatMessages: [...s.chatMessages, {
+              id: `msg-${Date.now()}-err`,
+              role: 'system' as const,
+              content: 'Could not prepare the image within the vision size limit. Please resize it and try again.',
+              timestamp: new Date().toISOString(),
+            }],
+          }));
+          return;
         }
       }
       if (readerFiles.some(f => f.type.startsWith('image/'))) {

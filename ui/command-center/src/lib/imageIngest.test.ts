@@ -58,16 +58,41 @@ describe('prepareImageForVision', () => {
     expect(draw).toHaveBeenCalledWith(1568, 1018);
     expect(out).toMatchObject({ downscaled: true, mime_type: 'image/jpeg', data: 'b64' });
   });
-  it('passes small images and decode failures through untouched', async () => {
+  it('passes verified small images through untouched', async () => {
     const { prepareImageForVision } = await vi.importActual<typeof import('./imageIngest')>('./imageIngest');
     const small = new File(['x'], 'a.png', { type: 'image/png' });
     const out = await prepareImageForVision(small, {
       codec: { decode: async () => ({ width: 100, height: 100, draw: async () => null }) }, encode: async () => 'raw',
     });
     expect(out).toMatchObject({ downscaled: false, data: 'raw', mime_type: 'image/png' });
-    const bad = await prepareImageForVision(small, { codec: { decode: async () => { throw new Error('x'); } }, encode: async () => 'raw' });
-    expect(bad.downscaled).toBe(false);
+    await expect(prepareImageForVision(small, { codec: { decode: async () => { throw new Error('decode failed'); } }, encode: async () => 'raw' })).rejects.toThrow('decode failed');
   });
+  it.each(['image/png', 'image/gif'])('resizes oversized %s even when the encoded result is larger', async (type) => {
+    const { prepareImageForVision } = await vi.importActual<typeof import('./imageIngest')>('./imageIngest');
+    const file = new File(['x'], 'image', { type });
+    const resized = new Blob(['larger JPEG'], { type: 'image/jpeg' });
+    const draw = vi.fn(async () => resized);
+    const encode = vi.fn(async () => 'scaled');
+    const result = await prepareImageForVision(file, {
+      maxEdge: 4096,
+      codec: { decode: async () => ({ width: 4000, height: 2000, draw }) }, encode,
+    });
+    expect(draw).toHaveBeenCalledWith(1568, 784);
+    expect(encode).toHaveBeenCalledWith(resized);
+    expect(result.downscaled).toBe(true);
+  });
+  it.each(['null', 'throw', 'empty'])('rejects an oversized image when resizing returns %s', async (failure) => {
+    const { prepareImageForVision } = await vi.importActual<typeof import('./imageIngest')>('./imageIngest');
+    const encode = vi.fn(async () => 'raw');
+    await expect(prepareImageForVision(new File(['x'], 'image.png'), {
+      codec: { decode: async () => ({ width: 2000, height: 4000, draw: async () => {
+        if (failure === 'throw') throw new Error('Image resize failed');
+        return failure === 'empty' ? new Blob([]) : null;
+      } }) }, encode,
+    })).rejects.toThrow('Image resize failed');
+    expect(encode).not.toHaveBeenCalled();
+  });
+
 });
 
 describe('sendMessage image routing', () => {
@@ -93,6 +118,17 @@ describe('sendMessage image routing', () => {
     expect(attached).toContain('third-party content');
     expect(attached).not.toContain('OCR');
     expect(useCommandCenter.getState().attachmentStatus).toBeNull();
+  });
+
+  it('stops on resize failure without Reader or original-image fallback', async () => {
+    useCommandCenter.setState({ currentModel: 'claude-sonnet-5-5', chatResolvedRoute: null });
+    mocks.prepare.mockRejectedValueOnce(new Error('Image resize failed'));
+    await useCommandCenter.getState().sendMessage('View this', [shot()], { origin: 'typed' });
+    expect(mocks.readerIngest).not.toHaveBeenCalled();
+    expect(mocks.fileToBase64).not.toHaveBeenCalled();
+    expect(mocks.sendReply).not.toHaveBeenCalled();
+    expect(useCommandCenter.getState().attachmentStatus).toBeNull();
+    expect(useCommandCenter.getState().chatMessages.at(-1)?.content).toContain('Please resize');
   });
 
   it('non-vision model: falls back to Reader OCR, says so, and sends no pixels', async () => {
