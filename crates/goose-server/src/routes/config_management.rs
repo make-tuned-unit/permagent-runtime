@@ -2629,7 +2629,8 @@ mod tests {
             0.00000079,
         );
         let price = declared_model_price(&model).unwrap();
-        assert_eq!((price.input, price.output), (0.59, 0.79));
+        assert!((price.input - 0.59).abs() < f64::EPSILON);
+        assert!((price.output - 0.79).abs() < f64::EPSILON);
         assert!(price.long_context.is_none());
     }
 
