@@ -138,8 +138,7 @@ it('refuses cross-window freeze while a send is pending and preserves its failed
   await act(async () => { finish(false); await Promise.resolve(); });
   let restored: ReturnType<ChatInputHandle['freezeDraft']> = null;
   act(() => { restored = ref.current?.freezeDraft() ?? null; });
-  expect(restored?.text).toBe('Keep this if image preparation fails');
-  expect(restored?.files).toEqual([file]);
+  expect(restored).toMatchObject({ text: 'Keep this if image preparation fails', files: [file] });
 });
 
 it('can dismiss a queued setup request without changing the current draft', () => {
