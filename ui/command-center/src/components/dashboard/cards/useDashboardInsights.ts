@@ -75,12 +75,18 @@ export interface ProjectHealthRow {
    *  never a fabricated flat line, P12). */
   sparkline: ProjectActivityPoint[];
 }
+export interface HomeWatcherInsight {
+  isToday: boolean;
+  latest: { text: string; projectId: string; projectName: string; createdAt: string } | null;
+}
 export interface DashboardInsights {
   todayFocus: TodayFocus;
   overnightDigest: OvernightDigest;
   fleetKpis: FleetKpis;
   stalledPatterns: StalledCluster[];
   projectHealthGrid: ProjectHealthRow[];
+  /** Missing on older daemons; the UI treats that as unavailable, never as an empty day. */
+  watcherInsight?: HomeWatcherInsight;
 }
 
 const POLL_MS = 30_000;

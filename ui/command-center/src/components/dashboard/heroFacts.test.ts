@@ -12,7 +12,7 @@ const ins = (top: DashboardInsights['todayFocus']['top'], over: Partial<Dashboar
   todayFocus: { top, runnersUp: [] },
   overnightDigest: { finished: [], stalledNew: [], newDecisions: [], newMemories: 0, quiet: true, ...over },
   fleetKpis: { projectCount: 1, activeGoalCount: 1, stalledGoalCount: 0, pendingDecisionCount: 0, sessionsToday: 0 },
-  stalledPatterns: [], projectHealthGrid: [],
+  stalledPatterns: [], projectHealthGrid: [], watcherInsight: { isToday: false, latest: null },
 });
 
 describe('pickLeadDecision', () => {

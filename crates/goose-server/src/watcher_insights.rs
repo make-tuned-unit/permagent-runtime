@@ -1,6 +1,5 @@
-//! Watcher project insights (ruling 2026-07-28): once or twice a day per
-//! project the Watcher quietly places a short, grounded observation onto the
-//! project's Overview — no notification, no badge; you read them as you browse.
+//! Watcher project insights: at most one per day across the active projects,
+//! placed onto the project's Overview and surfaced on Home.
 //!
 //! Honesty law: an insight is composed ONLY from real per-project signals
 //! (notes, kanban movement, recorded stack changes). No signals
@@ -19,8 +18,9 @@ use std::time::Duration;
 
 const METADATA_KEY: &str = "watcher_insights";
 const MAX_KEPT: usize = 14;
-const PER_DAY: usize = 2;
+const PER_DAY: usize = 1;
 const TICK: Duration = Duration::from_secs(4 * 3600);
+static RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn spawn(state: Arc<AppState>) {
     tokio::spawn(async move {
@@ -36,6 +36,8 @@ pub fn spawn(state: Arc<AppState>) {
 }
 
 async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
+    // Prevent overlapping retry/manual invocations within this daemon.
+    let _run_guard = RUN_LOCK.lock().await;
     let pool = state
         .session_manager()
         .pool_clone()
@@ -43,6 +45,37 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let projects = projects::list_projects(&pool, Some("active")).await?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    // A unique durable day key also arbitrates between two daemon instances
+    // sharing the same database. Existing project metadata remains the source
+    // of truth for historical insight cards and pre-gate days.
+    sqlx::query("CREATE TABLE IF NOT EXISTS watcher_daily_publications (day TEXT PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let already_claimed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications WHERE day = ?1")
+            .bind(&today)
+            .fetch_one(&pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    // One daily insight across the portfolio, rather than one for every
+    // project. Home can then make a truthful daily promise without a burst of
+    // six observations on a busy day.
+    if already_claimed > 0
+        || projects
+            .iter()
+            .map(|project| insights_on_day(project, &today))
+            .sum::<usize>()
+            >= PER_DAY
+    {
+        permagent::agent_health::record(
+            &pool,
+            permagent::agent_health::WATCHER_INSIGHTS_ID,
+            HealthOutcome::NothingDue,
+        )
+        .await;
+        return Ok(());
+    }
     let (mut placed, mut model_down, mut evidence_failed, mut composed_empty) =
         (0usize, 0usize, 0usize, 0usize);
 
@@ -80,7 +113,22 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
             record_reviewed(&pool, &project.id, &evidence_key).await?;
             continue;
         }
+        let claim =
+            sqlx::query("INSERT OR IGNORE INTO watcher_daily_publications(day) VALUES (?1)")
+                .bind(&today)
+                .execute(&pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        if claim.rows_affected() == 0 {
+            // Another daemon instance got the durable slot while this model
+            // call was in flight.
+            break;
+        }
         if let Err(e) = append_insight(&pool, &project, &text, &card_refs, &evidence_key).await {
+            let _ = sqlx::query("DELETE FROM watcher_daily_publications WHERE day = ?1")
+                .bind(&today)
+                .execute(&pool)
+                .await;
             tracing::debug!(project = %project.name, "watcher insight write failed: {e}");
         } else {
             placed += 1;
@@ -111,6 +159,9 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
                 },
             )
             .await;
+            // Projects are returned in a stable order; after the first
+            // grounded observation, leave the rest for a later day.
+            break;
         }
     }
     permagent::agent_health::record(
@@ -187,6 +238,30 @@ async fn gather_signals(
         if count > 0 {
             out.push(format!("{label}: {count}; latest recorded change {}", latest.as_deref().unwrap_or("unknown")));
         }
+    }
+    // First-party site analytics are local, already-collected evidence. The
+    // project/time index keeps this bounded to the recent week even when the
+    // raw event table is large; no third-party analytics request is made.
+    let since = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+    let (pageviews, cta_clicks, latest_event): (Option<i64>, Option<i64>, Option<String>) =
+        sqlx::query_as(
+            "SELECT SUM(CASE WHEN kind = 'pageview' THEN 1 ELSE 0 END), \
+                    SUM(CASE WHEN kind = 'event' AND name = 'cta_click' THEN 1 ELSE 0 END), \
+                    MAX(created_at) \
+             FROM analytics_events WHERE project_id = ?1 AND created_at >= ?2",
+        )
+        .bind(project_id)
+        .bind(&since)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pageviews = pageviews.unwrap_or(0);
+    let cta_clicks = cta_clicks.unwrap_or(0);
+    if pageviews > 0 || cta_clicks > 0 {
+        out.push(format!(
+            "Site analytics, last 7 days: {pageviews} pageviews, {cta_clicks} CTA clicks; latest event {}",
+            latest_event.as_deref().unwrap_or("unknown")
+        ));
     }
     let stale_cards: Vec<(String, String)> = sqlx::query_as(STALE_CARDS_SQL)
         .bind(project_id)

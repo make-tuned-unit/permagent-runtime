@@ -687,6 +687,47 @@ fn parse_rfc3339_or_now(s: &str) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
+/// Latest persisted Watcher observation across projects. The project metadata
+/// is the existing source of truth; Home gets the same grounded text without
+/// triggering another model call or duplicating storage.
+fn home_watcher_insight(
+    projects: &[permagent::projects::Project],
+    today: &str,
+) -> serde_json::Value {
+    let latest = projects
+        .iter()
+        .flat_map(|project| {
+            project
+                .metadata_json
+                .get("watcher_insights")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(move |insight| {
+                    let text = insight.get("text")?.as_str()?.trim();
+                    let created_at = insight.get("created_at")?.as_str()?;
+                    if text.is_empty() {
+                        return None;
+                    }
+                    Some((created_at, project, text))
+                })
+        })
+        .max_by(|a, b| a.0.cmp(b.0));
+
+    match latest {
+        Some((created_at, project, text)) => serde_json::json!({
+            "isToday": created_at.starts_with(today),
+            "latest": {
+                "text": text,
+                "projectId": project.id,
+                "projectName": project.name,
+                "createdAt": created_at,
+            }
+        }),
+        None => serde_json::json!({ "isToday": false, "latest": null }),
+    }
+}
+
 async fn get_insights(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, crate::routes::errors::ErrorResponse> {
@@ -728,7 +769,7 @@ async fn get_insights(
 
     let projects_raw = permagent::projects::list_projects(&pool, None)
         .await
-        .unwrap_or_default();
+        .map_err(crate::routes::errors::ErrorResponse::internal)?;
     let projects: Vec<permagent::dashboard_insights::ProjectFact> = projects_raw
         .iter()
         .map(|p| permagent::dashboard_insights::ProjectFact {
@@ -795,6 +836,7 @@ async fn get_insights(
         sessions_today,
     );
     let stalled_patterns = permagent::dashboard_insights::find_stalled_patterns(&goals);
+    let watcher_insight = home_watcher_insight(&projects_raw, &now.format("%Y-%m-%d").to_string());
 
     // project_health_grid: one row per project, with a plain-words reason for
     // a non-"active" status (coordinator, Phase-1 presentation pass) and a
@@ -848,6 +890,7 @@ async fn get_insights(
         "fleetKpis": fleet_kpis,
         "stalledPatterns": stalled_patterns,
         "projectHealthGrid": grid,
+        "watcherInsight": watcher_insight,
     })))
 }
 
@@ -866,6 +909,59 @@ pub fn routes(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
+    fn project(
+        id: &str,
+        name: &str,
+        metadata_json: serde_json::Value,
+    ) -> permagent::projects::Project {
+        permagent::projects::Project {
+            id: id.to_string(),
+            user_id: "u".to_string(),
+            slug: id.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            status: "active".to_string(),
+            root_path: None,
+            site_url: None,
+            repo_url: None,
+            notes: String::new(),
+            metadata_json,
+            graph_entity_id: None,
+            tags: Vec::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            last_opened_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn home_watcher_insight_selects_latest_and_marks_old_observations_quiet() {
+        let projects = vec![
+            project(
+                "a",
+                "Alpha",
+                serde_json::json!({"watcher_insights": [
+                    {"text": "older", "created_at": "2026-11-25T08:00:00Z"}
+                ]}),
+            ),
+            project(
+                "b",
+                "Beta",
+                serde_json::json!({"watcher_insights": [
+                    {"text": "newest", "created_at": "2026-11-26T08:00:00Z"}
+                ]}),
+            ),
+        ];
+        let result = home_watcher_insight(&projects, "2026-11-27");
+        assert_eq!(result["isToday"], false);
+        assert_eq!(result["latest"]["text"], "newest");
+        assert_eq!(result["latest"]["projectName"], "Beta");
+        assert_eq!(
+            home_watcher_insight(&[], "2026-11-27")["latest"],
+            serde_json::Value::Null
+        );
+    }
+
     fn summary(
         message_count: usize,
         session_type: &str,

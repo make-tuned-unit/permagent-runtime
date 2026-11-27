@@ -26,7 +26,7 @@ function insights(over: Partial<DashboardInsights['overnightDigest']> = {}, pend
     todayFocus: { top: null, runnersUp: [] },
     overnightDigest: { finished: [], stalledNew: [], newDecisions: [], newMemories: 0, quiet: true, ...over },
     fleetKpis: { projectCount: 3, activeGoalCount: 2, stalledGoalCount: 0, pendingDecisionCount: pending, sessionsToday: 2 },
-    stalledPatterns: [], projectHealthGrid: [],
+    stalledPatterns: [], projectHealthGrid: [], watcherInsight: { isToday: false, latest: null },
   };
 }
 
@@ -55,6 +55,33 @@ const decision = (over: Partial<Decision> = {}): Decision => ({
 });
 
 describe('Home agent top: data present', () => {
+  it('shows today’s grounded Watcher observation and its project', () => {
+    const result = insights();
+    result.watcherInsight = {
+      isToday: true,
+      latest: { text: 'The launch checklist has not changed since Tuesday.', projectId: 'p1', projectName: 'Launch', createdAt: '2026-11-24T08:00:00Z' },
+    };
+    render(dash(), result);
+    expect(q('home-watcher-text')?.textContent).toBe('The launch checklist has not changed since Tuesday.');
+    expect(q('home-watcher-insight')?.textContent).toContain('Launch');
+  });
+
+  it('states there is no new insight and dates the last one', () => {
+    const result = insights();
+    result.watcherInsight = {
+      isToday: false,
+      latest: { text: 'An older observation.', projectId: 'p1', projectName: 'Launch', createdAt: '2026-11-20T08:00:00Z' },
+    };
+    render(dash(), result);
+    expect(q('home-watcher-quiet')?.textContent).toMatch(/No new insight today.*Nov 20, 2026/);
+  });
+
+  it('distinguishes an unavailable insights response from a confirmed quiet day', () => {
+    render(dash(), null, { watcherInsightFailed: true });
+    expect(q('home-watcher-error')?.textContent).toBe('Couldn’t load today’s Watcher insight.');
+    expect(q('home-watcher-quiet')).toBeNull();
+  });
+
   it('greets, gives ONE compact count line, and leads with the running task', () => {
     render(
       dash({ agent: { name: 'Aria', state: 'thinking', active_count: 2, summary: '' },
