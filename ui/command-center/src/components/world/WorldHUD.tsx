@@ -3,6 +3,7 @@ import type { CameraMode } from './types';
 import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
+import { FloatPinButton } from '../voice/FloatPinButton';
 import { CanvasLegend } from '../common/CanvasLegend';
 import { worldGestures, worldVocabulary } from './worldLegend';
 import {
@@ -97,6 +98,8 @@ export function WorldHUD({
             <span style={{ opacity: 0.6, marginLeft: space.md }}>WASD to walk · ESC to exit</span>
           )}
         </div>
+
+        <FloatPinButton style={{ pointerEvents: 'auto' }} />
 
         {showFps && (
           <div style={badgeStyle}>

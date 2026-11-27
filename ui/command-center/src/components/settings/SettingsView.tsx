@@ -1,5 +1,5 @@
 import './settingsLayout.css';
-import { useState, useEffect, useCallback, useRef, useLayoutEffect, type CSSProperties } from 'react';
+import { useState, useEffect, useCallback, useRef, useLayoutEffect, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   FiCommand, FiCpu, FiDatabase, FiEdit3, FiKey, FiLock, FiServer,
   FiShield, FiSliders, FiSmartphone, FiSun, FiUser, FiUsers,
@@ -37,6 +37,7 @@ import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
 import { Toggle } from '../common/Toggle';
+import { getFloatMode, setFloatMode, subscribeFloatMode, type FloatMode } from '../../lib/floatHenry';
 import { CallOfferSettings } from './CallOfferSettings';
 import { makeQrMatrix } from '../../lib/qrMatrix';
 import { resolvePairingBase } from './pairingBase';
@@ -1592,6 +1593,24 @@ function ServicesPanel() {
   );
 }
 
+function FloatHenryPreference() {
+  const mode = useSyncExternalStore(subscribeFloatMode, getFloatMode, getFloatMode);
+  return (
+    <Row label="Show Henry" hint="Keep Henry visible across tabs and apps, including while the microphone is off.">
+      <Select
+        aria-label="Henry desktop visibility"
+        value={mode}
+        onChange={event => setFloatMode(event.target.value as FloatMode)}
+        wrapperStyle={SELECT_LAYOUT}
+      >
+        <option value="off">Off</option>
+        <option value="voice-only">When voice is active</option>
+        <option value="pinned">Keep Henry visible</option>
+      </Select>
+    </Row>
+  );
+}
+
 function AppearancePanel() {
   const { colors } = useThemeHook();
   const prefs = useThemeHook();
@@ -1609,6 +1628,9 @@ function AppearancePanel() {
   return (
     <div>
       <H1 sub="How Permagent looks while it runs alongside you.">Appearance</H1>
+      <Section title="Henry on your desktop" sub="Choose when Henry's full body stays in a small floating window.">
+        <FloatHenryPreference />
+      </Section>
       <Section title="Theme" sub="System follows your device — silver by day, dark when your other apps go dark.">
         <div role="radiogroup" aria-label="Theme" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(120px, 100%), 1fr))', gap: space.lg }}>
           {themes.map(th => {

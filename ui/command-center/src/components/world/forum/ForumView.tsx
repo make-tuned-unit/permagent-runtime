@@ -15,6 +15,7 @@ import { HABITAT_ARRIVAL, HABITAT_PLACES, HABITAT_START, ORCHESTRATOR_TABLE_SEAT
 import { nextAgentFocus } from './agentFocus';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { HeroGardenDecor, HeroGardenAgents } from './HeroGardenKit';
+import { FloatPinButton } from '../../voice/FloatPinButton';
 import { HabitatLearning } from './HabitatLearning';
 import { applyForumSurfaceMaterials } from './ForumSurfaceMaterials';
 import { Suspense, useEffect, useMemo, useState, useCallback, useRef, type CSSProperties, type RefObject } from 'react';
@@ -64,6 +65,7 @@ import { useDismissible } from './useDismissible';
 import { ForumAuthNotice } from './ForumAuthNotice';
 import { HeroAgentPortrait } from './HeroAgentPortrait';
 import { AgentDeskProfile } from './AgentDeskProfile';
+import { setWorldInstanceVisible } from '../../../lib/floatHenryState';
 
 /**
  * Depth range, and why these two numbers matter more than they look.
@@ -307,6 +309,11 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // gives this instance. Both must hold before the world renders or takes keys.
   const onPanel = visible && onScreen;
   const active = onPanel && pageVisible;
+  const visibilityToken = useRef(Symbol('forum-world'));
+  useEffect(() => {
+    setWorldInstanceVisible(visibilityToken.current, active);
+    return () => { setWorldInstanceVisible(visibilityToken.current, false); };
+  }, [active]);
   const [stageState, setStageState] = useState<ForumStageState>('loading');
   const [stageAttempt, setStageAttempt] = useState(0);
   const stageReady = useCallback(() => setStageState(state => state === 'failed' ? state : 'ready'), []);
@@ -636,7 +643,17 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           otherwise reads as a quiet world (see ForumAuthNotice). */}
       <ForumAuthNotice compact={compact} />
       {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(assetNotice || assetHealth.timedOut > 0) && <> <Button size="legacy" colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
-      {!cards.isDismissed('brand') && <header className="forum-brand"><DismissCard label="the world title" onDismiss={()=>cards.dismiss('brand')} /><div><div className="eyebrow">{compact ? 'Permagent / World' : 'World / Solar Forum'}</div><h1 style={typeRamp.display}>The Solar Forum</h1><p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p></div></header>}
+      {!cards.isDismissed('brand') && (
+        <header className="forum-brand">
+          <DismissCard label="the world title" onDismiss={() => cards.dismiss('brand')} />
+          <div>
+            <div className="eyebrow">{compact ? 'Permagent / World' : 'World / Solar Forum'}</div>
+            <h1 style={typeRamp.display}>The Solar Forum</h1>
+            <p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p>
+          </div>
+          <FloatPinButton style={{ pointerEvents: 'auto', marginLeft: 'auto', flexShrink: 0 }} />
+        </header>
+      )}
       <ForumPlaceRail
         places={places.map(d => ({ id: d.id, name: d.name, subtitle: d.subtitle }))}
         activeId={districtId}

@@ -13,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setFloatActive } from '../../lib/floatHenryState';
 
 const { storeState } = vi.hoisted(() => ({
   storeState: {
@@ -73,6 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  act(() => setFloatActive(false));
   container.remove();
 });
 
@@ -348,6 +350,28 @@ describe('chat dock width', () => {
     });
     expect(Number(panel().style.width.replace('px', ''))).toBeGreaterThan(CHAT_DOCK_WIDTH);
     expect(localStorage.getItem(WIDTH_KEY)).toBe(panel().style.width.replace('px', ''));
+  });
+});
+
+describe('closing chat while voice is active', () => {
+  it('keeps voice on the visible companion and clearly labels ending the last voice surface', () => {
+    const exit = vi.fn();
+    storeState.voiceConversation = { exit };
+    storeState.chatWindowOpen = false;
+    act(() => setFloatActive(true));
+    render();
+    let close = container.querySelector<HTMLButtonElement>('[aria-label="Close chat"]')!;
+    expect(close.textContent).toContain('Close');
+    expect(close.textContent).not.toContain('end voice');
+    act(() => close.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(exit).not.toHaveBeenCalled();
+
+    act(() => setFloatActive(false));
+    close = container.querySelector<HTMLButtonElement>('[aria-label="Close chat and end voice"]')!;
+    expect(close.textContent).toContain('Close & end voice');
+    act(() => close.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(exit).toHaveBeenCalledOnce();
+    storeState.voiceConversation = null;
   });
 });
 

@@ -144,12 +144,13 @@ export function leadOf(i: LeadInput): HeroLead | null {
 }
 
 /** ONE compact count line: "1 needs you · 2 running · 3 finished lately". Null when nothing is known. */
-export function countSummary(n: { needYou: number | null; running: number; finished: number | null }): string | null {
+export function countSummary(n: { needYou: number | null; running: number; finished: number | null; attention?: number | null }): string | null {
   const parts: string[] = [];
   if (n.needYou !== null && n.needYou > 0) parts.push(`${n.needYou} ${n.needYou === 1 ? 'needs' : 'need'} you`);
+  if (n.attention != null && n.attention > 0) parts.push(`${n.attention} ${n.attention === 1 ? 'goal needs' : 'goals need'} attention`);
   if (n.running > 0) parts.push(`${n.running} running`);
   if (n.finished !== null && n.finished > 0) parts.push(`${n.finished} finished lately`);
   if (parts.length > 0) return parts.join(' · ');
-  if (n.needYou === 0) return 'Nothing needs you right now';
+  if (n.needYou === 0 && (n.attention === 0 || n.attention === undefined)) return 'Nothing needs you right now';
   return null;
 }

@@ -20,6 +20,7 @@ vi.mock('../../lib/voiceHomeSession', () => ({
 
 import { VoiceHost } from './VoiceHost';
 import { useCommandCenter } from '../../lib/store';
+import { requestVoiceEnd, requestVoiceStart } from '../../lib/voiceHandoff';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -77,6 +78,112 @@ describe('VoiceHost session binding', () => {
       expect(useCommandCenter.getState().voiceEngine).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
       expect(lastOpts().sessionId).toBe('voice-home-2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not start the microphone on mount, and honors an explicit start after session resolution', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve!: (id: string) => void;
+      resolveMock.mockReturnValue(new Promise<string>(r => { resolve = r; }));
+      const engine = engineStub();
+      useVoiceMock.mockReturnValue(engine);
+      await act(async () => { root.render(<VoiceHost />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(engine.setHandsFree).not.toHaveBeenCalledWith(true);
+
+      requestVoiceStart();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).not.toHaveBeenCalledWith(true);
+      await act(async () => { resolve('voice-home-cold'); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).toHaveBeenCalledWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a queued cold start when End arrives before the session resolves', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve!: (id: string) => void;
+      resolveMock.mockReturnValue(new Promise<string>(r => { resolve = r; }));
+      const engine = engineStub();
+      useVoiceMock.mockReturnValue(engine);
+      await act(async () => { root.render(<VoiceHost />); });
+      requestVoiceStart();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      requestVoiceEnd();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      await act(async () => { resolve('voice-home-cancelled'); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).not.toHaveBeenCalledWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reasserts End after an explicit start finishes async activation', async () => {
+    vi.useFakeTimers();
+    try {
+      resolveMock.mockResolvedValue('voice-home-in-flight');
+      let finishStart!: () => void;
+      const engine = engineStub();
+      engine.setHandsFree = vi.fn(async on => {
+        if (on) await new Promise<void>(resolve => { finishStart = resolve; });
+      });
+      useVoiceMock.mockReturnValue(engine);
+      await act(async () => { root.render(<VoiceHost />); });
+      await act(async () => { await Promise.resolve(); });
+      requestVoiceStart();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).toHaveBeenCalledWith(true);
+
+      requestVoiceEnd();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).toHaveBeenCalledWith(false);
+      finishStart();
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(engine.deactivate).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let stale Start A stop Start B or clear B’s in-progress guard', async () => {
+    vi.useFakeTimers();
+    try {
+      resolveMock.mockResolvedValue('voice-home-overlap');
+      const finishes: Array<() => void> = [];
+      const engine = engineStub();
+      engine.setHandsFree = vi.fn(async on => {
+        if (on) await new Promise<void>(resolve => finishes.push(resolve));
+      });
+      useVoiceMock.mockReturnValue(engine);
+      await act(async () => { root.render(<VoiceHost />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      requestVoiceStart(); // Start A
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).toHaveBeenCalledTimes(1);
+      requestVoiceEnd(); // End A
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      requestVoiceStart(); // Start B, while A's activate() is still pending
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree.mock.calls.filter(([on]) => on)).toHaveLength(2);
+
+      finishes[0](); // A settles after B has started
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(engine.deactivate).toHaveBeenCalledOnce(); // End A only
+      expect(engine.setHandsFree.mock.calls.filter(([on]) => on === false)).toHaveLength(1);
+
+      requestVoiceStart(); // A settling must not clear B's guard and permit another start
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree.mock.calls.filter(([on]) => on)).toHaveLength(2);
+      finishes[1]();
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     } finally {
       vi.useRealTimers();
     }

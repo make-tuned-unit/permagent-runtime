@@ -385,8 +385,8 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
           <div data-testid="waiting-empty" style={{ paddingInline: space.xs }}>
             <div style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.text }}>
               {heroOpen
-                ? (summary.count - 1 > 0 ? `${summary.count - 1} more ${summary.count - 1 === 1 ? 'is' : 'are'} waiting. Open the inbox to see them.` : 'Nothing else is waiting. The decision above is the only one.')
-                : 'Nothing is waiting for you.'}
+                ? (summary.count - 1 > 0 ? `${summary.count - 1} more ${summary.count - 1 === 1 ? 'is' : 'are'} waiting. Open the inbox to see them.` : 'No other decisions are waiting. The decision above is the only open decision.')
+                : summary.attention > 0 ? 'No decisions are waiting.' : 'Nothing is waiting for you.'}
             </div>
             <div style={{ marginTop: space.sm, fontFamily: font.body, ...type.caption, color: summary.attention > 0 ? colors.warning : colors.textMuted }}>
               {summary.attention > 0

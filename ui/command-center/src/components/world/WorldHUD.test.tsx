@@ -21,6 +21,7 @@ import { act } from 'react-dom/test-utils';
 
 import { WorldHUD } from './WorldHUD';
 import { ROSTER } from './agents/roster';
+import { getFloatMode } from '../../lib/floatHenry';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -101,6 +102,19 @@ describe('World key', () => {
     expect(container.textContent).toContain('Orbit');
     render('third-person');
     expect(container.textContent).toContain('Walking');
+  });
+
+  it('exposes an accessible pin toggle without starting voice', () => {
+    render('orbit');
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Pin Henry on the desktop"]')!;
+    expect(button).toBeTruthy();
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    act(() => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(getFloatMode()).toBe('pinned');
+    const unpin = container.querySelector<HTMLButtonElement>('[aria-label="Unpin Henry from the desktop"]')!;
+    expect(unpin.getAttribute('aria-pressed')).toBe('true');
+    act(() => unpin.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(getFloatMode()).toBe('voice-only');
   });
 
   it('goes quiet for good once dismissed', () => {

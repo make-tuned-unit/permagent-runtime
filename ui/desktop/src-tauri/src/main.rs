@@ -2,6 +2,10 @@
 
 use tauri::Manager;
 
+fn is_main_window_destroyed(label: &str, event: &tauri::WindowEvent) -> bool {
+    label == "main" && matches!(event, tauri::WindowEvent::Destroyed)
+}
+
 mod accessibility;
 mod activity;
 mod browser;
@@ -328,6 +332,15 @@ fn main() {
         // block it. The happy path is unchanged — the window is already gone
         // and the timer finds nothing.
         .on_window_event(|window, event| {
+            // A pinned companion is a child of the main application surface,
+            // not an independent app window. Tear it down natively even when
+            // the main WebView's IPC bridge has already gone away.
+            if is_main_window_destroyed(window.label(), event) {
+                if let Some(float) = window.app_handle().get_webview_window("henry-float") {
+                    let _ = float.destroy();
+                }
+                return;
+            }
             // ── Traffic-light re-inset (macOS chrome, see chrome.rs) ──
             //
             // Two things un-do the inset that neither the config nor our own
@@ -464,7 +477,7 @@ fn main() {
             // bundle (tauri#13415): the window came back opaque and buried the
             // native sidebar material. Re-assert it against the live NSWindow.
             if let Some(main) = app.get_webview_window("main") {
-                chrome::make_window_transparent(&main);
+                let _ = chrome::make_window_transparent(&main);
             }
             runtime_target::initialize(&app.config().identifier).map_err(std::io::Error::other)?;
             // Auto-update check (#326/#378): on launch, ask the hosted manifest
@@ -524,4 +537,19 @@ fn main() {
                 daemon::stop_daemon(app_handle);
             }
         });
+}
+
+#[cfg(test)]
+mod float_window_lifecycle_tests {
+    use super::is_main_window_destroyed;
+
+    #[test]
+    fn only_destroying_main_triggers_float_cleanup() {
+        let destroyed = tauri::WindowEvent::Destroyed;
+        let focused = tauri::WindowEvent::Focused(true);
+        assert!(is_main_window_destroyed("main", &destroyed));
+        assert!(!is_main_window_destroyed("chat", &destroyed));
+        assert!(!is_main_window_destroyed("henry-float", &destroyed));
+        assert!(!is_main_window_destroyed("main", &focused));
+    }
 }

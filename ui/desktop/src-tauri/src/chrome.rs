@@ -263,12 +263,12 @@ fn apply_inset(window: &tauri::WebviewWindow, x: f64, y: f64) {
 ///
 /// Safe to call more than once, and a no-op off macOS.
 #[cfg(target_os = "macos")]
-pub fn make_window_transparent(window: &tauri::WebviewWindow) {
+pub fn make_window_transparent(window: &tauri::WebviewWindow) -> Result<(), String> {
     use objc2_app_kit::{NSColor, NSWindow};
 
-    let Ok(ptr) = window.ns_window() else { return };
+    let ptr = window.ns_window().map_err(|error| format!("read native window: {error}"))?;
     if ptr.is_null() {
-        return;
+        return Err("native window handle is null".into());
     }
     unsafe {
         let ns_window = &*(ptr as *mut NSWindow);
@@ -282,7 +282,7 @@ pub fn make_window_transparent(window: &tauri::WebviewWindow) {
     // forces does not carry it (the same branch that drops
     // `trafficLightPosition`, fact 1 above). `drawsBackground` is the KVC key
     // wry itself uses; a failure here is cosmetic, so it is not propagated.
-    let _ = window.with_webview(|webview| unsafe {
+    window.with_webview(|webview| unsafe {
         use objc2::msg_send;
         use objc2_foundation::{NSNumber, NSString};
         let no = NSNumber::numberWithBool(false);
@@ -293,7 +293,7 @@ pub fn make_window_transparent(window: &tauri::WebviewWindow) {
             return;
         }
         let _: () = msg_send![&*view, setValue: &*no, forKey: &*key];
-    });
+    }).map_err(|error| format!("configure transparent webview: {error}"))?;
 
     // One line of evidence, because the config flag, the window flag, the
     // material view and the webview's own background are four separate things
@@ -319,11 +319,15 @@ pub fn make_window_transparent(window: &tauri::WebviewWindow) {
             ns_window.isOpaque(),
             effects
         );
+        if ns_window.isOpaque() {
+            return Err("native window remained opaque".into());
+        }
     }
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn make_window_transparent(_window: &tauri::WebviewWindow) {}
+pub fn make_window_transparent(_window: &tauri::WebviewWindow) -> Result<(), String> { Ok(()) }
 
 /// Apply the transparent-window treatment to a window the FRONTEND created.
 ///
@@ -331,11 +335,10 @@ pub fn make_window_transparent(_window: &tauri::WebviewWindow) {}
 /// has no equivalent hook, and its builder cannot be trusted with transparency
 /// for the same reason `trafficLightPosition` does not survive that path.
 #[tauri::command]
-pub fn make_window_transparent_cmd(app: tauri::AppHandle, window_label: String) {
+pub fn make_window_transparent_cmd(app: tauri::AppHandle, window_label: String) -> Result<(), String> {
     use tauri::Manager;
-    if let Some(window) = app.get_webview_window(&window_label) {
-        make_window_transparent(&window);
-    }
+    let window = app.get_webview_window(&window_label).ok_or_else(|| format!("window not found: {window_label}"))?;
+    make_window_transparent(&window)
 }
 
 #[tauri::command]

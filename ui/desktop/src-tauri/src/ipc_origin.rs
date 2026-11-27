@@ -53,6 +53,21 @@ use url::Url;
 /// from the caller is echoed back to it.
 pub const REJECTION: &str = "This page is not allowed to call Permagent commands.";
 
+/// The float is an app-origin webview, so origin checks alone would give it
+/// every app command. Its UI only needs the native Reduce Transparency read;
+/// event listeners and window movement use Tauri plugins constrained by its
+/// capability. Keep this exact-label, exact-command exception deliberately
+/// small. `increase_contrast` currently has no native command and is not
+/// granted here.
+const FLOAT_WINDOW_LABEL: &str = "henry-float";
+const FLOAT_APP_COMMANDS: &[&str] = &["reduce_transparency"];
+
+/// Whether a custom application command is available to a window label.
+/// All non-float windows retain the existing app-origin command surface.
+fn command_allowed_for_label(label: &str, command: &str) -> bool {
+    label != FLOAT_WINDOW_LABEL || FLOAT_APP_COMMANDS.contains(&command)
+}
+
 /// Upper bound on distinct (command, origin) pairs logged, so a hostile page
 /// cannot grow the set (or the log) without limit.
 const MAX_LOGGED_PAIRS: usize = 256;
@@ -380,24 +395,28 @@ where
         // `Webview::url()` can panic inside this IPC message callback (nil or
         // unparseable URL) and abort the app; read it nil-safely and refuse
         // when it cannot be read.
-        let verdict: Result<(), String> = match current_url_nil_safe(webview) {
+        let verdict: Result<(), (String, &'static str)> = match current_url_nil_safe(webview) {
             Some(current) => {
                 let dev = dev_url_for(webview.config().build.dev_url.as_ref());
-                if is_app_origin(&current, dev) {
-                    Ok(())
+                let label = webview.label();
+                let command = invoke.message.command();
+                if !is_app_origin(&current, dev) {
+                    Err((origin_label(&current), "not the app origin"))
+                } else if !command_allowed_for_label(label, command) {
+                    Err((origin_label(&current), "window command policy"))
                 } else {
-                    Err(origin_label(&current))
+                    Ok(())
                 }
             }
-            None => Err("unreadable".to_string()),
+            None => Err(("unreadable".to_string(), "not the app origin")),
         };
         match verdict {
             Ok(()) => handler(invoke),
-            Err(origin) => {
+            Err((origin, reason)) => {
                 let command = sanitize(invoke.message.command(), 64);
                 if !already_logged(&command, &origin) {
                     eprintln!(
-                        "[permagent-app] ipc refused: command={command} origin={origin} (not the app origin)"
+                        "[permagent-app] ipc refused: command={command} origin={origin} ({reason})"
                     );
                 }
                 invoke.resolver.reject(REJECTION);
@@ -574,6 +593,44 @@ mod tests {
     fn rejection_text_echoes_nothing_from_the_caller() {
         assert!(!REJECTION.contains("http"));
         assert!(!REJECTION.contains("://"));
+    }
+
+    #[test]
+    fn float_label_has_only_its_native_preference_read() {
+        assert!(command_allowed_for_label(
+            "henry-float",
+            "reduce_transparency"
+        ));
+        for inert_command_name in [
+            "increase_contrast",
+            "get_daemon_token",
+            "spawn_pty_session",
+            "make_window_transparent_cmd",
+            "sensitive_action_fixture",
+        ] {
+            assert!(
+                !command_allowed_for_label("henry-float", inert_command_name),
+                "float must refuse {inert_command_name}"
+            );
+        }
+        assert!(command_allowed_for_label(
+            "henry-float-extra",
+            "get_daemon_token"
+        ));
+    }
+
+    #[test]
+    fn other_app_window_labels_keep_the_existing_command_surface() {
+        for label in ["main", "chat", "terminal-123", "browser-0"] {
+            assert!(
+                command_allowed_for_label(label, "get_daemon_token"),
+                "{label}"
+            );
+            assert!(
+                command_allowed_for_label(label, "reduce_transparency"),
+                "{label}"
+            );
+        }
     }
 
     #[test]

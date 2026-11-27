@@ -143,6 +143,17 @@ it('says so when nothing waits, and separates loading and failure from zero', ()
   expect(host.textContent).not.toContain('Nothing is waiting');
 });
 
+it('keeps parked goals distinct from the empty decision queue', () => {
+  fixture.data!.total_pending = 0;
+  fixture.data!.decisions = [];
+  fixture.data!.goals_needing_attention = 6;
+  render();
+  const empty = host.querySelector('[data-testid="waiting-empty"]')!.textContent!;
+  expect(empty).toContain('No decisions are waiting.');
+  expect(empty).toContain('6 goals need your attention');
+  expect(empty).not.toContain('Nothing is waiting for you.');
+});
+
 // ---- Phase 2: decision continuity ------------------------------------------------------
 
 const tile = (id: string) => host.querySelector<HTMLElement>(`[data-testid="waiting-tile-${id}"]`)!;
@@ -425,8 +436,19 @@ describe('the hero\'s decision is not repeated', () => {
     fixture.data!.decisions = [dec('one')];
     (fixture.data as unknown as { total_pending: number }).total_pending = 1;
     renderWith('one');
-    expect(host.querySelector('[data-testid="waiting-empty"]')?.textContent).toContain('only one');
+    expect(host.querySelector('[data-testid="waiting-empty"]')?.textContent).toContain('only open decision');
     expect(host.textContent).toContain('No others waiting');
+  });
+
+  it('names the promoted decision precisely while also calling out parked goals', () => {
+    fixture.data!.decisions = [dec('one')];
+    fixture.data!.total_pending = 1;
+    fixture.data!.goals_needing_attention = 2;
+    renderWith('one');
+    const empty = host.querySelector('[data-testid="waiting-empty"]')!.textContent!;
+    expect(empty).toContain('No other decisions are waiting.');
+    expect(empty).toContain('2 goals need your attention');
+    expect(empty).not.toContain('Nothing else is waiting');
   });
 
   it('lists everything when no hero is above it', () => {

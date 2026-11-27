@@ -13,6 +13,7 @@ import { Button } from '../common/Button';
 import { hardScrollEdgeSurface, VIEW_HEADER_MIN_HEIGHT, VIEW_HEADER_PADDING_Y } from '../common/ViewHeader';
 import { ChatView } from './ChatView';
 import { useCommandCenter } from '../../lib/store';
+import { useFloatActive } from '../../lib/floatHenryState';
 import { createChatWindow } from '../../lib/chatWindow';
 import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_SYNC, applyFinalDraft, decodeDraftFiles, isStaleDraftSync, type DraftFinal, type DraftSync } from '../../lib/chatDraftHandoff';
 import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIntentChange } from '../../lib/wizardIntent';
@@ -100,6 +101,10 @@ export function ChatDock() {
   const [compact, setCompact] = useState(() => viewportWidth() < CHAT_DOCK_COMPACT_BELOW);
   const open = useCommandCenter((s) => s.chatDockOpen);
   const closeChatDock = useCommandCenter((s) => s.closeChatDock);
+  const chatWindowOpen = useCommandCenter((s) => s.chatWindowOpen);
+  const worldConversationActive = useCommandCenter((s) => s.worldConversationActive);
+  const voiceConversation = useCommandCenter((s) => s.voiceConversation);
+  const floatShown = useFloatActive();
   const finalDraftRevisions = useRef(new Map<string, number>());
   const [narrow, setNarrow] = useState(
     typeof window !== 'undefined' && window.innerWidth < 640,
@@ -254,6 +259,8 @@ export function ChatDock() {
 
   if (!open && !closing) return null;
 
+  const endVoiceOnClose = !chatWindowOpen && !worldConversationActive && !floatShown && !!voiceConversation;
+
   // Closing the dock closes the CONVERSATION too — but only when the dock is
   // the LAST chat surface. The popped-out window is also a surface (ChatView
   // already yields to it with the same predicate); killing the conversation
@@ -262,7 +269,7 @@ export function ChatDock() {
   // leaving the mic hot behind a closed UI is worse than ending cleanly.
   const closeChat = () => {
     const { voiceConversation, chatWindowOpen, worldConversationActive } = useCommandCenter.getState();
-    if (!chatWindowOpen && !worldConversationActive) voiceConversation?.exit();
+    if (!chatWindowOpen && !worldConversationActive && !floatShown) voiceConversation?.exit();
     closeChatDock();
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-chat-launcher]')?.focus());
   };
@@ -371,15 +378,15 @@ export function ChatDock() {
               the mute. Voice-first onboarding flips it on; the pref persists. */}
           <SpeakToggle />
           {isTauri() && <DetachButton />}
-          <Tooltip content="Close chat">
+          <Tooltip content={endVoiceOnClose ? 'Close chat and end voice' : 'Close chat'}>
             <Button size="legacy"
               colors={colors}
               onClick={closeChat}
-              aria-label="Close chat"
+              aria-label={endVoiceOnClose ? 'Close chat and end voice' : 'Close chat'}
               variant="ghost"
               flashSuccess={false}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}><FiX size={14} /> Close</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}><FiX size={14} /> {endVoiceOnClose ? 'Close & end voice' : 'Close'}</span>
             </Button>
           </Tooltip>
         </div>

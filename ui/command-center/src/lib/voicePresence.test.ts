@@ -32,6 +32,7 @@ describe('voice presence state machine', () => {
     expect(showPresenceOrb(base)).toBe(true);
     expect(showPresenceOrb({ ...base, chatOrbVisible: true })).toBe(false);
     expect(showPresenceOrb({ ...base, voiceLive: false })).toBe(false);
+    expect(showPresenceOrb({ ...base, floatShown: true })).toBe(false); // the float widget stands in
     expect(showPresenceOrb({ ...base, phase: 'world_seated' })).toBe(false);
   });
 });

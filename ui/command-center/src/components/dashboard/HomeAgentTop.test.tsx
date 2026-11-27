@@ -166,10 +166,27 @@ describe('Home agent top: data present', () => {
 
 describe('Home agent top: empty', () => {
   it('collapses the hero and says so plainly when nothing needs you', () => {
-    render(dash(), insights());
+    render(dash(), insights(), { attentionGoals: 0 });
     expect(q('home-briefing')).toBeNull();
     expect(q('home-agents-running')).toBeNull();
     expect(q('home-counts')!.textContent).toBe('Nothing needs you right now');
+  });
+
+  it('counts parked goals as needing attention instead of claiming all clear', () => {
+    render(dash(), insights(), { attentionGoals: 6 });
+    expect(q('home-counts')!.textContent).toBe('6 goals need attention');
+    expect(q('home-counts')!.textContent).not.toContain('Nothing needs you');
+  });
+
+  it('uses the decisions read when it disagrees with stale insights', () => {
+    render(dash(), insights({}, 0), { attentionGoals: 0, pendingDecisions: 1 });
+    expect(q('home-counts')!.textContent).toBe('1 needs you');
+    expect(q('home-counts')!.textContent).not.toContain('Nothing needs you');
+  });
+
+  it('uses an open decision row as positive evidence even when its reported count is zero', () => {
+    render(dash(), insights({}, 0), { attentionGoals: 0, pendingDecisions: 0, decision: decision() });
+    expect(q('home-counts')!.textContent).toBe('1 needs you');
   });
 
   it('a new install gets one honest empty state with one action', () => {
@@ -196,6 +213,11 @@ describe('Home agent top: partly loaded', () => {
     expect(q('home-briefing')).toBeNull();
     expect(q('home-empty')).toBeNull();
     expect(q('home-spend')).toBeNull();
+  });
+
+  it('does not turn an unavailable attention count into zero', () => {
+    render(dash(), insights(), { attentionGoals: null });
+    expect(q('home-counts')).toBeNull();
   });
 
   it('shows no spend line at zero', () => {

@@ -82,6 +82,10 @@ export interface HomeAgentTopViewProps {
   decision?: Decision | null;
   evidence?: HeroEvidence | null;
   evidenceLoading?: boolean;
+  /** Parked goals requiring attention; null until the decisions read answers. */
+  attentionGoals?: number | null;
+  /** Current open decision count from the decisions read; null while unavailable. */
+  pendingDecisions?: number | null;
   /** The dashboard poll is failing: what is shown is the last thing confirmed. */
   stale?: boolean;
   lastOkAt?: number | null;
@@ -136,8 +140,10 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   const now = props.now ?? Date.now();
   const input: BriefingInput = useMemo(() => ({ data, insights, agentName }), [data, insights, agentName]);
   const facts = briefingFacts(input);
-  const counts = countSummary({ needYou: facts.needYou, running: facts.running, finished: insights ? facts.finished : null });
   const decision = props.decision ?? null;
+  const pendingDecisions = props.pendingDecisions ?? facts.needYou;
+  const needYou = decision ? Math.max(pendingDecisions ?? 0, 1) : pendingDecisions;
+  const counts = countSummary({ needYou, attention: props.attentionGoals ?? null, running: facts.running, finished: insights ? facts.finished : null });
   const lead = leadOf({ decision, agentName, inFlight: data.in_flight, stopped: props.stopped ?? null, insights });
   const showHero = lead !== null || hasBriefing(input);
   const digest = insights?.overnightDigest;
@@ -355,6 +361,11 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
       agentName={agentName}
       spend={spend}
       decision={decision}
+      attentionGoals={decisions.data?.goals_needing_attention ?? null}
+      pendingDecisions={decisions.data ? Math.max(
+        decisions.data.total_pending,
+        decisions.data.decisions.filter(d => d.status === 'open').length,
+      ) : null}
       evidence={evidence}
       evidenceLoading={evidenceLoading}
       stale={failing}

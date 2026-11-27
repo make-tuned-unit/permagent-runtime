@@ -20,17 +20,24 @@ const CMD_FRESH_MS = 10_000;
 /** The owner heartbeats every ~150ms; 2s staleness = owner gone. */
 const LIVE_FRESH_MS = 2_000;
 
+/** Active tap states, plus a hands-free session even while its mic reports error. */
+export function voiceFeedIsActive(sessionId: string | null, state: string, handsFree = false): boolean {
+  return !!sessionId && (handsFree || (state !== 'idle' && state !== 'error'));
+}
+
 // ── Live feed (owner → mirrors) ─────────────────────────────────────────────
 
 export interface LiveConversation {
   state: string;
   /** Smoothed 0..~1 audio level so mirror orbs dance with the real audio. */
   level: number;
+  /** Existing chat mirrors see only hands-free; the float can mirror tap too. */
+  mode?: 'handsfree' | 'tap';
 }
 
-export function publishLiveConversation(state: string, level: number): void {
+export function publishLiveConversation(state: string, level: number, mode: 'handsfree' | 'tap' = 'handsfree'): void {
   try {
-    localStorage.setItem(LIVE_KEY, JSON.stringify({ state, level, at: Date.now() }));
+    localStorage.setItem(LIVE_KEY, JSON.stringify({ state, level, mode, at: Date.now() }));
   } catch { /* private mode */ }
 }
 
@@ -38,16 +45,22 @@ export function clearLiveConversation(): void {
   try { localStorage.removeItem(LIVE_KEY); } catch { /* ignore */ }
 }
 
-export function readLiveConversation(): LiveConversation | null {
+export function readLiveConversation(surface?: 'handsfree' | 'float'): LiveConversation | null {
   try {
     const raw = localStorage.getItem(LIVE_KEY);
     if (!raw) return null;
-    const t = JSON.parse(raw) as { state?: string; level?: number; at?: number };
+    const t = JSON.parse(raw) as { state?: string; level?: number; mode?: 'handsfree' | 'tap'; at?: number };
     if (typeof t.at !== 'number' || Date.now() - t.at > LIVE_FRESH_MS) return null;
     if (typeof t.state !== 'string') return null;
+    // Legacy records were published only by hands-free sessions.
+    const mode = t.mode === 'tap' ? 'tap' : 'handsfree';
+    const view = surface ?? (typeof window !== 'undefined'
+      && new URLSearchParams(window.location.search).get('view') === 'float' ? 'float' : 'handsfree');
+    if (view === 'handsfree' && mode !== 'handsfree') return null;
     return {
       state: t.state,
       level: typeof t.level === 'number' ? t.level : 0,
+      mode,
     };
   } catch {
     return null;
@@ -76,6 +89,28 @@ function consumeCmd(key: string): boolean {
 export function requestVoiceEnd(): void { requestCmd(END_KEY); }
 export function consumeVoiceEnd(): boolean { return consumeCmd(END_KEY); }
 
+/** End requests apply to any active voice session, including push-to-talk. */
+export function shouldHonorVoiceEnd(sessionId: string | null, state: string, handsFree = false): boolean {
+  return voiceFeedIsActive(sessionId, state, handsFree);
+}
+
+/** Consume and apply an End request for whichever active voice mode owns mic. */
+export function handleVoiceEndCommand(
+  sessionId: string | null,
+  state: string,
+  handsFree: boolean,
+  actions: { setHandsFree: (on: boolean) => void; deactivate: () => void; cancelPendingStart?: () => void; startPending?: () => boolean },
+): boolean {
+  if (!consumeVoiceEnd()) return false;
+  const active = shouldHonorVoiceEnd(sessionId, state, handsFree);
+  const starting = actions.startPending?.() ?? false;
+  if (!active && !starting) return false;
+  actions.cancelPendingStart?.();
+  actions.setHandsFree(false);
+  actions.deactivate();
+  return true;
+}
+
 /** Chat-window mic button: ask the owner to start a hands-free conversation. */
 export function requestVoiceStart(): void { requestCmd(START_KEY); }
 export function consumeVoiceStart(): boolean { return consumeCmd(START_KEY); }
@@ -85,3 +120,36 @@ export function consumeVoiceStart(): boolean { return consumeCmd(START_KEY); }
  *  keystroke and did nothing while the tooltip promised an interrupt. */
 export function requestVoiceInterrupt(): void { requestCmd(INTERRUPT_KEY); }
 export function consumeVoiceInterrupt(): boolean { return consumeCmd(INTERRUPT_KEY); }
+
+// ── Floating Henry widget → owner ───────────────────────────────────────────
+// The floating widget is a mirror like the popped-out chat orb: it reads the
+// live feed above and sends commands back. No engine, no second socket.
+const FLOAT_CHAT_KEY = 'permagent-float-chat';
+const FLOAT_PIN_KEY = 'permagent-float-pin';
+const FLOAT_UNPIN_KEY = 'permagent-float-unpin';
+const FLOAT_READY_KEY = 'permagent-float-ready';
+
+/** Bring Permagent forward to the conversation (chat dock). */
+export function requestFloatChat(): void { requestCmd(FLOAT_CHAT_KEY); }
+export function consumeFloatChat(): boolean { return consumeCmd(FLOAT_CHAT_KEY); }
+/** Keep Henry visible on the desktop while voice is idle. */
+export function requestFloatPin(): void { requestCmd(FLOAT_PIN_KEY); }
+export function consumeFloatPin(): boolean { return consumeCmd(FLOAT_PIN_KEY); }
+/** Return Henry to voice-only visibility. */
+export function requestFloatUnpin(): void { requestCmd(FLOAT_UNPIN_KEY); }
+export function consumeFloatUnpin(): boolean { return consumeCmd(FLOAT_UNPIN_KEY); }
+/** Child widget announces a usable body surface for the matching open attempt. */
+export function requestFloatReady(token: string): void {
+  try { localStorage.setItem(FLOAT_READY_KEY, JSON.stringify({ token, at: Date.now() })); } catch { /* private mode */ }
+}
+/** Consume only a fresh readiness acknowledgement for this native open attempt. */
+export function consumeFloatReady(token: string): boolean {
+  try {
+    const raw = localStorage.getItem(FLOAT_READY_KEY);
+    if (!raw) return false;
+    const ready = JSON.parse(raw) as { token?: string; at?: number };
+    if (ready.token !== token || typeof ready.at !== 'number' || Date.now() - ready.at > CMD_FRESH_MS) return false;
+    localStorage.removeItem(FLOAT_READY_KEY);
+    return true;
+  } catch { return false; }
+}

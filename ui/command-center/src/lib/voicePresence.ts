@@ -62,7 +62,9 @@ export function departureDirection(target: string | undefined): PresenceDirectio
 /** The persistent orb shows while voice is live and Henry is not on screen. */
 export function showPresenceOrb(opts: {
   voiceLive: boolean; phase: PresencePhase; worldConversation: boolean; chatOrbVisible: boolean;
+  /** The floating Henry window is up: it stands in, so the in-app orb hides. */
+  floatShown?: boolean;
 }): boolean {
-  return opts.voiceLive && !opts.worldConversation && !opts.chatOrbVisible
+  return !opts.floatShown && opts.voiceLive && !opts.worldConversation && !opts.chatOrbVisible
     && (opts.phase === 'away' || opts.phase === 'departing');
 }
