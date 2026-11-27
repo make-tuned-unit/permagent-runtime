@@ -817,6 +817,9 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
   const activeRef = useRef(false);
+  // Invalidates an activation when End, a newer Start, or unmount wins while
+  // getUserMedia / socket setup is still pending.
+  const activationAttemptRef = useRef(0);
   const connectingRef = useRef(false);
   /// Last `error` frame the daemon sent on THIS socket. The server states the
   /// real diagnosis (e.g. "Voice providers not available — models not loaded")
@@ -1691,17 +1694,29 @@ export function useVoice(options: UseVoiceOptions = {}) {
 
   /** Activate voice: acquire mic + connect socket. */
   const activate = useCallback(async () => {
+    const attempt = ++activationAttemptRef.current;
     activeRef.current = true;
+    const stillOwnsActivation = () => activeRef.current && activationAttemptRef.current === attempt;
 
     // Acquire mic ONCE at activation (persistent until deactivate).
     // This makes startRecording synchronous — no getUserMedia race.
     if (!mediaStreamRef.current) {
       try {
         const stream = await acquireMicStream();
+        // getUserMedia cannot be canceled. End or a newer Start can win while
+        // it is open; a late stream belongs to that stale request and must be
+        // stopped without replacing the current activation's stream.
+        if (!stillOwnsActivation()) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
         mediaStreamRef.current = stream;
         micMutedSinceRef.current = 0;
         console.log('[useVoice] mic acquired');
       } catch (err: unknown) {
+        // A stale permission denial/failure must not write error or idle state
+        // over a newer activation that owns the hook now.
+        if (!stillOwnsActivation()) return;
         const message = err instanceof Error ? err.message : 'Microphone access failed';
         if (message.includes('Permission') || message.includes('NotAllowed')) {
           setError('Mic permission denied. Grant access in System Settings > Privacy > Microphone.');
@@ -1716,10 +1731,12 @@ export function useVoice(options: UseVoiceOptions = {}) {
       }
     }
 
+    if (!stillOwnsActivation()) return;
+
     try {
       await ensureReady();
     } catch (e) {
-      console.error('[useVoice] activate failed:', e);
+      if (stillOwnsActivation()) console.error('[useVoice] activate failed:', e);
     }
   }, [acquireMicStream, ensureReady, setStateAndEmit]);
 
@@ -1727,7 +1744,16 @@ export function useVoice(options: UseVoiceOptions = {}) {
   const deactivate = useCallback(() => {
     // Ending voice cancels a navigation still waiting out the float-off.
     navTimerRef.current.cancel();
+    activationAttemptRef.current++;
     activeRef.current = false;
+    // Supersede a token wait or ready wait so a later Start can own a fresh
+    // socket without an old connection callback changing its state.
+    connectEpochRef.current++;
+    connectingRef.current = false;
+    const rejectReady = readyRejectRef.current;
+    readyResolveRef.current = null;
+    readyRejectRef.current = null;
+    rejectReady?.(new Error('Voice deactivated'));
     if (stateRef.current === 'recording') {
       stopRecordingRef.current?.('interruption');
     } else {
@@ -2543,6 +2569,8 @@ export function useVoice(options: UseVoiceOptions = {}) {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      activationAttemptRef.current++;
+      connectEpochRef.current++;
       activeRef.current = false;
       if (wakeRetryRef.current) clearTimeout(wakeRetryRef.current);
       processorRef.current?.disconnect();

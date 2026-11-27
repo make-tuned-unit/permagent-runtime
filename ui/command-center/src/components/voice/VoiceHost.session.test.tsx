@@ -31,7 +31,7 @@ function engineStub(handsFree = false) {
     state: 'idle', error: null, activate: vi.fn(), deactivate: vi.fn(),
     startRecording: vi.fn(), stopRecording: vi.fn(), interrupt: vi.fn(),
     getAnalyser: vi.fn(), getMicAnalyser: vi.fn(), handsFree,
-    setHandsFree: vi.fn(async () => {}),
+    setHandsFree: vi.fn(async (_on: boolean) => {}),
     wakeWord: { active: false, gated: false, phrase: null },
   };
 }

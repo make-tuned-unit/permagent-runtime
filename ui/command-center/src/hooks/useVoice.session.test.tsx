@@ -109,6 +109,13 @@ class MockAudioContext {
 const micTrack = { stop: vi.fn() };
 const micStream = { getTracks: () => [micTrack] };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 // ── Hook host ───────────────────────────────────────────────────────────────
 
 type VoiceApi = ReturnType<typeof useVoice>;
@@ -174,6 +181,68 @@ afterEach(() => {
 });
 
 describe('useVoice — session rebinding', () => {
+  it('stops a late mic stream from Start A without replacing Start B’s stream', async () => {
+    const first = deferred<MediaStream>();
+    const second = deferred<MediaStream>();
+    const trackA = { stop: vi.fn() };
+    const trackB = { stop: vi.fn() };
+    const streamA = { getTracks: () => [trackA] } as unknown as MediaStream;
+    const streamB = { getTracks: () => [trackB] } as unknown as MediaStream;
+    const getUserMedia = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    render('session-A');
+
+    let activationA!: Promise<void>;
+    act(() => { activationA = hook.current!.activate(); });
+    act(() => hook.current!.deactivate());
+    let activationB!: Promise<void>;
+    act(() => { activationB = hook.current!.activate(); });
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+
+    second.resolve(streamB);
+    await flush();
+    expect(MockWebSocket.instances).toHaveLength(1);
+    act(() => MockWebSocket.instances[0].serverReady());
+    await flush();
+    await act(async () => { await activationB; });
+    expect(hook.current!.state).toBe('ready');
+
+    first.resolve(streamA);
+    await act(async () => { await activationA; });
+    expect(trackA.stop).toHaveBeenCalledOnce();
+    expect(trackB.stop).not.toHaveBeenCalled();
+    act(() => hook.current!.deactivate());
+    expect(trackB.stop).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a late microphone failure from Start A after Start B is ready', async () => {
+    const first = deferred<MediaStream>();
+    const second = deferred<MediaStream>();
+    const trackB = { stop: vi.fn() };
+    const streamB = { getTracks: () => [trackB] } as unknown as MediaStream;
+    const getUserMedia = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+    render('session-B');
+
+    let activationA!: Promise<void>;
+    act(() => { activationA = hook.current!.activate(); });
+    act(() => hook.current!.deactivate());
+    let activationB!: Promise<void>;
+    act(() => { activationB = hook.current!.activate(); });
+    second.resolve(streamB);
+    await flush();
+    act(() => MockWebSocket.instances[0].serverReady());
+    await flush();
+    await act(async () => { await activationB; });
+    expect(hook.current!.state).toBe('ready');
+
+    first.reject(new Error('NotAllowedError: stale mic request'));
+    await act(async () => { await activationA; });
+    expect(hook.current!.state).toBe('ready');
+    expect(hook.current!.error).toBeNull();
+    expect(trackB.stop).not.toHaveBeenCalled();
+  });
+
   it("sends hello immediately after server ready with null hardware fields", async () => {
     const ws = await activateTo('session-A');
     const hello = ws.jsonSent().find(
