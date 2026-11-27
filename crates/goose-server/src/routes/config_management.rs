@@ -4,7 +4,7 @@ use crate::state::AppState;
 use axum::http::StatusCode;
 use axum::routing::put;
 use axum::{
-    extract::Path,
+    extract::{Path, State},
     routing::{delete, get, post},
     Json, Router,
 };
@@ -2412,7 +2412,7 @@ mod tests {
         let session = permagent::config::RoleModel::new("ollama", "llama3");
         let role_resolution = permagent::config::RoleResolution {
             route: Some(role.clone()),
-            source: ModelRoleSource::Configured,
+            source: RoleModelSource::Configured,
         };
         assert_eq!(
             resolve_session_chat_route(
@@ -2426,7 +2426,7 @@ mod tests {
             resolve_session_chat_route(
                 permagent::config::RoleResolution {
                     route: None,
-                    source: ModelRoleSource::Disabled
+                    source: RoleModelSource::Disabled
                 },
                 Some(inherited.clone()),
                 Some(session.clone())
@@ -2437,7 +2437,7 @@ mod tests {
             resolve_session_chat_route(
                 permagent::config::RoleResolution {
                     route: None,
-                    source: ModelRoleSource::Disabled
+                    source: RoleModelSource::Disabled
                 },
                 None,
                 Some(session.clone())
