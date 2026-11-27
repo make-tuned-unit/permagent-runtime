@@ -12,13 +12,14 @@
  * makes it legible at a glance and stoppable in one click.
  */
 import { slabAttrs } from '../common/Slab';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { FiSquare } from 'react-icons/fi';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { apiFetch } from '../../lib/api';
+import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
 import { relativeTimeAgo } from '../../lib/time-decay';
 import { useCommandCenter } from '../../lib/store';
 
@@ -54,15 +55,19 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
   const openAgentSettings = useCommandCenter(s => s.openAgentSettings);
   const [runs, setRuns] = useState<RunItem[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const requestGeneration = useRef(0);
+  const mountedRef = useRef(false);
 
   const load = useCallback(async () => {
+    const generation = ++requestGeneration.current;
     try {
       const r = await apiFetch<{ runs: RunItem[] }>('/api/runs');
+      if (!mountedRef.current || generation !== requestGeneration.current) return true;
       setRuns(Array.isArray(r.runs) ? r.runs : []);
       setStatus('ready');
       return true;
     } catch {
-      setStatus('error');
+      if (mountedRef.current && generation === requestGeneration.current) setStatus('error');
       // Swallowed on purpose (the roster shows its own error row), so it reports
       // the failure to the Retry button as `false` — no tick on a failed reload.
       return false;
@@ -70,10 +75,14 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     load();
-    const t = setInterval(load, 4000);
-    return () => clearInterval(t);
+    return () => {
+      mountedRef.current = false;
+      ++requestGeneration.current;
+    };
   }, [load]);
+  usePollWhenVisible(load, 4000);
 
   const [stopError, setStopError] = useState<string | null>(null);
   const interrupt = useCallback(async (r: RunItem) => {
@@ -134,6 +143,11 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
     ({ working: 0, error: 1, missed: 2, paused: 3, idle: 4 }[s] ?? 5);
   const sorted = reconciledRuns.filter(r => !activeOnly || r.status === 'working').sort((a, b) => rank(a.status) - rank(b.status));
   const activeCount = reconciledRuns.filter(r => r.status === 'working').length;
+  const activityLabel = status === 'loading'
+    ? (activeCount > 0 ? `${activeCount} active` : 'checking activity…')
+    : status === 'error'
+      ? (activeCount > 0 ? `${activeCount} active · last update failed` : 'activity unavailable')
+      : activeCount > 0 ? `${activeCount} active` : 'all resting';
 
   if (activeOnly && status === 'ready' && sorted.length === 0 && !stopError) return null;
 
@@ -152,8 +166,8 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
         <div style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Agents at work
         </div>
-        <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body }}>
-          {activeCount > 0 ? `${activeCount} active` : 'all resting'}
+        <span data-testid="run-roster-activity-state" style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body }}>
+          {activityLabel}
         </span>
       </div>
 
@@ -194,7 +208,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
         </div>
       )}
 
-      {status === 'ready' && sorted.length > 0 && (
+      {(status === 'ready' || status === 'error') && sorted.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
           {sorted.map(r => {
             const openable = r.kind === 'schedule' && !!onOpenSchedule;

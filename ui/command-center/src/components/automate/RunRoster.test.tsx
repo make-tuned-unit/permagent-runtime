@@ -48,6 +48,13 @@ async function mount() {
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 describe('runRosterModel (pure)', () => {
   it('puts a schedule in words and keeps the expression as the secondary', () => {
     expect(rosterDetail('schedule', '0 0 6 * * 1-5')).toEqual({ words: 'Weekdays at 6:00 AM', raw: '0 0 6 * * 1-5' });
@@ -110,6 +117,73 @@ describe('reconcileRosterRuns — one source of truth for "is it running" (R5)',
 });
 
 describe('RunRoster rows', () => {
+  it('says it is checking activity before the first aggregate response', async () => {
+    const pending = deferred<{ runs: RosterRunItem[] }>();
+    apiFetch.mockReturnValueOnce(pending.promise);
+    await act(async () => { root.render(<RunRoster schedules={[]} />); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('checking activity…');
+    expect(container.textContent).not.toContain('all resting');
+    await act(async () => { pending.resolve({ runs: [] }); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('all resting');
+  });
+
+  it('says activity is unavailable, not idle, when the aggregate request fails', async () => {
+    apiFetch.mockRejectedValueOnce(new Error('offline'));
+    await mount();
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('activity unavailable');
+    expect(container.textContent).toContain("Couldn't load activity.");
+    expect(container.textContent).not.toContain('all resting');
+  });
+
+  it('keeps schedule-confirmed activity explicit when the aggregate request fails', async () => {
+    apiFetch.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      root.render(<RunRoster schedules={[{
+        id: 'downloads-sweep', display_name: 'Downloads sweep', currently_running: true,
+        process_start_time: new Date().toISOString(),
+      }]} />);
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('1 active · last update failed');
+    expect(container.textContent).toContain('Downloads sweep');
+    expect(container.textContent).toContain("Couldn't load activity.");
+  });
+
+  it('shows confirmed idle only after a successful response and Retry can confirm it after an error', async () => {
+    apiFetch.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ runs: [] });
+    await mount();
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('activity unavailable');
+    await act(async () => { (Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Retry') as HTMLButtonElement).click(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('all resting');
+    expect(container.textContent).not.toContain("Couldn't load activity.");
+  });
+
+  it('does not let an older failed poll replace a newer successful activity response', async () => {
+    const oldRead = deferred<{ runs: RosterRunItem[] }>();
+    apiFetch.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce({ runs: [{
+      kind: 'session', id: 'current', name: 'Current session', status: 'working', detail: 'Working',
+      last_activity: null, started_at: new Date().toISOString(), interruptible: false,
+    }] });
+    await act(async () => { root.render(<RunRoster schedules={[]} />); });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve(); await Promise.resolve(); });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('1 active');
+    await act(async () => { oldRead.reject(new Error('late network error')); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('1 active');
+    expect(container.textContent).not.toContain("Couldn't load activity.");
+  });
+
+  it('does not let an older successful poll replace a newer error state', async () => {
+    const oldRead = deferred<{ runs: RosterRunItem[] }>();
+    apiFetch.mockReturnValueOnce(oldRead.promise).mockRejectedValueOnce(new Error('current request failed'));
+    await act(async () => { root.render(<RunRoster schedules={[]} />); });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve(); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('activity unavailable');
+    await act(async () => { oldRead.resolve({ runs: [] }); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('activity unavailable');
+    expect(container.textContent).toContain("Couldn't load activity.");
+  });
+
   it('shows schedules in plain words only — the raw expression is a hover/focus Tooltip away, never printed inline (A2)', async () => {
     await mount();
     const text = container.textContent ?? '';
