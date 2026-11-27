@@ -180,6 +180,44 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(168, 85, 204);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(211, 216, 224);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(255, 255, 255);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(211, 216, 224);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -642,6 +680,44 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(168, 85, 204);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(211, 216, 224);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(255, 255, 255);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(211, 216, 224);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -1104,6 +1180,44 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(155, 111, 255);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(75, 85, 99);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(30, 37, 48);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(75, 85, 99);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -1566,6 +1680,44 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(155, 111, 255);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(75, 85, 99);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(30, 37, 48);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(75, 85, 99);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -2028,6 +2180,44 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(168, 85, 204);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(211, 216, 224);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(255, 255, 255);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(211, 216, 224);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -2490,6 +2680,44 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(168, 85, 204);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(211, 216, 224);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(255, 255, 255);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(211, 216, 224);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -2952,6 +3180,44 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(155, 111, 255);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(75, 85, 99);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(30, 37, 48);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(75, 85, 99);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"
@@ -3414,6 +3680,44 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
             Good afternoon
           </h2>
         </div>
+        <section
+          aria-label="Daily Watcher insight"
+          data-pa-slab=""
+          data-testid="home-watcher-insight"
+          style="border-radius: 12px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); padding: 10px; box-sizing: border-box; margin-bottom: 12px;"
+        >
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px;"
+          >
+            <span
+              aria-hidden="true"
+              style="color: rgb(155, 111, 255);"
+            >
+              ◆
+            </span>
+            <strong
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48);"
+            >
+              The Watcher
+            </strong>
+            <span
+              style="font-size: 12px; color: rgb(75, 85, 99);"
+            >
+              Daily insight
+            </span>
+          </div>
+          <p
+            data-testid="home-watcher-text"
+            style="margin: 0px 0px 4px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(30, 37, 48);"
+          >
+            The launch checklist changed today.
+          </p>
+          <div
+            style="font-size: 12px; color: rgb(75, 85, 99);"
+          >
+            Launch · Nov 24, 2026
+          </div>
+        </section>
       </section>
       <div
         class="pa-home-overview"

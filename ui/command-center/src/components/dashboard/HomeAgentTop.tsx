@@ -87,6 +87,8 @@ export interface HomeAgentTopViewProps {
   attentionGoals?: number | null;
   /** Current open decision count from the decisions read; null while unavailable. */
   pendingDecisions?: number | null;
+  /** Whether the insights read is failed or the Watcher field is unavailable. */
+  watcherInsightFailed?: boolean;
   /** The dashboard poll is failing: what is shown is the last thing confirmed. */
   stale?: boolean;
   lastOkAt?: number | null;
@@ -139,6 +141,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   const watcherInsightFailed = props.watcherInsightFailed ?? false;
   const { colors } = useTheme();
   const first = useFirstReveal();
+  const watcherInsightFailed = props.watcherInsightFailed ?? false;
   const hour = props.hour ?? new Date().getHours();
   const now = props.now ?? Date.now();
   const rawWatcherLatest = insights?.watcherInsight?.latest ?? null;
@@ -228,7 +231,7 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
                 {watcherLatest.text}
               </p>
               <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
-                {watcherLatest.projectName} · {formatWatcherDate(watcherLatest.createdAt)}
+                {`${watcherLatest.projectName} · ${formatWatcherDate(watcherLatest.createdAt)}`}
               </div>
             </>
           ) : watcherLatest ? (
