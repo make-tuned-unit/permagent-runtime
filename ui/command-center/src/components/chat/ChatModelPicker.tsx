@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { FiCheck, FiChevronDown } from 'react-icons/fi';
-import { font, radius, space, type as typeScale } from '../../styles/tokens';
+import { font, radius, space, z, type as typeScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { SearchField } from '../common/Field';
@@ -121,7 +121,6 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
       aria-selected={selected}
       data-cursor={isCursor ? 'true' : undefined}
       title={row.model}
-      onMouseEnter={() => setCursor(i)}
       onClick={() => choose(row)}
       className="flex items-center justify-between gap-3 cursor-pointer"
       style={{
@@ -190,7 +189,7 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
         maxHeight: pos.maxHeight,
         display: 'flex',
         flexDirection: 'column',
-        zIndex: 1000,
+        zIndex: z.popover,
         overflow: 'hidden',
         border: `1px solid ${colors.border}`,
         borderRadius: radius.lg,
@@ -214,18 +213,18 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
 
       <div id="chat-model-listbox" role="listbox" aria-label="Models" className="overflow-y-auto" style={{ flex: 1, minHeight: 0 }}>
         {showPinned && <div role="group" aria-label="In use">
-          <div style={{ ...typeScale.micro, color: colors.textDim, padding: `${space.sm}px ${space.lg}px 0`, textTransform: 'uppercase', letterSpacing: 0.4 }}>In use</div>
+          <div style={{ ...typeScale.micro, color: colors.textDim, padding: `${space.sm}px ${space.lg}px 0` }}>In use</div>
           {renderRow(list.inUse!, index++, 'pin:')}
         </div>}
         {list.groups.map(g => <div key={g.vendor} role="group" aria-label={g.label}>
-          <div style={{ ...typeScale.micro, color: colors.textDim, padding: `${space.md}px ${space.lg}px 0`, textTransform: 'uppercase', letterSpacing: 0.4 }}>{g.label}</div>
+          <div style={{ ...typeScale.micro, color: colors.textDim, padding: `${space.md}px ${space.lg}px 0` }}>{g.label}</div>
           {g.rows.map(r => renderRow(r, index++, 'row:'))}
         </div>)}
         {options.length === 0 && <div role="status" style={{ ...typeScale.caption, color: colors.textDim, padding: space.lg }}>
           {query.trim() ? `No models match "${query.trim()}".` : 'No models are available yet.'}
         </div>}
         {list.unavailable.length > 0 && !query.trim() && <div role="group" aria-label="Not available" style={{ borderTop: `1px solid ${colors.border}`, marginTop: space.md }}>
-          <div style={{ ...typeScale.micro, color: colors.textDim, padding: `${space.md}px ${space.lg}px 0`, textTransform: 'uppercase', letterSpacing: 0.4 }}>Not available</div>
+          <div style={{ ...typeScale.micro, color: colors.textDim, padding: `${space.md}px ${space.lg}px 0` }}>Not available</div>
           {list.unavailable.map(u => <div key={u.name} style={{ padding: `${space.sm}px ${space.lg}px`, ...typeScale.micro, color: colors.textDim }}>
             <span style={{ color: colors.text }}>{u.label}</span> {'·'} {u.reason}
           </div>)}

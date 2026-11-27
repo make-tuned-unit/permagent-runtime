@@ -51,6 +51,10 @@ describe('reading a model id as a name', () => {
     expect(describeModel('claude-opus-4-8').label).toBe('Claude Opus 4.8');
   });
 
+  it('humanizes common model ids without a version', () => {
+    expect(describeModel('deepseek-chat').label).toBe('DeepSeek Chat');
+  });
+
   it('falls back to the id rather than inventing a name', () => {
     const m = describeModel('some-internal-build');
     expect(m.label).toBe('some-internal-build');

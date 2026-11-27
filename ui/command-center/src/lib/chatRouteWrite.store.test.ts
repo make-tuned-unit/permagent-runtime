@@ -1,0 +1,156 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  setModelRoute: vi.fn(),
+  sendReply: vi.fn(),
+  getConfig: vi.fn(),
+  getProviders: vi.fn(),
+}));
+
+vi.mock('./api', () => ({
+  api: {
+    setModelRoute: mocks.setModelRoute,
+    sendReply: mocks.sendReply,
+    getConfig: mocks.getConfig,
+    getProviders: mocks.getProviders,
+  },
+  apiFetch: vi.fn(),
+  extractText: vi.fn(() => ''),
+  extractSystemNotice: vi.fn(() => null),
+  extractThinking: vi.fn(() => ''),
+  hasToolActivity: vi.fn(() => false),
+  fileToBase64: vi.fn(),
+  readerIngest: vi.fn(),
+}));
+
+import { useCommandCenter } from './store';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+const routeA = { provider: 'local', model: 'llama3', source: 'configured', notice: null };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.getConfig.mockResolvedValue({ config: {}, resolved_routes: { chat: routeA } });
+  mocks.getProviders.mockResolvedValue([]);
+  mocks.sendReply.mockResolvedValue({ request_id: 'r1' });
+  useCommandCenter.setState({
+    chatResolvedRoute: routeA,
+    chatSessionId: 'session-1',
+    chatMessages: [],
+    isStreaming: false,
+    _activeRequestId: null,
+    _streamingMessageId: null,
+  });
+});
+
+describe('chat route choice serialization', () => {
+  it('returns to A when both newer choices B and C are refused', async () => {
+    const b = deferred<void>();
+    const c = deferred<void>();
+    mocks.setModelRoute.mockReturnValueOnce(b.promise).mockReturnValueOnce(c.promise);
+
+    const chooseB = useCommandCenter.getState().setChatRoute('cloud-b', 'model-b');
+    const chooseC = useCommandCenter.getState().setChatRoute('cloud-c', 'model-c');
+    expect(useCommandCenter.getState().chatResolvedRoute?.provider).toBe('cloud-c');
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledTimes(1));
+    expect(mocks.setModelRoute).toHaveBeenCalledTimes(1);
+    b.reject(new Error('B refused'));
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledTimes(2));
+    expect(mocks.setModelRoute).toHaveBeenCalledTimes(2);
+    c.reject(new Error('C refused'));
+
+    await expect(Promise.all([chooseB, chooseC])).resolves.toEqual([false, false]);
+    expect(useCommandCenter.getState().chatResolvedRoute).toEqual(routeA);
+  });
+
+  it('retains B as accepted if B succeeds before C is refused', async () => {
+    const b = deferred<void>();
+    const c = deferred<void>();
+    mocks.setModelRoute.mockReturnValueOnce(b.promise).mockReturnValueOnce(c.promise);
+    mocks.getConfig.mockResolvedValue({ config: {}, resolved_routes: { chat: { ...routeA, provider: 'cloud-b', model: 'model-b' } } });
+
+    const chooseB = useCommandCenter.getState().setChatRoute('cloud-b', 'model-b');
+    const chooseC = useCommandCenter.getState().setChatRoute('cloud-c', 'model-c');
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledTimes(1));
+    b.resolve();
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledTimes(2));
+    c.reject(new Error('C refused'));
+
+    await expect(Promise.all([chooseB, chooseC])).resolves.toEqual([true, false]);
+    expect(useCommandCenter.getState().chatResolvedRoute).toMatchObject({ provider: 'cloud-b', model: 'model-b' });
+  });
+
+  it('adopts the authoritative route from the successful post-write refresh', async () => {
+    const phoneRoute = { provider: 'phone-choice', model: 'phone-model', source: 'session_model', notice: null };
+    mocks.getConfig.mockResolvedValue({ config: {}, resolved_routes: { chat: phoneRoute } });
+
+    await expect(useCommandCenter.getState().setChatRoute('desktop-choice', 'desktop-model')).resolves.toBe(true);
+    expect(useCommandCenter.getState().chatResolvedRoute).toEqual(phoneRoute);
+  });
+
+  it('ignores a stale refresh when a newer picker choice is pending', async () => {
+    const stale = deferred<{ config: object; resolved_routes: { chat: object } }>();
+    const currentRoute = { provider: 'cloud-c', model: 'model-c', source: 'configured', notice: null };
+    mocks.getConfig
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ config: {}, resolved_routes: { chat: currentRoute } });
+    mocks.setModelRoute.mockResolvedValue(undefined);
+
+    const chooseB = useCommandCenter.getState().setChatRoute('cloud-b', 'model-b');
+    await vi.waitFor(() => expect(mocks.getConfig).toHaveBeenCalledTimes(1));
+    const chooseC = useCommandCenter.getState().setChatRoute('cloud-c', 'model-c');
+    stale.resolve({
+      config: {},
+      resolved_routes: { chat: { provider: 'phone-old', model: 'old-model', source: 'session_model' } },
+    });
+
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledTimes(2));
+    expect(useCommandCenter.getState().chatResolvedRoute).toMatchObject({ provider: 'cloud-c', model: 'model-c' });
+    await expect(Promise.all([chooseB, chooseC])).resolves.toEqual([true, true]);
+    expect(useCommandCenter.getState().chatResolvedRoute).toEqual(currentRoute);
+  });
+
+  it('does not publish an ordinary load that started during the write after its refresh wins', async () => {
+    const internalProviders = deferred<unknown[]>();
+    const ordinaryProviders = deferred<unknown[]>();
+    const acceptedRoute = { provider: 'cloud-b', model: 'model-b', source: 'configured', notice: null };
+    mocks.getConfig
+      .mockResolvedValueOnce({ config: {}, resolved_routes: { chat: acceptedRoute } })
+      .mockResolvedValueOnce({ config: {}, resolved_routes: { chat: routeA } });
+    mocks.getProviders
+      .mockReturnValueOnce(internalProviders.promise)
+      .mockReturnValueOnce(ordinaryProviders.promise);
+
+    const chooseB = useCommandCenter.getState().setChatRoute('cloud-b', 'model-b');
+    await vi.waitFor(() => expect(mocks.getProviders).toHaveBeenCalledTimes(1));
+    const backgroundLoad = useCommandCenter.getState().loadProviders();
+    await vi.waitFor(() => expect(mocks.getProviders).toHaveBeenCalledTimes(2));
+
+    internalProviders.resolve([]);
+    await expect(chooseB).resolves.toBe(true);
+    expect(useCommandCenter.getState().chatResolvedRoute).toEqual(acceptedRoute);
+    ordinaryProviders.resolve([]);
+    await backgroundLoad;
+    expect(useCommandCenter.getState().chatResolvedRoute).toEqual(acceptedRoute);
+  });
+
+  it('aborts a send waiting on a refused cloud route before dispatch', async () => {
+    const cloud = deferred<void>();
+    mocks.setModelRoute.mockReturnValueOnce(cloud.promise);
+    const chooseCloud = useCommandCenter.getState().setChatRoute('anthropic', 'claude-haiku-5-5');
+    const sending = useCommandCenter.getState().sendMessage('keep this draft', undefined, { origin: 'typed' });
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledTimes(1));
+    cloud.reject(new Error('cloud route refused'));
+
+    await expect(chooseCloud).resolves.toBe(false);
+    await expect(sending).resolves.toBe(false);
+    expect(mocks.sendReply).not.toHaveBeenCalled();
+    expect(useCommandCenter.getState().chatMessages).toEqual([]);
+  });
+});

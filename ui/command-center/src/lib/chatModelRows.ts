@@ -69,11 +69,14 @@ function buildRow(p: ProviderInfo, model: string, vendor: string): ChatModelRow 
   const local = isLocalProvider(p);
   const entry = describeModel(model);
   const tier = tierOf(model, local);
-  const ctx = p.discoveredModels?.find(m => m.id === model)?.contextLimit ?? null;
+  const ctx = p.discoveredModels?.find(m => m.id === model)?.contextLimit
+    ?? p.modelContextLimits?.[model] ?? null;
   const price = p.modelPrices?.[model];
   const parts: string[] = [tier];
   if (ctx) parts.push(`${contextWord(ctx)} context`);
-  if (price) parts.push(`${price.upperBound ? 'up to ' : ''}${money(price.input)} / ${money(price.output)} per M tokens`);
+  if (price?.longContext && price.contextThreshold) {
+    parts.push(`≤${contextWord(price.contextThreshold)} prompt ${money(price.input)} / ${money(price.output)} · >${contextWord(price.contextThreshold)} ${money(price.longContext.input)} / ${money(price.longContext.output)} per M tokens`);
+  } else if (price) parts.push(`${price.upperBound ? 'up to ' : ''}${money(price.input)} / ${money(price.output)} per M tokens`);
   else if (!local) parts.push('price not listed');
   const vLabel = local ? 'Local & private' : vendorLabel(vendor);
   return {
@@ -105,7 +108,9 @@ export function buildChatModelList(
   // One row per canonical model. Route preference: native before custom, then
   // the provider in use, then whichever has a published price.
   const best = new Map<string, { row: ChatModelRow; score: number }>();
-  const unavailable: UnavailableProvider[] = [];
+  const unavailable: UnavailableProvider[] = providers.filter(p => !p.isConfigured).map(p => ({
+    name: p.name, label: p.displayName, reason: 'Not set up',
+  }));
 
   for (const group of groupByVendor(configured)) {
     for (const p of group.providers) {
@@ -132,13 +137,14 @@ export function buildChatModelList(
   const all = [...best.values()].map(v => v.row);
   let inUse: ChatModelRow | null = null;
   if (active.provider && active.model && activeProvider) {
-    inUse = all.find(r => r.providerName === active.provider && r.model === active.model)
-      ?? all.find(r => modelKey(r.model) === modelKey(active.model!) && r.vendor === activeVendor)
-      ?? buildRow(activeProvider, active.model, vendorOf(activeProvider));
+    // The accepted route is endpoint-specific. Keep its exact provider even
+    // when a native provider offers the same model id.
+    inUse = buildRow(activeProvider, active.model, vendorOf(activeProvider));
   }
 
   const byVendor = new Map<string, ChatModelGroup>();
-  for (const r of all.filter(r => !q || r.haystack.includes(q))) {
+  for (const r of all.filter(r => !(inUse && !q && r.providerName === inUse.providerName && r.model === inUse.model)
+    && (!q || r.haystack.includes(q)))) {
     if (!byVendor.has(r.vendor)) byVendor.set(r.vendor, { vendor: r.vendor, label: r.vendorLabel, rows: [] });
     byVendor.get(r.vendor)!.rows.push(r);
   }

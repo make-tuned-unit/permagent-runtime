@@ -2600,7 +2600,12 @@ export const api = {
       is_custom?: boolean;
       /** Published USD per million tokens, by model id. `upper_bound`: only a
        *  ceiling is known ("up to"). */
-      model_prices?: Record<string, { input: number; output: number; upper_bound: boolean }>;
+      model_prices?: Record<string, {
+        input: number; output: number; upper_bound: boolean;
+        long_context?: { input: number; output: number };
+        context_threshold?: number;
+      }>;
+      model_context_limits?: Record<string, number>;
       /** Runs on this machine or the local network. */
       local?: boolean;
     }>>('/config/providers'),

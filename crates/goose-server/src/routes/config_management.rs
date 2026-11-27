@@ -336,6 +336,9 @@ pub struct ProviderDetails {
     /// Published price per model id (discovered and known models).
     #[serde(default)]
     pub model_prices: HashMap<String, ModelPriceDetails>,
+    /// Context windows from the canonical registry, keyed by model id.
+    #[serde(default)]
+    pub model_context_limits: HashMap<String, usize>,
     /// True for providers on this machine or LAN (shown as "Local & private").
     #[serde(default)]
     pub local: bool,
@@ -358,11 +361,29 @@ pub struct ProviderGrouping {
 
 /// The host of a URL, lower-cased, without scheme, port or path.
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let host = rest.split(['/', '?', '#']).next()?;
-    let host = host.rsplit('@').next()?;
-    let host = host.split(':').next()?.trim().to_lowercase();
-    (!host.is_empty()).then_some(host)
+    let candidate = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+    match url::Url::parse(&candidate).ok()?.host()? {
+        url::Host::Domain(host) => Some(host.to_lowercase()),
+        url::Host::Ipv4(host) => Some(host.to_string()),
+        url::Host::Ipv6(host) => Some(host.to_string()),
+    }
+}
+
+fn host_is_local(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => false,
+    }
 }
 
 /// Vendor for a known API host, when the host says who makes the models.
@@ -450,6 +471,55 @@ pub struct ModelPriceDetails {
     pub output: f64,
     /// True when only an upper bound is known ("up to").
     pub upper_bound: bool,
+    /// Present for pricing that depends on prompt length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context: Option<ModelPriceTier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_threshold: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelPriceTier {
+    pub input: f64,
+    pub output: f64,
+}
+
+fn declared_model_price(model: &permagent::providers::base::ModelInfo) -> Option<ModelPriceDetails> {
+    let currency = model.currency.as_deref();
+    if currency.is_some_and(|currency| !matches!(currency, "$" | "USD")) {
+        return None;
+    }
+    let input = model.input_token_cost? * 1_000_000.0;
+    let output = model.output_token_cost? * 1_000_000.0;
+    (input.is_finite() && output.is_finite() && input >= 0.0 && output >= 0.0).then_some(
+        ModelPriceDetails {
+            input,
+            output,
+            upper_bound: false,
+            long_context: None,
+            context_threshold: None,
+        },
+    )
+}
+
+fn declared_model_context_limits(
+    known: &[permagent::providers::base::ModelInfo],
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> HashMap<String, usize> {
+    let mut limits = HashMap::new();
+    for model in known {
+        if model.context_limit > 0 {
+            limits.insert(model.name.clone(), model.context_limit);
+        }
+    }
+    if let Some(config) = declarative {
+        for model in &config.models {
+            if model.context_limit > 0 {
+                limits.insert(model.name.clone(), model.context_limit);
+            }
+        }
+    }
+    limits
 }
 
 /// Whether a provider runs on this machine or the local network.
@@ -462,17 +532,7 @@ fn provider_is_local(name: &str, declarative: Option<&permagent::config::declara
         return true;
     }
     let Some(host) = url_host(&config.base_url) else { return false };
-    host == "localhost"
-        || host.ends_with(".local")
-        || host.starts_with("127.")
-        || host == "::1"
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host
-            .strip_prefix("172.")
-            .and_then(|r| r.split('.').next())
-            .and_then(|o| o.parse::<u8>().ok())
-            .is_some_and(|o| (16..=31).contains(&o))
+    host_is_local(&host)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1052,16 +1112,58 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
                 derive_provider_grouping(&metadata.name, provider_type, declarative.get(&metadata.name));
 
             let mut model_prices = HashMap::new();
+            let mut model_context_limits = declared_model_context_limits(
+                &metadata.known_models,
+                declarative.get(&metadata.name),
+            );
             let ids = metadata
                 .known_models
                 .iter()
                 .map(|m| m.name.clone())
+                .chain(
+                    declarative
+                        .get(&metadata.name)
+                        .into_iter()
+                        .flat_map(|config| config.models.iter().map(|model| model.name.clone())),
+                )
                 .chain(snapshot.iter().flat_map(|s| s.models.iter().map(|m| m.id.clone())));
             for id in ids {
-                if let Some(p) = permagent::providers::canonical::published_prices::display_price(&metadata.name, &id) {
+                if let Some(model) = maybe_get_canonical_model(&grouping.vendor, &id) {
+                    model_context_limits
+                        .entry(id.clone())
+                        .or_insert(model.limit.context);
+                }
+                let declared_price = metadata
+                    .known_models
+                    .iter()
+                    .chain(
+                        declarative
+                            .get(&metadata.name)
+                            .into_iter()
+                            .flat_map(|config| config.models.iter()),
+                    )
+                    .find(|model| model.name == id)
+                    .and_then(declared_model_price);
+                let price = declared_price.or_else(|| {
+                    permagent::providers::canonical::published_prices::display_price(
+                        &metadata.name,
+                        &id,
+                    )
+                    .map(|p| ModelPriceDetails {
+                        input: p.input,
+                        output: p.output,
+                        upper_bound: p.upper_bound,
+                        long_context: p.long_context.map(|tier| ModelPriceTier {
+                            input: tier.input,
+                            output: tier.output,
+                        }),
+                        context_threshold: p.context_threshold,
+                    })
+                });
+                if let Some(price) = price {
                     model_prices.insert(
                         id,
-                        ModelPriceDetails { input: p.input, output: p.output, upper_bound: p.upper_bound },
+                        price,
                     );
                 }
             }
@@ -1070,6 +1172,7 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             ProviderDetails {
                 name: metadata.name.clone(),
                 model_prices,
+                model_context_limits,
                 local,
                 metadata,
                 is_configured,
@@ -2401,12 +2504,29 @@ mod tests {
 
     #[test]
     fn url_hosts_are_read_without_scheme_port_or_credentials() {
-        assert_eq!(url_host("https://API.Anthropic.com/v1/x").as_deref(), Some("api.anthropic.com"));
-        assert_eq!(url_host("http://user:pw@localhost:11434/").as_deref(), Some("localhost"));
-        assert_eq!(url_host("api.openai.com").as_deref(), Some("api.openai.com"));
+        assert_eq!(
+            url_host("https://API.Anthropic.com/v1/x").as_deref(),
+            Some("api.anthropic.com")
+        );
+        assert_eq!(
+            url_host("http://user:pw@localhost:11434/").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            url_host("api.openai.com").as_deref(),
+            Some("api.openai.com")
+        );
+        assert_eq!(
+            url_host("http://[fd00::1]:11434/v1").as_deref(),
+            Some("fd00::1")
+        );
         assert_eq!(url_host("").as_deref(), None);
         assert_eq!(vendor_for_host("eu.api.openai.com"), Some("openai"));
         assert_eq!(vendor_for_host("notopenai.com"), None);
+        assert!(host_is_local("fd00::1"));
+        assert!(host_is_local("::1"));
+        assert!(!host_is_local("10.example.com"));
+        assert!(host_is_local("10.2.3.4"));
     }
 
     #[test]
@@ -2435,7 +2555,20 @@ mod tests {
             is_default: false,
             provider_type: ProviderType::Custom,
             env_override_active: false,
-            model_prices: HashMap::new(),
+            model_prices: HashMap::from([(
+                "claude-haiku-5-5".into(),
+                ModelPriceDetails {
+                    input: 0.10,
+                    output: 0.50,
+                    upper_bound: false,
+                    long_context: Some(ModelPriceTier {
+                        input: 0.50,
+                        output: 2.50,
+                    }),
+                    context_threshold: Some(100_000),
+                },
+            )]),
+            model_context_limits: HashMap::from([("claude-haiku-5-5".into(), 1_000_000)]),
             local: false,
             discovered_models: vec![],
             discovered_at: None,
@@ -2447,7 +2580,57 @@ mod tests {
         assert_eq!(json["vendor"], "anthropic");
         assert_eq!(json["engine"], "anthropic");
         assert_eq!(json["is_custom"], true);
-        assert_eq!(json["name"], "custom_anthropic_haiku55", "the exact id still goes to model-route");
+        assert_eq!(json["model_context_limits"]["claude-haiku-5-5"], 1_000_000);
+        assert_eq!(json["model_prices"]["claude-haiku-5-5"]["input"], 0.10);
+        assert_eq!(
+            json["model_prices"]["claude-haiku-5-5"]["long_context"]["input"],
+            0.50
+        );
+        assert_eq!(
+            json["model_prices"]["claude-haiku-5-5"]["context_threshold"],
+            100_000
+        );
+        assert_eq!(
+            json["name"], "custom_anthropic_haiku55",
+            "the exact id still goes to model-route"
+        );
+    }
+
+    #[test]
+    fn canonical_model_context_is_available_without_provider_discovery() {
+        let model = maybe_get_canonical_model("anthropic", "claude-haiku-5-5")
+            .expect("Haiku 5.5 is in the canonical registry");
+        assert_eq!(model.limit.context, 1_000_000);
+    }
+
+    #[test]
+    fn custom_declared_context_limit_survives_without_discovery_or_canonical_data() {
+        let mut custom = declared(
+            "custom_private",
+            ProviderEngine::OpenAI,
+            "http://127.0.0.1:8000/v1",
+            None,
+        );
+        custom.models.push(permagent::providers::base::ModelInfo::new(
+            "self-hosted-private-model",
+            65_536,
+        ));
+        let limits = declared_model_context_limits(&[], Some(&custom));
+        assert_eq!(limits.get("self-hosted-private-model"), Some(&65_536));
+        assert!(maybe_get_canonical_model("custom_private", "self-hosted-private-model").is_none());
+    }
+
+    #[test]
+    fn declared_endpoint_catalog_prices_convert_per_token_rates_to_per_million() {
+        let model = permagent::providers::base::ModelInfo::with_cost(
+            "llama-3.3-70b-versatile",
+            131_072,
+            0.00000059,
+            0.00000079,
+        );
+        let price = declared_model_price(&model).unwrap();
+        assert_eq!((price.input, price.output), (0.59, 0.79));
+        assert!(price.long_context.is_none());
     }
 
     #[test]

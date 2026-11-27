@@ -17,6 +17,19 @@ import type { BrainMemoryTarget } from '../components/brain/brainMemoryFocus';
 
 let sessionsLoadGeneration = 0;
 let proposalsLoadGeneration = 0;
+let _chatRouteWriteEpoch = 0;
+let _chatRouteWriteTail: Promise<boolean> = Promise.resolve(true);
+let _chatRoutePendingCount = 0;
+let _chatRouteConfirmed: ResolvedModelRoute | null = null;
+
+function waitForPendingChatRoute(): Promise<boolean> {
+  if (_chatRoutePendingCount === 0) return Promise.resolve(true);
+  const tail = _chatRouteWriteTail;
+  return tail.then(result => {
+    if (!result) return false;
+    return _chatRoutePendingCount === 0 ? true : waitForPendingChatRoute();
+  });
+}
 
 // --- Types ---
 
@@ -266,7 +279,12 @@ export interface ProviderInfo {
   /** A user-defined provider (`custom_*`). */
   isCustom?: boolean;
   /** Published USD per million tokens by model id (display only). */
-  modelPrices?: Record<string, { input: number; output: number; upperBound: boolean }>;
+  modelPrices?: Record<string, {
+    input: number; output: number; upperBound: boolean;
+    longContext?: { input: number; output: number };
+    contextThreshold?: number;
+  }>;
+  modelContextLimits?: Record<string, number>;
   /** Runs on this machine or the local network ("Local & private"). */
   local?: boolean;
 }
@@ -317,7 +335,7 @@ interface CommandCenterStore {
   /** Daemon-resolved Chat route, including role and session overrides. Null on
       older daemons that do not expose the projection. */
   chatResolvedRoute: ResolvedModelRoute | null;
-  loadProviders: () => Promise<void>;
+  loadProviders: (routeWriteEpoch?: number) => Promise<void>;
   /** Resolves `false` when the provider was not switched — see `deleteSkill`. */
   setDefaultProvider: (name: string, model: string) => Promise<boolean>;
   /** Point chat (desktop and phone) at this model. Writes the chat role route,
@@ -443,7 +461,7 @@ interface CommandCenterStore {
    *  prompt the app builds (Grow, Echo, enrichment...) is 'composed', and so is
    *  any caller that says nothing (the safe default: it can embed CRM or RSS
    *  text, so the daemon must not count it as the owner's own instruction). */
-  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<void>;
+  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<boolean | void>;
   /** Interrupt the in-flight turn: POST /sessions/{id}/cancel with the active
    *  request_id. Returns true when the daemon confirmed a live request was
    *  cancelled (a terminal Finish follows on SSE and settles the UI); false
@@ -1323,7 +1341,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   providersError: false,
   currentModel: null,
   chatResolvedRoute: null,
-  loadProviders: async () => {
+  loadProviders: async (routeWriteEpoch?: number) => {
+    const routeEpoch = _chatRouteWriteEpoch;
+    const startedDuringPendingWrite = _chatRoutePendingCount > 0 && routeWriteEpoch === undefined;
+    const isWriteRefresh = routeWriteEpoch !== undefined && routeWriteEpoch === routeEpoch;
+    const mayAdoptRoute = () => routeEpoch === _chatRouteWriteEpoch
+      && !startedDuringPendingWrite
+      && (_chatRoutePendingCount === 0 || isWriteRefresh);
     try {
       const configResp = await api.getConfig();
       const cfgMap = ((configResp as Record<string, unknown>)['config'] ?? configResp) as Record<string, unknown>;
@@ -1333,7 +1357,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       set({
         providersError: false,
         currentModel: currentModel || null,
-        chatResolvedRoute: configResp.resolved_routes?.chat ?? null,
+        chatResolvedRoute: mayAdoptRoute()
+          ? configResp.resolved_routes?.chat ?? null
+          : get().chatResolvedRoute,
         providers: raw.map(p => ({
           name: p.name,
           displayName: p.metadata.display_name,
@@ -1358,13 +1384,22 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           engine: p.engine,
           isCustom: p.is_custom,
           modelPrices: p.model_prices
-            ? Object.fromEntries(Object.entries(p.model_prices).map(([id, v]) => [id, { input: v.input, output: v.output, upperBound: v.upper_bound }]))
+            ? Object.fromEntries(Object.entries(p.model_prices).map(([id, v]) => [id, {
+              input: v.input, output: v.output, upperBound: v.upper_bound,
+              longContext: v.long_context, contextThreshold: v.context_threshold,
+            }]))
             : undefined,
+          modelContextLimits: p.model_context_limits,
           local: p.local,
         })),
       });
+      if (mayAdoptRoute()) {
+        _chatRouteConfirmed = configResp.resolved_routes?.chat ?? null;
+      }
     } catch {
-      set({ providers: [], providersError: true, chatResolvedRoute: null });
+      set({ providers: [], providersError: true,
+        ...(mayAdoptRoute() && _chatRoutePendingCount === 0 ? { chatResolvedRoute: null } : {}) });
+      if (mayAdoptRoute() && _chatRoutePendingCount === 0) _chatRouteConfirmed = null;
     }
   },
 
@@ -1383,19 +1418,27 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     }
   },
 
-  setChatRoute: async (provider: string, model: string) => {
-    const before = get().chatResolvedRoute;
-    // The trigger follows the pick at once; a refusal rolls it back.
+  setChatRoute: (provider: string, model: string) => {
+    if (_chatRoutePendingCount === 0) _chatRouteConfirmed = get().chatResolvedRoute;
+    _chatRoutePendingCount += 1;
+    const request = ++_chatRouteWriteEpoch;
+    // Serialize picker writes so a slower refusal cannot roll back a newer
+    // selection. The optimistic row remains visible while this request waits.
     set({ chatResolvedRoute: { provider, model, source: 'configured', notice: null } });
-    try {
-      await api.setModelRoute('chat', provider, model);
-      await get().loadProviders();
-      return true;
-    } catch (e) {
-      console.error('Failed to set chat route:', e);
-      set({ chatResolvedRoute: before });
-      return false;
-    }
+    const write = _chatRouteWriteTail.then(async () => {
+      try {
+        await api.setModelRoute('chat', provider, model);
+        _chatRouteConfirmed = { provider, model, source: 'configured', notice: null };
+        if (request === _chatRouteWriteEpoch) await get().loadProviders(request);
+        return true;
+      } catch (e) {
+        console.error('Failed to set chat route:', e);
+        if (request === _chatRouteWriteEpoch) set({ chatResolvedRoute: _chatRouteConfirmed });
+        return false;
+      }
+    }).finally(() => { _chatRoutePendingCount = Math.max(0, _chatRoutePendingCount - 1); });
+    _chatRouteWriteTail = write;
+    return write;
   },
 
   // State
@@ -1684,6 +1727,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Events arrive on the per-session SSE channel and update chat state.
    */
   sendMessage: async (text: string, files?: File[], opts?: SendOptions) => {
+    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return false;
     const origin: MessageOrigin = opts?.origin === 'typed' ? 'typed' : 'composed';
     console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
     const state = get();
@@ -1858,6 +1902,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       attachedText = combinedBlock;
     }
 
+    // A route may have changed while attachment extraction was in flight.
+    // Abort before adding a user bubble or dispatching on a route that was
+    // just refused; the composer restores the captured draft on `false`.
+    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return false;
+
     // Add user message to chat — includes inline images for rendering in the bubble
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}`,
@@ -1904,6 +1953,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         origin === 'typed' ? attachedText : undefined,
       );
       set({ _activeRequestId: request_id });
+      return true;
     } catch (err) {
       console.error('[send] api.sendReply FAILED:', err);
       set(s => ({

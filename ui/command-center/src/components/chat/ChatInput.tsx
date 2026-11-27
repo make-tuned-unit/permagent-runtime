@@ -213,6 +213,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const canSend = Boolean(input.trim()) || pendingFiles.length > 0;
 
   const handleSend = async () => {
+    const submittedDraftText = input;
     const msg = input.trim();
     if ((!msg && pendingFiles.length === 0) || disabled || closeFrozenRef.current) return;
     if (modelReadiness === 'needs-model') {
@@ -225,7 +226,22 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     latestDraft.current = { text: '', files: [] };
     setInput('');
     setPendingFiles([]);
-    await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined, { origin: 'typed' });
+    const sent = await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined, { origin: 'typed' });
+    if (sent === false) {
+      const edits = latestDraft.current;
+      const editedText = edits.text.trim();
+      const submittedText = submittedDraftText.trim();
+      const mergedText = editedText
+        ? !submittedText ? edits.text
+          : editedText === submittedText ? submittedDraftText
+            : `${submittedDraftText}\n${edits.text}`
+        : submittedDraftText;
+      const mergedFiles = [...new Set([...files, ...edits.files])];
+      draftRevision.current += 1;
+      latestDraft.current = { text: mergedText, files: mergedFiles };
+      setInput(mergedText);
+      setPendingFiles(mergedFiles);
+    }
   };
 
   const handleStop = async () => {

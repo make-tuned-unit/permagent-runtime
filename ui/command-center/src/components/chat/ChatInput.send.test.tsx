@@ -91,6 +91,48 @@ describe('send button', () => {
     expect(field().value).toBe('');
   });
 
+  it('restores the draft when a pending model choice is refused', async () => {
+    const sendMessage = vi.fn().mockResolvedValue(false);
+    act(() => useCommandCenter.setState({ sendMessage }));
+    type('  keep this if the route is refused  ');
+
+    await act(async () => {
+      send().click();
+      await Promise.resolve();
+    });
+
+    expect(field().value).toBe('  keep this if the route is refused  ');
+    expect(useCommandCenter.getState().chatDraft.text).toBe('  keep this if the route is refused  ');
+  });
+
+  it('merges the submitted text and files with edits made while a choice waits', async () => {
+    let resolveSend!: (value: boolean) => void;
+    const pendingSend = new Promise<boolean>(resolve => { resolveSend = resolve; });
+    const sendMessage = vi.fn(() => pendingSend);
+    act(() => useCommandCenter.setState({ sendMessage }));
+    type('original words');
+    const submittedFile = new File(['submitted'], 'submitted.txt', { type: 'text/plain' });
+    const picker = container.querySelector('input[type="file"]') as HTMLInputElement;
+    act(() => {
+      Object.defineProperty(picker, 'files', { configurable: true, value: [submittedFile] });
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    await act(async () => { send().click(); await Promise.resolve(); });
+    type('new words while waiting');
+    const laterFile = new File(['later'], 'later.txt', { type: 'text/plain' });
+    act(() => {
+      Object.defineProperty(picker, 'files', { configurable: true, value: [laterFile] });
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    await act(async () => { resolveSend(false); await pendingSend; });
+
+    expect(field().value).toBe('original words\nnew words while waiting');
+    expect(useCommandCenter.getState().chatDraft.text).toBe('original words\nnew words while waiting');
+    expect(useCommandCenter.getState().chatDraft.files).toEqual([submittedFile, laterFile]);
+  });
+
   it('is square with the field, not a smaller box beside it', () => {
     expect(send().style.width).toBe(send().style.height);
     expect(send().style.width).toBe(field().style.minHeight);

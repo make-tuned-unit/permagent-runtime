@@ -19,7 +19,8 @@ describe('buildChatModelList', () => {
 
   it('orders the active vendor first, then A-Z, Local & private after the clouds', () => {
     const l = buildChatModelList(providers, { provider: 'zai', model: 'glm-5.2' });
-    expect(l.groups.map(g => g.label)).toEqual(['Z.ai', 'Anthropic', 'OpenAI', 'Local & private']);
+    expect(l.groups.map(g => g.label)).toEqual(['Anthropic', 'OpenAI', 'Local & private']);
+    expect(l.inUse?.vendorLabel).toBe('Z.ai');
   });
 
   it('is deterministic for unsorted input', () => {
@@ -38,6 +39,38 @@ describe('buildChatModelList', () => {
   it('puts empty providers in Not available, with a reason', () => {
     const l = buildChatModelList(providers, { provider: null, model: null });
     expect(l.unavailable).toEqual([{ name: 'llamaswap', label: 'Llama Swap', reason: 'Not reachable, or no models loaded' }]);
+  });
+
+  it('keeps unconfigured provider rows visible as not set up', () => {
+    const l = buildChatModelList([
+      ...providers,
+      p({ name: 'deepseek', displayName: 'DeepSeek', isConfigured: false, knownModels: ['deepseek-chat'] }),
+    ], { provider: null, model: null });
+    expect(l.unavailable.find(row => row.name === 'deepseek')?.reason).toBe('Not set up');
+  });
+
+  it('keeps the active exact route in its own pinned row', () => {
+    const custom = p({ name: 'custom_anthropic', vendor: 'anthropic', isCustom: true, knownModels: ['claude-haiku-5-5'] });
+    const native = p({ name: 'anthropic', vendor: 'anthropic', knownModels: ['claude-haiku-5-5'] });
+    const l = buildChatModelList([native, custom], { provider: custom.name, model: 'claude-haiku-5-5' });
+    expect(l.inUse?.providerName).toBe(custom.name);
+    expect(l.groups.flatMap(g => g.rows)).toContainEqual(expect.objectContaining({
+      providerName: native.name, model: 'claude-haiku-5-5',
+    }));
+    expect(l.groups.flatMap(g => g.rows).some(r => r.providerName === custom.name && r.model === 'claude-haiku-5-5')).toBe(false);
+  });
+
+  it('uses canonical context metadata when discovery has not run', () => {
+    const haiku = p({ name: 'anthropic', vendor: 'anthropic', knownModels: ['claude-haiku-5-5'], modelContextLimits: { 'claude-haiku-5-5': 1_000_000 } });
+    const row = buildChatModelList([haiku], { provider: null, model: null }).groups[0].rows[0];
+    expect(row.detail).toContain('1M context');
+  });
+
+  it('preserves context declared for an undiscovered custom model', () => {
+    const custom = p({ name: 'custom_private', vendor: 'selfhosted', isCustom: true,
+      knownModels: ['self-hosted-private-model'], modelContextLimits: { 'self-hosted-private-model': 65_536 } });
+    const row = buildChatModelList([custom], { provider: null, model: null }).groups[0].rows[0];
+    expect(row.detail).toContain('66K context');
   });
 
   it('keeps an In use row even when the provider list lacks the model', () => {
@@ -59,9 +92,12 @@ describe('buildChatModelList', () => {
   });
 
   it('every row has a price or says so; a priced model never says "no price yet"', () => {
-    const priced = p({ name: 'anthropic', vendor: 'anthropic', knownModels: ['claude-haiku-5-5'], modelPrices: { 'claude-haiku-5-5': { input: 0.5, output: 2.5, upperBound: true } } });
+    const priced = p({ name: 'anthropic', vendor: 'anthropic', knownModels: ['claude-haiku-5-5'], modelPrices: { 'claude-haiku-5-5': {
+      input: 0.1, output: 0.5, upperBound: false,
+      longContext: { input: 0.5, output: 2.5 }, contextThreshold: 100_000,
+    } } });
     const l = buildChatModelList([priced], { provider: null, model: null });
-    expect(l.groups[0].rows[0].detail).toContain('up to $0.50 / $2.50 per M tokens');
+    expect(l.groups[0].rows[0].detail).toContain('≤100K prompt $0.10 / $0.50 · >100K $0.50 / $2.50 per M tokens');
     expect(l.groups[0].rows[0].detail).not.toContain('no price yet');
   });
 });
