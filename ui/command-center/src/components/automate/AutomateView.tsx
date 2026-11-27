@@ -13,6 +13,7 @@ import { useCopyToClipboard } from '../../lib/clipboard';
 import { apiFetch } from '../../lib/api';
 import { useScheduleEvents } from '../../lib/useScheduleEvents';
 import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import {
   formatBytes,
   sumRunRecovered,
@@ -435,6 +436,9 @@ type DetailTarget =
 // ═══════════════════════════════════════════════════════════════════════
 
 export function AutomateView() {
+  const workspaceVisible = useWorkspaceVisible();
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
   const { data: persona } = usePersona();
   const agentName = persona?.display_name ?? 'your agent';
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
@@ -471,6 +475,7 @@ export function AutomateView() {
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
   const jobsRequestGeneration = useRef(0);
+  const sessionsRequestGeneration = useRef(0);
   const { colors } = useTheme();
 
   const skills = useCommandCenter(s => s.skills);
@@ -538,14 +543,17 @@ export function AutomateView() {
   // `/schedule/sessions_recent` + `list_recent_sessions_by_schedule` (the
   // 2026-08-25 schedule-polling-storm fix).
   const fetchAllSessions = useCallback(async () => {
+    const generation = ++sessionsRequestGeneration.current;
     try {
       const data = await apiFetch<{ sessions: Record<string, SessionInfo[]> }>('/schedule/sessions_recent?limit=5');
+      if (!mountedRef.current || generation !== sessionsRequestGeneration.current) return;
       setSessions(new Map(Object.entries(data.sessions || {})));
       setRunsError(null);
     } catch (err) {
+      if (!mountedRef.current || generation !== sessionsRequestGeneration.current) return;
       setRunsError(err instanceof Error ? err.message : "Couldn't load run history.");
     } finally {
-      setRunsLoading(false);
+      if (mountedRef.current && generation === sessionsRequestGeneration.current) setRunsLoading(false);
     }
   }, []);
 
@@ -589,16 +597,29 @@ export function AutomateView() {
 
   useEffect(() => {
     mountedRef.current = true;
-    fetchJobs();
-    fetchAllSessions();
-    fetchHealth();
     fetchExtensions();
     loadSkills();
     loadProposals();
-  }, [fetchJobs, fetchAllSessions, fetchHealth, fetchExtensions, loadSkills, loadProposals]);
+  }, [fetchExtensions, loadSkills, loadProposals]);
+
+  // WorkspaceRenderer keeps hidden workspaces mounted. Only load schedule
+  // data while this instance owns the foreground; one effect performs both
+  // the initial read and the single catch-up when it becomes visible again.
+  useEffect(() => {
+    if (!workspaceVisible) {
+      ++jobsRequestGeneration.current;
+      ++sessionsRequestGeneration.current;
+      ++healthRequestGeneration.current;
+      return;
+    }
+    fetchJobs();
+    fetchAllSessions();
+    fetchHealth();
+  }, [workspaceVisible, fetchJobs, fetchAllSessions, fetchHealth]);
 
   useEffect(() => () => {
     ++jobsRequestGeneration.current;
+    ++sessionsRequestGeneration.current;
     ++healthRequestGeneration.current;
     mountedRef.current = false;
     clearFailuresLock.current = false;
@@ -609,6 +630,7 @@ export function AutomateView() {
   // event stream — refetch both the job list and the run-history summary
   // immediately instead of waiting for the poll backstop below.
   const onScheduleEvent = useCallback(() => {
+    if (!workspaceVisibleRef.current) return;
     fetchJobs();
     fetchAllSessions();
     fetchHealth();
@@ -617,9 +639,9 @@ export function AutomateView() {
 
   // Backstop only — see `SCHEDULE_LIST_POLL_MS`. Skips entirely while the
   // tab is hidden (`usePollWhenVisible`), and stops on unmount.
-  usePollWhenVisible(fetchJobs, SCHEDULE_LIST_POLL_MS);
-  usePollWhenVisible(fetchAllSessions, SCHEDULE_LIST_POLL_MS);
-  usePollWhenVisible(fetchHealth, SCHEDULE_LIST_POLL_MS);
+  usePollWhenVisible(fetchJobs, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
+  usePollWhenVisible(fetchAllSessions, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
+  usePollWhenVisible(fetchHealth, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
 
   // ── Derived data ──
 
@@ -652,7 +674,7 @@ export function AutomateView() {
     const current = healthSummary?.state === 'problems'
       ? healthSummary.problems.filter(p => p.failureId).map(p => ({ id: p.id, failure_id: p.failureId! }))
       : [];
-    if (!current.length || clearFailuresLock.current || !mountedRef.current) return;
+    if (!current.length || clearFailuresLock.current || !mountedRef.current || !workspaceVisibleRef.current) return;
     clearFailuresLock.current = true;
     // Invalidate an older poll before it can overwrite the result of this click.
     ++healthRequestGeneration.current;
@@ -665,7 +687,7 @@ export function AutomateView() {
       // Keep each request bounded. Each chunk is sent once; a failed chunk is
       // reported and never automatically retried, while later chunks proceed.
       for (let offset = 0; offset < current.length; offset += 100) {
-        if (!mountedRef.current) break;
+        if (!mountedRef.current || !workspaceVisibleRef.current) break;
         const failures = current.slice(offset, offset + 100);
         try {
           await apiFetch('/api/job-health/acknowledge', {
@@ -678,7 +700,7 @@ export function AutomateView() {
           firstError ??= err instanceof Error ? err.message : 'the daemon did not accept this batch';
         }
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !workspaceVisibleRef.current) return;
       setClearFailuresError(failed
         ? `Acknowledged ${acknowledged} of ${current.length} failures. ${failed} could not be acknowledged${firstError ? `: ${firstError}` : '.'}`
         : null);

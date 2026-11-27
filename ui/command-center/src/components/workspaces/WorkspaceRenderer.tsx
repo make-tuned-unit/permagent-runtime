@@ -1,5 +1,5 @@
 import { loadForumModule } from '../world/forum/forumStartup';
-import { useCallback, lazy, Suspense, createContext, useContext, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, lazy, Suspense, useEffect, useState, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { useCommandCenter } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
@@ -32,14 +32,13 @@ import { FinanceView } from '../finance/FinanceView';
 import { AutomateView } from '../automate/AutomateView';
 import { ProjectsView } from '../projects/ProjectsView';
 import { PeopleView } from '../people/PeopleView';
-
-const WorkspaceVisible = createContext(true);
+import { useWorkspaceVisible, WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 // First visibility pays for the lazy module and scene once. Later switches
 // retain the scene but synchronously revoke rendering/input ownership; they
 // must not wait for ResizeObserver to report the host's display:none.
 function WorldPanel() {
-  const visible = useContext(WorkspaceVisible);
+  const visible = useWorkspaceVisible();
   const [visited, setVisited] = useState(false);
   useEffect(() => { if (visible) setVisited(true); }, [visible]);
   return visible || visited ? <Suspense fallback={<div role="status" aria-live="polite">Loading World…</div>}><LazyWorldRoute visible={visible} /></Suspense> : null;

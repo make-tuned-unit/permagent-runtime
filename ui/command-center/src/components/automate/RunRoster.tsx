@@ -20,6 +20,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { apiFetch } from '../../lib/api';
 import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { relativeTimeAgo } from '../../lib/time-decay';
 import { useCommandCenter } from '../../lib/store';
 
@@ -48,6 +49,7 @@ const KIND_LABEL: Record<RunItem['kind'], string> = {
  */
 export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { activeOnly?: boolean; schedules?: RosterScheduleFacts[]; onOpenSchedule?: (id: string) => void } = {}) {
   const { colors } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   const factsById = useMemo(
     () => new Map((schedules ?? []).map(j => [j.id, j] as const)),
     [schedules],
@@ -76,13 +78,14 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
 
   useEffect(() => {
     mountedRef.current = true;
-    load();
+    if (workspaceVisible) load();
+    else ++requestGeneration.current;
     return () => {
       mountedRef.current = false;
       ++requestGeneration.current;
     };
-  }, [load]);
-  usePollWhenVisible(load, 4000);
+  }, [load, workspaceVisible]);
+  usePollWhenVisible(load, 4000, workspaceVisible, false);
 
   const [stopError, setStopError] = useState<string | null>(null);
   const interrupt = useCallback(async (r: RunItem) => {
