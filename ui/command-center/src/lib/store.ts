@@ -265,6 +265,10 @@ export interface ProviderInfo {
   engine?: string;
   /** A user-defined provider (`custom_*`). */
   isCustom?: boolean;
+  /** Published USD per million tokens by model id (display only). */
+  modelPrices?: Record<string, { input: number; output: number; upperBound: boolean }>;
+  /** Runs on this machine or the local network ("Local & private"). */
+  local?: boolean;
 }
 
 interface CommandCenterStore {
@@ -316,6 +320,10 @@ interface CommandCenterStore {
   loadProviders: () => Promise<void>;
   /** Resolves `false` when the provider was not switched — see `deleteSkill`. */
   setDefaultProvider: (name: string, model: string) => Promise<boolean>;
+  /** Point chat (desktop and phone) at this model. Writes the chat role route,
+   *  the same `/config/model-route` the phone uses, and the next message uses it.
+   *  Resolves `false` when the daemon refused; nothing changes then. */
+  setChatRoute: (provider: string, model: string) => Promise<boolean>;
 
   // --- Operational state ---
   events: EventRecord[];
@@ -1349,6 +1357,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           vendor: p.vendor,
           engine: p.engine,
           isCustom: p.is_custom,
+          modelPrices: p.model_prices
+            ? Object.fromEntries(Object.entries(p.model_prices).map(([id, v]) => [id, { input: v.input, output: v.output, upperBound: v.upper_bound }]))
+            : undefined,
+          local: p.local,
         })),
       });
     } catch {
@@ -1367,6 +1379,21 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // default" ticked and the picker closed on a model the daemon never
       // took. The caller renders the failure.
       console.error('Failed to set default provider:', e);
+      return false;
+    }
+  },
+
+  setChatRoute: async (provider: string, model: string) => {
+    const before = get().chatResolvedRoute;
+    // The trigger follows the pick at once; a refusal rolls it back.
+    set({ chatResolvedRoute: { provider, model, source: 'configured', notice: null } });
+    try {
+      await api.setModelRoute('chat', provider, model);
+      await get().loadProviders();
+      return true;
+    } catch (e) {
+      console.error('Failed to set chat route:', e);
+      set({ chatResolvedRoute: before });
       return false;
     }
   },

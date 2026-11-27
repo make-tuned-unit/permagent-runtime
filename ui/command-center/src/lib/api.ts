@@ -2598,6 +2598,11 @@ export const api = {
       vendor?: string;
       engine?: string;
       is_custom?: boolean;
+      /** Published USD per million tokens, by model id. `upper_bound`: only a
+       *  ceiling is known ("up to"). */
+      model_prices?: Record<string, { input: number; output: number; upper_bound: boolean }>;
+      /** Runs on this machine or the local network. */
+      local?: boolean;
     }>>('/config/providers'),
 
   getProviderModels: (name: string) =>

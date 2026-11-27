@@ -333,6 +333,12 @@ pub struct ProviderDetails {
     /// instead of in a section of its own. Selecting a row still uses `name`.
     #[serde(default)]
     pub vendor: String,
+    /// Published price per model id (discovered and known models).
+    #[serde(default)]
+    pub model_prices: HashMap<String, ModelPriceDetails>,
+    /// True for providers on this machine or LAN (shown as "Local & private").
+    #[serde(default)]
+    pub local: bool,
     /// The wire engine: `anthropic`, `openai`, `ollama` for a declarative or
     /// custom provider, the provider's own name for a built-in one.
     #[serde(default)]
@@ -435,6 +441,38 @@ pub struct DiscoveredModelDetails {
     pub recommended: bool,
     /// False when no price is known for this model yet.
     pub priced: bool,
+}
+
+/// Published price of one model, USD per million tokens. Display only.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelPriceDetails {
+    pub input: f64,
+    pub output: f64,
+    /// True when only an upper bound is known ("up to").
+    pub upper_bound: bool,
+}
+
+/// Whether a provider runs on this machine or the local network.
+fn provider_is_local(name: &str, declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>) -> bool {
+    if matches!(name, "ollama" | "lmstudio" | "lm_studio" | "llamaswap" | "llama_swap" | "local") {
+        return true;
+    }
+    let Some(config) = declarative else { return false };
+    if serde_json::to_value(&config.engine).ok().and_then(|v| v.as_str().map(str::to_string)).as_deref() == Some("ollama") {
+        return true;
+    }
+    let Some(host) = url_host(&config.base_url) else { return false };
+    host == "localhost"
+        || host.ends_with(".local")
+        || host.starts_with("127.")
+        || host == "::1"
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host
+            .strip_prefix("172.")
+            .and_then(|r| r.split('.').next())
+            .and_then(|o| o.parse::<u8>().ok())
+            .is_some_and(|o| (16..=31).contains(&o))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1013,8 +1051,26 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             let grouping =
                 derive_provider_grouping(&metadata.name, provider_type, declarative.get(&metadata.name));
 
+            let mut model_prices = HashMap::new();
+            let ids = metadata
+                .known_models
+                .iter()
+                .map(|m| m.name.clone())
+                .chain(snapshot.iter().flat_map(|s| s.models.iter().map(|m| m.id.clone())));
+            for id in ids {
+                if let Some(p) = permagent::providers::canonical::published_prices::display_price(&metadata.name, &id) {
+                    model_prices.insert(
+                        id,
+                        ModelPriceDetails { input: p.input, output: p.output, upper_bound: p.upper_bound },
+                    );
+                }
+            }
+            let local = provider_is_local(&metadata.name, declarative.get(&metadata.name));
+
             ProviderDetails {
                 name: metadata.name.clone(),
+                model_prices,
+                local,
                 metadata,
                 is_configured,
                 is_default,
@@ -2353,6 +2409,13 @@ mod tests {
         assert_eq!(vendor_for_host("notopenai.com"), None);
     }
 
+    #[test]
+    fn local_providers_are_recognised_by_name_and_by_host() {
+        assert!(provider_is_local("ollama", None));
+        assert!(provider_is_local("lmstudio", None));
+        assert!(!provider_is_local("anthropic", None));
+    }
+
     /// The wire shape clients read: the three new keys are always present.
     #[test]
     fn provider_details_serialize_vendor_engine_and_is_custom() {
@@ -2372,6 +2435,8 @@ mod tests {
             is_default: false,
             provider_type: ProviderType::Custom,
             env_override_active: false,
+            model_prices: HashMap::new(),
+            local: false,
             discovered_models: vec![],
             discovered_at: None,
             vendor: "anthropic".into(),

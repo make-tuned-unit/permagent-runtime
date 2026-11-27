@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
-import { ProviderModelPicker } from '../settings/ProviderModelPicker';
+import { ChatModelPicker } from './ChatModelPicker';
+import type { ChatModelRow } from '../../lib/chatModelRows';
+import { describeModel } from '../settings/modelCatalog';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
 import { groupByVendor } from '../../lib/providerGroups';
 import { textSize } from '../../styles/tokens';
@@ -42,17 +44,14 @@ export function filterConfiguredModels(providers: ProviderInfo[], query: string)
 export function ModelPicker() {
   const providers = useCommandCenter(s => s.providers);
   const storeModel = useCommandCenter(s => s.currentModel);
+  const route = useCommandCenter(s => s.chatResolvedRoute);
   const loadProviders = useCommandCenter(s => s.loadProviders);
-  const setDefaultProvider = useCommandCenter(s => s.setDefaultProvider);
-  /** The model the daemon refused. `setDefaultProvider` used to swallow the
-   *  error, so the menu closed and the label stayed on the old model with
-   *  nothing on screen saying the switch had not happened. */
+  const setChatRoute = useCommandCenter(s => s.setChatRoute);
   const { colors } = useTheme();
-  const [switchError, setSwitchError] = useState<{ provider: string; model: string } | null>(null);
+  const [switchError, setSwitchError] = useState<{ to: string; still: string } | null>(null);
 
   // Keep retrying while empty: opening chat during daemon boot left the
-  // picker permanently on "no model" (the single fetch failed and nothing
-  // re-triggered it). The interval dissolves as soon as providers land.
+  // picker permanently on "no model". The interval dissolves once providers land.
   useEffect(() => {
     if (providers.length > 0) return;
     loadProviders();
@@ -60,18 +59,22 @@ export function ModelPicker() {
     return () => clearInterval(id);
   }, [providers.length, loadProviders]);
 
+  // What chat actually runs on: the chat route the daemon resolved (the same
+  // one the phone writes), else the global default.
   const defaultProvider = providers.find(p => p.isDefault);
-  const selectedProvider = defaultProvider?.name ?? null;
-  const displayModel = storeModel || defaultProvider?.defaultModel || null;
+  const active = route?.provider && route?.model
+    ? { provider: route.provider, model: route.model }
+    : { provider: defaultProvider?.name ?? null, model: storeModel || defaultProvider?.defaultModel || null };
 
-  const handleSelect = async (providerName: string, model: string) => {
+  const handleSelect = async (row: ChatModelRow) => {
     setSwitchError(null);
-    const ok = await setDefaultProvider(providerName, model);
-    if (!ok) setSwitchError({ provider: providerName, model });
+    const was = describeModel(active.model ?? '').label;
+    const ok = await setChatRoute(row.providerName, row.model);
+    if (!ok) setSwitchError({ to: row.label, still: was });
   };
 
   return <div>
-    <ProviderModelPicker value={{ provider: selectedProvider, model: displayModel }} compact onChange={v => void handleSelect(v.provider, v.model)} aria-label="Choose chat provider and model" />
-    {switchError && <div role="alert" className="text-right" style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't switch to {switchError.provider}/{switchError.model}. Current: {selectedProvider ?? 'default'}/{displayModel ?? 'no model'}.</div>}
+    <ChatModelPicker providers={providers} active={active} onSelect={row => void handleSelect(row)} aria-label="Choose chat model" />
+    {switchError && <div role="alert" className="text-right" style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't switch to {switchError.to}. Still using {switchError.still}.</div>}
   </div>;
 }
