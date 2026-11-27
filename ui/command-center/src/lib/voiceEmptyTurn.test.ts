@@ -3,6 +3,7 @@ import {
   EMPTY_TURN_RATE_LIMIT_MS,
   EMPTY_TURN_TEXT,
   emptyTurnNotice,
+  attemptVoicedMs,
   isEchoSuspect,
   shouldShowEmptyNotice,
 } from './voiceEmptyTurn';
@@ -38,5 +39,20 @@ describe('real failed attempt gate', () => {
     expect(shouldShowEmptyNotice(real, null, 100_000)).toBe(true);
     expect(shouldShowEmptyNotice(real, 100_000, 100_000 + EMPTY_TURN_RATE_LIMIT_MS - 1)).toBe(false);
     expect(shouldShowEmptyNotice(real, 100_000, 100_000 + EMPTY_TURN_RATE_LIMIT_MS)).toBe(true);
+  });
+});
+
+describe('tap capture is not voiced duration', () => {
+  it.each([0, 599, 600])('uses measured speech (%i ms), regardless of capture length', (voicedMs) => {
+    for (const captureMs of [null, 600, 30_000]) {
+      const measured = attemptVoicedMs('user_tap', voicedMs, captureMs);
+      expect(measured).toBe(voicedMs);
+      expect(shouldShowEmptyNotice({ voicedMs: measured, echoSuspect: false }, null, 100_000))
+        .toBe(voicedMs >= 600);
+    }
+  });
+  it('requires an empty transcript outcome', () => {
+    expect(emptyTurnNotice('capture_rejected_malformed', 'invalid_pcm')).toBeNull();
+    expect(emptyTurnNotice('success', null)).toBeNull();
   });
 });

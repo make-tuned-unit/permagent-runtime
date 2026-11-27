@@ -1,6 +1,6 @@
 /**
- * An empty or failed transcription is never silent: the owner sees and hears a
- * short "I didn't catch that". Pure helpers so the policy is testable.
+ * Empty transcriptions get a text notice only after a measured voiced attempt.
+ * Pure helpers so the policy is testable.
  */
 export const EMPTY_TURN_TEXT = "I didn't catch that";
 export const EMPTY_TURN_NOTICE_MS = 3000;
@@ -8,8 +8,6 @@ export const EMPTY_TURN_NOTICE_MS = 3000;
 /** The notice for a `turn_outcome` frame, or null when none is owed. */
 export function emptyTurnNotice(outcome: unknown, reason: unknown): string | null {
   if (outcome === 'empty_stt') return EMPTY_TURN_TEXT;
-  // A capture too short to be speech is a tap or a click, not a lost sentence.
-  if (outcome === 'capture_rejected_malformed') return EMPTY_TURN_TEXT;
   void reason;
   return null;
 }
@@ -26,6 +24,11 @@ export interface EmptyTurnFacts {
   voicedMs: number;
   /** The capture opened while Henry was speaking, via barge-in, or in his echo tail. */
   echoSuspect: boolean;
+}
+
+/** Capture length is never evidence of speech, including deliberate tap turns. */
+export function attemptVoicedMs(_trigger: string, measuredVoicedMs: number, _captureMs: number | null): number {
+  return Number.isFinite(measuredVoicedMs) ? Math.max(0, measuredVoicedMs) : 0;
 }
 
 export function isEchoSuspect(

@@ -16,7 +16,7 @@ import { copyText } from '../lib/clipboard';
 import { createNavTimer } from '../lib/navTimer';
 import { departureDirection } from '../lib/voicePresence';
 import { NAV_OVERLAP_MS, reducedMotion } from '../lib/henryDeparture';
-import { EMPTY_TURN_NOTICE_MS, emptyTurnNotice, isEchoSuspect, shouldShowEmptyNotice } from '../lib/voiceEmptyTurn';
+import { EMPTY_TURN_NOTICE_MS, emptyTurnNotice, attemptVoicedMs, isEchoSuspect, shouldShowEmptyNotice } from '../lib/voiceEmptyTurn';
 import { getStreamToken } from '../lib/streamToken';
 import { markReplySpoken } from '../lib/speakReplies';
 import { meetingSoundBlocked, watchMeetingSound } from '../lib/meetingRecorder';
@@ -1262,7 +1262,11 @@ export function useVoice(options: UseVoiceOptions = {}) {
             const notice = emptyTurnNotice(msg.outcome, msg.reason);
             const nowMs = Date.now();
             if (notice && shouldShowEmptyNotice({
-              voicedMs: Math.max(0, vadVoicedMsRef.current - captureVoicedSeedRef.current),
+              voicedMs: attemptVoicedMs(
+                activeTurnTriggerRef.current ?? 'vad',
+                vadVoicedMsRef.current - captureVoicedSeedRef.current,
+                null,
+              ),
               echoSuspect: captureEchoSuspectRef.current,
             }, lastEmptyNoticeAtRef.current, nowMs)) {
               lastEmptyNoticeAtRef.current = nowMs;
