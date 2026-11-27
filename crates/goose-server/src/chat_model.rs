@@ -82,47 +82,57 @@ pub async fn apply_chat_model(
         );
     }
     let route = resolved.route?;
-
-    let cache = chat_provider_cache()
-        .get_or_init(|| async { Mutex::new(None) })
-        .await;
-    let mut cached = cache.lock().await;
-    let provider = match cached.as_ref() {
-        Some((cached_route, provider)) if *cached_route == route => Arc::clone(provider),
-        _ => {
-            let model_config = chat_model_config(&route)?;
-            let extensions = agent.get_extension_configs().await;
-            match permagent::providers::create(&route.provider, model_config, extensions).await {
-                Ok(provider) => {
-                    *cached = Some((route.clone(), Arc::clone(&provider)));
-                    provider
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        target: "permagentd::chat",
-                        chat_provider = %route.provider,
-                        chat_model = %route.model,
-                        error = %e,
-                        "configured chat model is unreachable; this turn runs on the session model"
-                    );
-                    return None;
-                }
-            }
-        }
-    };
-    drop(cached);
-
-    if let Err(e) = agent.update_provider(provider, session_id).await {
+    if let Err(e) = apply_chat_route(agent, session_id, &route).await {
         tracing::warn!(
             target: "permagentd::chat",
             chat_provider = %route.provider,
             chat_model = %route.model,
             error = %e,
-            "could not switch this session to the chat model; running on the session model"
+            "configured chat model could not be applied; this turn runs on the session model"
         );
         return None;
     }
     Some(route)
+}
+
+/// Apply an already validated concrete route without consulting ambient
+/// configuration again. Unlike `apply_chat_model`, failure is explicit: this
+/// is used when the caller prepared inline image pixels for this exact model.
+pub async fn apply_chat_model_expected(
+    agent: &Arc<permagent::agents::Agent>,
+    session_id: &str,
+    route: &RoleModel,
+) -> Result<(), String> {
+    apply_chat_route(agent, session_id, route).await
+}
+
+async fn apply_chat_route(
+    agent: &Arc<permagent::agents::Agent>,
+    session_id: &str,
+    route: &RoleModel,
+) -> Result<(), String> {
+    let model_config = chat_model_config(route)
+        .ok_or_else(|| "the prepared provider/model route is invalid".to_string())?;
+    let cache = chat_provider_cache()
+        .get_or_init(|| async { Mutex::new(None) })
+        .await;
+    let mut cached = cache.lock().await;
+    let provider = match cached.as_ref() {
+        Some((cached_route, provider)) if cached_route == route => Arc::clone(provider),
+        _ => {
+            let extensions = agent.get_extension_configs().await;
+            let provider = permagent::providers::create(&route.provider, model_config, extensions)
+                .await
+                .map_err(|e| format!("creating {}/{}: {e}", route.provider, route.model))?;
+            *cached = Some((route.clone(), Arc::clone(&provider)));
+            provider
+        }
+    };
+    drop(cached);
+    agent
+        .update_provider(provider, session_id)
+        .await
+        .map_err(|e| format!("switching to {}/{}: {e}", route.provider, route.model))
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ import { ChatSetupCard } from './ChatSetupCard';
 import { chatSetupState, modelSetupReadiness } from './chatSetupState';
 import { OnGlassContext } from '../../styles/onGlass';
 import { SolidPlane } from '../common/SolidPlane';
+import { space, textSize } from '../../styles/tokens';
 
 export function ChatView() {
   const attachmentStatus = useCommandCenter(s => s.attachmentStatus);
@@ -134,7 +135,7 @@ export function ChatView() {
           they live, and Henry still raises them in conversation. */}
       {attachmentStatus && (
         <div role="status" aria-live="polite" data-testid="chat-attachment-status"
-          style={{ flexShrink: 0, padding: '4px 16px', fontSize: 12, opacity: 0.75 }}>
+          style={{ flexShrink: 0, padding: `${space.xs}px ${space.xxl}px`, fontSize: textSize.micro, opacity: 0.75 }}>
           {attachmentStatus}
         </div>
       )}

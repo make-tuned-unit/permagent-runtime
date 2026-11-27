@@ -21,7 +21,15 @@ const PASSTHROUGH_BYTES = 400 * 1024;
  *  treated as text-only so they take the honest OCR fallback. */
 const VISION_MODEL = /(^|[/:._-])(claude|sonnet|opus|haiku|gpt-4o|gpt-4\.1|gpt-5|o[134](-|$)|gemini|pixtral|llava|qwen[\w.-]*-vl|grok-[\w.-]*vision|llama-?3\.2-.*vision)/i;
 
-export function chatModelSupportsVision(model: string | null | undefined): boolean {
+export function chatModelSupportsVision(
+  model: string | null | undefined,
+  routeMetadata?: { model: string; supports_image_input?: boolean | null } | null,
+): boolean {
+  // The canonical capability belongs to one exact model route. Ignore stale
+  // route metadata if the caller is evaluating a different selected model.
+  if (routeMetadata && routeMetadata.model === model && typeof routeMetadata.supports_image_input === 'boolean') {
+    return routeMetadata.supports_image_input;
+  }
   return !!model && VISION_MODEL.test(model);
 }
 
@@ -45,7 +53,7 @@ export interface PreparedImage {
 
 /** Decoder + encoder seam so the browser canvas can be replaced in tests. */
 export interface ImageCodec {
-  decode(file: File): Promise<{ width: number; height: number; draw: (w: number, h: number) => Promise<Blob | null> }>;
+  decode(file: File): Promise<{ width: number; height: number; draw: (w: number, h: number) => Promise<Blob | null>; close?: () => void }>;
 }
 
 const canvasCodec: ImageCodec = {
@@ -54,6 +62,7 @@ const canvasCodec: ImageCodec = {
     return {
       width: bmp.width,
       height: bmp.height,
+      close: () => bmp.close(),
       draw: (w, h) => {
         const canvas = document.createElement('canvas');
         canvas.width = w;
@@ -61,7 +70,6 @@ const canvasCodec: ImageCodec = {
         const ctx = canvas.getContext('2d');
         if (!ctx) return Promise.resolve(null);
         ctx.drawImage(bmp, 0, 0, w, h);
-        bmp.close?.();
         return new Promise(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.88));
       },
     };
@@ -94,21 +102,25 @@ export async function prepareImageForVision(
     originalBytes: file.size,
   });
   const img = await (opts.codec ?? canvasCodec).decode(file);
-  if (![img.width, img.height].every(n => Number.isFinite(n) && n > 0)) {
-    throw new Error('Cannot verify image dimensions');
-  }
-  const maxEdge = opts.maxEdge === undefined ? VISION_MAX_EDGE : Math.min(opts.maxEdge, VISION_MAX_EDGE);
-  if (!Number.isFinite(maxEdge) || maxEdge < 1) throw new Error('Invalid image size limit');
-  const plan = planDownscale(img.width, img.height, maxEdge);
-  if (!plan.scaled && (file.type === 'image/gif' || file.size <= PASSTHROUGH_BYTES)) return passthrough();
   try {
-    const blob = await img.draw(plan.width, plan.height);
-    if (!blob || !blob.size) throw new Error('Image resize failed');
-    if (!plan.scaled && blob.size >= file.size) return passthrough();
-    return { data: await encode(blob), mime_type: blob.type || 'image/jpeg', downscaled: plan.scaled, originalBytes: file.size };
-  } catch (error) {
-    if (plan.scaled) throw error;
-    return passthrough();
+    if (![img.width, img.height].every(n => Number.isFinite(n) && n > 0)) {
+      throw new Error('Cannot verify image dimensions');
+    }
+    const maxEdge = opts.maxEdge === undefined ? VISION_MAX_EDGE : Math.min(opts.maxEdge, VISION_MAX_EDGE);
+    if (!Number.isFinite(maxEdge) || maxEdge < 1) throw new Error('Invalid image size limit');
+    const plan = planDownscale(img.width, img.height, maxEdge);
+    if (!plan.scaled && (file.type === 'image/gif' || file.size <= PASSTHROUGH_BYTES)) return await passthrough();
+    try {
+      const blob = await img.draw(plan.width, plan.height);
+      if (!blob || !blob.size) throw new Error('Image resize failed');
+      if (!plan.scaled && blob.size >= file.size) return await passthrough();
+      return { data: await encode(blob), mime_type: blob.type || 'image/jpeg', downscaled: plan.scaled, originalBytes: file.size };
+    } catch (error) {
+      if (plan.scaled) throw error;
+      return await passthrough();
+    }
+  } finally {
+    img.close?.();
   }
 }
 

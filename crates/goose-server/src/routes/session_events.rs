@@ -45,6 +45,16 @@ pub struct SessionReplyRequest {
     /// current session and linked to the persisted user message/request ID.
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    /// Concrete chat route used to prepare inline image blocks. When present,
+    /// the daemon must apply this exact route or reject the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_chat_route: Option<ExpectedChatRoute>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct ExpectedChatRoute {
+    pub provider: String,
+    pub model: String,
 }
 
 /// Snapshot of the frontend's current UI state, sent with each chat message.
@@ -123,6 +133,13 @@ impl IntoResponse for SseEventStream {
 
 fn format_sse_event(seq: u64, json: &str) -> String {
     format!("id: {}\ndata: {}\n\n", seq, json)
+}
+
+fn prepared_route_matches(
+    expected: &permagent::config::RoleModel,
+    actual: Option<&permagent::config::RoleModel>,
+) -> bool {
+    actual == Some(expected)
 }
 
 /// Build the system-prompt-extra block for a "Discuss with {persona}" deep-link
@@ -427,6 +444,37 @@ pub async fn session_reply(
         return Err(ErrorResponse::conflict(reason));
     }
 
+    let expected_chat_route = if let Some(expected) = request.expected_chat_route.as_ref() {
+        let expected_role =
+            permagent::config::RoleModel::new(expected.provider.clone(), expected.model.clone());
+        let session_fallback = session_data
+            .provider_name
+            .clone()
+            .filter(|provider| !provider.trim().is_empty())
+            .zip(
+                session_data
+                    .model_config
+                    .as_ref()
+                    .map(|m| m.model_name.clone())
+                    .filter(|model| !model.trim().is_empty()),
+            )
+            .map(|(provider, model)| permagent::config::RoleModel::new(provider, model));
+        let actual = crate::routes::config_management::effective_session_chat_route(
+            permagent::config::role_model_from_config(permagent::config::ModelRole::Chat),
+            session_fallback,
+        )
+        .map(|(route, _)| route)
+        .filter(|route| !route.provider.trim().is_empty() && !route.model.trim().is_empty());
+        if !prepared_route_matches(&expected_role, actual.as_ref()) {
+            return Err(ErrorResponse::conflict(
+                "The selected chat model changed while preparing the image. Keep the draft and resend.",
+            ));
+        }
+        Some(expected_role)
+    } else {
+        None
+    };
+
     let session_start = std::time::Instant::now();
 
     // Activity: chat turn started
@@ -469,27 +517,6 @@ pub async fn session_reply(
             }
         })?;
 
-    if !request.attachment_ids.is_empty() {
-        let pool =
-            state.session_manager().pool_clone().await.map_err(|e| {
-                ErrorResponse::internal(format!("Failed to open session store: {e}"))
-            })?;
-        let linked = permagent::attachments::link_many_to_message_for_session(
-            &pool,
-            &session_id,
-            &request.attachment_ids,
-            &request_id,
-        )
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Failed to link attachments: {e}")))?;
-        if !linked {
-            return Err(ErrorResponse::bad_request(format!(
-                "One or more attachments do not belong to session {}",
-                session_id
-            )));
-        }
-    }
-
     // Sync session provider/model with current global config so stale
     // sessions (created under a previous provider) pick up the user's
     // latest Settings choice.
@@ -514,7 +541,7 @@ pub async fn session_reply(
     // prints its own one-line confirmation (4ef36237). Neither goes through
     // here, so removing the notice costs no user-initiated feedback — it only
     // silences the ambient case, which was the whole of the spam.
-    {
+    if expected_chat_route.is_none() {
         let config = permagent::config::Config::global();
         let current_provider = config.get_goose_provider().ok();
         let current_model = config.get_goose_model().ok();
@@ -574,6 +601,71 @@ pub async fn session_reply(
         }
     }
 
+    // Image turns bind their prepared pixels to the route the UI verified.
+    // Resolve the agent and switch it before spawning the turn so load/switch
+    // failures are visible as an HTTP conflict and the composer can retain its
+    // full draft. Normal replies keep the historical best-effort path below.
+    let prepared_agent = if let Some(route) = expected_chat_route.as_ref() {
+        let agent = match state.get_agent(session_id.clone()).await {
+            Ok(agent) => agent,
+            Err(e) => {
+                bus.cleanup_request(&request_id).await;
+                return Err(ErrorResponse::conflict(format!(
+                    "Could not load the selected image model: {e}"
+                )));
+            }
+        };
+        if let Err(e) =
+            crate::chat_model::apply_chat_model_expected(&agent, &session_id, route).await
+        {
+            bus.cleanup_request(&request_id).await;
+            return Err(ErrorResponse::conflict(format!(
+                "Could not apply the selected image model: {e}"
+            )));
+        }
+        Some(agent)
+    } else {
+        None
+    };
+
+    // Link only after strict route loading/application has succeeded. Any
+    // failure after request registration explicitly releases the single-turn
+    // slot before returning the HTTP error.
+    if !request.attachment_ids.is_empty() {
+        let pool = match state.session_manager().pool_clone().await {
+            Ok(pool) => pool,
+            Err(e) => {
+                bus.cleanup_request(&request_id).await;
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to open session store: {e}"
+                )));
+            }
+        };
+        let linked = match permagent::attachments::link_many_to_message_for_session(
+            &pool,
+            &session_id,
+            &request.attachment_ids,
+            &request_id,
+        )
+        .await
+        {
+            Ok(linked) => linked,
+            Err(e) => {
+                bus.cleanup_request(&request_id).await;
+                return Err(ErrorResponse::internal(format!(
+                    "Failed to link attachments: {e}"
+                )));
+            }
+        };
+        if !linked {
+            bus.cleanup_request(&request_id).await;
+            return Err(ErrorResponse::bad_request(format!(
+                "One or more attachments do not belong to session {}",
+                session_id
+            )));
+        }
+    }
+
     let mut user_message = super::reply::strip_wire_marker(request.user_message);
     // Uploaded attachment messages may not carry their own id. Reuse the
     // request id as a stable target for the persisted message row.
@@ -613,6 +705,7 @@ pub async fn session_reply(
     let task_request_id = request_id.clone();
     let task_cancel = cancel_token.clone();
     let task_bus = bus.clone();
+    let task_prepared_agent = prepared_agent;
 
     drop(tokio::spawn(async move {
         let mut _guard = RequestGuard::new(task_bus.clone(), task_request_id.clone());
@@ -624,7 +717,11 @@ pub async fn session_reply(
             }
         };
 
-        let agent = match task_state.get_agent(task_session_id.clone()).await {
+        let agent = match if let Some(agent) = task_prepared_agent {
+            Ok(agent)
+        } else {
+            task_state.get_agent(task_session_id.clone()).await
+        } {
             Ok(agent) => agent,
             Err(e) => {
                 tracing::error!("Failed to get session agent: {}", e);
@@ -648,7 +745,9 @@ pub async fn session_reply(
         // deliberately best-effort: an invalid or unreachable configured
         // route leaves the session provider in place, so a settings mistake
         // cannot take down the user's next reply.
-        crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
+        if expected_chat_route.is_none() {
+            crate::chat_model::apply_chat_model(&agent, &task_session_id).await;
+        }
 
         let session = match task_state
             .session_manager()
@@ -1232,8 +1331,14 @@ mod reply_end_tests {
         let published = published.lock().unwrap();
         assert_eq!(published.len(), 1, "exactly one frame");
         assert!(matches!(published[0], MessageEvent::Finish { .. }));
-        assert!(end.finish_published, "the task must not publish a second Finish");
-        assert!(!end.skip_brain_capture, "a plain cancel keeps the Brain capture");
+        assert!(
+            end.finish_published,
+            "the task must not publish a second Finish"
+        );
+        assert!(
+            !end.skip_brain_capture,
+            "a plain cancel keeps the Brain capture"
+        );
         assert!(bus.active_request_ids().await.is_empty());
     }
 
@@ -1275,6 +1380,305 @@ mod tests {
     use permagent::config::GooseMode;
     use permagent::session::session_manager::SessionType;
     use serial_test::serial;
+
+    #[test]
+    fn prepared_image_route_must_match_the_current_effective_route() {
+        let expected = permagent::config::RoleModel::new("openai", "gpt-6-sol");
+        assert!(prepared_route_matches(&expected, Some(&expected)));
+        assert!(!prepared_route_matches(
+            &expected,
+            Some(&permagent::config::RoleModel::new("openai", "o3-mini"))
+        ));
+        assert!(!prepared_route_matches(&expected, None));
+    }
+
+    #[test]
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn rejected_prepared_provider_leaves_attachments_unlinked_and_releases_slot() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "prepared image route failure".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let config = permagent::config::Config::global();
+        let previous_provider = config.get_param::<String>("chat_provider").ok();
+        let previous_model = config.get_param::<String>("chat_model").ok();
+        config
+            .set_param("chat_provider", "missing-test-provider")
+            .unwrap();
+        config.set_param("chat_model", "test-image-model").unwrap();
+
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let result = session_reply(
+            State(state.clone()),
+            Path(session.id.clone()),
+            Json(SessionReplyRequest {
+                request_id: request_id.clone(),
+                user_message: Message::user().with_text("inspect image"),
+                origin: Default::default(),
+                override_conversation: None,
+                app_context: None,
+                attachment_ids: vec!["attachment-that-must-not-link".to_string()],
+                expected_chat_route: Some(ExpectedChatRoute {
+                    provider: "missing-test-provider".to_string(),
+                    model: "test-image-model".to_string(),
+                }),
+            }),
+        )
+        .await;
+
+        match previous_provider {
+            Some(value) => config.set_param("chat_provider", value).unwrap(),
+            None => config.delete("chat_provider").unwrap(),
+        }
+        match previous_model {
+            Some(value) => config.set_param("chat_model", value).unwrap(),
+            None => config.delete("chat_model").unwrap(),
+        }
+
+        let error = result.expect_err("the unknown provider must fail before linking");
+        assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+        assert!(error
+            .message
+            .contains("Could not apply the selected image model"));
+        let bus = state.get_or_create_event_bus(&session.id).await;
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn attachment_link_failure_releases_the_registered_slot() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "attachment link failure".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let result = session_reply(
+            State(state.clone()),
+            Path(session.id.clone()),
+            Json(SessionReplyRequest {
+                request_id: request_id.clone(),
+                user_message: Message::user().with_text("inspect image"),
+                origin: Default::default(),
+                override_conversation: None,
+                app_context: None,
+                attachment_ids: vec!["attachment-does-not-exist".to_string()],
+                expected_chat_route: None,
+            }),
+        )
+        .await;
+        let error = result.expect_err("invalid attachment identity must be rejected");
+        assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+        let bus = state.get_or_create_event_bus(&session.id).await;
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn saved_session_only_model_is_a_valid_image_route_without_global_defaults() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "session-only image route".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let config = permagent::config::Config::global();
+        let keys = [
+            "chat_provider",
+            "chat_model",
+            "GOOSE_PROVIDER",
+            "GOOSE_MODEL",
+        ];
+        let old: Vec<_> = keys
+            .iter()
+            .map(|key| (*key, config.get_param::<String>(key).ok()))
+            .collect();
+        let old_env = [
+            ("GOOSE_PROVIDER", std::env::var_os("GOOSE_PROVIDER")),
+            ("GOOSE_MODEL", std::env::var_os("GOOSE_MODEL")),
+        ];
+        std::env::remove_var("GOOSE_PROVIDER");
+        std::env::remove_var("GOOSE_MODEL");
+        config.set_param("chat_provider", "session").unwrap();
+        config.set_param("chat_model", "session").unwrap();
+        config.delete("GOOSE_PROVIDER").unwrap();
+        config.delete("GOOSE_MODEL").unwrap();
+        state
+            .session_manager()
+            .update(&session.id)
+            .provider_name("ollama")
+            .model_config(permagent::model::ModelConfig::new("llama3.2").unwrap())
+            .apply()
+            .await
+            .unwrap();
+
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let result = session_reply(
+            State(state.clone()),
+            Path(session.id.clone()),
+            Json(SessionReplyRequest {
+                request_id: request_id.clone(),
+                user_message: Message::user().with_text("inspect image"),
+                origin: Default::default(),
+                override_conversation: None,
+                app_context: None,
+                attachment_ids: Vec::new(),
+                expected_chat_route: Some(ExpectedChatRoute {
+                    provider: "ollama".to_string(),
+                    model: "llama3.2".to_string(),
+                }),
+            }),
+        )
+        .await;
+
+        for (key, value) in old {
+            match value {
+                Some(value) => config.set_param(key, value).unwrap(),
+                None => config.delete(key).unwrap(),
+            }
+        }
+        for (key, value) in old_env {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        let response = result.expect("stored session-only provider/model should be accepted");
+        assert_eq!(response.0.request_id, request_id);
+        let bus = state.get_or_create_event_bus(&session.id).await;
+        bus.cancel_request(&request_id).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !bus.active_request_ids().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cancelled accepted turn should release its slot");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn session_route_projection_uses_registry_capability_and_ignores_incomplete_globals() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "session route projection".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let config = permagent::config::Config::global();
+        let keys = [
+            "chat_provider",
+            "chat_model",
+            "GOOSE_PROVIDER",
+            "GOOSE_MODEL",
+        ];
+        let old: Vec<_> = keys
+            .iter()
+            .map(|key| (*key, config.get_param::<String>(key).ok()))
+            .collect();
+        let old_env = [
+            ("GOOSE_PROVIDER", std::env::var_os("GOOSE_PROVIDER")),
+            ("GOOSE_MODEL", std::env::var_os("GOOSE_MODEL")),
+        ];
+        std::env::remove_var("GOOSE_PROVIDER");
+        std::env::remove_var("GOOSE_MODEL");
+        config.set_param("chat_provider", "session").unwrap();
+        config.set_param("chat_model", "session").unwrap();
+        config.delete("GOOSE_PROVIDER").unwrap();
+        config.delete("GOOSE_MODEL").unwrap();
+
+        let set_saved_route = |model: &str| {
+            state
+                .session_manager()
+                .update(&session.id)
+                .provider_name("openai")
+                .model_config(permagent::model::ModelConfig::new(model).unwrap())
+        };
+        set_saved_route("gpt-6-sol").apply().await.unwrap();
+        let native = crate::routes::config_management::read_session_chat_route(
+            State(state.clone()),
+            Path(session.id.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            (native.provider.as_str(), native.model.as_str()),
+            ("openai", "gpt-6-sol")
+        );
+        assert_eq!(native.supports_image_input, Some(true));
+
+        set_saved_route("o3-mini").apply().await.unwrap();
+        let text_only = crate::routes::config_management::read_session_chat_route(
+            State(state.clone()),
+            Path(session.id.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(text_only.supports_image_input, Some(false));
+
+        // An incomplete global provider preference cannot displace the saved
+        // route or produce an empty/partial provider+model pair.
+        set_saved_route("gpt-6-sol").apply().await.unwrap();
+        config.set_param("GOOSE_PROVIDER", "anthropic").unwrap();
+        let with_partial_global = crate::routes::config_management::read_session_chat_route(
+            State(state.clone()),
+            Path(session.id.clone()),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            (
+                with_partial_global.provider.as_str(),
+                with_partial_global.model.as_str()
+            ),
+            ("openai", "gpt-6-sol")
+        );
+
+        for (key, value) in old {
+            match value {
+                Some(value) => config.set_param(key, value).unwrap(),
+                None => config.delete(key).unwrap(),
+            }
+        }
+        for (key, value) in old_env {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
 
     /// Read frames until one carries `data: {json}` and return the JSON.
     async fn next_data_frame(stream: &mut SseEventStream) -> serde_json::Value {

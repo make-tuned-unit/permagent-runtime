@@ -71,6 +71,7 @@ async fn eviction_ordering_and_effective_mode_wiring() {
         override_conversation: None,
         app_context: None,
         attachment_ids: Vec::new(),
+        expected_chat_route: None,
     };
 
     // ── Wire 1: active bus request → 400 BEFORE any eviction ──

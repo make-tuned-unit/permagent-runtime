@@ -12,10 +12,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
+import { createRef } from 'react';
 
 vi.mock('../voice/VoiceButton', () => ({ VoiceButton: () => null }));
 
-import { ChatInput } from './ChatInput';
+import { ChatInput, type ChatInputHandle } from './ChatInput';
 import { useCommandCenter } from '../../lib/store';
 import { getThemedColors, setTheme } from '../../styles/tokens';
 
@@ -23,6 +24,7 @@ import { getThemedColors, setTheme } from '../../styles/tokens';
 
 let container: HTMLDivElement;
 let root: Root;
+const chatInputRef = createRef<ChatInputHandle>();
 const originalSendMessage = useCommandCenter.getState().sendMessage;
 beforeEach(() => {
   setTheme('dark');
@@ -30,7 +32,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => { useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] } }); });
-  act(() => root.render(<ChatInput />));
+  act(() => root.render(<ChatInput ref={chatInputRef} />));
 });
 afterEach(() => {
   act(() => {
@@ -89,6 +91,23 @@ describe('send button', () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith('hello agent', undefined, { origin: 'typed' });
     expect(field().value).toBe('');
+  });
+
+  it('restores failed text and attachments while preserving edits made during preparation', async () => {
+    let finish!: (value: { restoreDraft: true }) => void;
+    const sendMessage = vi.fn(() => new Promise<{ restoreDraft: true }>(resolve => { finish = resolve; }));
+    act(() => useCommandCenter.setState({ sendMessage }));
+    const first = new File(['a'], 'original.png', { type: 'image/png' });
+    const second = new File(['b'], 'new-note.txt', { type: 'text/plain' });
+    type('original question');
+    act(() => chatInputRef.current?.addFiles([first]));
+    act(() => send().click());
+    type('newer draft while preparing');
+    act(() => chatInputRef.current?.addFiles([second]));
+    await act(async () => { finish({ restoreDraft: true }); await Promise.resolve(); });
+    expect(field().value).toBe('original question\n\nnewer draft while preparing');
+    expect(container.textContent).toContain('original.png');
+    expect(container.textContent).toContain('new-note.txt');
   });
 
   it('is square with the field, not a smaller box beside it', () => {
