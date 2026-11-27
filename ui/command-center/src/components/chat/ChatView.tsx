@@ -63,11 +63,14 @@ export function ChatView() {
 
   useEffect(() => {
     let disposed = false;
+    const selectionEpoch = useCommandCenter.getState().getChatSessionSelectionEpoch();
+    const stillOwnsMountSelection = () => !disposed
+      && useCommandCenter.getState().getChatSessionSelectionEpoch() === selectionEpoch;
     (async () => {
       const sessionId = await ensureSession();
-      if (sessionId && !disposed && useCommandCenter.getState().chatSessionId === sessionId) {
+      if (sessionId && stillOwnsMountSelection() && useCommandCenter.getState().chatSessionId === sessionId) {
         await loadSessionMessages(sessionId);
-        if (!disposed && useCommandCenter.getState().chatSessionId === sessionId) void connectSession(sessionId);
+        if (stillOwnsMountSelection() && useCommandCenter.getState().chatSessionId === sessionId) void connectSession(sessionId);
       }
     })();
 

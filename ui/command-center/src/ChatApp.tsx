@@ -257,10 +257,12 @@ export default function ChatApp() {
         if (useCommandCenter.getState().chatSessionId !== handedOff) return;
         return;
       }
+      const selectionEpoch = useCommandCenter.getState().getChatSessionSelectionEpoch();
       const sid = await ensureSession();
-      if (sid && useCommandCenter.getState().chatSessionId === sid) {
+      const ownsMountSelection = () => useCommandCenter.getState().getChatSessionSelectionEpoch() === selectionEpoch;
+      if (sid && ownsMountSelection() && useCommandCenter.getState().chatSessionId === sid) {
         await loadSessionMessages(sid);
-        if (useCommandCenter.getState().chatSessionId === sid) connectSession(sid);
+        if (ownsMountSelection() && useCommandCenter.getState().chatSessionId === sid) connectSession(sid);
       }
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
