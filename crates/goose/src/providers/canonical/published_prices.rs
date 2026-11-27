@@ -484,19 +484,25 @@ pub fn display_price(provider: &str, model: &str) -> Option<DisplayPrice> {
     let normalized_model = super::strip_version_suffix(model);
     let registry = super::current_registry().ok()?;
     let endpoint_row = registry
-        .get(endpoint_provider, &normalized_model)
-        .or_else(|| registry.get(endpoint_provider, model));
+        // Prefer the exact endpoint spelling. Provider aliases and normalized
+        // model names are fallbacks: they can select a neighboring row with a
+        // different rate when upstream has moved or duplicated a catalog id.
+        .get(&identity, model)
+        .or_else(|| registry.get(endpoint_provider, model))
+        .or_else(|| registry.get(&identity, &normalized_model))
+        .or_else(|| registry.get(endpoint_provider, &normalized_model));
     if let Some(row) = endpoint_row {
         // A row published for the serving endpoint wins even when the model
         // name suggests a different vendor (Groq-hosted Llama is the common
         // example). An endpoint row without usable rates stays unpriced.
-        let row_model = row.id.split_once('/')?.1;
+        let (row_provider, row_model) = row.id.split_once('/')?;
         let mut p = row.cost;
-        if let Some(corrected) = correction_for_row(endpoint_provider, row_model, &p) {
+        if let Some(corrected) = correction_for_row(row_provider, row_model, &p) {
             p = corrected;
         }
         if p.input.is_none() || p.output.is_none() {
-            p = published_pricing(endpoint_provider, row_model)?;
+            p = published_pricing(row_provider, row_model)
+                .or_else(|| published_pricing(super::map_provider_name(row_provider), row_model))?;
         }
         return Some(DisplayPrice {
             input: p.input?,
@@ -506,7 +512,9 @@ pub fn display_price(provider: &str, model: &str) -> Option<DisplayPrice> {
             context_threshold: None,
         });
     }
-    if let Some(p) = published_pricing(&identity, model) {
+    if let Some(p) = published_pricing(&identity, model)
+        .or_else(|| published_pricing(endpoint_provider, model))
+    {
         return Some(DisplayPrice {
             input: p.input?,
             output: p.output?,
@@ -1461,6 +1469,9 @@ mod tests {
             (p.input, p.output, p.cache_read),
             (Some(0.60), Some(3.00), Some(0.10))
         );
+        let displayed = display_price("moonshot", "kimi-k2.5")
+            .expect("the picker should use Kimi's exact endpoint row");
+        assert_eq!((displayed.input, displayed.output), (0.60, 3.00));
         // A model upstream still lists resolves through the same mapping.
         assert!(super::super::maybe_get_pricing("moonshot", "kimi-k2.6").is_some());
     }
