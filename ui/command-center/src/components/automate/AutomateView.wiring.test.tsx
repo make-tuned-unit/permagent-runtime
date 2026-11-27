@@ -27,6 +27,7 @@ vi.mock('../../lib/useScheduleEvents', () => ({ useScheduleEvents: (callback: ()
 import { AutomateView } from './AutomateView';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,6 +58,7 @@ const runningJob = {
 let jobsFixture: unknown[] = [okJob];
 let healthFixture: unknown = { jobs: [{ id: 'digest-mailer', label: 'Digest mailer', cadence: 'weekdays', outcome: 'ok' }] };
 let healthResponses: Array<unknown | Promise<unknown>> = [];
+let sourceResponses: Record<string, Array<unknown | Promise<unknown>>> = {};
 let postedFailureBatches: Array<Array<{ id: string; failure_id: string }>> = [];
 let acknowledgeHandler: (failures: Array<{ id: string; failure_id: string }>, batch: number) => unknown | Promise<unknown> = async () => ({});
 let healthGetCount = 0;
@@ -68,12 +70,15 @@ beforeEach(() => {
   jobsFixture = [okJob];
   healthFixture = { jobs: [{ id: 'digest-mailer', label: 'Digest mailer', cadence: 'weekdays', outcome: 'ok' }] };
   healthResponses = [];
+  sourceResponses = {};
   postedFailureBatches = [];
   acknowledgeHandler = async () => ({});
   healthGetCount = 0;
   scheduleEventHarness.callback = null;
   useCommandCenter.setState({ loadSkills: async () => {}, loadProposals: async () => {}, skills: [], proposals: [] } as never);
   vi.mocked(apiFetch).mockReset().mockImplementation((async (url: string, options?: RequestInit) => {
+    const queued = sourceResponses[url];
+    if (queued?.length) return await queued.shift();
     if (url === '/schedule/list') return { jobs: jobsFixture };
     if (url === '/api/job-health') {
       healthGetCount += 1;
@@ -150,6 +155,67 @@ it('A6: a daemon that will not answer /api/job-health reads "unknown", not green
   await settle();
   const strip = container.querySelector('[data-testid="job-health-strip"]')!;
   expect(strip.getAttribute('data-state')).toBe('unknown');
+});
+
+it('keeps a hidden Automate workspace quiet, then catches up once per schedule source when shown', async () => {
+  vi.useFakeTimers();
+  try {
+    await act(async () => { root.render(<WorkspaceVisible.Provider value={false}><AutomateView /></WorkspaceVisible.Provider>); });
+    await settle();
+    scheduleEventHarness.callback?.();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    const sourceCalls = (source: string) => vi.mocked(apiFetch).mock.calls.filter(([url]) => url === source).length;
+    expect(sourceCalls('/schedule/list')).toBe(0);
+    expect(sourceCalls('/schedule/sessions_recent?limit=5')).toBe(0);
+    expect(sourceCalls('/api/job-health')).toBe(0);
+    expect(sourceCalls('/api/runs')).toBe(0);
+
+    await act(async () => { root.render(<WorkspaceVisible.Provider value={true}><AutomateView /></WorkspaceVisible.Provider>); });
+    await settle();
+    expect(sourceCalls('/schedule/list')).toBe(1);
+    expect(sourceCalls('/schedule/sessions_recent?limit=5')).toBe(1);
+    expect(sourceCalls('/api/job-health')).toBe(1);
+    expect(sourceCalls('/api/runs')).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('invalidates every in-flight schedule read on hide before catching up once on show', async () => {
+  const oldJobs = deferred<{ jobs: unknown[] }>();
+  const oldHistory = deferred<{ sessions: Record<string, unknown[]> }>();
+  const oldHealth = deferred<unknown>();
+  const oldRuns = deferred<{ runs: unknown[] }>();
+  sourceResponses = {
+    '/schedule/list': [oldJobs.promise],
+    '/schedule/sessions_recent?limit=5': [oldHistory.promise],
+    '/api/runs': [oldRuns.promise],
+  };
+  healthResponses = [oldHealth.promise, healthFixture];
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={true}><AutomateView /></WorkspaceVisible.Provider>); });
+  await settle();
+  expect(vi.mocked(apiFetch).mock.calls.filter(([url]) => url === '/api/job-health')).toHaveLength(1);
+
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={false}><AutomateView /></WorkspaceVisible.Provider>); });
+  await act(async () => {
+    oldJobs.resolve({ jobs: [{ ...okJob, id: 'late', display_name: 'Late result' }] });
+    oldHistory.resolve({ sessions: {} });
+    oldHealth.resolve({ all_green: false, jobs: [{ id: 'late', label: 'Late', cadence: 'daily', outcome: 'failed' }] });
+    oldRuns.resolve({ runs: [] });
+    await Promise.resolve();
+  });
+  await settle();
+  expect(container.textContent).not.toContain('Late result');
+
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={true}><AutomateView /></WorkspaceVisible.Provider>); });
+  await settle();
+  const callsFor = (source: string) => vi.mocked(apiFetch).mock.calls.filter(([url]) => url === source).length;
+  expect(callsFor('/schedule/list')).toBe(2);
+  expect(callsFor('/schedule/sessions_recent?limit=5')).toBe(2);
+  expect(callsFor('/api/job-health')).toBe(2);
+  expect(callsFor('/api/runs')).toBe(2);
+  expect(container.textContent).toContain('Digest mailer');
+  expect(container.textContent).not.toContain('Late result');
 });
 
 it('clears more than 100 snapshot incidents in bounded chunks, reports partial success, and does not retry', async () => {
