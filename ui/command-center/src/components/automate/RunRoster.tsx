@@ -70,7 +70,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
     const generation = ++requestGeneration.current;
     try {
       const r = await apiFetch<RunsResponse>('/api/runs');
-      if (!mountedRef.current || generation !== requestGeneration.current) return true;
+      if (!mountedRef.current || generation !== requestGeneration.current) return false;
       setRuns(Array.isArray(r.runs) ? r.runs : []);
       // Older servers omit source metadata; preserve their historical meaning.
       const sessionsFresh = r.sources?.sessions !== 'unavailable';
@@ -204,7 +204,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
               ? "Couldn't load activity."
               : sessionsAvailable
                 ? "Couldn't refresh activity. Showing the last successful read."
-                : `Couldn't refresh activity. Session activity is unavailable; showing ${activeOnly ? 'known active rows' : 'workers and schedules'} from the last successful read.`}
+                : `Couldn't refresh activity. Session activity is unavailable; ${sorted.length > 0 ? `showing ${sorted.length} known ${activeOnly ? 'active ' : ''}rows from the last successful read` : `no ${activeOnly ? 'active ' : ''}activity rows are currently available`}.`}
           </span>
           <Button size="legacy"
             colors={colors}
