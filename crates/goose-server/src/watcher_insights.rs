@@ -370,13 +370,9 @@ fn evidence_key(signals: &[String], cards: &[CardRef]) -> String {
 }
 
 fn already_observed(metadata: &serde_json::Value, key: &str) -> bool {
-    metadata
-        .get("watcher_evidence_key")
-        .and_then(|v| v.as_str())
-        == Some(key)
-}
-
-fn has_retained_publication(metadata: &serde_json::Value, key: &str) -> bool {
+    if metadata.get("watcher_evidence_key").and_then(serde_json::Value::as_str) == Some(key) {
+        return true;
+    }
     metadata
         .get(METADATA_KEY)
         .and_then(serde_json::Value::as_array)
@@ -581,9 +577,7 @@ async fn publish_insight_at(
         tx.rollback().await.map_err(|e| e.to_string())?;
         return Ok(PublishResult::AlreadyPublished);
     }
-    if already_observed(&metadata, evidence_key)
-        || has_retained_publication(&metadata, evidence_key)
-    {
+    if already_observed(&metadata, evidence_key) {
         tx.rollback().await.map_err(|e| e.to_string())?;
         return Ok(PublishResult::AlreadyObserved);
     }
@@ -935,6 +929,11 @@ mod tests {
             )
         ));
         assert!(!already_observed(&serde_json::json!({}), &key));
+        let revisited = serde_json::json!({
+            "watcher_evidence_key": "another-quiet-review",
+            "watcher_insights": [{"id": key}]
+        });
+        assert!(already_observed(&revisited, &key));
     }
 
     #[tokio::test]
@@ -997,11 +996,11 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE projects(id TEXT, metadata_json TEXT)")
+        sqlx::query("CREATE TABLE projects(id TEXT, status TEXT, metadata_json TEXT)")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(r#"INSERT INTO projects VALUES ('p', '{"manual":"keep"}')"#)
+        sqlx::query(r#"INSERT INTO projects VALUES ('p', 'active', '{"manual":"keep"}')"#)
             .execute(&pool)
             .await
             .unwrap();
