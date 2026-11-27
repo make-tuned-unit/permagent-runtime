@@ -1072,9 +1072,8 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let text = home_watcher_insight(&projects, now)["latest"]["text"]
-            .as_str()
-            .unwrap();
+        let projected = home_watcher_insight(&projects, now);
+        let text = projected["latest"]["text"].as_str().unwrap();
         assert_eq!(text.chars().count(), 280);
         assert_eq!(text, "界".repeat(280));
     }

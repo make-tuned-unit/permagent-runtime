@@ -997,11 +997,11 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE projects(id TEXT, metadata_json TEXT)")
+        sqlx::query("CREATE TABLE projects(id TEXT, status TEXT, metadata_json TEXT)")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(r#"INSERT INTO projects VALUES ('p', '{"manual":"keep"}')"#)
+        sqlx::query(r#"INSERT INTO projects VALUES ('p', 'active', '{"manual":"keep"}')"#)
             .execute(&pool)
             .await
             .unwrap();
