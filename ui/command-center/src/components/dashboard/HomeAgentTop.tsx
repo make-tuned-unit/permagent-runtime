@@ -72,6 +72,7 @@ export interface HomeSpend { totalUsd: number; sessions: number }
 export interface HomeAgentTopViewProps {
   data: DashboardData;
   insights: DashboardInsights | null;
+  watcherInsightFailed?: boolean;
   ownerName: string | null;
   agentName: string;
   spend: HomeSpend | null;
@@ -131,13 +132,23 @@ function Row({ onActivate, label, children }: { onActivate?: () => void; label?:
 }
 
 const ellipsis: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 };
+const formatWatcherDate = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value));
 
 export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   const { data, insights, ownerName, agentName, spend, onOpenSession, onOpenGoal, onChat } = props;
+  const watcherInsightFailed = props.watcherInsightFailed ?? false;
   const { colors } = useTheme();
   const first = useFirstReveal();
   const hour = props.hour ?? new Date().getHours();
   const now = props.now ?? Date.now();
+  const rawWatcherLatest = insights?.watcherInsight?.latest ?? null;
+  const candidateTimestamp = rawWatcherLatest ? new Date(rawWatcherLatest.createdAt) : null;
+  const timestampIsValid = candidateTimestamp !== null && Number.isFinite(candidateTimestamp.getTime())
+    && candidateTimestamp.getTime() <= now;
+  const watcherLatest = timestampIsValid ? rawWatcherLatest : null;
+  const watcherInvalid = rawWatcherLatest !== null && !timestampIsValid;
+  const watcherIsToday = candidateTimestamp !== null && timestampIsValid
+    && candidateTimestamp.toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10);
   const input: BriefingInput = useMemo(() => ({ data, insights, agentName }), [data, insights, agentName]);
   const facts = briefingFacts(input);
   const decision = props.decision ?? null;
@@ -179,6 +190,58 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
           }}>{counts}</p>
         )}
       </div>
+
+      {(insights?.watcherInsight || watcherInsightFailed) && (
+        <Slab
+          as="section"
+          aria-label="Daily Watcher insight"
+          data-testid="home-watcher-insight"
+          padding={space.lg}
+          className={enterClass(first)}
+          style={{ ...enterStyle(first, 1), marginBottom: space.xl, borderRadius: shape.card }}
+        >
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md, marginBottom: space.xs }}>
+            <span aria-hidden style={{ color: colors.purpleBright }}>◆</span>
+            <strong style={{ fontFamily: font.display, fontSize: textSize.body, color: colors.text }}>The Watcher</strong>
+            <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Daily insight</span>
+          </div>
+          {watcherInvalid ? (
+            <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+              Couldn’t verify the latest Watcher insight timestamp.
+            </p>
+          ) : watcherInsightFailed ? (
+            <>
+              <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                {watcherLatest
+                  ? `Couldn’t refresh today’s Watcher insight. Showing the last confirmed observation from ${formatWatcherDate(watcherLatest.createdAt)}.`
+                  : 'Couldn’t load today’s Watcher insight. No confirmed observation is available.'}
+              </p>
+              {watcherLatest && (
+                <p data-testid="home-watcher-stale-text" style={{ margin: `${space.xs}px 0 0`, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                  {watcherLatest.text}
+                </p>
+              )}
+            </>
+          ) : watcherIsToday && watcherLatest ? (
+            <>
+              <p data-testid="home-watcher-text" style={{ margin: `0 0 ${space.xs}px`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.text }}>
+                {watcherLatest.text}
+              </p>
+              <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
+                {watcherLatest.projectName} · {formatWatcherDate(watcherLatest.createdAt)}
+              </div>
+            </>
+          ) : watcherLatest ? (
+            <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+              No new insight today. Last insight: {formatWatcherDate(watcherLatest.createdAt)}.
+            </p>
+          ) : (
+            <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+              No Watcher insight yet.
+            </p>
+          )}
+        </Slab>
+      )}
 
       {showHero && lead && (
         <div className={enterClass(first)} style={enterStyle(first, 1)}>
@@ -289,7 +352,8 @@ export function useHeroEvidence(brief: DecisionBrief | null): { evidence: HeroEv
 
 /** The wired block: owns the reads the view needs beyond `/api/dashboard`. */
 export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null }) {
-  const { data: rawInsights } = useDashboardInsights();
+  const { data: rawInsights, refreshError: insightsFailed, watcherUnavailable } = useDashboardInsights();
+  const watcherFailed = insightsFailed || watcherUnavailable;
   const insights = usableInsights(rawInsights);
   const { data: owner } = useOwner();
   const { data: persona } = usePersona();
@@ -357,6 +421,7 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
     <HomeAgentTopView
       data={data}
       insights={insights}
+      watcherInsightFailed={watcherFailed}
       ownerName={owner?.linked_person_name ?? owner?.display_name ?? null}
       agentName={agentName}
       spend={spend}
