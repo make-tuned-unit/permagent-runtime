@@ -183,17 +183,19 @@ export function placeFloatWindow(
   const wanted = savedPhysical && savedFits
     ? { x: savedPhysical.x / (savedPhysical.scaleFactor ?? target.scaleFactor), y: savedPhysical.y / (savedPhysical.scaleFactor ?? target.scaleFactor) }
     : initialLogical ?? { x: work.x + work.width - width - 32, y: work.y + work.height - height - 32 };
+  const clamp = (requested: number, origin: number, areaSize: number, windowSize: number) =>
+    areaSize <= windowSize ? origin : Math.min(Math.max(requested, origin), origin + areaSize - windowSize);
   return {
     monitor: target,
-    x: Math.round(Math.min(Math.max(wanted.x, work.x), work.x + work.width - width)),
-    y: Math.round(Math.min(Math.max(wanted.y, work.y), work.y + work.height - height)),
+    x: Math.round(clamp(wanted.x, work.x, work.width, width)),
+    y: Math.round(clamp(wanted.y, work.y, work.height, height)),
   };
 }
 export function loadFloatPos(): FloatPos | null {
   try {
     const p = JSON.parse(localStorage.getItem(FLOAT_POS_KEY) ?? 'null') as FloatPos | null;
     return p && Number.isFinite(p.x) && Number.isFinite(p.y)
-      ? { x: p.x, y: p.y, ...(Number.isFinite(p.scaleFactor) && p.scaleFactor > 0 ? { scaleFactor: p.scaleFactor } : {}) }
+      ? { x: p.x, y: p.y, ...(typeof p.scaleFactor === 'number' && Number.isFinite(p.scaleFactor) && p.scaleFactor > 0 ? { scaleFactor: p.scaleFactor } : {}) }
       : null;
   } catch { return null; }
 }
@@ -206,21 +208,22 @@ export function saveFloatPos(p: FloatPos, scaleFactor?: number): void {
   } catch { /* ignore */ }
 }
 
-/** Keep async scale lookups ordered with drag events and suppress post-unmount writes. */
+/** Keep async position samples ordered with move/scale events and suppress post-unmount writes. */
 export function createFloatPositionTracker(ops: {
-  scaleFactor: () => Promise<number>;
+  read: () => Promise<{ position: FloatPos; scaleFactor: number }>;
   save: (position: FloatPos, scaleFactor?: number) => void;
 }) {
   let latest = 0;
   let disposed = false;
   return {
-    async record(position: FloatPos) {
+    async record() {
       const sequence = ++latest;
       if (disposed) return;
-      let scale: number | undefined;
-      try { scale = await ops.scaleFactor(); } catch { /* persist the latest position without scale metadata */ }
+      let sample: { position: FloatPos; scaleFactor: number };
+      try { sample = await ops.read(); } catch { /* don't persist an incoherent physical sample */ return; }
       if (disposed || sequence !== latest) return;
-      ops.save(position, scale);
+      if (!Number.isFinite(sample.position.x) || !Number.isFinite(sample.position.y) || !(sample.scaleFactor > 0)) return;
+      ops.save(sample.position, sample.scaleFactor);
     },
     dispose() { disposed = true; latest++; },
   };

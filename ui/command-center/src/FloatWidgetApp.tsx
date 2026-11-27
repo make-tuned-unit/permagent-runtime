@@ -169,9 +169,31 @@ export default function FloatWidgetApp() {
     let dead = false;
     void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
       const win = getCurrentWindow();
-      const tracker = createFloatPositionTracker({ scaleFactor: () => win.scaleFactor(), save: saveFloatPos });
-      const off = await win.onMoved(e => { void tracker.record(e.payload); });
-      if (dead) { tracker.dispose(); off(); } else un = () => { tracker.dispose(); off(); };
+      const tracker = createFloatPositionTracker({
+        read: async () => {
+          // A move event's physical payload was converted using its event-time
+          // scale, which may differ from a later scaleFactor() result. Pair a
+          // fresh outer position with a stable before/after scale sample.
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const before = await win.scaleFactor();
+            const position = await win.outerPosition();
+            const after = await win.scaleFactor();
+            if (before === after) return { position, scaleFactor: after };
+          }
+          throw new Error('Display scale changed during position sampling');
+        },
+        save: saveFloatPos,
+      });
+      let offMoved: (() => void) | undefined;
+      let offScale: (() => void) | undefined;
+      try {
+        offMoved = await win.onMoved(() => { void tracker.record(); });
+        offScale = await win.onScaleChanged(() => { void tracker.record(); });
+      } catch (error) {
+        tracker.dispose(); offMoved?.(); offScale?.(); throw error;
+      }
+      if (dead) { tracker.dispose(); offMoved?.(); offScale?.(); }
+      else un = () => { tracker.dispose(); offMoved?.(); offScale?.(); };
     }).catch(() => { /* not in Tauri (screenshots) */ });
     return () => { dead = true; un?.(); };
   }, []);

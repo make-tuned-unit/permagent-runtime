@@ -152,7 +152,9 @@ describe('window options and capabilities', () => {
       resolve(__dirname, '../../../desktop/src-tauri/capabilities/float.json'), 'utf8')) as
       { windows: string[]; permissions: string[] };
     expect(cap.windows).toEqual([FLOAT_LABEL]);
-    for (const p of cap.permissions) expect(p).toMatch(/^core:(event:allow-(un)?listen|window:allow-start-dragging)$/);
+    for (const p of cap.permissions) expect(p).toMatch(/^core:(event:allow-(un)?listen|window:allow-(start-dragging|scale-factor|outer-position))$/);
+    expect(cap.permissions).toContain('core:window:allow-scale-factor');
+    expect(cap.permissions).toContain('core:window:allow-outer-position');
     expect(cap.permissions.some(p => /fs|shell|webview|create|http/.test(p))).toBe(false);
   });
   it('the main capability does not grant the widget label', () => {
@@ -228,35 +230,58 @@ describe('float placement across monitor scales', () => {
     });
   });
 
-  it('does not let delayed or rejected scale lookups overwrite a later drag or write after unmount', async () => {
+  it('keeps the widget at the work-area origin when a display is smaller than the widget', () => {
+    const tiny = {
+      position: { x: 0, y: 0 }, size: { width: 160, height: 160 },
+      workArea: { position: { x: 0, y: 0 }, size: { width: 120, height: 100 } }, scaleFactor: 1,
+    };
+    expect(placeFloatWindow(null, [tiny], tiny, 200, 260, { x: -40, y: -40 })).toEqual({ monitor: tiny, x: 0, y: 0 });
+  });
+
+  it('resamples physical position across scale changes and ignores stale or disposed reads', async () => {
     const saved: Array<{ x: number; y: number; scale?: number }> = [];
-    let resolveFirst!: (scale: number) => void;
-    let rejectSecond!: (error: Error) => void;
+    let resolveFirst!: (sample: { position: { x: number; y: number }; scaleFactor: number }) => void;
     let call = 0;
     const tracker = createFloatPositionTracker({
-      scaleFactor: () => {
+      read: () => {
         call++;
         if (call === 1) return new Promise(resolve => { resolveFirst = resolve; });
-        return new Promise((_resolve, reject) => { rejectSecond = reject; });
+        if (call === 2) return Promise.resolve({ position: { x: 200, y: 200 }, scaleFactor: 1 });
+        return Promise.reject(new Error('native read failed'));
       },
       save: (position, scale) => saved.push({ ...position, scale }),
     });
-    const first = tracker.record({ x: 100, y: 100 });
-    const second = tracker.record({ x: 200, y: 200 });
-    rejectSecond(new Error('scale lookup failed'));
+    const first = tracker.record();
+    const second = tracker.record();
     await second;
-    resolveFirst(2);
+    resolveFirst({ position: { x: 100, y: 100 }, scaleFactor: 2 });
     await first;
-    expect(saved).toEqual([{ x: 200, y: 200, scale: undefined }]);
+    expect(saved).toEqual([{ x: 200, y: 200, scale: 1 }]);
+    await tracker.record(); // rejected reads are swallowed and do not corrupt the latest saved pair
+    expect(saved).toHaveLength(1);
 
-    let resolveAfterDispose!: (scale: number) => void;
+    const scaleChanges: Array<{ x: number; y: number; scale?: number }> = [];
+    let sampleIndex = 0;
+    const samples = [
+      { position: { x: 1000, y: 400 }, scaleFactor: 2 },
+      { position: { x: 500, y: 200 }, scaleFactor: 1 },
+    ];
+    const scaleTracker = createFloatPositionTracker({
+      read: async () => samples[sampleIndex++]!,
+      save: (position, scale) => scaleChanges.push({ ...position, scale }),
+    });
+    await scaleTracker.record();
+    await scaleTracker.record(); // same logical point, different backing scale
+    expect(scaleChanges).toEqual([{ x: 1000, y: 400, scale: 2 }, { x: 500, y: 200, scale: 1 }]);
+
+    let resolveAfterDispose!: (sample: { position: { x: number; y: number }; scaleFactor: number }) => void;
     const pendingTracker = createFloatPositionTracker({
-      scaleFactor: () => new Promise(resolve => { resolveAfterDispose = resolve; }),
+      read: () => new Promise(resolve => { resolveAfterDispose = resolve; }),
       save: (position, scale) => saved.push({ ...position, scale }),
     });
-    const pending = pendingTracker.record({ x: 300, y: 300 });
+    const pending = pendingTracker.record();
     pendingTracker.dispose();
-    resolveAfterDispose(1);
+    resolveAfterDispose({ position: { x: 300, y: 300 }, scaleFactor: 1 });
     await pending;
     expect(saved).toHaveLength(1);
   });
