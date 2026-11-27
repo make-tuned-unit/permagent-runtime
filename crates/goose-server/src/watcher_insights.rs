@@ -35,6 +35,12 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
+pub(crate) fn watches_project(project: &Project) -> bool {
+    project.user_id == "default"
+        && project.status == "active"
+        && project.id != projects::PERSONAL_PROJECT_ID
+}
+
 async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
     // Prevent overlapping retry/manual invocations within this daemon.
     let _run_guard = RUN_LOCK.lock().await;
@@ -44,6 +50,7 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let mut projects = projects::list_projects(&pool, Some("active")).await?;
+    projects.retain(watches_project);
     let gate_time = chrono::Utc::now();
     let today = gate_time.format("%Y-%m-%d").to_string();
     order_fairly(&mut projects, gate_time);
@@ -79,10 +86,6 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
         (0usize, 0usize, 0usize, 0usize);
 
     for project in projects {
-        // The default Personal bucket isn't a project the Watcher reports on.
-        if project.id == "00000000-0000-0000-0000-000000000001" {
-            continue;
-        }
         let evidence = match gather_signals(&pool, &project).await {
             Ok(evidence) => evidence,
             Err(e) => {

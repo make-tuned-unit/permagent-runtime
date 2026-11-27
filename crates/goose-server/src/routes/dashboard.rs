@@ -697,6 +697,7 @@ fn home_watcher_insight(
     let now_utc = &now;
     let latest = projects
         .iter()
+        .filter(|project| crate::watcher_insights::watches_project(project))
         .flat_map(|project| {
             project
                 .metadata_json
@@ -950,7 +951,7 @@ mod tests {
     ) -> permagent::projects::Project {
         permagent::projects::Project {
             id: id.to_string(),
-            user_id: "u".to_string(),
+            user_id: "default".to_string(),
             slug: id.to_string(),
             name: name.to_string(),
             description: String::new(),
@@ -997,6 +998,20 @@ mod tests {
             home_watcher_insight(&[], now)["latest"],
             serde_json::Value::Null
         );
+    }
+
+    #[test]
+    fn home_watcher_excludes_archived_personal_and_other_users_observations() {
+        let metadata = serde_json::json!({"watcher_insights": [
+            {"text": "Stored observation", "created_at": "2026-11-27T10:00:00Z"}
+        ]});
+        let mut archived = project("old", "Archived", metadata.clone());
+        archived.status = "archived".to_owned();
+        let mut foreign = project("foreign", "Other owner", metadata.clone());
+        foreign.user_id = "other".to_owned();
+        let personal = project(permagent::projects::PERSONAL_PROJECT_ID, "Personal", metadata);
+        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z").unwrap().with_timezone(&Utc);
+        assert!(home_watcher_insight(&[archived, foreign, personal], now)["latest"].is_null());
     }
 
     #[test]
