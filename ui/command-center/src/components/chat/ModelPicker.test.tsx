@@ -182,6 +182,39 @@ describe('ModelPicker', () => {
     expect(document.activeElement).toBe(container.querySelector('button[aria-haspopup="listbox"]'));
   });
 
+  it('scrolls the keyboard cursor even when the highlighted option is not selected, including after filtering', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    await open();
+    await type('claude');
+    await key('End');
+    const row = document.body.querySelector('#chat-model-listbox [data-cursor="true"]');
+    expect(row).toBeTruthy();
+    expect(row?.getAttribute('aria-selected')).toBe('false');
+    expect(scrolled).toHaveBeenCalled();
+  });
+
+  it('clamps panel width to 8px window gutters and keeps 380px on roomy windows', async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 });
+    await open();
+    const panel = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    expect(panel.style.width).toBe('344px');
+    expect(panel.style.left).toBe('8px');
+    await act(async () => { (container.querySelector('button[aria-haspopup="listbox"]') as HTMLButtonElement).click(); });
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 900 });
+    await open();
+    expect((document.body.querySelector('[role="dialog"]') as HTMLElement).style.width).toBe('380px');
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+  });
+
+  it('keeps the empty filtered list without an active descendant', async () => {
+    await open();
+    await type('no such model');
+    expect(document.body.querySelector('[role="status"]')?.textContent).toContain('No models match');
+    expect((document.body.querySelector('input') as HTMLInputElement).getAttribute('aria-activedescendant')).toBeNull();
+  });
+
   it('search narrows rows and names the failure in words, not ids', async () => {
     await open();
     await type('gpt');

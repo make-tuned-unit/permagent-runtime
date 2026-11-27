@@ -30,7 +30,7 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -47,12 +47,13 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const left = Math.min(Math.max(8, r.right - PANEL_WIDTH), window.innerWidth - PANEL_WIDTH - 8);
+    const width = Math.min(PANEL_WIDTH, Math.max(0, window.innerWidth - 16));
+    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
     const below = window.innerHeight - r.bottom - 14;
     const above = r.top - 14;
     setPos(below >= Math.min(260, above) || below >= above
-      ? { left, top: r.bottom + 6, maxHeight: below }
-      : { left, bottom: window.innerHeight - r.top + 6, maxHeight: above });
+      ? { left, top: r.bottom + 6, width, maxHeight: below }
+      : { left, bottom: window.innerHeight - r.top + 6, width, maxHeight: above });
   }, []);
 
   useLayoutEffect(() => {
@@ -88,7 +89,7 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
   }, [open, query]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open) return;
-    panelRef.current?.querySelector('[aria-selected="true"][data-cursor="true"]')?.scrollIntoView?.({ block: 'nearest' });
+    panelRef.current?.querySelector('#chat-model-listbox [data-cursor="true"]')?.scrollIntoView?.({ block: 'nearest' });
   }, [open, cursor]);
 
   const choose = (row: ChatModelRow) => {
@@ -185,7 +186,7 @@ export function ChatModelPicker({ providers, active, onSelect, 'aria-label': ari
         left: pos.left,
         top: pos.top,
         bottom: pos.bottom,
-        width: PANEL_WIDTH,
+        width: pos.width,
         maxHeight: pos.maxHeight,
         display: 'flex',
         flexDirection: 'column',
