@@ -231,9 +231,9 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
               ? 'Session activity is unavailable, so active work may be missing.'
               : 'Session activity is unavailable. Showing workers and schedules.'}
           </span>
-          <Button size="legacy" colors={colors} variant="bare" onClick={load} style={{
+          <Button size="small" colors={colors} variant="bare" onClick={load} style={{
             '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0',
-            '--pa-btn-weight': 600, fontFamily: font.body, fontSize: textSize.micro,
+            '--pa-btn-weight': 600, fontFamily: font.body,
           } as CSSProperties}>Retry</Button>
         </div>
       )}
