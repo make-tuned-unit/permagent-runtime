@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createFloatLoop, createFloatWindowController, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, shouldFloat, observesWorldForVoiceSession, getFloatMode, setFloatMode, subscribeFloatMode,
+  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, shouldFloat, observesWorldForVoiceSession, getFloatMode, setFloatMode, subscribeFloatMode, placeFloatWindow,
 } from './floatHenry';
 
 const base = { enabled: true, voiceLive: true, phase: 'world_seated' as const, windowHidden: false };
@@ -160,6 +160,105 @@ describe('window options and capabilities', () => {
       resolve(__dirname, '../../../desktop/src-tauri/capabilities/default.json'), 'utf8')) as { windows: string[] };
     expect(def.windows).not.toContain(FLOAT_LABEL);
     expect(def.windows.some(w => w === '*' )).toBe(false);
+  });
+});
+
+describe('float placement across monitor scales', () => {
+  // Tauri Monitor JSON: position/size/workArea are physical; scaleFactor is
+  // the monitor's logical-to-physical conversion factor.
+  const retina = {
+    position: { x: 0, y: 0 }, size: { width: 2880, height: 1800 },
+    workArea: { position: { x: 0, y: 48 }, size: { width: 2880, height: 1752 } }, scaleFactor: 2,
+  };
+  const externalLeft = {
+    position: { x: -1920, y: 0 }, size: { width: 1920, height: 1080 },
+    workArea: { position: { x: -1920, y: 0 }, size: { width: 1920, height: 1040 } }, scaleFactor: 1,
+  };
+  const externalRight = {
+    position: { x: 1440, y: 0 }, size: { width: 1920, height: 1080 },
+    workArea: { position: { x: 1440, y: 0 }, size: { width: 1920, height: 1040 } }, scaleFactor: 1,
+  };
+
+  it('converts a saved physical Retina location with that screen scale and clamps to its work area', () => {
+    expect(placeFloatWindow({ x: 2600, y: 1200, scaleFactor: 2 }, [retina], retina)).toEqual({
+      monitor: retina, x: 1240, y: 600,
+    });
+    expect(placeFloatWindow({ x: 2800, y: 1700, scaleFactor: 2 }, [retina], retina)).toEqual({
+      monitor: retina, x: 1240, y: 640,
+    });
+  });
+
+  it('preserves a negative-coordinate external-display placement at its own DPI', () => {
+    expect(placeFloatWindow({ x: -1800, y: 100, scaleFactor: 1 }, [retina, externalLeft], retina)).toEqual({
+      monitor: externalLeft, x: -1800, y: 100,
+    });
+  });
+
+  it('uses the stored monitor scale when physical coordinate ranges overlap', () => {
+    // x=1600 is also a valid physical x on Retina, but this record came from
+    // the 1x display at logical x=1600 to its right.
+    expect(placeFloatWindow({ x: 1600, y: 100, scaleFactor: 1 }, [retina, externalRight], retina)).toEqual({
+      monitor: externalRight, x: 1600, y: 100,
+    });
+  });
+
+  it('keeps legacy positions usable and resolves ambiguous legacy coordinates on the active display', () => {
+    // Pre-scaleFactor records cannot distinguish these overlapping physical
+    // ranges, so preserve their old main-window-relative interpretation.
+    expect(placeFloatWindow({ x: 1600, y: 100 }, [retina, externalRight], retina)).toEqual({
+      monitor: retina, x: 800, y: 50,
+    });
+    expect(placeFloatWindow({ x: 1600, y: 100 }, [retina, externalRight], externalRight)).toEqual({
+      monitor: externalRight, x: 1600, y: 100,
+    });
+  });
+
+  it('moves a disconnected display position into the active main display work area', () => {
+    expect(placeFloatWindow({ x: 9000, y: 5000, scaleFactor: 1 }, [retina], retina, 200, 260, { x: 200, y: 200 })).toEqual({
+      monitor: retina, x: 200, y: 200,
+    });
+    expect(placeFloatWindow({ x: 9000, y: 5000, scaleFactor: 1 }, [retina], retina)).toEqual({
+      monitor: retina, x: 1208, y: 608,
+    });
+  });
+
+  it('uses the active display when no remembered position exists and clamps the initial position', () => {
+    expect(placeFloatWindow(null, [retina, externalLeft], externalLeft, 200, 260, { x: -3000, y: 900 })).toEqual({
+      monitor: externalLeft, x: -1920, y: 780,
+    });
+  });
+
+  it('does not let delayed or rejected scale lookups overwrite a later drag or write after unmount', async () => {
+    const saved: Array<{ x: number; y: number; scale?: number }> = [];
+    let resolveFirst!: (scale: number) => void;
+    let rejectSecond!: (error: Error) => void;
+    let call = 0;
+    const tracker = createFloatPositionTracker({
+      scaleFactor: () => {
+        call++;
+        if (call === 1) return new Promise(resolve => { resolveFirst = resolve; });
+        return new Promise((_resolve, reject) => { rejectSecond = reject; });
+      },
+      save: (position, scale) => saved.push({ ...position, scale }),
+    });
+    const first = tracker.record({ x: 100, y: 100 });
+    const second = tracker.record({ x: 200, y: 200 });
+    rejectSecond(new Error('scale lookup failed'));
+    await second;
+    resolveFirst(2);
+    await first;
+    expect(saved).toEqual([{ x: 200, y: 200, scale: undefined }]);
+
+    let resolveAfterDispose!: (scale: number) => void;
+    const pendingTracker = createFloatPositionTracker({
+      scaleFactor: () => new Promise(resolve => { resolveAfterDispose = resolve; }),
+      save: (position, scale) => saved.push({ ...position, scale }),
+    });
+    const pending = pendingTracker.record({ x: 300, y: 300 });
+    pendingTracker.dispose();
+    resolveAfterDispose(1);
+    await pending;
+    expect(saved).toHaveLength(1);
   });
 });
 
