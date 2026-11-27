@@ -26,6 +26,8 @@ function mergeRetainedDraft(failed: { text: string; files: File[] }, current: { 
   return { text, files };
 }
 
+const newChatDraftKey = '__new_chat__';
+
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
 const composerControl = () => control.extraLarge.height;
@@ -59,6 +61,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const storeName = useCommandCenter(s => s.agentName);
   const agentName = configuredName?.trim() || (storeName && storeName !== 'Agent' ? storeName : 'your agent');
   const sendMessage = useCommandCenter(s => s.sendMessage);
+  const chatSessionId = useCommandCenter(s => s.chatSessionId);
   const stopStreaming = useCommandCenter(s => s.stopStreaming);
 
   const detached = new URLSearchParams(window.location.search).get('view') === 'chat';
@@ -78,6 +81,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const [needsModelNotice, setNeedsModelNotice] = useState(false);
   const [closeFrozen, setCloseFrozen] = useState(false);
   const closeFrozenRef = useRef(false);
+  const submittingRef = useRef(false);
+  const sessionDrafts = useRef(new Map<string, { text: string; files: File[] }>());
+  const draftSessionRef = useRef(chatSessionId);
   const fileSyncRevision = useRef(0);
   const draftRevision = useRef(0);
   const draftSyncSource = useRef(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
@@ -93,6 +99,23 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     const seed = peekWizardIntent();
     if (seed && textareaRef.current?.value === seed) takeWizardIntent();
   }, []);
+
+  useEffect(() => {
+    if (draftSessionRef.current === chatSessionId) return;
+    const previousKey = draftSessionRef.current ?? newChatDraftKey;
+    const previous = latestDraft.current;
+    if (previous.text || previous.files.length) {
+      sessionDrafts.current.set(previousKey, { text: previous.text, files: [...previous.files] });
+    }
+    draftSessionRef.current = chatSessionId;
+    const nextKey = chatSessionId ?? newChatDraftKey;
+    const next = sessionDrafts.current.get(nextKey) ?? { text: '', files: [] };
+    sessionDrafts.current.delete(nextKey);
+    latestDraft.current = next;
+    useCommandCenter.getState().setChatDraft({ text: next.text, files: next.files });
+    setInput(next.text);
+    setPendingFiles(next.files);
+  }, [chatSessionId]);
 
   useEffect(() => {
     useCommandCenter.getState().setChatDraft?.({ text: input, files: pendingFiles });
@@ -201,7 +224,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       setHandoffReady(true);
     },
     freezeDraft: () => {
-      if (!handoffReady || closeFrozenRef.current) return null;
+      if (!handoffReady || closeFrozenRef.current || submittingRef.current) return null;
       closeFrozenRef.current = true;
       setCloseFrozen(true);
       return { ...latestDraft.current, files: [...latestDraft.current.files], source: draftSyncSource.current, revision: draftRevision.current };
@@ -230,23 +253,38 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     }
 
     const failedDraft = { text: input, files: [...pendingFiles] };
+    const submittedSessionId = chatSessionId;
     const files = [...pendingFiles];
     draftRevision.current += 1;
     latestDraft.current = { text: '', files: [] };
     setInput('');
     setPendingFiles([]);
     let result: Awaited<ReturnType<typeof sendMessage>>;
+    submittingRef.current = true;
     try {
       result = await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined, { origin: 'typed' });
     } catch (error) {
       console.error('[chat] send failed before dispatch; restoring composer draft:', error);
       result = { restoreDraft: true };
+    } finally {
+      submittingRef.current = false;
     }
     if (result === false || (typeof result === 'object' && result?.restoreDraft)) {
       // The user can keep typing while images are uploaded/prepared. Retain
       // both the failed submission and those newer edits without clobbering
       // either, while avoiding a duplicate File object.
-      const restored = mergeRetainedDraft(failedDraft, latestDraft.current);
+      const targetSessionId = typeof result === 'object' && result?.restoreDraft && 'sessionId' in result
+        ? result.sessionId ?? null
+        : submittedSessionId;
+      const currentSessionId = useCommandCenter.getState().chatSessionId;
+      const sameDraftSession = currentSessionId === targetSessionId
+        && draftSessionRef.current === (targetSessionId ?? null);
+      const edits = sameDraftSession ? latestDraft.current : { text: '', files: [] };
+      const restored = mergeRetainedDraft(failedDraft, edits);
+      if (!sameDraftSession) {
+        sessionDrafts.current.set(targetSessionId ?? newChatDraftKey, restored);
+        return;
+      }
       draftRevision.current += 1;
       latestDraft.current = restored;
       setInput(restored.text);

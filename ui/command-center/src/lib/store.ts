@@ -32,7 +32,7 @@ function waitForPendingChatRoute(): Promise<boolean> {
     return _chatRoutePendingCount === 0 ? true : waitForPendingChatRoute();
   });
 }
-let _sendMessageInFlight = false;
+let _sendMessageInFlight: symbol | null = null;
 
 // --- Types ---
 
@@ -50,7 +50,7 @@ export interface EventRecord {
 }
 
 /** Returned when ChatInput must keep the submitted draft available for retry. */
-export interface SendMessageResult { restoreDraft: true }
+export interface SendMessageResult { restoreDraft: true; sessionId?: string | null }
 
 export interface ToolCall {
   /** Tool-request block id, used to join the tool's response back to its call. */
@@ -877,7 +877,7 @@ interface CommandCenterStore {
   /** Async: awaits the daemon token before opening the SSE (C1/C2 auth). */
   connectSession: (sessionId: string) => Promise<void>;
   disconnectSession: () => void;
-  ensureSession: () => Promise<string | null>;
+  ensureSession: (selectionEpoch?: number) => Promise<string | null>;
 }
 
 const MAX_EVENTS_BUFFER = 1000;
@@ -1166,6 +1166,7 @@ let _lastSyncedSig = '';
 let _sessionMessagesLoadEpoch = 0;
 let _quietSessionMessagesLoadEpoch = 0;
 let _sessionMessagesTurnEpoch = 0;
+let _chatSessionSelectionEpoch = 0;
 let _nonQuietSessionLoadInFlight = false;
 const _visibleStreamText = new Map<string, string>();
 /** Record the live prefix actually painted so Finish can reconcile only text
@@ -1714,7 +1715,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Ensure a session exists. Creates one via POST /api/sessions if needed.
    * Returns the session ID or null on failure.
    */
-  ensureSession: async () => {
+  ensureSession: async (selectionEpoch?: number) => {
     let sessionId = get().chatSessionId;
     if (sessionId) return sessionId;
 
@@ -1722,7 +1723,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // Adopt the suite's current chat rather than minting an orphan; the
       // resolver itself falls back to a fresh plain chat if the daemon is old.
       sessionId = await resolveCurrentChatSession();
-      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null });
+      if (selectionEpoch !== undefined && selectionEpoch !== _chatSessionSelectionEpoch) return sessionId;
+      // A non-send caller may create/select a session while another send is
+      // waiting on its own resolver. Invalidate that stale send before making
+      // this new selection visible.
+      if (selectionEpoch === undefined) ++_chatSessionSelectionEpoch;
+      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null, attachmentStatus: null });
       try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
       get().connectSession(sessionId);
       return sessionId;
@@ -1737,15 +1743,28 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Events arrive on the per-session SSE channel and update chat state.
    */
   sendMessage: async (text: string, files?: File[], opts?: SendOptions) => {
-    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return false;
+    const state = get();
+    const originatingSessionId = state.chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
     const sendRouteEpoch = _chatRouteWriteEpoch;
+    const capturedAppContext = buildAppContext(state);
+    const restoreForSession = (sessionId?: string | null): SendMessageResult => ({
+      restoreDraft: true,
+      ...(sessionId !== originatingSessionId ? { sessionId } : {}),
+    });
     const origin: MessageOrigin = opts?.origin === 'typed' ? 'typed' : 'composed';
     console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
-    const state = get();
-    if (state.isStreaming || _sendMessageInFlight) return { restoreDraft: true };
-    _sendMessageInFlight = true;
-    const releaseSendSlot = () => { _sendMessageInFlight = false; };
+    if (state.isStreaming || _sendMessageInFlight !== null) return restoreForSession(originatingSessionId);
+    const reservation = Symbol('chat-send');
+    _sendMessageInFlight = reservation;
+    const releaseSendSlot = () => { if (_sendMessageInFlight === reservation) _sendMessageInFlight = null; };
     try {
+    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) {
+      return restoreForSession(originatingSessionId);
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== originatingSessionId) {
+      return restoreForSession(originatingSessionId);
+    }
     // A history request must not overwrite this new turn while ensureSession,
     // attachment ingestion, or reply setup are still awaiting work.
     ++_sessionMessagesTurnEpoch;
@@ -1757,10 +1776,15 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
 
     let sessionId: string | null;
     try {
-      sessionId = await get().ensureSession();
+      sessionId = await get().ensureSession(selectionEpoch);
     } catch (err) {
       releaseSendSlot();
       throw err;
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch
+      || (originatingSessionId !== null && get().chatSessionId !== originatingSessionId)
+      || (originatingSessionId === null && get().chatSessionId !== sessionId)) {
+      return restoreForSession(originatingSessionId);
     }
     // Sending is what commits to a conversation: opening an old chat from
     // History leaves the suite's current chat alone, but the first message
@@ -1770,7 +1794,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (sessionId && get().currentChatSessionId !== sessionId) {
       set({ currentChatSessionId: sessionId });
       void Promise.resolve().then(() => api.setCurrentChatSession(sessionId, 'desktop')).catch(() => {
-        set(s => (s.currentChatSessionId === sessionId ? { currentChatSessionId: null } : s));
+        if (_chatSessionSelectionEpoch === selectionEpoch) {
+          set(s => (s.currentChatSessionId === sessionId ? { currentChatSessionId: null } : s));
+        }
       });
     }
     if (!sessionId) {
@@ -1783,7 +1809,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         }],
       }));
       releaseSendSlot();
-      return { restoreDraft: true };
+      return restoreForSession(sessionId);
     }
 
     // Route EVERY dropped file through the local Reader (#296) BEFORE it enters
@@ -1800,12 +1826,21 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // the persisted request/message for later turns and OCR retries.
     const attachmentRefs: Array<{ id: string; filename: string }> = [];
     const attachmentWarnings: string[] = [];
+    const selectionIsCurrent = () => _chatSessionSelectionEpoch === selectionEpoch
+      && get().chatSessionId === sessionId;
+    const setAttachmentStatus = (attachmentStatus: string | null) => {
+      if (selectionIsCurrent()) set({ attachmentStatus });
+    };
+    const retainDraft = (): SendMessageResult => {
+      setAttachmentStatus(null);
+      return restoreForSession(sessionId);
+    };
     const retainDraftWithError = (content: string): SendMessageResult => {
       releaseSendSlot();
-      set(s => ({ attachmentStatus: null, chatMessages: [...s.chatMessages, {
+      if (selectionIsCurrent()) set(s => ({ attachmentStatus: null, chatMessages: [...s.chatMessages, {
         id: `msg-${Date.now()}-err`, role: 'system' as const, content, timestamp: new Date().toISOString(),
       }] }));
-      return { restoreDraft: true };
+      return restoreForSession(sessionId);
     };
     if (files && files.length > 0) {
       const imageFiles = files.filter(f => f.type.startsWith('image/'));
@@ -1820,7 +1855,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         const freshModel = freshRoute.model;
         // A session read can complete after a newer picker write. Keep its
         // result for this send's validation, but do not roll the picker back.
-        if (routeEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0) {
+        if (routeEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0
+          && selectionEpoch === _chatSessionSelectionEpoch && get().chatSessionId === sessionId) {
           set({ currentModel: freshModel, chatResolvedRoute: freshRoute });
         }
         return { route: freshRoute, model: freshRoute?.model ?? freshModel };
@@ -1829,7 +1865,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // Resolve the actual server route at send time. The route can change
       // between provider-picker state and this send (or while files upload).
       if (imageFiles.length > 0) {
-        set({ attachmentStatus: 'Checking image support…' });
+        setAttachmentStatus('Checking image support…');
         try {
           const fresh = await refreshChatRoute();
           selectedRoute = fresh.route;
@@ -1843,7 +1879,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       console.log('[send] total files:', files.length,
         'types:', files.map(f => `${f.name}(type="${f.type}")`));
       try {
-        set({ attachmentStatus: files.length === 1 ? 'Uploading attachment…' : `Uploading ${files.length} attachments…` });
+        setAttachmentStatus(files.length === 1 ? 'Uploading attachment…' : `Uploading ${files.length} attachments…`);
         const uploaded = await api.uploadAttachments(sessionId, files);
         attachmentRefs.push(...uploaded.attachments.map(a => ({ id: a.id, filename: a.filename })));
       } catch (err) {
@@ -1867,7 +1903,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         if (!expectedChatRoute) {
           return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
         }
-        set({ attachmentStatus: nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…` });
+        setAttachmentStatus(nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…`);
         try {
           const prepared = await Promise.all(nativeImages.map(f => prepareImageForVision(f)));
           images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));
@@ -1878,9 +1914,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         }
       }
       if (readerFiles.some(f => f.type.startsWith('image/'))) {
-        set({ attachmentStatus: 'This model cannot see images, so the text in the image is read first (OCR)…' });
+        setAttachmentStatus('This model cannot see images, so the text in the image is read first (OCR)…');
       } else if (readerFiles.length > 0) {
-        set({ attachmentStatus: 'Reading the attached file…' });
+        setAttachmentStatus('Reading the attached file…');
       }
       for (const f of readerFiles) {
         const isImage = f.type.startsWith('image/');
@@ -2002,25 +2038,30 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
 
     // A route may have changed while attachment extraction was in flight.
     // Abort before adding a user bubble or dispatching on a route that was
-    // just refused; the composer restores the captured draft on `false`.
-    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) {
-      releaseSendSlot();
-      set({ attachmentStatus: null });
-      return false;
-    }
-    // The picker write may have finished (and refused) while preparation was
-    // in progress, before the pending counter is observed here.
-    if (_chatRouteLastRefusedEpoch > sendRouteEpoch
-      && _chatRouteLastRefusedEpoch === _chatRouteWriteEpoch) {
-      releaseSendSlot();
-      set({ attachmentStatus: null });
-      return false;
+    // just refused; the composer restores the submission scoped to its session.
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+      return restoreForSession(sessionId);
     }
     // A picker write may have settled while Reader/OCR or image preparation
     // was running. Recheck this session's effective route before dispatch.
     if (files?.some(file => file.type.startsWith('image/'))) {
       try {
-        const finalRoute = await api.getSessionChatRoute(sessionId);
+        let finalRoute: ResolvedModelRoute;
+        while (true) {
+          if (_chatRoutePendingCount > 0) {
+            if (!(await waitForPendingChatRoute())) return retainDraft();
+          }
+          if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+          const routeEpoch = _chatRouteWriteEpoch;
+          finalRoute = await api.getSessionChatRoute(sessionId);
+          if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+            return restoreForSession(sessionId);
+          }
+          if (routeEpoch !== _chatRouteWriteEpoch || _chatRoutePendingCount > 0) continue;
+          if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+          set({ currentModel: finalRoute.model, chatResolvedRoute: finalRoute });
+          break;
+        }
         if ((expectedChatRoute && (expectedChatRoute.provider !== finalRoute.provider
           || expectedChatRoute.model !== finalRoute.model))
           || finalRoute.supports_image_input === false && images?.length) {
@@ -2032,7 +2073,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
       }
     }
-    set({ attachmentStatus: null });
+    // Text-only sends also wait for picker operations started during session
+    // creation or attachment work. Refusals must restore the draft before any
+    // user bubble is committed.
+    while (true) {
+      if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return retainDraft();
+      if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+      const stableEpoch = _chatRouteWriteEpoch;
+      if (stableEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0) break;
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+      return restoreForSession(sessionId);
+    }
+    setAttachmentStatus(null);
 
     // Add user message to chat — includes inline images for rendering in the bubble
     const userMsg: ChatMessage = {
@@ -2061,13 +2114,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         timestamp: new Date().toISOString(),
       }],
     }));
-    // The in-flight server turn now owns the streaming guard; free the
-    // preparation reservation only after its own placeholder is installed.
-    releaseSendSlot();
-
-    // Build app_context from current UI state
-    const appContext = buildAppContext(get());
-
+    // Keep this reservation until the reply POST hands off its request id;
+    // ownership prevents an older turn's finally block from releasing a newer send.
     try {
       // Fire-and-forget: the turn streams on the SSE channel. Capture the
       // request_id it returns so the Stop button can cancel THIS turn.
@@ -2077,30 +2125,31 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // rides in a second one. A composed send is just its text.
         origin === 'typed' && attachedText ? (!text || text === '(file upload)' ? '(file upload)' : text) : outgoingText,
         images,
-        appContext,
+        capturedAppContext,
         attachmentRefs.map(attachment => attachment.id),
         origin,
         origin === 'typed' ? attachedText : undefined,
         expectedChatRoute,
       );
-      set({ _activeRequestId: request_id });
+      if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
+        && get()._streamingMessageId === streamMsgId) set({ _activeRequestId: request_id });
       return true;
     } catch (err) {
       console.error('[send] api.sendReply FAILED:', err);
-      set(s => ({
-        isStreaming: false,
-        _streamingMessageId: null,
-        _activeRequestId: null,
-        // Drop the empty assistant placeholder — nothing will ever stream into
-        // it, and leaving it renders a blank agent bubble above the failure.
-        chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId && !(expectedChatRoute && m.id === userMsg.id)), {
-          id: `msg-${Date.now()}-err`,
-          role: 'system' as const,
-          content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
-          timestamp: new Date().toISOString(),
-        }],
-      }));
-      if (expectedChatRoute) return { restoreDraft: true };
+      if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
+        && get()._streamingMessageId === streamMsgId) {
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId && !(expectedChatRoute && m.id === userMsg.id)), {
+            id: `msg-${Date.now()}-err`, role: 'system' as const,
+            content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+            timestamp: new Date().toISOString(),
+          }],
+        }));
+      }
+      return restoreForSession(sessionId);
     }
     } finally {
       // Idempotent: the reservation is normally released when the streaming
@@ -2232,6 +2281,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Sessions), but nothing said that either, so the visible effect was a chat
     // that vanished when you pressed a button about something else.
     const previousSessionId = get().chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
     let sessionId: string;
     try {
       const session = await api.createSession();
@@ -2246,6 +2296,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       });
       return false;
     }
+    if (selectionEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== previousSessionId) return false;
     if (previousSessionId && previousSessionId !== sessionId) {
       set({
         discussNotice: {
@@ -2254,8 +2305,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         },
       });
     }
+    ++_chatSessionSelectionEpoch;
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     get().connectSession(sessionId);
     get().setActivePanel('chat');
@@ -2275,8 +2327,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   clearDiscussNotice: () => set({ discussNotice: null }),
 
   switchToSession: async (sessionId: string) => {
+    ++_chatSessionSelectionEpoch;
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     await get().loadSessionMessages(sessionId);
     // A 404 inside loadSessionMessages disowns the id (the session is gone);
@@ -2303,7 +2356,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       throw e;
     }
     if (get().chatSessionId === sessionId) {
-      set({ chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [] });
+      ++_chatSessionSelectionEpoch;
+      set({ chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [], attachmentStatus: null });
       try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
     }
     // loadSessions never throws (it latches sessionsError internally), so a
@@ -2547,11 +2601,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (quiet && _nonQuietSessionLoadInFlight) return;
     const epoch = quiet ? ++_quietSessionMessagesLoadEpoch : ++_sessionMessagesLoadEpoch;
     const turnEpoch = _sessionMessagesTurnEpoch;
+    const selectionEpoch = _chatSessionSelectionEpoch;
     if (!quiet) {
       _nonQuietSessionLoadInFlight = true;
       ++_quietSessionMessagesLoadEpoch;
     }
     const isCurrent = () => get().chatSessionId === sessionId
+      && selectionEpoch === _chatSessionSelectionEpoch
       && turnEpoch === _sessionMessagesTurnEpoch
       && (quiet
         ? epoch === _quietSessionMessagesLoadEpoch && !_nonQuietSessionLoadInFlight
@@ -2648,6 +2704,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       if ((err as { status?: number }).status === 404) {
         // Session no longer exists — clear the stale ID and start fresh.
         console.warn('Session not found, will create new on next message');
+        ++_chatSessionSelectionEpoch;
         set({ chatMessages: [], chatSessionId: null, chatSessionRouteEvidence: false });
         try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
       } else {
@@ -2659,7 +2716,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         });
       }
     } finally {
-      if (!quiet && epoch === _sessionMessagesLoadEpoch && turnEpoch === _sessionMessagesTurnEpoch) {
+      if (!quiet && epoch === _sessionMessagesLoadEpoch && turnEpoch === _sessionMessagesTurnEpoch
+        && selectionEpoch === _chatSessionSelectionEpoch) {
         _nonQuietSessionLoadInFlight = false;
         set({ chatHistoryLoaded: true });
       }
@@ -3265,6 +3323,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const es = new EventSource(url);
 
     es.onopen = () => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       set({ connectionStatus: 'connected', _reconnectAttempts: 0 });
       get().loadSkills();
       get().loadProposals();
@@ -3272,6 +3331,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     };
 
     es.onmessage = (ev) => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       // Store Last-Event-ID for reconnection
       if (ev.lastEventId) {
         set({ _lastEventId: ev.lastEventId });
@@ -3292,6 +3352,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     };
 
     es.onerror = () => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       es.close();
       set({ connectionStatus: 'disconnected', _eventSource: null });
       const attempts = get()._reconnectAttempts;

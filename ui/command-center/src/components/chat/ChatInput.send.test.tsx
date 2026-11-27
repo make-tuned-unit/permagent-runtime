@@ -143,6 +143,22 @@ describe('send button', () => {
     expect(container.textContent).toContain('new-note.txt');
   });
 
+  it('keeps an A draft scoped to A when selection changes to B during preparation', async () => {
+    let finish!: (value: { restoreDraft: true; sessionId: string }) => void;
+    const pending = new Promise<{ restoreDraft: true; sessionId: string }>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn(() => pending);
+    act(() => useCommandCenter.setState({ sendMessage, chatSessionId: 'session-A' }));
+    type('draft for A');
+    act(() => send().click());
+    act(() => useCommandCenter.setState({ chatSessionId: 'session-B' }));
+    type('draft for B');
+    await act(async () => { finish({ restoreDraft: true, sessionId: 'session-A' }); await pending; });
+
+    expect(field().value).toBe('draft for B');
+    act(() => useCommandCenter.setState({ chatSessionId: 'session-A' }));
+    expect(field().value).toBe('draft for A');
+  });
+
   it('is square with the field, not a smaller box beside it', () => {
     expect(send().style.width).toBe(send().style.height);
     expect(send().style.width).toBe(field().style.minHeight);

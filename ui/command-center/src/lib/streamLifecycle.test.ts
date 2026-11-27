@@ -149,18 +149,34 @@ describe('switchToSession (C8)', () => {
   });
 });
 
+it('ignores a queued SSE callback after the selected session changes', async () => {
+  useCommandCenter.setState({ chatSessionId: 'sess-A' });
+  await useCommandCenter.getState().connectSession('sess-A');
+  const oldConnection = FakeEventSource.instances[0];
+  useCommandCenter.setState({ chatSessionId: 'sess-B' });
+  oldConnection.onmessage?.({
+    lastEventId: 'old-1',
+    data: JSON.stringify({ type: 'ActiveRequests', request_ids: ['request-A'] }),
+  });
+  expect(useCommandCenter.getState()).toMatchObject({
+    chatSessionId: 'sess-B',
+    _activeRequestId: null,
+    isStreaming: false,
+  });
+});
+
 describe('SSE resume cursor (P1)', () => {
   // connectSession is async since the auth plane (it awaits the daemon token
   // before constructing the EventSource), so every test awaits it.
   it('reconnects to the SAME session with ?last_event_id from the recorded cursor', async () => {
-    useCommandCenter.setState({ _lastEventId: '42', _lastEventSessionId: 'sess-1' });
+    useCommandCenter.setState({ chatSessionId: 'sess-1', _lastEventId: '42', _lastEventSessionId: 'sess-1' });
     await useCommandCenter.getState().connectSession('sess-1');
     expect(sessionEventsUrl).toHaveBeenCalledWith('sess-1', '42');
     expect(FakeEventSource.instances[0].url).toContain('last_event_id=42');
   });
 
   it('resets the cursor when connecting to a DIFFERENT session (seqs are per-session)', async () => {
-    useCommandCenter.setState({ _lastEventId: '42', _lastEventSessionId: 'sess-1' });
+    useCommandCenter.setState({ chatSessionId: 'sess-2', _lastEventId: '42', _lastEventSessionId: 'sess-1' });
     await useCommandCenter.getState().connectSession('sess-2');
     expect(sessionEventsUrl).toHaveBeenCalledWith('sess-2', null);
     expect(FakeEventSource.instances[0].url).not.toContain('last_event_id');
@@ -170,11 +186,13 @@ describe('SSE resume cursor (P1)', () => {
   });
 
   it('first connect (no cursor) requests the full replay', async () => {
+    useCommandCenter.setState({ chatSessionId: 'sess-1' });
     await useCommandCenter.getState().connectSession('sess-1');
     expect(sessionEventsUrl).toHaveBeenCalledWith('sess-1', null);
   });
 
   it('records the cursor from each frame\'s SSE id (what the resume sends back)', async () => {
+    useCommandCenter.setState({ chatSessionId: 'sess-1' });
     await useCommandCenter.getState().connectSession('sess-1');
     const es = FakeEventSource.instances[0];
     es.onmessage?.({ lastEventId: '7', data: JSON.stringify({ type: 'Ping' }) });

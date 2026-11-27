@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   getSessionChatRoute: vi.fn(),
   uploadAttachments: vi.fn(),
   prepareImage: vi.fn(),
+  getSession: vi.fn(),
+  resolveCurrentChatSession: vi.fn(),
 }));
 
 vi.mock('./api', () => ({
@@ -18,6 +20,7 @@ vi.mock('./api', () => ({
     getProviders: mocks.getProviders,
     getSessionChatRoute: mocks.getSessionChatRoute,
     uploadAttachments: mocks.uploadAttachments,
+    getSession: mocks.getSession,
   },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
@@ -31,8 +34,16 @@ vi.mock('./imageIngest', async (orig) => ({
   ...(await orig<typeof import('./imageIngest')>()),
   prepareImageForVision: mocks.prepareImage,
 }));
+vi.mock('./voiceHomeSession', async (orig) => ({
+  ...(await orig<typeof import('./voiceHomeSession')>()),
+  resolveCurrentChatSession: mocks.resolveCurrentChatSession,
+}));
 
 import { useCommandCenter } from './store';
+
+const realConnectSession = useCommandCenter.getState().connectSession;
+const realDisconnectSession = useCommandCenter.getState().disconnectSession;
+const realEnsureSession = useCommandCenter.getState().ensureSession;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -51,6 +62,7 @@ beforeEach(() => {
   mocks.getSessionChatRoute.mockResolvedValue({ ...routeA, supports_image_input: true });
   mocks.uploadAttachments.mockResolvedValue({ attachments: [] });
   mocks.prepareImage.mockResolvedValue({ data: 'prepared', mime_type: 'image/jpeg' });
+  mocks.getSession.mockResolvedValue({ id: 'session-B', conversation: [] });
   useCommandCenter.setState({
     chatResolvedRoute: routeA,
     chatSessionId: 'session-1',
@@ -58,6 +70,9 @@ beforeEach(() => {
     isStreaming: false,
     _activeRequestId: null,
     _streamingMessageId: null,
+    connectSession: realConnectSession,
+    disconnectSession: realDisconnectSession,
+    ensureSession: realEnsureSession,
   });
 });
 
@@ -161,7 +176,7 @@ describe('chat route choice serialization', () => {
     cloud.reject(new Error('cloud route refused'));
 
     await expect(chooseCloud).resolves.toBe(false);
-    await expect(sending).resolves.toBe(false);
+    await expect(sending).resolves.toMatchObject({ restoreDraft: true });
     expect(mocks.sendReply).not.toHaveBeenCalled();
     expect(useCommandCenter.getState().chatMessages).toEqual([]);
   });
@@ -184,9 +199,103 @@ describe('chat route choice serialization', () => {
     await expect(choosing).resolves.toBe(false);
     finishPreparation({ data: 'prepared', mime_type: 'image/jpeg' });
 
-    await expect(sending).resolves.toBe(false);
+    await expect(sending).resolves.toMatchObject({ restoreDraft: true });
     expect(mocks.sendReply).not.toHaveBeenCalled();
     await expect(useCommandCenter.getState().sendMessage('next send')).resolves.toBe(true);
     expect(mocks.sendReply).toHaveBeenCalledOnce();
+  });
+
+  it('does not let a no-session send that is creating A mutate a later selection B', async () => {
+    let finishEnsure!: (id: string) => void;
+    mocks.resolveCurrentChatSession.mockReturnValueOnce(new Promise<string>(resolve => { finishEnsure = resolve; }));
+    const connectSession = vi.fn();
+    const disconnectSession = vi.fn();
+    useCommandCenter.setState({
+      chatSessionId: null,
+      chatMessages: [],
+      connectSession,
+      disconnectSession,
+    } as never);
+
+    const sending = useCommandCenter.getState().sendMessage('draft for A', undefined, { origin: 'typed' });
+    expect(mocks.resolveCurrentChatSession).toHaveBeenCalledOnce();
+    await useCommandCenter.getState().switchToSession('session-B');
+    const messageForB = { id: 'b-message', role: 'user' as const, content: 'B transcript', timestamp: new Date().toISOString() };
+    useCommandCenter.setState({ chatMessages: [messageForB] });
+    finishEnsure('session-A');
+
+    await expect(sending).resolves.toMatchObject({ restoreDraft: true });
+    expect(useCommandCenter.getState().chatSessionId).toBe('session-B');
+    expect(useCommandCenter.getState().chatMessages).toEqual([messageForB]);
+    expect(mocks.sendReply).not.toHaveBeenCalled();
+  });
+
+  it('uses the app context captured before the send first yields', async () => {
+    useCommandCenter.setState({
+      workspaces: [{ id: 'origin', name: 'Origin', icon: 'o', sortOrder: 0, isDefault: true, layoutJson: { type: 'panel', tool: 'terminal', config: {} } }],
+      activeWorkspaceId: 'origin',
+      activePanel: 'terminal',
+    } as never);
+    const sending = useCommandCenter.getState().sendMessage('use my terminal context');
+    useCommandCenter.setState({
+      workspaces: [{ id: 'later', name: 'Later', icon: 'l', sortOrder: 0, isDefault: true, layoutJson: { type: 'panel', tool: 'world', config: {} } }],
+      activeWorkspaceId: 'later',
+      activePanel: 'chat',
+    } as never);
+    await expect(sending).resolves.toBe(true);
+    expect(mocks.sendReply.mock.calls[0][3]).toEqual({ current_tab: 'terminal', active_panel: 'terminal' });
+  });
+
+  it('rejects a final image route read made stale by a route write that refuses', async () => {
+    const imageRoute = { provider: 'openai', model: 'gpt-4o', source: 'session_model', supports_image_input: true };
+    const staleRoute = deferred<typeof imageRoute>();
+    mocks.getSessionChatRoute
+      .mockResolvedValueOnce(imageRoute)
+      .mockResolvedValueOnce(imageRoute)
+      .mockReturnValueOnce(staleRoute.promise);
+    useCommandCenter.setState({ chatResolvedRoute: imageRoute });
+    const image = new File(['pixels'], 'screen.png', { type: 'image/png' });
+    const sending = useCommandCenter.getState().sendMessage('keep this image', [image], { origin: 'typed' });
+    await vi.waitFor(() => expect(mocks.getSessionChatRoute).toHaveBeenCalledTimes(3));
+
+    const routeWrite = deferred<void>();
+    mocks.setModelRoute.mockReturnValueOnce(routeWrite.promise);
+    const choosing = useCommandCenter.getState().setChatRoute('cloud', 'model');
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledOnce());
+    routeWrite.reject(new Error('route refused during final read'));
+    await expect(choosing).resolves.toBe(false);
+    staleRoute.resolve(imageRoute);
+
+    await expect(sending).resolves.toMatchObject({ restoreDraft: true });
+    expect(mocks.sendReply).not.toHaveBeenCalled();
+    expect(useCommandCenter.getState().attachmentStatus).toBeNull();
+  });
+
+  it.each(['success', 'failure'] as const)('does not let a late reply POST %s claim selection B', async outcome => {
+    const post = deferred<{ request_id: string }>();
+    mocks.sendReply.mockReturnValueOnce(post.promise);
+    useCommandCenter.setState({ connectSession: vi.fn(), disconnectSession: vi.fn() });
+    const sending = useCommandCenter.getState().sendMessage('sent to A', undefined, { origin: 'typed' });
+    await vi.waitFor(() => expect(mocks.sendReply).toHaveBeenCalledOnce());
+    await useCommandCenter.getState().switchToSession('session-B');
+    await expect(useCommandCenter.getState().sendMessage('B draft while A POST is unresolved'))
+      .resolves.toMatchObject({ restoreDraft: true });
+    const messageForB = { id: 'b-message', role: 'user' as const, content: 'B transcript', timestamp: new Date().toISOString() };
+    useCommandCenter.setState({ chatMessages: [messageForB] });
+    if (outcome === 'success') post.resolve({ request_id: 'request-A' });
+    else post.reject(new Error('A post failed late'));
+
+    const result = await sending;
+    if (outcome === 'success') expect(result).toBe(true);
+    else expect(result).toMatchObject({ restoreDraft: true });
+    expect(useCommandCenter.getState()).toMatchObject({
+      chatSessionId: 'session-B',
+      chatMessages: [messageForB],
+      isStreaming: false,
+      _streamingMessageId: null,
+      _activeRequestId: null,
+    });
+    await expect(useCommandCenter.getState().sendMessage('next B send')).resolves.toBe(true);
+    expect(mocks.sendReply).toHaveBeenCalledTimes(2);
   });
 });
