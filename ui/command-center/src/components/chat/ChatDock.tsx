@@ -386,7 +386,7 @@ export function ChatDock() {
               variant="ghost"
               flashSuccess={false}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}><FiX size={14} /> {endVoiceOnClose ? 'Close & end voice' : 'Close'}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs }}><FiX size={14} />{endVoiceOnClose ? ' Close & end voice' : ' Close'}</span>
             </Button>
           </Tooltip>
         </div>
