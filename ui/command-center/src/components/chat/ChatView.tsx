@@ -65,9 +65,9 @@ export function ChatView() {
     let disposed = false;
     (async () => {
       const sessionId = await ensureSession();
-      if (sessionId && !disposed) {
+      if (sessionId && !disposed && useCommandCenter.getState().chatSessionId === sessionId) {
         await loadSessionMessages(sessionId);
-        if (!disposed) void connectSession(sessionId);
+        if (!disposed && useCommandCenter.getState().chatSessionId === sessionId) void connectSession(sessionId);
       }
     })();
 

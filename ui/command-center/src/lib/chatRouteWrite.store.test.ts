@@ -44,6 +44,7 @@ import { useCommandCenter } from './store';
 const realConnectSession = useCommandCenter.getState().connectSession;
 const realDisconnectSession = useCommandCenter.getState().disconnectSession;
 const realEnsureSession = useCommandCenter.getState().ensureSession;
+const realLoadSessionMessages = useCommandCenter.getState().loadSessionMessages;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -72,8 +73,49 @@ beforeEach(() => {
     _streamingMessageId: null,
     connectSession: realConnectSession,
     disconnectSession: realDisconnectSession,
+    loadSessionMessages: realLoadSessionMessages,
     ensureSession: realEnsureSession,
   });
+});
+
+it('does not let a stale initial hydration resolver replace a session selected while it waits', async () => {
+  const resolvingA = deferred<string>();
+  const connect = vi.fn();
+  const load = vi.fn(async (_id: string) => {});
+  useCommandCenter.setState({ chatSessionId: null, connectSession: connect, disconnectSession: vi.fn(), loadSessionMessages: load });
+  mocks.resolveCurrentChatSession.mockReturnValue(resolvingA.promise);
+
+  const hydration = useCommandCenter.getState().ensureSession();
+  await useCommandCenter.getState().switchToSession('session-B');
+  resolvingA.resolve('session-A');
+
+  await expect(hydration).resolves.toBe('session-B');
+  expect(useCommandCenter.getState().chatSessionId).toBe('session-B');
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(load).toHaveBeenCalledWith('session-B');
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(connect).toHaveBeenCalledWith('session-B');
+});
+
+it('shares one same-session initial resolver between mount hydration and the first send', async () => {
+  const resolvingA = deferred<string>();
+  const connect = vi.fn();
+  useCommandCenter.setState({ chatSessionId: null, connectSession: connect });
+  mocks.resolveCurrentChatSession.mockReturnValue(resolvingA.promise);
+
+  const hydration = useCommandCenter.getState().ensureSession();
+  const sending = useCommandCenter.getState().sendMessage('first message');
+  // This test replaces the production shared resolver with a mock; both store
+  // callers await the same deferred identity, while the real resolver test
+  // covers its single in-flight network request.
+  expect(mocks.resolveCurrentChatSession).toHaveBeenCalledTimes(2);
+  resolvingA.resolve('session-A');
+
+  await expect(hydration).resolves.toBe('session-A');
+  await expect(sending).resolves.toBe(true);
+  expect(useCommandCenter.getState().chatSessionId).toBe('session-A');
+  expect(mocks.sendReply).toHaveBeenCalledOnce();
+  expect(connect).toHaveBeenCalledWith('session-A');
 });
 
 describe('chat route choice serialization', () => {

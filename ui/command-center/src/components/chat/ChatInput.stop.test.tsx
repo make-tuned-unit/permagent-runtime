@@ -11,30 +11,19 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
 const mocks = vi.hoisted(() => ({
-  sendMessage: vi.fn(),
   stopStreaming: vi.fn(),
 }));
 
-vi.mock('../../lib/store', () => {
-  const state = {
-    isStreaming: true,
-    sendMessage: mocks.sendMessage,
-    stopStreaming: mocks.stopStreaming,
-  };
-  const useCommandCenter = Object.assign(
-    (selector: (value: typeof state) => unknown) => selector(state),
-    { getState: () => state },
-  );
-  return { useCommandCenter };
-});
 vi.mock('../voice/VoiceButton', () => ({ VoiceButton: () => null }));
 
 import { ChatInput } from './ChatInput';
+import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let container: HTMLDivElement;
 let root: Root;
+const originalStopStreaming = useCommandCenter.getState().stopStreaming;
 
 async function settle() {
   await act(async () => {
@@ -48,6 +37,7 @@ function stopButton(): HTMLButtonElement {
 
 beforeEach(() => {
   mocks.stopStreaming.mockReset();
+  useCommandCenter.setState({ isStreaming: true, stopStreaming: mocks.stopStreaming });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -56,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  useCommandCenter.setState({ isStreaming: false, stopStreaming: originalStopStreaming });
 });
 
 it('says so on screen when the cancel request itself fails', async () => {

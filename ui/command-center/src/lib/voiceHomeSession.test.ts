@@ -5,7 +5,7 @@ vi.mock('./api', () => ({
 }));
 
 import { api } from './api';
-import { resetVoiceHomeSession, resolveVoiceHomeSession } from './voiceHomeSession';
+import { resetVoiceHomeSession, resolveVoiceHomeSession, setCachedCurrentChatSession } from './voiceHomeSession';
 
 const home = vi.mocked(api.getVoiceHomeSession);
 const create = vi.mocked(api.createSession);
@@ -41,6 +41,34 @@ describe('resolveVoiceHomeSession', () => {
     const [a, b] = await Promise.all([resolveVoiceHomeSession(), resolveVoiceHomeSession()]);
     expect(a).toBe(b);
     expect(home).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an explicit B cache selection when an older A resolver completes', async () => {
+    let finish!: (value: { session_id: string; name: string; created: boolean }) => void;
+    home.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const staleA = resolveVoiceHomeSession();
+    setCachedCurrentChatSession('session-B');
+    expect(await resolveVoiceHomeSession()).toBe('session-B');
+    finish({ session_id: 'session-A', name: 'A', created: false });
+    await expect(staleA).resolves.toBe('session-A');
+    expect(await resolveVoiceHomeSession()).toBe('session-B');
+  });
+
+  it('does not let a reset resolver clear a newer in-flight request', async () => {
+    let finishOld!: (value: { session_id: string; name: string; created: boolean }) => void;
+    let finishNew!: (value: { session_id: string; name: string; created: boolean }) => void;
+    home.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { finishNew = resolve; }));
+    const old = resolveVoiceHomeSession();
+    resetVoiceHomeSession();
+    const fresh = resolveVoiceHomeSession();
+    finishOld({ session_id: 'old-A', name: 'A', created: false });
+    await expect(old).resolves.toBe('old-A');
+    // The second call must still share the newer request, not start request 3.
+    const sharedFresh = resolveVoiceHomeSession();
+    expect(home).toHaveBeenCalledTimes(2);
+    finishNew({ session_id: 'new-B', name: 'B', created: false });
+    await expect(Promise.all([fresh, sharedFresh])).resolves.toEqual(['new-B', 'new-B']);
   });
 
   it('falls back to a fresh plain chat when the daemon route fails, and reuses it', async () => {

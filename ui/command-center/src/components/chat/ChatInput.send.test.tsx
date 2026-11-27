@@ -188,6 +188,42 @@ describe('send button', () => {
     });
   });
 
+  it('moves the in-flight null-session lock to A before remount and restores a rejected first send with later edits', async () => {
+    let finish!: (value: { restoreDraft: true; sessionId: string }) => void;
+    const pending = new Promise<{ restoreDraft: true; sessionId: string }>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn(() => pending);
+    const originalFile = new File(['original'], 'first.png', { type: 'image/png' });
+    const laterFile = new File(['later'], 'later.txt', { type: 'text/plain' });
+    act(() => useCommandCenter.setState({ sendMessage, chatSessionId: null }));
+    type('first session payload');
+    act(() => chatInputRef.current?.addFiles([originalFile]));
+    act(() => send().click());
+
+    act(() => {
+      useCommandCenter.getState().moveChatDraftToSession(null, 'session-A');
+      useCommandCenter.setState({ chatSessionId: 'session-A' });
+    });
+    expect(useCommandCenter.getState().hasPendingChatDraftSubmission(null)).toBe(false);
+    expect(useCommandCenter.getState().hasPendingChatDraftSubmission('session-A')).toBe(true);
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() => root.render(<ChatInput ref={chatInputRef} />));
+    type('edits after reopening');
+    act(() => chatInputRef.current?.addFiles([laterFile]));
+    act(() => send().click());
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(chatInputRef.current?.freezeDraft()).toBeNull();
+
+    await act(async () => { finish({ restoreDraft: true, sessionId: 'session-A' }); await pending; });
+    expect(field().value).toBe('first session payload\n\nedits after reopening');
+    expect(container.textContent).toContain('first.png');
+    expect(container.textContent).toContain('later.txt');
+    expect(useCommandCenter.getState().hasPendingChatDraftSubmission('session-A')).toBe(false);
+    expect(useCommandCenter.getState().getChatDraftForSession('session-A')).toEqual({
+      text: 'first session payload\n\nedits after reopening', files: [originalFile, laterFile],
+    });
+  });
+
   it('keeps an A draft scoped to A when selection changes to B during preparation', async () => {
     let finish!: (value: { restoreDraft: true; sessionId: string }) => void;
     const pending = new Promise<{ restoreDraft: true; sessionId: string }>(resolve => { finish = resolve; });

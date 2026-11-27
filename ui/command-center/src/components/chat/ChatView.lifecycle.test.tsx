@@ -57,6 +57,7 @@ vi.mock('./ModelPicker', () => ({ ModelPicker: () => null }));
 vi.mock('./ChatPendingDecisions', () => ({ ChatPendingDecisions: () => null }));
 
 import { ChatView } from './ChatView';
+import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -93,6 +94,30 @@ it('does not load history or open SSE after unmount while session creation is pe
 
   expect(mocks.disconnectSession).toHaveBeenCalledTimes(1);
   expect(mocks.loadSessionMessages).not.toHaveBeenCalled();
+  expect(mocks.connectSession).not.toHaveBeenCalled();
+});
+
+it('does not load or connect a stale resolver result after selection changes to B', async () => {
+  const pendingSession = deferred<string>();
+  mocks.ensureSession.mockReturnValue(pendingSession.promise);
+  await act(async () => root.render(<ChatView />));
+  useCommandCenter.getState().chatSessionId = 'session-B';
+  await act(async () => pendingSession.resolve('session-A'));
+  expect(mocks.loadSessionMessages).not.toHaveBeenCalled();
+  expect(mocks.connectSession).not.toHaveBeenCalled();
+});
+
+it('does not connect A when selection changes to B during history loading', async () => {
+  const pendingSession = deferred<string>();
+  const pendingHistory = deferred<void>();
+  mocks.ensureSession.mockReturnValue(pendingSession.promise);
+  mocks.loadSessionMessages.mockReturnValue(pendingHistory.promise);
+  await act(async () => root.render(<ChatView />));
+  useCommandCenter.getState().chatSessionId = 'session-A';
+  await act(async () => pendingSession.resolve('session-A'));
+  expect(mocks.loadSessionMessages).toHaveBeenCalledWith('session-A');
+  useCommandCenter.getState().chatSessionId = 'session-B';
+  await act(async () => pendingHistory.resolve());
   expect(mocks.connectSession).not.toHaveBeenCalled();
 });
 

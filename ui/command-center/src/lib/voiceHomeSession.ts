@@ -13,6 +13,7 @@ const FALLBACK_KEY = 'permagent-voice-fallback-session-id';
 
 let cached: string | null = null;
 let inflight: Promise<string> | null = null;
+let cacheRevision = 0;
 
 function readFallback(): string | null {
   try { return localStorage.getItem(FALLBACK_KEY); } catch { return null; }
@@ -24,18 +25,18 @@ function writeFallback(id: string | null): void {
   } catch { /* storage unavailable: the in-memory cache still holds */ }
 }
 
-async function resolveOnce(): Promise<string> {
+async function resolveOnce(revision: number): Promise<string> {
   try {
     const home = await api.getVoiceHomeSession();
     if (home?.session_id) {
-      writeFallback(null);
+      if (revision === cacheRevision) writeFallback(null);
       return home.session_id;
     }
   } catch { /* fall through to the plain-chat fallback */ }
   const remembered = readFallback();
   if (remembered) return remembered;
   const fresh = await api.createSession();
-  writeFallback(fresh.id);
+  if (revision === cacheRevision) writeFallback(fresh.id);
   return fresh.id;
 }
 
@@ -44,15 +45,24 @@ async function resolveOnce(): Promise<string> {
 export function resolveVoiceHomeSession(): Promise<string> {
   if (cached) return Promise.resolve(cached);
   if (!inflight) {
-    inflight = resolveOnce()
-      .then(id => { cached = id; return id; })
-      .finally(() => { inflight = null; });
+    const revision = cacheRevision;
+    const pending = resolveOnce(revision).then(id => {
+      // A resolver can finish after an explicit suite-wide session selection.
+      // Return its original result to the caller (which may need origin evidence),
+      // but never let it repopulate the shared cache or fallback storage.
+      if (revision === cacheRevision) cached = id;
+      return id;
+    });
+    let tracked: Promise<string>;
+    tracked = pending.finally(() => { if (inflight === tracked) inflight = null; });
+    inflight = tracked;
   }
   return inflight;
 }
 
 /** Forget the cache (a deleted voice session, or tests). */
 export function resetVoiceHomeSession(): void {
+  ++cacheRevision;
   cached = null;
   inflight = null;
 }
@@ -64,5 +74,6 @@ export const resolveCurrentChatSession = resolveVoiceHomeSession;
 /** A `current_chat_session_changed` frame (or a local change) updates the cache
  *  so the next resolve returns the new id without a round trip. */
 export function setCachedCurrentChatSession(id: string): void {
+  ++cacheRevision;
   cached = id;
 }
