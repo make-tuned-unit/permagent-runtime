@@ -41,6 +41,7 @@ vi.mock('../../lib/store', () => {
     setAgentName: mocks.setAgentName,
     setActivePanel: mocks.setActivePanel,
     setPendingSettingsSection: mocks.setPendingSettingsSection,
+    getChatSessionSelectionEpoch: () => 0,
     takeChatFiles: () => null,
   });
   const useCommandCenter = Object.assign(

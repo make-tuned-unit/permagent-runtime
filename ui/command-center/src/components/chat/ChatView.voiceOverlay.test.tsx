@@ -52,6 +52,7 @@ vi.mock('../../lib/store', () => {
     chatSessionId: null,
     pendingChatFiles: null,
     takeChatFiles: () => null,
+    getChatSessionSelectionEpoch: () => 0,
     // Hands-free is live and the chat is docked, so this window owns the orb.
     voiceConversation: {
       state: 'ready',
