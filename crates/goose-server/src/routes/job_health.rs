@@ -14,7 +14,7 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use permagent::job_health::{self, JobHealthDigest};
+use permagent::job_health::{self, FailureAcknowledgement, JobHealthDigest, Outcome};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -36,8 +36,15 @@ async fn job_health_digest(State(state): State<Arc<AppState>>) -> Json<serde_jso
 
 #[derive(Deserialize)]
 struct AcknowledgeRequest {
-    id: String,
-    failure_at: String,
+    failures: Vec<FailureAcknowledgement>,
+}
+
+fn matches_current_incidents(digest: &JobHealthDigest, requested: &[FailureAcknowledgement]) -> bool {
+    let current: std::collections::HashMap<_, _> = digest.jobs.iter()
+        .filter(|row| row.outcome == Outcome::Failed)
+        .filter_map(|row| row.failure_id.as_ref().map(|failure_id| (row.id.as_str(), failure_id.as_str())))
+        .collect();
+    requested.iter().all(|failure| current.get(failure.id.as_str()) == Some(&failure.failure_id.as_str()))
 }
 
 async fn acknowledge_job_failure(
@@ -50,32 +57,30 @@ async fn acknowledge_job_failure(
             Json(serde_json::json!({"error": "runtime database unavailable"})),
         )
     })?;
+    if request.failures.is_empty() || request.failures.len() > 100
+        || request.failures.iter().any(|failure| failure.id.is_empty() || failure.id.len() > 256 || failure.failure_id.len() != 64 || !failure.failure_id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err((axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({
+            "error": "provide between 1 and 100 failures with bounded job ids and 64-character occurrence ids"
+        }))));
+    }
+    let mut requested_ids = std::collections::HashSet::new();
+    if request.failures.iter().any(|failure| !requested_ids.insert(failure.id.as_str())) {
+        return Err((axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({
+            "error": "each job may appear only once per acknowledgement request"
+        }))));
+    }
     let scheduled = state.scheduler().list_scheduled_jobs().await;
     let digest = job_health::collect(&pool, &scheduled).await;
-    let observed = if request.id == "dead-letters" {
-        digest.dead_letters.failure_fingerprint.as_deref()
-    } else {
-        digest
-            .jobs
-            .iter()
-            .find(|row| row.id == request.id)
-            .filter(|row| {
-                matches!(
-                    row.outcome,
-                    permagent::job_health::Outcome::Failed | permagent::job_health::Outcome::Missed
-                )
-            })
-            .and_then(|row| row.last_run.as_deref())
-    };
-    if observed != Some(request.failure_at.as_str()) {
+    if !matches_current_incidents(&digest, &request.failures) {
         return Err((
             axum::http::StatusCode::CONFLICT,
             Json(serde_json::json!({
-                "error": "that failure is no longer current; refresh Automate to review the latest state"
+                "error": "one or more failures changed or are no longer eligible; refresh Automate to review current incidents"
             })),
         ));
     }
-    job_health::acknowledge_failure(&pool, &request.id, &request.failure_at)
+    job_health::acknowledge_failures(&pool, &request.failures)
         .await
         .map_err(|_| {
             (
@@ -83,7 +88,42 @@ async fn acknowledge_job_failure(
                 Json(serde_json::json!({"error": "failure acknowledgement could not be saved"})),
             )
         })?;
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(serde_json::json!({"ok": true, "acknowledged": request.failures.len()})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use permagent::job_health::{DeadLetters, ExpectedJob};
+
+    fn digest(failure_id: Option<&str>) -> JobHealthDigest {
+        JobHealthDigest {
+            generated_at: String::new(), all_green: false,
+            jobs: vec![ExpectedJob {
+                id: "job-a".into(), label: "A".into(), cadence: "daily".into(),
+                outcome: Outcome::Failed, last_run: Some("same timestamp".into()),
+                last_success: None, failure_streak: 1, failure_id: failure_id.map(str::to_string),
+                was_catch_up: false, detail: Some("failure".into()),
+            }], dead_letters: DeadLetters::default(), acknowledged_failures: vec![],
+        }
+    }
+
+    #[test]
+    fn request_after_a_new_occurrence_renders_as_conflict_and_batch_is_atomic() {
+        let old = FailureAcknowledgement { id: "job-a".into(), failure_id: "a".repeat(64) };
+        let current = FailureAcknowledgement { id: "job-a".into(), failure_id: "b".repeat(64) };
+        assert!(!matches_current_incidents(&digest(Some(&current.failure_id)), &[old.clone()]));
+        assert!(matches_current_incidents(&digest(Some(&current.failure_id)), &[current.clone()]));
+        let another = FailureAcknowledgement { id: "job-b".into(), failure_id: "c".repeat(64) };
+        assert!(!matches_current_incidents(&digest(Some(&current.failure_id)), &[current, another]),
+            "a mixed batch with one stale/non-current item is rejected before any insert");
+    }
+
+    #[test]
+    fn synthetic_or_unproven_failures_never_match_clear_requests() {
+        let request = FailureAcknowledgement { id: "job-a".into(), failure_id: "d".repeat(64) };
+        assert!(!matches_current_incidents(&digest(None), &[request]));
+    }
 }
 
 pub fn routes(state: Arc<AppState>) -> Router {

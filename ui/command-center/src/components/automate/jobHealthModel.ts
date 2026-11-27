@@ -27,6 +27,7 @@ export interface JobHealthRow {
   last_run?: string | null;
   last_success?: string | null;
   failure_streak?: number;
+  failure_id?: string | null;
   was_catch_up?: boolean;
   detail?: string | null;
 }
@@ -35,10 +36,10 @@ export interface JobHealthDigest {
   generated_at?: string;
   all_green?: boolean;
   jobs?: JobHealthRow[];
-  dead_letters?: { dead: number; pending: number; oldest_dead_at?: string | null; failure_fingerprint?: string | null };
+  dead_letters?: { dead: number; pending: number; oldest_dead_at?: string | null };
   /** Present instead of `jobs` when the runtime database is unavailable. */
   error?: string;
-  acknowledged_failures?: Array<{ id: string; failure_at: string }>;
+  acknowledged_failures?: Array<{ id: string; failure_id: string }>;
 }
 
 export interface HealthScheduleFacts extends ScheduleHealthFacts {
@@ -61,12 +62,13 @@ export interface HealthProblem {
   /** Short reason, e.g. "failed 3 times in a row" or "running for 5h". */
   reason: string;
   /** Server-verifiable identity of this observed failure instance. */
-  failureAt?: string;
+  failureId?: string;
 }
 
 export type HealthSummary =
   | { state: 'unknown'; message: string }
   | { state: 'paused'; message: string }
+  | { state: 'acknowledged'; message: string }
   | { state: 'ok'; message: string; total: number }
   | { state: 'problems'; message: string; problems: HealthProblem[] };
 
@@ -85,7 +87,7 @@ export function summarizeHealth(
   const byId = new Map(schedules.map(s => [s.id, s] as const));
   const problems: HealthProblem[] = [];
   const seen = new Set<string>();
-  const acknowledged = new Set((digest?.acknowledged_failures ?? []).map(a => `${a.id}\u001f${a.failure_at}`));
+  const acknowledged = new Set((digest?.acknowledged_failures ?? []).map(a => `${a.id}\u001f${a.failure_id}`));
 
   // Wedged runs come from the live list; the digest has no "in flight" column.
   for (const s of schedules) {
@@ -106,23 +108,18 @@ export function summarizeHealth(
         // Resumed past, or the recipe changed since: waiting, not failing.
         if (schedule && lastFailure(schedule).kind === 'historical') continue;
         const streak = row.failure_streak ?? 0;
-        const failureAt = row.last_run ?? undefined;
-        if (failureAt && acknowledged.has(`${row.id}\u001f${failureAt}`)) continue;
-        problems.push({ id: row.id, label, kind: 'failing', reason: streak > 1 ? `failed ${streak} times in a row` : 'last run failed', failureAt });
+        const failureId = row.failure_id ?? undefined;
+        if (failureId && acknowledged.has(`${row.id}\u001f${failureId}`)) continue;
+        problems.push({ id: row.id, label, kind: 'failing', reason: streak > 1 ? `failed ${streak} times in a row` : 'last run failed', failureId });
       } else if (row.outcome === 'missed') {
-        const failureAt = row.last_run ?? undefined;
-        if (failureAt && acknowledged.has(`${row.id}\u001f${failureAt}`)) continue;
-        problems.push({ id: row.id, label, kind: 'missed', reason: 'missed its last window', failureAt });
+        problems.push({ id: row.id, label, kind: 'missed', reason: 'missed its last window' });
       } else if (row.outcome === 'never') {
         problems.push({ id: row.id, label, kind: 'never', reason: 'has never completed' });
       }
     }
     const dead = digest!.dead_letters?.dead ?? 0;
     if (dead > 0) {
-      const failureAt = digest!.dead_letters?.failure_fingerprint ?? undefined;
-      if (!failureAt || !acknowledged.has(`dead-letters\u001f${failureAt}`)) {
-        problems.push({ id: 'dead-letters', label: `${dead} undelivered effect${dead === 1 ? '' : 's'}`, kind: 'dead_letters', reason: 'gave up after retries', failureAt });
-      }
+      problems.push({ id: 'dead-letters', label: `${dead} undelivered effect${dead === 1 ? '' : 's'}`, kind: 'dead_letters', reason: 'gave up after retries' });
     }
   }
 
@@ -142,6 +139,12 @@ export function summarizeHealth(
     return {
       state: 'paused',
       message: `${count} schedule${count === 1 ? '' : 's'} paused${review ? ` — ${review} need${review === 1 ? 's' : ''} review before enabling` : ''}. No schedule is running.`,
+    };
+  }
+  if (digest!.all_green === false) {
+    return {
+      state: 'acknowledged',
+      message: `Failures acknowledged; the digest still reports unresolved job-health issues${paused.length ? `; ${paused.length} schedule${paused.length === 1 ? '' : 's'} paused` : ''}.`,
     };
   }
   const total = digest!.jobs!.filter(j => j.outcome !== 'off').length;

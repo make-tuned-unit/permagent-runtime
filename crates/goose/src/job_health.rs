@@ -26,8 +26,8 @@
 //! Rendering is not this module's business: it returns the table, and the
 //! notification/UI layer decides how a row looks.
 
-use crate::scheduler::{ScheduleRunStatus, ScheduledJob};
-use serde::Serialize;
+use crate::scheduler::{FailedScheduleRun, ScheduleRunStatus, ScheduledJob};
+use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Row, Sqlite};
 
 /// What a registered job's most recent outcome was.
@@ -71,6 +71,10 @@ pub struct ExpectedJob {
     pub last_success: Option<String>,
     /// Consecutive failures since the last success.
     pub failure_streak: u64,
+    /// Opaque SHA-256 identity of the latest completed failed run, only when
+    /// a persisted history event proves that occurrence. In-flight, missed,
+    /// synthetic and legacy history-less failures are never clearable.
+    pub failure_id: Option<String>,
     /// True when the last run was a startup catch-up, not an on-time fire.
     pub was_catch_up: bool,
     /// The failure in its own words, when there is one.
@@ -86,10 +90,6 @@ pub struct DeadLetters {
     /// ISO-8601 of the oldest dead entry, so "how long has this been true" is
     /// answerable without opening the database.
     pub oldest_dead_at: Option<String>,
-    /// Stable identity of the currently dead set. Includes each event id and
-    /// update time, so adding a newer dead letter changes the fingerprint
-    /// even while an older letter remains unresolved.
-    pub failure_fingerprint: Option<String>,
     /// (reason, count), most common first.
     pub by_reason: Vec<(String, u64)>,
 }
@@ -103,52 +103,78 @@ pub struct JobHealthDigest {
     pub all_green: bool,
     pub jobs: Vec<ExpectedJob>,
     pub dead_letters: DeadLetters,
-    /// Exact problem instances acknowledged from Automate. The timestamp is
-    /// part of the identity so a later failure for the same job reappears.
+    /// Acknowledgements matching current, clearable completed failures.
     #[serde(default)]
     pub acknowledged_failures: Vec<FailureAcknowledgement>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FailureAcknowledgement {
     pub id: String,
-    pub failure_at: String,
+    pub failure_id: String,
 }
 
-fn dead_letter_fingerprint(dead: &[crate::decisions_effects::DeadEffect]) -> Option<String> {
-    let mut identity: Vec<_> = dead.iter().map(|d| (&d.id, &d.updated_at)).collect();
-    identity.sort();
-    (!identity.is_empty()).then(|| serde_json::to_string(&identity).unwrap_or_default())
+fn failure_occurrence_id(job_id: &str, run: &FailedScheduleRun) -> String {
+    let material = format!("{job_id}\0{}\0{}\0{}", run.run_number, run.timestamp.to_rfc3339(), run.session_id.as_deref().unwrap_or(""));
+    opaque_failure_id(job_id, &material)
+}
+
+fn opaque_failure_id(job_id: &str, occurrence: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(format!("{job_id}\0{occurrence}").as_bytes()))
+}
+
+fn verified_guard_failure_id(
+    project_id: &str,
+    failure_at: Option<&str>,
+    last_success: Option<&str>,
+    last_attempt: Option<&str>,
+) -> Option<String> {
+    let failure_at = chrono::DateTime::parse_from_rfc3339(failure_at?).ok()?.with_timezone(&chrono::Utc);
+    let last_success = last_success.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&chrono::Utc));
+    let last_attempt = last_attempt.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&chrono::Utc));
+    if last_success.is_some_and(|success| success >= failure_at) || last_attempt.is_some_and(|attempt| attempt > failure_at) {
+        return None;
+    }
+    Some(opaque_failure_id(project_id, &failure_at.to_rfc3339()))
 }
 
 /// Acknowledge one observed failure instance. This ledger is deliberately
 /// separate from schedules and run history: clearing the UI never mutates
 /// either source of truth.
-pub async fn acknowledge_failure(
+pub async fn acknowledge_failures(
     pool: &Pool<Sqlite>,
-    id: &str,
-    failure_at: &str,
+    failures: &[FailureAcknowledgement],
 ) -> Result<(), sqlx::Error> {
+    // Keep the original column name for databases created by the first
+    // implementation; it now stores the bounded opaque occurrence hash.
     sqlx::query("CREATE TABLE IF NOT EXISTS job_health_acknowledgements (job_id TEXT NOT NULL, failure_at TEXT NOT NULL, acknowledged_at TEXT NOT NULL, PRIMARY KEY(job_id, failure_at))")
         .execute(pool).await?;
-    sqlx::query("INSERT INTO job_health_acknowledgements (job_id, failure_at, acknowledged_at) VALUES (?1, ?2, ?3) ON CONFLICT(job_id, failure_at) DO UPDATE SET acknowledged_at = excluded.acknowledged_at")
-        .bind(id).bind(failure_at).bind(chrono::Utc::now().to_rfc3339()).execute(pool).await?;
+    let mut tx = pool.begin().await?;
+    for failure in failures {
+        sqlx::query("INSERT INTO job_health_acknowledgements (job_id, failure_at, acknowledged_at) VALUES (?1, ?2, ?3) ON CONFLICT(job_id, failure_at) DO NOTHING")
+            .bind(&failure.id).bind(&failure.failure_id).bind(chrono::Utc::now().to_rfc3339()).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
-async fn failure_acknowledgements(pool: &Pool<Sqlite>) -> Vec<FailureAcknowledgement> {
-    if sqlx::query("CREATE TABLE IF NOT EXISTS job_health_acknowledgements (job_id TEXT NOT NULL, failure_at TEXT NOT NULL, acknowledged_at TEXT NOT NULL, PRIMARY KEY(job_id, failure_at))")
-        .execute(pool).await.is_err() { return Vec::new(); }
-    sqlx::query("SELECT job_id, failure_at FROM job_health_acknowledgements")
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .iter()
-        .map(|r| FailureAcknowledgement {
-            id: r.get("job_id"),
-            failure_at: r.get("failure_at"),
-        })
-        .collect()
+async fn failure_acknowledgements(pool: &Pool<Sqlite>, jobs: &[ExpectedJob]) -> Vec<FailureAcknowledgement> {
+    let current: Vec<_> = jobs.iter().filter_map(|job| job.failure_id.as_ref().map(|failure_id| (&job.id, failure_id))).collect();
+    if current.is_empty() { return Vec::new(); }
+    let mut found = Vec::new();
+    // Keep below SQLite's bind parameter ceiling while querying only incidents
+    // that this response can display.
+    for chunk in current.chunks(300) {
+        let values = std::iter::repeat("(?, ?)").take(chunk.len()).collect::<Vec<_>>().join(",");
+        let query = format!("SELECT job_id, failure_at AS failure_id FROM job_health_acknowledgements WHERE (job_id, failure_at) IN ({values})");
+        let mut q = sqlx::query(&query);
+        for (id, failure_id) in chunk { q = q.bind(id.as_str()).bind(failure_id.as_str()); }
+        if let Ok(rows) = q.fetch_all(pool).await {
+            found.extend(rows.iter().map(|r| FailureAcknowledgement { id: r.get("job_id"), failure_id: r.get("failure_id") }));
+        }
+    }
+    found
 }
 
 impl JobHealthDigest {
@@ -193,6 +219,15 @@ pub fn scheduled_jobs(jobs: &[ScheduledJob]) -> Vec<ExpectedJob> {
             } else {
                 outcome_from_status(j.last_status)
             };
+            let failure_id = if outcome == Outcome::Failed && !j.currently_running {
+                j.failed_runs
+                    .iter()
+                    .max_by_key(|run| run.run_number)
+                    .filter(|run| run.run_number == j.run_count)
+                    .map(|run| failure_occurrence_id(&j.id, run))
+            } else {
+                None
+            };
             ExpectedJob {
                 id: j.id.clone(),
                 label: j.starter_id.clone().unwrap_or_else(|| j.id.clone()),
@@ -207,6 +242,7 @@ pub fn scheduled_jobs(jobs: &[ScheduledJob]) -> Vec<ExpectedJob> {
                 last_run: j.last_run.map(|t| t.to_rfc3339()),
                 last_success: j.last_success.map(|t| t.to_rfc3339()),
                 failure_streak: u64::from(j.consecutive_failures),
+                failure_id,
                 was_catch_up: j.last_run_was_catch_up,
                 detail: j.last_error.clone(),
             }
@@ -229,6 +265,7 @@ pub async fn guard_sweep_jobs(pool: &Pool<Sqlite>) -> Vec<ExpectedJob> {
             last_run: None,
             last_success: None,
             failure_streak: 0,
+            failure_id: None,
             was_catch_up: false,
             detail: None,
         }];
@@ -258,6 +295,14 @@ pub async fn guard_sweep_jobs(pool: &Pool<Sqlite>) -> Vec<ExpectedJob> {
             } else {
                 Outcome::Ok
             };
+            let failure_id = (outcome == Outcome::Failed).then(|| {
+                verified_guard_failure_id(
+                    &p.id,
+                    get("strix_last_failure").as_deref(),
+                    last_success.as_deref(),
+                    get("strix_last_attempt").as_deref(),
+                )
+            }).flatten();
             ExpectedJob {
                 id: format!("{GUARD_SWEEP_ID}:{}", p.id),
                 label: format!("{} — {}", crate::strix::STRIX_NAME, p.name),
@@ -266,6 +311,7 @@ pub async fn guard_sweep_jobs(pool: &Pool<Sqlite>) -> Vec<ExpectedJob> {
                 last_run: get("strix_last_attempt"),
                 last_success,
                 failure_streak: streak,
+                failure_id,
                 was_catch_up: false,
                 detail: get("strix_last_error"),
             }
@@ -301,6 +347,7 @@ pub async fn audit_chain_job(pool: &Pool<Sqlite>) -> ExpectedJob {
         last_run: Some(now.clone()),
         last_success: (outcome == Outcome::Ok).then_some(now),
         failure_streak: u64::from(outcome != Outcome::Ok),
+        failure_id: None,
         was_catch_up: false,
         detail,
     }
@@ -330,7 +377,6 @@ pub async fn dead_letters(pool: &Pool<Sqlite>) -> DeadLetters {
         pending: pending.max(0) as u64,
         // `dead_effects` returns oldest first.
         oldest_dead_at: dead.first().map(|d| d.updated_at.clone()),
-        failure_fingerprint: dead_letter_fingerprint(&dead),
         by_reason,
     }
 }
@@ -342,7 +388,7 @@ pub async fn collect(pool: &Pool<Sqlite>, scheduled: &[ScheduledJob]) -> JobHeal
     jobs.extend(guard_sweep_jobs(pool).await);
     jobs.push(audit_chain_job(pool).await);
     let dead_letters = dead_letters(pool).await;
-    let acknowledged_failures = failure_acknowledgements(pool).await;
+    let acknowledged_failures = failure_acknowledgements(pool, &jobs).await;
     let all_green = jobs.iter().all(|j| j.outcome.is_healthy()) && dead_letters.dead == 0;
     JobHealthDigest {
         generated_at: chrono::Utc::now().to_rfc3339(),
@@ -471,26 +517,30 @@ mod tests {
         crate::session::spectral_schema::init_spectral_db(&pool)
             .await
             .unwrap();
-        let failure_at = "2026-09-25T10:00:00+00:00";
-        acknowledge_failure(&pool, "job-a", failure_at)
-            .await
-            .unwrap();
-        // Retry is safe: it is an upsert over the same exact failure identity.
-        acknowledge_failure(&pool, "job-a", failure_at)
-            .await
-            .unwrap();
         let mut failing = job("job-a", Some(ScheduleRunStatus::Error));
-        failing.last_run = Some(
-            chrono::DateTime::parse_from_rfc3339(failure_at)
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-        );
+        failing.run_count = 1;
+        failing.failed_runs = vec![FailedScheduleRun {
+            run_number: 1,
+            timestamp: chrono::DateTime::parse_from_rfc3339("2026-09-25T10:00:00+00:00").unwrap().with_timezone(&chrono::Utc),
+            session_id: Some("session-1".into()), error: "failed".into(),
+        }];
+        let before_ack = collect(&pool, &[failing.clone()]).await;
+        let schema_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'job_health_acknowledgements'").fetch_one(&pool).await.unwrap();
+        assert_eq!(schema_count, 0, "GET collection does not create or mutate the acknowledgement store");
+        let failure_id = before_ack.jobs.iter().find(|j| j.id == "job-a").unwrap().failure_id.clone().unwrap();
+        let request = FailureAcknowledgement { id: "job-a".into(), failure_id: failure_id.clone() };
+        acknowledge_failures(&pool, std::slice::from_ref(&request)).await.unwrap();
+        // Retry is safe and preserves the original acknowledgement timestamp.
+        let acknowledged_at: String = sqlx::query_scalar("SELECT acknowledged_at FROM job_health_acknowledgements WHERE job_id = 'job-a' AND failure_at = ?").bind(&failure_id).fetch_one(&pool).await.unwrap();
+        acknowledge_failures(&pool, std::slice::from_ref(&request)).await.unwrap();
+        let after_retry: String = sqlx::query_scalar("SELECT acknowledged_at FROM job_health_acknowledgements WHERE job_id = 'job-a' AND failure_at = ?").bind(&failure_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(acknowledged_at, after_retry);
         let digest = collect(&pool, &[failing.clone()]).await;
         assert!(
             digest
                 .acknowledged_failures
                 .iter()
-                .any(|ack| ack.id == "job-a" && ack.failure_at == failure_at)
+                .any(|ack| ack.id == "job-a" && ack.failure_id == failure_id)
         );
         assert_eq!(
             digest
@@ -502,35 +552,44 @@ mod tests {
             Outcome::Failed,
             "acknowledgement never edits the job or its run history"
         );
-        failing.last_run = Some(
-            chrono::DateTime::parse_from_rfc3339("2026-09-25T11:00:00+00:00")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
-        );
+        failing.run_count = 2;
+        failing.failed_runs.push(FailedScheduleRun { run_number: 2, timestamp: chrono::Utc::now(), session_id: Some("session-2".into()), error: "new".into() });
         let later = collect(&pool, &[failing]).await;
         assert!(
-            !later
+            later
                 .acknowledged_failures
                 .iter()
-                .any(|ack| ack.id == "job-a" && ack.failure_at == "2026-09-25T11:00:00+00:00"),
+                .all(|ack| ack.failure_id != failure_id),
             "a later run has a distinct, unacknowledged identity"
         );
     }
 
     #[test]
-    fn a_new_dead_letter_changes_the_aggregate_fingerprint_even_with_old_items_present() {
-        let old = crate::decisions_effects::DeadEffect {
-            id: "old".into(),
-            updated_at: "2026-09-01T00:00:00Z".into(),
-            ..Default::default()
-        };
-        let newer = crate::decisions_effects::DeadEffect {
-            id: "new".into(),
-            updated_at: "2026-09-02T00:00:00Z".into(),
-            ..Default::default()
-        };
-        let cleared = dead_letter_fingerprint(std::slice::from_ref(&old));
-        let after_new_arrival = dead_letter_fingerprint(&[old, newer]);
-        assert_ne!(cleared, after_new_arrival);
+    fn only_a_completed_failed_run_with_matching_history_is_clearable() {
+        let mut failed = job("job-a", Some(ScheduleRunStatus::Error));
+        failed.run_count = 2;
+        failed.failed_runs = vec![FailedScheduleRun { run_number: 2, timestamp: chrono::Utc::now(), session_id: None, error: "failed".into() }];
+        assert!(scheduled_jobs(&[failed.clone()])[0].failure_id.is_some());
+        failed.currently_running = true;
+        assert_eq!(scheduled_jobs(&[failed.clone()])[0].failure_id, None, "do not clear an incident while another run is in flight");
+        failed.currently_running = false;
+        failed.last_status = Some(ScheduleRunStatus::Missed);
+        assert_eq!(scheduled_jobs(&[failed.clone()])[0].failure_id, None, "missed windows have no completed occurrence");
+        failed.last_status = Some(ScheduleRunStatus::Error);
+        failed.run_count = 3;
+        assert_eq!(scheduled_jobs(&[failed])[0].failure_id, None, "legacy/mismatched history is conservatively not clearable");
+    }
+
+    #[test]
+    fn guard_failure_occurrence_uses_verified_normalized_persisted_time() {
+        let old = verified_guard_failure_id("project-1", Some("2026-09-01T12:00:00-04:00"), Some("2026-09-01T17:00:00Z"), Some("2026-09-01T15:00:01Z"));
+        assert_eq!(old, None, "a success after the stored failure makes that incident ineligible");
+        let old = verified_guard_failure_id("project-1", Some("2026-09-01T12:00:00-04:00"), Some("2026-09-01T14:00:00Z"), Some("2026-09-01T15:00:01Z"));
+        let same = verified_guard_failure_id("project-1", Some("2026-09-01T16:00:00Z"), Some("2026-09-01T14:00:00Z"), Some("2026-09-01T15:00:01Z"));
+        let next = verified_guard_failure_id("project-1", Some("2026-09-02T12:00:00-04:00"), Some("2026-09-01T14:00:00Z"), Some("2026-09-02T15:00:01Z"));
+        assert_eq!(old, same, "equivalent offsets normalize to the same stable identity");
+        assert_ne!(old, next, "a later persisted failed scan gets a new identity");
+        assert_eq!(verified_guard_failure_id("project-1", Some("not a timestamp"), None, None), None,
+            "legacy or malformed timestamps stay visible and cannot be cleared");
     }
 }

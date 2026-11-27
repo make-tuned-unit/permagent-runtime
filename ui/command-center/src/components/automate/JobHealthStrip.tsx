@@ -82,7 +82,7 @@ export function JobHealthStrip({ summary, onOpen, canOpen, onClear, clearBusy, c
           })}
         </span>
       )}
-      {summary.state === 'problems' && onClear && summary.problems.some(p => p.failureAt) && (
+      {summary.state === 'problems' && onClear && summary.problems.some(p => p.failureId) && (
         <button type="button" className="pa-btn pa-btn--composite" disabled={clearBusy} onClick={onClear}
           data-testid="clear-stale-failures"
           style={{ color: colors.textMuted, fontFamily: font.body, fontSize: textSize.micro, marginLeft: 'auto', whiteSpace: 'nowrap' }}>

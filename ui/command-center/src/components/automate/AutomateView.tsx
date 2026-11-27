@@ -636,17 +636,17 @@ export function AutomateView() {
     [health, healthLoaded, jobs],
   );
   const clearStaleFailures = useCallback(async () => {
-    const current = healthSummary?.state === 'problems' ? healthSummary.problems.filter(p => p.failureAt) : [];
+    const current = healthSummary?.state === 'problems' ? healthSummary.problems.filter(p => p.failureId) : [];
     if (!current.length || clearFailuresBusy) return;
     setClearFailuresBusy(true);
     setClearFailuresError(null);
     try {
-      // Each acknowledgement is idempotent and bound to the exact fingerprint
-      // shown. The server rejects stale clicks if a newer run arrived meanwhile.
-      await Promise.all(current.map(p => apiFetch('/api/job-health/acknowledge', {
+      // The server revalidates the whole batch against current completed runs
+      // before writing any acknowledgement, so a newer run survives this click.
+      await apiFetch('/api/job-health/acknowledge', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: p.id, failure_at: p.failureAt }),
-      })));
+        body: JSON.stringify({ failures: current.map(p => ({ id: p.id, failure_id: p.failureId })) }),
+      });
       await fetchHealth();
     } catch (err) {
       setClearFailuresError(err instanceof Error ? err.message : 'Could not save the acknowledgement. Refresh and try again.');

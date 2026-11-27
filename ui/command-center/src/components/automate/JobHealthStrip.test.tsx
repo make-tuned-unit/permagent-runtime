@@ -80,3 +80,24 @@ it('lists each problem, opening one that has a page here and not one that does n
   const notOpenable = [...problems].find(p => p.textContent?.includes('The Guard'))!;
   expect(notOpenable.tagName).not.toBe('BUTTON');
 });
+
+it('offers Clear only for a completed failure with a stable occurrence id', () => {
+  const summary = summarizeHealth({ jobs: [
+    { id: 'stable', label: 'Stable', cadence: 'daily', outcome: 'failed', failure_id: 'a'.repeat(64) },
+    { id: 'synthetic', label: 'Integrity check', cadence: 'live', outcome: 'failed' },
+  ], dead_letters: { dead: 1, pending: 0 } }, []);
+  const onClear = vi.fn();
+  act(() => root.render(<JobHealthStrip summary={summary} onClear={onClear} />));
+  const button = container.querySelector('[data-testid="clear-stale-failures"]') as HTMLButtonElement;
+  expect(button).not.toBeNull();
+  act(() => button.click());
+  expect(onClear).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain('Integrity check');
+  expect(container.textContent).toContain('undelivered effect');
+
+  const syntheticOnly = summarizeHealth({ jobs: [
+    { id: 'integrity', label: 'Integrity check', cadence: 'live', outcome: 'failed' },
+  ], dead_letters: { dead: 1, pending: 0 } }, []);
+  act(() => root.render(<JobHealthStrip summary={syntheticOnly} onClear={onClear} />));
+  expect(container.querySelector('[data-testid="clear-stale-failures"]')).toBeNull();
+});

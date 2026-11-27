@@ -71,12 +71,39 @@ describe('summarizeHealth', () => {
   });
 
   it('hides only the acknowledged failing run and shows a later run for the same job', () => {
-    const first = '2026-09-25T10:00:00Z';
-    const acknowledged = [{ id: 'a', failure_at: first }];
-    const old = summarizeHealth({ jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', last_run: first }], acknowledged_failures: acknowledged }, [], now);
+    const first = '753ac9810f7ef01278eb56dd0824f43e7bfe0dc2f930a459466ad7932ced9081';
+    const acknowledged = [{ id: 'a', failure_id: first }];
+    const old = summarizeHealth({ jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', last_run: '2026-09-25T10:00:00Z', failure_id: first }], acknowledged_failures: acknowledged }, [], now);
     expect(old).toMatchObject({ state: 'ok' });
-    const fresh = summarizeHealth({ jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', last_run: '2026-09-25T11:00:00Z' }], acknowledged_failures: acknowledged }, [], now);
-    expect(fresh).toMatchObject({ state: 'problems', problems: [{ id: 'a', failureAt: '2026-09-25T11:00:00Z' }] });
+    // Same coarse last_run can still distinguish occurrences by the persisted run number/session.
+    const next = '9e4ac9810f7ef01278eb56dd0824f43e7bfe0dc2f930a459466ad7932ced90ff';
+    const fresh = summarizeHealth({ jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', last_run: '2026-09-25T10:00:00Z', failure_id: next }], acknowledged_failures: acknowledged }, [], now);
+    expect(fresh).toMatchObject({ state: 'problems', problems: [{ id: 'a', failureId: next }] });
+  });
+
+  it('does not claim green when every historical failure was acknowledged but the digest remains unhealthy', () => {
+    const failureId = '753ac9810f7ef01278eb56dd0824f43e7bfe0dc2f930a459466ad7932ced9081';
+    const summary = summarizeHealth({
+      all_green: false,
+      jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', failure_id: failureId }],
+      acknowledged_failures: [{ id: 'a', failure_id: failureId }],
+    }, [], now);
+    expect(summary).toMatchObject({ state: 'acknowledged' });
+    expect(summary.message).toMatch(/digest still reports unresolved/i);
+  });
+
+  it('keeps legacy, in-flight, and synthetic failures visible without making them clearable', () => {
+    const digest: JobHealthDigest = { jobs: [
+      { id: 'legacy', label: 'Legacy', cadence: 'hourly', outcome: 'failed', last_run: '2026-09-25T10:00:00Z' },
+      { id: 'audit', label: 'Audit', cadence: 'live', outcome: 'failed', last_run: '2026-09-25T10:00:00Z' },
+      { id: 'live', label: 'Live run', cadence: 'hourly', outcome: 'failed', last_run: '2026-09-25T10:00:00Z' },
+    ], dead_letters: { dead: 2, pending: 0 }, acknowledged_failures: [{ id: 'dead-letters', failure_id: '0'.repeat(64) }] };
+    const summary = summarizeHealth(digest, [{ id: 'live', currently_running: true }], now);
+    expect(summary.state).toBe('problems');
+    if (summary.state === 'problems') {
+      expect(summary.problems.map(p => p.id)).toEqual(expect.arrayContaining(['legacy', 'audit', 'dead-letters', 'live']));
+      expect(summary.problems.every(p => p.failureId === undefined)).toBe(true);
+    }
   });
 
   it('does not flag a failure the schedule has already resumed past', () => {
@@ -129,10 +156,10 @@ describe('summarizeHealth', () => {
     if (summary.state === 'problems') expect(summary.problems[0]).toMatchObject({ kind: 'dead_letters', label: '2 undelivered effects' });
   });
 
-  it('shows the dead-letter aggregate again when a new event changes its full-set fingerprint', () => {
-    const acknowledged = [{ id: 'dead-letters', failure_at: '[["old","2026-09-01T00:00:00Z"]]' }];
+  it('keeps dead-letter aggregates visible because they lack completed schedule occurrences', () => {
+    const acknowledged = [{ id: 'dead-letters', failure_id: '0'.repeat(64) }];
     const digest: JobHealthDigest = {
-      jobs: [], dead_letters: { dead: 2, pending: 0, failure_fingerprint: '[["new","2026-09-02T00:00:00Z"],["old","2026-09-01T00:00:00Z"]]' },
+      jobs: [], dead_letters: { dead: 2, pending: 0 },
       acknowledged_failures: acknowledged,
     };
     expect(summarizeHealth(digest, [], now)).toMatchObject({ state: 'problems', problems: [{ kind: 'dead_letters' }] });
