@@ -18,6 +18,7 @@ import { OnGlassContext } from '../../styles/onGlass';
 import { SolidPlane } from '../common/SolidPlane';
 
 export function ChatView() {
+  const attachmentStatus = useCommandCenter(s => s.attachmentStatus);
   const loadSessionMessages = useCommandCenter(s => s.loadSessionMessages);
   const ensureSession = useCommandCenter(s => s.ensureSession);
   const connectSession = useCommandCenter(s => s.connectSession);
@@ -131,6 +132,12 @@ export function ChatView() {
           Approve / Reject / Add note / Discuss buttons; the user asked for
           them out of chat on 2026-09-20. The Decision Inbox on Home is where
           they live, and Henry still raises them in conversation. */}
+      {attachmentStatus && (
+        <div role="status" aria-live="polite" data-testid="chat-attachment-status"
+          style={{ flexShrink: 0, padding: '4px 16px', fontSize: 12, opacity: 0.75 }}>
+          {attachmentStatus}
+        </div>
+      )}
       <div data-testid="chat-composer-slot" style={{ flexShrink: 0 }}>
         <ChatInput ref={chatInputRef} modelReadiness={modelReadiness} />
       </div>

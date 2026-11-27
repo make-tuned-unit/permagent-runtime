@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { chatModelSupportsVision, prepareImageForVision, IMAGE_UNTRUSTED_NOTE } from './imageIngest';
 import { INITIAL_PRESENCE, presenceReducer, type PresenceEvent, type PresenceState } from './voicePresence';
 import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
 import { api, apiFetch, extractSystemNotice, extractText, extractThinking, fileToBase64, hasToolActivity, readerIngest } from './api';
@@ -373,6 +374,8 @@ interface CommandCenterStore {
    *  re-pin to the live end (a reader who scrolled up earlier has just spoken,
    *  so they want the reply), identically in the dock and the pop-out. */
   chatSendNonce: number;
+  /** Honest progress line while attachments upload / are prepared; null when idle. */
+  attachmentStatus: string | null;
   /** Files dropped on the app shell, awaiting the dock chat's composer. The
    *  shell drop handler queues here when the DOCK is the open chat surface —
    *  popping a whole window out over the app was the old (wrong) behavior. */
@@ -1420,6 +1423,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   daemonAuthError: getDaemonTokenError(),
   chatHistoryLoaded: true,
   chatSendNonce: 0,
+  attachmentStatus: null,
   pendingChatFiles: null,
   queueChatFiles: (files) => set({ pendingChatFiles: files }),
   takeChatFiles: () => {
@@ -1711,6 +1715,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       console.log('[send] total files:', files.length,
         'types:', files.map(f => `${f.name}(type="${f.type}")`));
       try {
+        set({ attachmentStatus: files.length === 1 ? 'Uploading attachment…' : `Uploading ${files.length} attachments…` });
         const uploaded = await api.uploadAttachments(sessionId, files);
         attachmentRefs.push(...uploaded.attachments.map(a => ({ id: a.id, filename: a.filename })));
       } catch (err) {
@@ -1723,7 +1728,29 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         );
       }
       const visualImages: File[] = [];
-      for (const f of files) {
+      // Fast path: a vision-capable chat model gets images as native image
+      // blocks in this same turn. No OCR pre-pass, no Reader round trip.
+      const modelName = get().chatResolvedRoute?.model ?? get().currentModel;
+      const nativeVision = chatModelSupportsVision(modelName);
+      const nativeImages: File[] = nativeVision ? files.filter(f => f.type.startsWith('image/')) : [];
+      const readerFiles = files.filter(f => !nativeImages.includes(f));
+      if (nativeImages.length > 0) {
+        set({ attachmentStatus: nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…` });
+        try {
+          const prepared = await Promise.all(nativeImages.map(f => prepareImageForVision(f)));
+          images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));
+          attachmentWarnings.push(IMAGE_UNTRUSTED_NOTE);
+        } catch (err) {
+          console.error('[send] native image prepare failed, using Reader:', err);
+          readerFiles.push(...nativeImages);
+        }
+      }
+      if (readerFiles.some(f => f.type.startsWith('image/'))) {
+        set({ attachmentStatus: 'This model cannot see images, so the text in the image is read first (OCR)…' });
+      } else if (readerFiles.length > 0) {
+        set({ attachmentStatus: 'Reading the attached file…' });
+      }
+      for (const f of readerFiles) {
         const isImage = f.type.startsWith('image/');
         try {
           const d = await readerIngest(f);
@@ -1781,12 +1808,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       }
       if (visualImages.length > 0) {
         try {
-          images = await Promise.all(
+          images = [...(images ?? []), ...(await Promise.all(
             visualImages.map(async f => ({
               data: await fileToBase64(f),
               mime_type: f.type || 'image/png',
             })),
-          );
+          ))];
         } catch (err) {
           console.error('[send] fileToBase64 FAILED:', err);
           // The message still sends, but WITHOUT these images — say so in the
@@ -1830,6 +1857,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // words: it travels as a second text block, after the typed text.
       attachedText = combinedBlock;
     }
+
+    set({ attachmentStatus: null });
 
     // Add user message to chat — includes inline images for rendering in the bubble
     const userMsg: ChatMessage = {
