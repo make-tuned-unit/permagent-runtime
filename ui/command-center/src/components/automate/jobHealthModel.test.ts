@@ -89,7 +89,17 @@ describe('summarizeHealth', () => {
       acknowledged_failures: [{ id: 'a', failure_id: failureId }],
     }, [], now);
     expect(summary).toMatchObject({ state: 'acknowledged' });
-    expect(summary.message).toMatch(/digest still reports unresolved/i);
+    expect(summary.message).toMatch(/^1 completed failure acknowledged; the digest still reports unhealthy/i);
+  });
+
+  it('does not count stale ledger rows as acknowledged current failures', () => {
+    const summary = summarizeHealth({
+      all_green: false,
+      jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'ok' }],
+      acknowledged_failures: [{ id: 'a', failure_id: 'old-occurrence' }],
+    }, [], now);
+    expect(summary).toMatchObject({ state: 'unresolved' });
+    expect(summary.message).not.toMatch(/acknowledged/);
   });
 
   it('keeps legacy, in-flight, and synthetic failures visible without making them clearable', () => {

@@ -464,6 +464,9 @@ export function AutomateView() {
   const [healthLoaded, setHealthLoaded] = useState(false);
   const [clearFailuresBusy, setClearFailuresBusy] = useState(false);
   const [clearFailuresError, setClearFailuresError] = useState<string | null>(null);
+  const healthRequestGeneration = useRef(0);
+  const clearFailuresLock = useRef(false);
+  const mountedRef = useRef(false);
   const prevRunningRef = useRef<Set<string>>(new Set());
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
@@ -571,16 +574,21 @@ export function AutomateView() {
   // The standing health table — see jobHealthModel.ts. A failed fetch leaves
   // the strip saying "unknown", never green.
   const fetchHealth = useCallback(async () => {
+    const generation = ++healthRequestGeneration.current;
     try {
-      setHealth(await apiFetch<JobHealthDigest>('/api/job-health'));
+      const data = await apiFetch<JobHealthDigest>('/api/job-health');
+      if (!mountedRef.current || generation !== healthRequestGeneration.current) return;
+      setHealth(data);
     } catch (err) {
+      if (!mountedRef.current || generation !== healthRequestGeneration.current) return;
       setHealth({ error: err instanceof Error ? err.message : 'the daemon did not answer' });
     } finally {
-      setHealthLoaded(true);
+      if (mountedRef.current && generation === healthRequestGeneration.current) setHealthLoaded(true);
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchJobs();
     fetchAllSessions();
     fetchHealth();
@@ -589,7 +597,12 @@ export function AutomateView() {
     loadProposals();
   }, [fetchJobs, fetchAllSessions, fetchHealth, fetchExtensions, loadSkills, loadProposals]);
 
-  useEffect(() => () => { ++jobsRequestGeneration.current; }, []);
+  useEffect(() => () => {
+    ++jobsRequestGeneration.current;
+    ++healthRequestGeneration.current;
+    mountedRef.current = false;
+    clearFailuresLock.current = false;
+  }, []);
 
   // Live updates: a real schedule write (create/update/delete/pause/unpause/
   // run start/finish) pushes a `schedule_changed` event over the daemon's
@@ -636,25 +649,46 @@ export function AutomateView() {
     [health, healthLoaded, jobs],
   );
   const clearStaleFailures = useCallback(async () => {
-    const current = healthSummary?.state === 'problems' ? healthSummary.problems.filter(p => p.failureId) : [];
-    if (!current.length || clearFailuresBusy) return;
+    const current = healthSummary?.state === 'problems'
+      ? healthSummary.problems.filter(p => p.failureId).map(p => ({ id: p.id, failure_id: p.failureId! }))
+      : [];
+    if (!current.length || clearFailuresLock.current || !mountedRef.current) return;
+    clearFailuresLock.current = true;
+    // Invalidate an older poll before it can overwrite the result of this click.
+    ++healthRequestGeneration.current;
     setClearFailuresBusy(true);
     setClearFailuresError(null);
+    let acknowledged = 0;
+    let failed = 0;
+    let firstError: string | null = null;
     try {
-      // The server revalidates the whole batch against current completed runs
-      // before writing any acknowledgement, so a newer run survives this click.
-      await apiFetch('/api/job-health/acknowledge', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ failures: current.map(p => ({ id: p.id, failure_id: p.failureId })) }),
-      });
-      await fetchHealth();
-    } catch (err) {
-      setClearFailuresError(err instanceof Error ? err.message : 'Could not save the acknowledgement. Refresh and try again.');
+      // Keep each request bounded. Each chunk is sent once; a failed chunk is
+      // reported and never automatically retried, while later chunks proceed.
+      for (let offset = 0; offset < current.length; offset += 100) {
+        if (!mountedRef.current) break;
+        const failures = current.slice(offset, offset + 100);
+        try {
+          await apiFetch('/api/job-health/acknowledge', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ failures }),
+          });
+          acknowledged += failures.length;
+        } catch (err) {
+          failed += failures.length;
+          firstError ??= err instanceof Error ? err.message : 'the daemon did not accept this batch';
+        }
+      }
+      if (!mountedRef.current) return;
+      setClearFailuresError(failed
+        ? `Acknowledged ${acknowledged} of ${current.length} failures. ${failed} could not be acknowledged${firstError ? `: ${firstError}` : '.'}`
+        : null);
+      // One final read after all successful and failed chunks.
       await fetchHealth();
     } finally {
-      setClearFailuresBusy(false);
+      clearFailuresLock.current = false;
+      if (mountedRef.current) setClearFailuresBusy(false);
     }
-  }, [healthSummary, clearFailuresBusy, fetchHealth]);
+  }, [healthSummary, fetchHealth]);
   const jobIds = useMemo(() => new Set(jobs.map(j => j.id)), [jobs]);
 
   // ── Action state tracking (in-button feedback) ──

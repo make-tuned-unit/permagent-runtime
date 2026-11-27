@@ -18,10 +18,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
+const scheduleEventHarness = vi.hoisted(() => ({ callback: null as (() => void) | null }));
 vi.mock('../../lib/api', async importOriginal => ({
   ...await importOriginal<typeof import('../../lib/api')>(), apiFetch: vi.fn(),
 }));
-vi.mock('../../lib/useScheduleEvents', () => ({ useScheduleEvents: () => {} }));
+vi.mock('../../lib/useScheduleEvents', () => ({ useScheduleEvents: (callback: () => void) => { scheduleEventHarness.callback = callback; } }));
 
 import { AutomateView } from './AutomateView';
 import { apiFetch } from '../../lib/api';
@@ -55,6 +56,10 @@ const runningJob = {
 
 let jobsFixture: unknown[] = [okJob];
 let healthFixture: unknown = { jobs: [{ id: 'digest-mailer', label: 'Digest mailer', cadence: 'weekdays', outcome: 'ok' }] };
+let healthResponses: Array<unknown | Promise<unknown>> = [];
+let postedFailureBatches: Array<Array<{ id: string; failure_id: string }>> = [];
+let acknowledgeHandler: (failures: Array<{ id: string; failure_id: string }>, batch: number) => unknown | Promise<unknown> = async () => ({});
+let healthGetCount = 0;
 
 let container: HTMLDivElement;
 let root: Root;
@@ -62,10 +67,23 @@ beforeEach(() => {
   localStorage.clear();
   jobsFixture = [okJob];
   healthFixture = { jobs: [{ id: 'digest-mailer', label: 'Digest mailer', cadence: 'weekdays', outcome: 'ok' }] };
+  healthResponses = [];
+  postedFailureBatches = [];
+  acknowledgeHandler = async () => ({});
+  healthGetCount = 0;
+  scheduleEventHarness.callback = null;
   useCommandCenter.setState({ loadSkills: async () => {}, loadProposals: async () => {}, skills: [], proposals: [] } as never);
-  vi.mocked(apiFetch).mockReset().mockImplementation((async (url: string) => {
+  vi.mocked(apiFetch).mockReset().mockImplementation((async (url: string, options?: RequestInit) => {
     if (url === '/schedule/list') return { jobs: jobsFixture };
-    if (url === '/api/job-health') return healthFixture;
+    if (url === '/api/job-health') {
+      healthGetCount += 1;
+      return await (healthResponses.shift() ?? healthFixture);
+    }
+    if (url === '/api/job-health/acknowledge') {
+      const body = JSON.parse(String(options?.body ?? '{}')) as { failures: Array<{ id: string; failure_id: string }> };
+      postedFailureBatches.push(body.failures);
+      return await acknowledgeHandler(body.failures, postedFailureBatches.length);
+    }
     if (url.startsWith('/schedule/sessions_recent')) {
       return { sessions: { 'flight-monitor': [{ id: 'run-1', name: 'run', createdAt: '2026-09-20T06:00:00Z', workingDir: '/x', scheduleId: 'flight-monitor', messageCount: 3, totalTokens: null, inputTokens: null, outputTokens: null }] } };
     }
@@ -84,10 +102,16 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); localStorage.clear(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); localStorage.clear(); scheduleEventHarness.callback = null; });
 
 async function settle() {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
 }
 
 it('A6: mounts the job-health strip and reads it from /api/job-health', async () => {
@@ -126,6 +150,81 @@ it('A6: a daemon that will not answer /api/job-health reads "unknown", not green
   await settle();
   const strip = container.querySelector('[data-testid="job-health-strip"]')!;
   expect(strip.getAttribute('data-state')).toBe('unknown');
+});
+
+it('clears more than 100 snapshot incidents in bounded chunks, reports partial success, and does not retry', async () => {
+  const count = 101;
+  const incidents = Array.from({ length: count }, (_, index) => {
+    const id = `failed-${index}`;
+    const failure_id = index.toString(16).padStart(64, '0');
+    return { id, failure_id, label: id, cadence: 'daily', outcome: 'failed' as const, failure_streak: 1 };
+  });
+  jobsFixture = incidents.map(incident => ({ ...failingJob, id: incident.id, display_name: incident.label }));
+  healthFixture = { all_green: false, jobs: incidents };
+  healthResponses = [healthFixture, {
+    all_green: false,
+    jobs: incidents,
+    acknowledged_failures: incidents.slice(0, 100).map(({ id, failure_id }) => ({ id, failure_id })),
+  }];
+  acknowledgeHandler = async (_batch, number) => {
+    if (number === 2) throw new Error('409: one failure changed');
+    return {};
+  };
+
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  expect(container.querySelectorAll('[data-testid="job-health-problem"]')).toHaveLength(count);
+  const clear = container.querySelector('[data-testid="clear-stale-failures"]') as HTMLButtonElement;
+  await act(async () => { clear.click(); await Promise.resolve(); });
+  await settle();
+
+  expect(postedFailureBatches.map(batch => batch.length)).toEqual([100, 1]);
+  expect(healthGetCount).toBe(2); // initial read plus one post-batch refresh
+  expect(container.textContent).toContain('Acknowledged 100 of 101 failures. 1 could not be acknowledged');
+  expect(container.querySelectorAll('[data-testid="job-health-problem"]')).toHaveLength(1);
+});
+
+it('ignores an older health poll that resolves after a clear click and its final refresh', async () => {
+  jobsFixture = [failingJob];
+  const failureId = 'f'.repeat(64);
+  const failingDigest = { all_green: false, jobs: [{ id: 'flight-monitor', label: 'Flight monitor', cadence: 'daily', outcome: 'failed', last_run: failingJob.last_run, failure_id: failureId }] };
+  const delayedOldRead = deferred<unknown>();
+  healthResponses = [failingDigest, delayedOldRead.promise, {
+    ...failingDigest, acknowledged_failures: [{ id: 'flight-monitor', failure_id: failureId }],
+  }];
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+
+  await act(async () => { scheduleEventHarness.callback?.(); });
+  await settle();
+  expect(healthGetCount).toBe(2);
+  await act(async () => { (container.querySelector('[data-testid="clear-stale-failures"]') as HTMLButtonElement).click(); await Promise.resolve(); });
+  await settle();
+  expect(container.querySelector('[data-testid="job-health-strip"]')?.getAttribute('data-state')).toBe('acknowledged');
+
+  await act(async () => { delayedOldRead.resolve(failingDigest); await Promise.resolve(); });
+  await settle();
+  expect(container.querySelector('[data-testid="job-health-strip"]')?.getAttribute('data-state')).toBe('acknowledged');
+  expect(healthGetCount).toBe(3);
+});
+
+it('does not issue a refresh or update the strip when an acknowledgement request finishes after unmount', async () => {
+  jobsFixture = [failingJob];
+  const failureId = 'e'.repeat(64);
+  healthFixture = { all_green: false, jobs: [{ id: 'flight-monitor', label: 'Flight monitor', cadence: 'daily', outcome: 'failed', failure_id: failureId }] };
+  const delayedPost = deferred<unknown>();
+  acknowledgeHandler = () => delayedPost.promise;
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  await act(async () => { (container.querySelector('[data-testid="clear-stale-failures"]') as HTMLButtonElement).click(); await Promise.resolve(); });
+  expect(postedFailureBatches).toHaveLength(1);
+
+  act(() => root.unmount());
+  root = createRoot(container);
+  await act(async () => { delayedPost.resolve({}); await Promise.resolve(); });
+  await settle();
+  expect(healthGetCount).toBe(1);
+  expect(container.querySelector('[data-testid="job-health-strip"]')).toBeNull();
 });
 
 it('selects actual views without losing their collections or issuing writes', async () => {

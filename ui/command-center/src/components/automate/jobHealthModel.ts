@@ -69,6 +69,7 @@ export type HealthSummary =
   | { state: 'unknown'; message: string }
   | { state: 'paused'; message: string }
   | { state: 'acknowledged'; message: string }
+  | { state: 'unresolved'; message: string }
   | { state: 'ok'; message: string; total: number }
   | { state: 'problems'; message: string; problems: HealthProblem[] };
 
@@ -88,6 +89,7 @@ export function summarizeHealth(
   const problems: HealthProblem[] = [];
   const seen = new Set<string>();
   const acknowledged = new Set((digest?.acknowledged_failures ?? []).map(a => `${a.id}\u001f${a.failure_id}`));
+  let acknowledgedCurrentCount = 0;
 
   // Wedged runs come from the live list; the digest has no "in flight" column.
   for (const s of schedules) {
@@ -109,7 +111,10 @@ export function summarizeHealth(
         if (schedule && lastFailure(schedule).kind === 'historical') continue;
         const streak = row.failure_streak ?? 0;
         const failureId = row.failure_id ?? undefined;
-        if (failureId && acknowledged.has(`${row.id}\u001f${failureId}`)) continue;
+        if (failureId && acknowledged.has(`${row.id}\u001f${failureId}`)) {
+          acknowledgedCurrentCount += 1;
+          continue;
+        }
         problems.push({ id: row.id, label, kind: 'failing', reason: streak > 1 ? `failed ${streak} times in a row` : 'last run failed', failureId });
       } else if (row.outcome === 'missed') {
         problems.push({ id: row.id, label, kind: 'missed', reason: 'missed its last window' });
@@ -142,9 +147,13 @@ export function summarizeHealth(
     };
   }
   if (digest!.all_green === false) {
+    const pausedCount = schedules.filter(s => s.paused && !s.currently_running).length;
+    const pausedText = pausedCount ? `; ${pausedCount} schedule${pausedCount === 1 ? '' : 's'} paused` : '';
     return {
-      state: 'acknowledged',
-      message: `Failures acknowledged; the digest still reports unresolved job-health issues${paused.length ? `; ${paused.length} schedule${paused.length === 1 ? '' : 's'} paused` : ''}.`,
+      state: acknowledgedCurrentCount ? 'acknowledged' : 'unresolved',
+      message: acknowledgedCurrentCount
+        ? `${acknowledgedCurrentCount} completed failure${acknowledgedCurrentCount === 1 ? '' : 's'} acknowledged; the digest still reports unhealthy job state${pausedText}.`
+        : `The digest still reports unhealthy job state${pausedText}; no current incident is eligible to clear.`,
     };
   }
   const total = digest!.jobs!.filter(j => j.outcome !== 'off').length;
