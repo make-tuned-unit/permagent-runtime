@@ -132,6 +132,7 @@ function Row({ onActivate, label, children }: { onActivate?: () => void; label?:
 }
 
 const ellipsis: CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 };
+const formatWatcherDate = (value: string) => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value));
 
 export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   const { data, insights, ownerName, agentName, spend, onOpenSession, onOpenGoal, onChat } = props;
@@ -140,6 +141,14 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
   const first = useFirstReveal();
   const hour = props.hour ?? new Date().getHours();
   const now = props.now ?? Date.now();
+  const rawWatcherLatest = insights?.watcherInsight?.latest ?? null;
+  const candidateTimestamp = rawWatcherLatest ? new Date(rawWatcherLatest.createdAt) : null;
+  const timestampIsValid = candidateTimestamp !== null && Number.isFinite(candidateTimestamp.getTime())
+    && candidateTimestamp.getTime() <= now;
+  const watcherLatest = timestampIsValid ? rawWatcherLatest : null;
+  const watcherInvalid = rawWatcherLatest !== null && !timestampIsValid;
+  const watcherIsToday = candidateTimestamp !== null && timestampIsValid
+    && candidateTimestamp.toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10);
   const input: BriefingInput = useMemo(() => ({ data, insights, agentName }), [data, insights, agentName]);
   const facts = briefingFacts(input);
   const decision = props.decision ?? null;
@@ -196,22 +205,35 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
             <strong style={{ fontFamily: font.display, fontSize: textSize.body, color: colors.text }}>The Watcher</strong>
             <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Daily insight</span>
           </div>
-          {watcherInsightFailed ? (
+          {watcherInvalid ? (
             <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
-              Couldn’t load today’s Watcher insight.
+              Couldn’t verify the latest Watcher insight timestamp.
             </p>
-          ) : insights?.watcherInsight?.isToday && insights.watcherInsight.latest ? (
+          ) : watcherInsightFailed ? (
+            <>
+              <p data-testid="home-watcher-error" role="status" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                {watcherLatest
+                  ? `Couldn’t refresh today’s Watcher insight. Showing the last confirmed observation from ${formatWatcherDate(watcherLatest.createdAt)}.`
+                  : 'Couldn’t load today’s Watcher insight. No confirmed observation is available.'}
+              </p>
+              {watcherLatest && (
+                <p data-testid="home-watcher-stale-text" style={{ margin: `${space.xs}px 0 0`, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
+                  {watcherLatest.text}
+                </p>
+              )}
+            </>
+          ) : watcherIsToday && watcherLatest ? (
             <>
               <p data-testid="home-watcher-text" style={{ margin: `0 0 ${space.xs}px`, fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5, color: colors.text }}>
-                {insights.watcherInsight.latest.text}
+                {watcherLatest.text}
               </p>
               <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
-                {insights.watcherInsight.latest.projectName} · {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(insights.watcherInsight.latest.createdAt))}
+                {watcherLatest.projectName} · {formatWatcherDate(watcherLatest.createdAt)}
               </div>
             </>
-          ) : insights?.watcherInsight?.latest ? (
+          ) : watcherLatest ? (
             <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
-              No new insight today. Last insight: {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(insights.watcherInsight.latest.createdAt))}.
+              No new insight today. Last insight: {formatWatcherDate(watcherLatest.createdAt)}.
             </p>
           ) : (
             <p data-testid="home-watcher-quiet" style={{ margin: 0, fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5, color: colors.textMuted }}>
@@ -330,8 +352,8 @@ export function useHeroEvidence(brief: DecisionBrief | null): { evidence: HeroEv
 
 /** The wired block: owns the reads the view needs beyond `/api/dashboard`. */
 export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data: DashboardData; failing?: boolean; lastOkAt?: number | null }) {
-  const { data: rawInsights, error: insightsFailed } = useDashboardInsights();
-  const watcherUnavailable = insightsFailed || (rawInsights !== null && !rawInsights?.watcherInsight);
+  const { data: rawInsights, refreshError: insightsFailed, watcherUnavailable } = useDashboardInsights();
+  const watcherFailed = insightsFailed || watcherUnavailable;
   const insights = usableInsights(rawInsights);
   const { data: owner } = useOwner();
   const { data: persona } = usePersona();
@@ -399,7 +421,7 @@ export function HomeAgentTop({ data, failing = false, lastOkAt = null }: { data:
     <HomeAgentTopView
       data={data}
       insights={insights}
-      watcherInsightFailed={watcherUnavailable}
+      watcherInsightFailed={watcherFailed}
       ownerName={owner?.linked_person_name ?? owner?.display_name ?? null}
       agentName={agentName}
       spend={spend}

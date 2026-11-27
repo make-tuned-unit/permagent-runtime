@@ -86,7 +86,7 @@ export interface DashboardInsights {
   stalledPatterns: StalledCluster[];
   projectHealthGrid: ProjectHealthRow[];
   /** Missing on older daemons; the UI treats that as unavailable, never as an empty day. */
-  watcherInsight?: HomeWatcherInsight;
+  watcherInsight?: HomeWatcherInsight | null;
 }
 
 const POLL_MS = 30_000;
@@ -95,6 +95,8 @@ export function useDashboardInsights() {
   const [data, setData] = useState<DashboardInsights | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
+  const [watcherUnavailable, setWatcherUnavailable] = useState(false);
+  const lastWatcherInsight = useRef<HomeWatcherInsight | null>(null);
   const generation = useRef(0);
 
   const fetchInsights = useCallback(async () => {
@@ -102,11 +104,21 @@ export function useDashboardInsights() {
     try {
       const result = await apiFetch<DashboardInsights>('/api/dashboard/insights');
       if (gen !== generation.current) return;
-      setData(result);
+      if (result.watcherInsight) {
+        lastWatcherInsight.current = result.watcherInsight;
+        setWatcherUnavailable(false);
+        setData(result);
+      } else {
+        // Older daemons and a failed project-store read omit the field. Keep
+        // the last confirmed observation so Home can label it as stale.
+        setWatcherUnavailable(true);
+        setData({ ...result, watcherInsight: lastWatcherInsight.current });
+      }
       setError(false);
     } catch {
       if (gen !== generation.current) return;
       setError(true);
+      setWatcherUnavailable(true);
     }
     if (gen === generation.current) setLoading(false);
   }, []);
@@ -117,5 +129,7 @@ export function useDashboardInsights() {
     return () => { clearInterval(id); ++generation.current; };
   }, [fetchInsights]);
 
-  return { data, loading, error: error && data === null, refresh: fetchInsights };
+  // Preserve the existing `error` contract for dashboard cards. Home also
+  // consumes `refreshError` so it can label cached observations as stale.
+  return { data, loading, error: error && data === null, refreshError: error, watcherUnavailable, refresh: fetchInsights };
 }

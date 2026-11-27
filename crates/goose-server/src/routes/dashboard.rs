@@ -692,8 +692,9 @@ fn parse_rfc3339_or_now(s: &str) -> DateTime<Utc> {
 /// triggering another model call or duplicating storage.
 fn home_watcher_insight(
     projects: &[permagent::projects::Project],
-    today: &str,
+    now: DateTime<Utc>,
 ) -> serde_json::Value {
+    let now_utc = &now;
     let latest = projects
         .iter()
         .flat_map(|project| {
@@ -709,14 +710,17 @@ fn home_watcher_insight(
                     if text.is_empty() {
                         return None;
                     }
-                    Some((created_at, project, text))
+                    let timestamp = DateTime::parse_from_rfc3339(created_at)
+                        .ok()?
+                        .with_timezone(&Utc);
+                    (timestamp <= *now_utc).then_some((timestamp, created_at, project, text))
                 })
         })
-        .max_by(|a, b| a.0.cmp(b.0));
+        .max_by(|a, b| a.0.cmp(&b.0));
 
     match latest {
-        Some((created_at, project, text)) => serde_json::json!({
-            "isToday": created_at.starts_with(today),
+        Some((timestamp, created_at, project, text)) => serde_json::json!({
+            "isToday": timestamp.date_naive() == now.date_naive(),
             "latest": {
                 "text": text,
                 "projectId": project.id,
@@ -726,6 +730,14 @@ fn home_watcher_insight(
         }),
         None => serde_json::json!({ "isToday": false, "latest": null }),
     }
+}
+
+fn watcher_metadata_rows_are_valid(rows: &[String]) -> bool {
+    rows.iter().all(|raw| {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .map(|value| value.is_object())
+            .unwrap_or(false)
+    })
 }
 
 async fn get_insights(
@@ -767,9 +779,18 @@ async fn get_insights(
         })
         .collect();
 
-    let projects_raw = permagent::projects::list_projects(&pool, None)
-        .await
-        .map_err(crate::routes::errors::ErrorResponse::internal)?;
+    let projects_result = permagent::projects::list_projects(&pool, None).await;
+    let watcher_project_read_failed = projects_result.is_err();
+    let projects_raw = projects_result.unwrap_or_default();
+    let watcher_metadata_valid = if watcher_project_read_failed {
+        false
+    } else {
+        sqlx::query_scalar::<_, String>("SELECT metadata_json FROM projects WHERE status = 'active'")
+            .fetch_all(&pool)
+            .await
+            .map(|rows| watcher_metadata_rows_are_valid(&rows))
+            .unwrap_or(false)
+    };
     let projects: Vec<permagent::dashboard_insights::ProjectFact> = projects_raw
         .iter()
         .map(|p| permagent::dashboard_insights::ProjectFact {
@@ -836,7 +857,7 @@ async fn get_insights(
         sessions_today,
     );
     let stalled_patterns = permagent::dashboard_insights::find_stalled_patterns(&goals);
-    let watcher_insight = home_watcher_insight(&projects_raw, &now.format("%Y-%m-%d").to_string());
+    let watcher_insight = home_watcher_insight(&projects_raw, now);
 
     // project_health_grid: one row per project, with a plain-words reason for
     // a non-"active" status (coordinator, Phase-1 presentation pass) and a
@@ -890,7 +911,7 @@ async fn get_insights(
         "fleetKpis": fleet_kpis,
         "stalledPatterns": stalled_patterns,
         "projectHealthGrid": grid,
-        "watcherInsight": watcher_insight,
+        "watcherInsight": if !watcher_metadata_valid { serde_json::Value::Null } else { watcher_insight },
     })))
 }
 
@@ -909,6 +930,8 @@ pub fn routes(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use super::{home_watcher_insight, watcher_metadata_rows_are_valid, DateTime, Utc};
+
     fn project(
         id: &str,
         name: &str,
@@ -952,14 +975,45 @@ mod tests {
                 ]}),
             ),
         ];
-        let result = home_watcher_insight(&projects, "2026-11-27");
+        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let result = home_watcher_insight(&projects, now);
         assert_eq!(result["isToday"], false);
         assert_eq!(result["latest"]["text"], "newest");
         assert_eq!(result["latest"]["projectName"], "Beta");
         assert_eq!(
-            home_watcher_insight(&[], "2026-11-27")["latest"],
+            home_watcher_insight(&[], now)["latest"],
             serde_json::Value::Null
         );
+    }
+
+    #[test]
+    fn home_watcher_ignores_malformed_and_future_rows_and_normalizes_offsets() {
+        let projects = vec![project(
+            "p",
+            "Project",
+            serde_json::json!({"watcher_insights": [
+                {"text":"offset today", "created_at":"2026-11-27T14:00:00+03:00"},
+                {"text":"future", "created_at":"2026-11-27T12:01:00Z"},
+                {"text":"malformed", "created_at":"tomorrow-ish"},
+                {"text":"", "created_at":"2026-11-27T11:59:00Z"}
+            ]}),
+        )];
+        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let result = home_watcher_insight(&projects, now);
+        assert_eq!(result["isToday"], true);
+        assert_eq!(result["latest"]["text"], "offset today");
+        assert_eq!(home_watcher_insight(&[], now)["latest"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn malformed_or_scalar_project_metadata_marks_watcher_unavailable() {
+        assert!(!watcher_metadata_rows_are_valid(&["not json".to_string()]));
+        assert!(!watcher_metadata_rows_are_valid(&["[]".to_string()]));
+        assert!(watcher_metadata_rows_are_valid(&["{}".to_string()]));
     }
 
     fn summary(
