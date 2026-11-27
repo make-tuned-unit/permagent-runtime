@@ -48,6 +48,21 @@ pub struct RunItem {
 #[derive(Serialize)]
 pub struct RunsResponse {
     pub runs: Vec<RunItem>,
+    /// Freshness for the session activity reader. Older clients can ignore this
+    /// field; older responses without it are treated as fully available by UI.
+    pub sources: RunSources,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceFreshness {
+    Fresh,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+pub struct RunSources {
+    pub sessions: SourceFreshness,
 }
 
 async fn list_runs(State(state): State<Arc<AppState>>) -> Json<RunsResponse> {
@@ -123,33 +138,44 @@ async fn list_runs(State(state): State<Arc<AppState>>) -> Json<RunsResponse> {
     let sessions = state
         .session_manager()
         .list_session_activity_summaries()
-        .await
-        .unwrap_or_default();
-    for s in sessions.iter().filter(|s| {
-        s.updated_at >= two_min_ago
-            && matches!(s.session_type, SessionType::User | SessionType::Scheduled)
-    }) {
-        let name = if s.name.is_empty() || s.name == "New Chat" {
-            format!("Session {}", s.id.get(..8).unwrap_or(&s.id))
-        } else {
-            s.name.clone()
-        };
-        runs.push(RunItem {
-            kind: "session",
-            id: s.id.clone(),
-            name,
-            status: "working",
-            detail: None,
-            last_activity: Some(s.updated_at.to_rfc3339()),
-            started_at: Some(s.created_at.to_rfc3339()),
-            interruptible: false,
-            paused: false,
-            last_error: None,
-            consecutive_failures: 0,
-        });
+        .await;
+    let sessions_available = sessions.is_ok();
+    if let Ok(sessions) = sessions {
+        for s in sessions.iter().filter(|s| {
+            s.updated_at >= two_min_ago
+                && matches!(s.session_type, SessionType::User | SessionType::Scheduled)
+        }) {
+            let name = if s.name.is_empty() || s.name == "New Chat" {
+                format!("Session {}", s.id.get(..8).unwrap_or(&s.id))
+            } else {
+                s.name.clone()
+            };
+            runs.push(RunItem {
+                kind: "session",
+                id: s.id.clone(),
+                name,
+                status: "working",
+                detail: None,
+                last_activity: Some(s.updated_at.to_rfc3339()),
+                started_at: Some(s.created_at.to_rfc3339()),
+                interruptible: false,
+                paused: false,
+                last_error: None,
+                consecutive_failures: 0,
+            });
+        }
     }
 
-    Json(RunsResponse { runs })
+    Json(RunsResponse {
+        runs,
+        sources: RunSources {
+            sessions: if sessions_available {
+                SourceFreshness::Fresh
+            } else {
+                SourceFreshness::Unavailable
+            },
+        },
+    })
 }
 
 /// The roster label for a scheduled job.
@@ -223,6 +249,22 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_reader_freshness_is_explicit_and_contains_no_error_details() {
+        let fresh = serde_json::to_value(RunSources {
+            sessions: SourceFreshness::Fresh,
+        })
+        .expect("freshness serializes");
+        assert_eq!(fresh["sessions"], "fresh");
+
+        let unavailable = serde_json::to_value(RunSources {
+            sessions: SourceFreshness::Unavailable,
+        })
+        .expect("freshness serializes");
+        assert_eq!(unavailable["sessions"], "unavailable");
+        assert_eq!(unavailable.as_object().map(|value| value.len()), Some(1));
+    }
 
     fn failed_job(failures: u32, error: &str) -> permagent::scheduler::ScheduledJob {
         permagent::scheduler::ScheduledJob {
