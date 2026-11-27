@@ -158,6 +158,43 @@ describe('RunRoster rows', () => {
     expect(container.textContent).not.toContain("Couldn't load activity.");
   });
 
+  it('keeps known rows and explains partial activity when sessions are unavailable', async () => {
+    apiFetch.mockResolvedValueOnce({
+      runs: [{ kind: 'worker', id: 'librarian', name: 'Librarian', status: 'idle', detail: null, last_activity: null, started_at: null, interruptible: false }],
+      sources: { sessions: 'unavailable' },
+    });
+    await mount();
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('sessions unavailable');
+    expect(container.textContent).toContain('Librarian');
+    expect(container.textContent).toContain('Session activity is unavailable.');
+    expect(container.textContent).not.toContain('all resting');
+    expect(container.textContent).not.toContain('database');
+  });
+
+  it('shows active known schedules and keeps their detail action during partial activity', async () => {
+    const onOpenSchedule = vi.fn();
+    apiFetch.mockResolvedValueOnce({
+      runs: [{ kind: 'schedule', id: 'morning-brief', name: 'Morning brief', status: 'working', detail: null, last_activity: null, started_at: new Date().toISOString(), interruptible: false }],
+      sources: { sessions: 'unavailable' },
+    });
+    await act(async () => { root.render(<RunRoster schedules={SCHEDULES} onOpenSchedule={onOpenSchedule} />); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('1 active · sessions unavailable');
+    expect(container.textContent).toContain('Session activity is unavailable.');
+    act(() => { (container.querySelector('[aria-label="Open details for Morning brief"]') as HTMLElement).click(); });
+    expect(onOpenSchedule).toHaveBeenCalledWith('morning-brief');
+  });
+
+  it('clears partial status after Retry recovers the session reader', async () => {
+    apiFetch.mockResolvedValueOnce({ runs: [], sources: { sessions: 'unavailable' } })
+      .mockResolvedValueOnce({ runs: [], sources: { sessions: 'fresh' } });
+    await mount();
+    expect(container.querySelector('[data-testid="run-roster-partial"]')).toBeTruthy();
+    await act(async () => { (Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Retry') as HTMLButtonElement).click(); });
+    expect(container.querySelector('[data-testid="run-roster-partial"]')).toBeNull();
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('all resting');
+  });
+
   it('does not let an older failed poll replace a newer successful activity response', async () => {
     const oldRead = deferred<{ runs: RosterRunItem[] }>();
     apiFetch.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce({ runs: [{

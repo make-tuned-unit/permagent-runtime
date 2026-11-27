@@ -28,6 +28,10 @@ import { Tooltip } from '../common/Tooltip';
 import { reconcileRosterRuns, rosterDetail, rosterProblem, type RosterRunItem, type RosterScheduleFacts } from './runRosterModel';
 
 type RunItem = RosterRunItem;
+type RunsResponse = {
+  runs?: RunItem[];
+  sources?: { sessions?: 'fresh' | 'unavailable' };
+};
 
 const KIND_LABEL: Record<RunItem['kind'], string> = {
   worker: 'Worker',
@@ -56,6 +60,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
   );
   const openAgentSettings = useCommandCenter(s => s.openAgentSettings);
   const [runs, setRuns] = useState<RunItem[]>([]);
+  const [sessionsAvailable, setSessionsAvailable] = useState(true);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const requestGeneration = useRef(0);
   const mountedRef = useRef(false);
@@ -63,9 +68,11 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
   const load = useCallback(async () => {
     const generation = ++requestGeneration.current;
     try {
-      const r = await apiFetch<{ runs: RunItem[] }>('/api/runs');
+      const r = await apiFetch<RunsResponse>('/api/runs');
       if (!mountedRef.current || generation !== requestGeneration.current) return true;
       setRuns(Array.isArray(r.runs) ? r.runs : []);
+      // Older servers omit source metadata; preserve their historical meaning.
+      setSessionsAvailable(r.sources?.sessions !== 'unavailable');
       setStatus('ready');
       return true;
     } catch {
@@ -150,9 +157,11 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
     ? (activeCount > 0 ? `${activeCount} active` : 'checking activity…')
     : status === 'error'
       ? (activeCount > 0 ? `${activeCount} active · last update failed` : 'activity unavailable')
-      : activeCount > 0 ? `${activeCount} active` : 'all resting';
+      : activeCount > 0
+        ? `${activeCount} active${sessionsAvailable ? '' : ' · sessions unavailable'}`
+        : sessionsAvailable ? 'all resting' : 'sessions unavailable';
 
-  if (activeOnly && status === 'ready' && sorted.length === 0 && !stopError) return null;
+  if (activeOnly && status === 'ready' && sessionsAvailable && sorted.length === 0 && !stopError) return null;
 
   return (
     <div
@@ -205,7 +214,19 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
         </div>
       )}
 
-      {status === 'ready' && sorted.length === 0 && (
+      {status !== 'loading' && !sessionsAvailable && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: sorted.length ? space.md : 0 }}>
+          <span data-testid="run-roster-partial" style={{ fontSize: textSize.caption, color: colors.warning, fontFamily: font.body }}>
+            Session activity is unavailable. Showing workers and schedules{status === 'error' ? ' from the last successful read' : ''}.
+          </span>
+          <Button size="legacy" colors={colors} variant="bare" onClick={load} style={{
+            '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0',
+            '--pa-btn-weight': 600, fontFamily: font.body, fontSize: textSize.micro,
+          } as CSSProperties}>Retry</Button>
+        </div>
+      )}
+
+      {status === 'ready' && sessionsAvailable && sorted.length === 0 && (
         <div style={{ fontSize: textSize.caption, color: colors.textDim, fontFamily: font.body, lineHeight: 1.5 }}>
           Nothing running — your workers rest until their next tick.
         </div>
