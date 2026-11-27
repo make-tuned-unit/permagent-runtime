@@ -28,6 +28,7 @@ vi.mock('./lib/store', () => {
     loadSessionMessages: mocks.loadSessionMessages, connectSession: mocks.connectSession,
     setAgentName: mocks.setAgentName,
     setPendingSettingsSection: vi.fn(), setActivePanel: vi.fn(),
+    getChatSessionSelectionEpoch: () => 0,
   });
   const useCommandCenter = Object.assign(
     (selector: (value: typeof state) => unknown) => selector(state),

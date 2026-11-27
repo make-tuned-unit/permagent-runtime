@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   loadProviders: vi.fn(),
   loadSessions: vi.fn(),
   switchToSession: vi.fn(),
+  selectionEpoch: 0,
 }));
 
 vi.mock('../../lib/store', () => {
@@ -39,6 +40,7 @@ vi.mock('../../lib/store', () => {
     loadSessions: mocks.loadSessions,
     switchToSession: mocks.switchToSession,
     chatSessionId: null,
+    getChatSessionSelectionEpoch: () => mocks.selectionEpoch,
   };
   const useCommandCenter = Object.assign(
     (selector: (value: typeof state) => unknown) => selector(state),
@@ -71,7 +73,9 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
-  Object.values(mocks).forEach(mock => mock.mockReset());
+  Object.values(mocks).filter((value): value is ReturnType<typeof vi.fn> => typeof value === 'function')
+    .forEach(mock => mock.mockReset());
+  mocks.selectionEpoch = 0;
   mocks.getIdentity.mockRejectedValue(new Error('offline'));
   mocks.loadProviders.mockResolvedValue(undefined);
   container = document.createElement('div');
@@ -119,6 +123,23 @@ it('does not connect A when selection changes to B during history loading', asyn
   useCommandCenter.getState().chatSessionId = 'session-B';
   await act(async () => pendingHistory.resolve());
   expect(mocks.connectSession).not.toHaveBeenCalled();
+});
+
+it('does not repeat B history loading or connection after a pending mount resolver returns B', async () => {
+  const pendingSession = deferred<string>();
+  mocks.ensureSession.mockReturnValue(pendingSession.promise);
+  await act(async () => root.render(<ChatView />));
+  // Model the explicit session picker completing its own load/connect while
+  // the mount-time resolver is still pending.
+  mocks.selectionEpoch += 1;
+  useCommandCenter.getState().chatSessionId = 'session-B';
+  mocks.loadSessionMessages('session-B');
+  mocks.connectSession('session-B');
+  await act(async () => pendingSession.resolve('session-B'));
+  expect(mocks.loadSessionMessages).toHaveBeenCalledTimes(1);
+  expect(mocks.loadSessionMessages).toHaveBeenCalledWith('session-B');
+  expect(mocks.connectSession).toHaveBeenCalledTimes(1);
+  expect(mocks.connectSession).toHaveBeenCalledWith('session-B');
 });
 
 it('renders the shared session picker in the docked chat header', async () => {
