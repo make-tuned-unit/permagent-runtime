@@ -1,10 +1,12 @@
 {
   "identifier": "henry-float",
-  "description": "Floating Henry widget: drag and window-move events only. No fs, shell, webview or window creation.",
+  "description": "Floating Henry widget: drag, window move, position and scale lookup only. No fs, shell, webview or window creation.",
   "windows": ["henry-float"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "core:window:allow-scale-factor",
+    "core:window:allow-outer-position"
   ]
 }
