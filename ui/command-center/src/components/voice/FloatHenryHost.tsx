@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import {
-  FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, getFloatMode, loadFloatPos, shouldFloat, observesWorldForVoiceSession, setFloatMode, type FloatMode,
+  FLOAT_LABEL, FLOAT_WINDOW, createFloatWindowController, getFloatMode, loadFloatPos, placeFloatWindow, shouldFloat, observesWorldForVoiceSession, setFloatMode, type FloatMode,
 } from '../../lib/floatHenry';
 import { consumeFloatChat, consumeFloatPin, consumeFloatUnpin, consumeFloatReady } from '../../lib/voiceHandoff';
 import { setFloatActive, useWorldSurfaceVisible } from '../../lib/floatHenryState';
@@ -21,36 +21,28 @@ async function openWidget(): Promise<void> {
     if (mountedReadyToken) return;
     await existing.close().catch(() => undefined);
   }
-  let pos = loadFloatPos();
+  const savedPos = loadFloatPos();
   const { getCurrentWindow } = await import('@tauri-apps/api/window');
-  if (!pos) {
-    // First time: bottom-right of the main window, where the in-app orb was.
-    const w = getCurrentWindow();
-    const [p, s, f] = await Promise.all([w.outerPosition(), w.outerSize(), w.scaleFactor()]);
-    pos = { x: p.x + s.width - (FLOAT_WINDOW.width + 40) * f, y: p.y + s.height - (FLOAT_WINDOW.height + 40) * f };
-  }
-  const f = await getCurrentWindow().scaleFactor();
-  // A remembered point may belong to a monitor that was disconnected. Put Henry
-  // back on a currently attached display rather than creating an off-screen pet.
-  if (pos) {
-    const { availableMonitors } = await import('@tauri-apps/api/window');
-    const monitors = await availableMonitors().catch(() => []);
-    const fits = monitors.some(m => pos!.x >= m.position.x && pos!.y >= m.position.y &&
-      pos!.x + FLOAT_WINDOW.width * f <= m.position.x + m.size.width &&
-      pos!.y + FLOAT_WINDOW.height * f <= m.position.y + m.size.height);
-    if (monitors.length && !fits) {
-      const m = monitors[0];
-      pos = { x: m.position.x + m.size.width - (FLOAT_WINDOW.width + 32) * f, y: m.position.y + m.size.height - (FLOAT_WINDOW.height + 32) * f };
-    }
-  }
+  const w = getCurrentWindow();
+  const { availableMonitors, currentMonitor } = await import('@tauri-apps/api/window');
+  const [monitors, activeMonitor, p, s, f] = await Promise.all([
+    availableMonitors().catch(() => []), currentMonitor().catch(() => null),
+    w.outerPosition(), w.outerSize(), w.scaleFactor(),
+  ]);
+  // Window builders take logical desktop coordinates. Preserve the old
+  // first-open placement near the main window, but clamp it to the active
+  // display's work area before creating the hidden, non-activating widget.
+  const initialLogical = { x: p.x / f + s.width / f - (FLOAT_WINDOW.width + 40), y: p.y / f + s.height / f - (FLOAT_WINDOW.height + 40) };
+  const placement = placeFloatWindow(savedPos, monitors, activeMonitor, FLOAT_WINDOW.width, FLOAT_WINDOW.height, initialLogical);
+  const pos = placement ?? initialLogical;
   const readyToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const win = new WebviewWindow(FLOAT_LABEL, {
     url: `index.html?view=float&readyToken=${encodeURIComponent(readyToken)}`,
     title: 'Henry',
     ...FLOAT_WINDOW,
-    // Options take logical points; the remembered position is physical.
-    x: Math.round(pos.x / f),
-    y: Math.round(pos.y / f),
+    // Options take logical desktop points; persisted positions are physical.
+    x: pos.x,
+    y: pos.y,
   });
   await new Promise<void>((resolve, reject) => {
     void win.once('tauri://created', () => resolve());

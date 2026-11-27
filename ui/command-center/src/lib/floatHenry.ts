@@ -121,15 +121,109 @@ export function createFloatWindowController(ops: { open: () => Promise<void>; cl
 }
 
 // ── Position memory ─────────────────────────────────────────────────────────
-export interface FloatPos { x: number; y: number }
+export interface FloatPos { x: number; y: number; scaleFactor?: number }
+/** Shape returned by Tauri's availableMonitors(). Coordinates and sizes are physical pixels. */
+export interface FloatMonitor {
+  position: { x: number; y: number };
+  size: { width: number; height: number };
+  workArea: { position: { x: number; y: number }; size: { width: number; height: number } };
+  scaleFactor: number;
+}
+export interface FloatPlacement { x: number; y: number; monitor: FloatMonitor }
+
+/**
+ * Tauri's window builder accepts logical desktop coordinates, while moved
+ * events and monitor rectangles are physical. On macOS each monitor reports
+ * physical geometry at its own backing scale, so convert each candidate with
+ * that monitor's factor before comparing global desktop coordinates.
+ */
+export function placeFloatWindow(
+  savedPhysical: FloatPos | null,
+  monitors: readonly FloatMonitor[],
+  activeMonitor: FloatMonitor | null,
+  width = FLOAT_WINDOW.width,
+  height = FLOAT_WINDOW.height,
+  initialLogical?: FloatPos,
+): FloatPlacement | null {
+  if (!monitors.length) return null;
+  const logicalRect = (m: FloatMonitor, rect = { position: m.position, size: m.size }) => ({
+    x: rect.position.x / m.scaleFactor,
+    y: rect.position.y / m.scaleFactor,
+    width: rect.size.width / m.scaleFactor,
+    height: rect.size.height / m.scaleFactor,
+  });
+  const savedMatches = savedPhysical
+    ? monitors.filter(m => {
+      if (!(m.scaleFactor > 0)) return false;
+      if (savedPhysical.scaleFactor && Math.abs(m.scaleFactor - savedPhysical.scaleFactor) > 0.001) return false;
+      const r = logicalRect(m);
+      const x = savedPhysical.x / m.scaleFactor;
+      const y = savedPhysical.y / m.scaleFactor;
+      return x < r.x + r.width && x + width > r.x && y < r.y + r.height && y + height > r.y;
+    })
+    : undefined;
+  let target = savedMatches?.[0];
+  // If a saved point no longer has a display, or is wholly off-screen, use
+  // the active main window's display first. This also handles old positions
+  // from unplugged monitors. Fall back to the runtime's first monitor only if
+  // the current main window has no monitor association.
+  // Legacy records lack a scale factor. If their physical point is ambiguous
+  // across overlapping per-display pixel coordinate spaces, prefer the main
+  // window's current display when it is one of the plausible matches.
+  if (savedPhysical && !savedPhysical.scaleFactor && (savedMatches?.length ?? 0) > 1) {
+    const activeMatch = activeMonitor && savedMatches?.find(m => m.position.x === activeMonitor.position.x && m.position.y === activeMonitor.position.y && m.scaleFactor === activeMonitor.scaleFactor);
+    if (activeMatch) target = activeMatch;
+  }
+  target ??= activeMonitor
+    ? monitors.find(m => m.position.x === activeMonitor.position.x && m.position.y === activeMonitor.position.y && m.scaleFactor === activeMonitor.scaleFactor)
+    : undefined;
+  target ??= monitors[0];
+  const work = logicalRect(target, target.workArea);
+  const savedFits = !!savedPhysical && (savedMatches?.length ?? 0) > 0;
+  const wanted = savedPhysical && savedFits
+    ? { x: savedPhysical.x / (savedPhysical.scaleFactor ?? target.scaleFactor), y: savedPhysical.y / (savedPhysical.scaleFactor ?? target.scaleFactor) }
+    : initialLogical ?? { x: work.x + work.width - width - 32, y: work.y + work.height - height - 32 };
+  return {
+    monitor: target,
+    x: Math.round(Math.min(Math.max(wanted.x, work.x), work.x + work.width - width)),
+    y: Math.round(Math.min(Math.max(wanted.y, work.y), work.y + work.height - height)),
+  };
+}
 export function loadFloatPos(): FloatPos | null {
   try {
     const p = JSON.parse(localStorage.getItem(FLOAT_POS_KEY) ?? 'null') as FloatPos | null;
-    return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null;
+    return p && Number.isFinite(p.x) && Number.isFinite(p.y)
+      ? { x: p.x, y: p.y, ...(Number.isFinite(p.scaleFactor) && p.scaleFactor > 0 ? { scaleFactor: p.scaleFactor } : {}) }
+      : null;
   } catch { return null; }
 }
-export function saveFloatPos(p: FloatPos): void {
-  try { localStorage.setItem(FLOAT_POS_KEY, JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) })); } catch { /* ignore */ }
+export function saveFloatPos(p: FloatPos, scaleFactor?: number): void {
+  try {
+    localStorage.setItem(FLOAT_POS_KEY, JSON.stringify({
+      x: Math.round(p.x), y: Math.round(p.y),
+      ...(Number.isFinite(scaleFactor) && scaleFactor! > 0 ? { scaleFactor } : {}),
+    }));
+  } catch { /* ignore */ }
+}
+
+/** Keep async scale lookups ordered with drag events and suppress post-unmount writes. */
+export function createFloatPositionTracker(ops: {
+  scaleFactor: () => Promise<number>;
+  save: (position: FloatPos, scaleFactor?: number) => void;
+}) {
+  let latest = 0;
+  let disposed = false;
+  return {
+    async record(position: FloatPos) {
+      const sequence = ++latest;
+      if (disposed) return;
+      let scale: number | undefined;
+      try { scale = await ops.scaleFactor(); } catch { /* persist the latest position without scale metadata */ }
+      if (disposed || sequence !== latest) return;
+      ops.save(position, scale);
+    },
+    dispose() { disposed = true; latest++; },
+  };
 }
 
 // ── Frame policy: 30 fps while animating, nothing when idle ────────────────

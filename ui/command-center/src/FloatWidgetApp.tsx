@@ -13,7 +13,7 @@ import { extendForumLoader } from './components/world/forum/forumGltf';
 import {
   buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial,
 } from './components/world/forum/heroRobot';
-import { createFloatLoop, floatAnimating, floatRing, saveFloatPos } from './lib/floatHenry';
+import { createFloatLoop, createFloatPositionTracker, floatAnimating, floatRing, saveFloatPos } from './lib/floatHenry';
 import { readLiveConversation, requestFloatChat, requestFloatPin, requestFloatReady, requestFloatUnpin, requestVoiceEnd, requestVoiceStart } from './lib/voiceHandoff';
 import { getFloatMode } from './lib/floatHenry';
 import { getReduceMotion, space } from './styles/tokens';
@@ -168,8 +168,10 @@ export default function FloatWidgetApp() {
     let un: (() => void) | undefined;
     let dead = false;
     void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
-      const off = await getCurrentWindow().onMoved(e => saveFloatPos(e.payload));
-      if (dead) off(); else un = off;
+      const win = getCurrentWindow();
+      const tracker = createFloatPositionTracker({ scaleFactor: () => win.scaleFactor(), save: saveFloatPos });
+      const off = await win.onMoved(e => { void tracker.record(e.payload); });
+      if (dead) { tracker.dispose(); off(); } else un = () => { tracker.dispose(); off(); };
     }).catch(() => { /* not in Tauri (screenshots) */ });
     return () => { dead = true; un?.(); };
   }, []);
