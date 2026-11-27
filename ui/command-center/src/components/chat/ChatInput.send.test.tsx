@@ -31,7 +31,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => { useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] } }); });
+  act(() => { useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] }, chatDraftsBySession: {}, pendingChatDraftsBySession: {}, chatSessionId: null }); });
   act(() => root.render(<ChatInput ref={chatInputRef} />));
 });
 afterEach(() => {
@@ -143,6 +143,22 @@ describe('send button', () => {
     expect(container.textContent).toContain('new-note.txt');
   });
 
+  it('ignores a second submit while preparation is pending and keeps typing enabled', async () => {
+    let finish!: (value: false) => void;
+    const pending = new Promise<false>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn(() => pending);
+    act(() => useCommandCenter.setState({ sendMessage }));
+    type('first payload');
+    act(() => send().click());
+    type('new edits');
+    act(() => send().click());
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(field().value).toBe('new edits');
+    expect(chatInputRef.current?.freezeDraft()).toBeNull();
+    await act(async () => { finish(false); await pending; });
+    expect(field().value).toBe('first payload\n\nnew edits');
+  });
+
   it('keeps an A draft scoped to A when selection changes to B during preparation', async () => {
     let finish!: (value: { restoreDraft: true; sessionId: string }) => void;
     const pending = new Promise<{ restoreDraft: true; sessionId: string }>(resolve => { finish = resolve; });
@@ -154,6 +170,10 @@ describe('send button', () => {
     type('draft for B');
     await act(async () => { finish({ restoreDraft: true, sessionId: 'session-A' }); await pending; });
 
+    expect(field().value).toBe('draft for B');
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() => root.render(<ChatInput ref={chatInputRef} />));
     expect(field().value).toBe('draft for B');
     act(() => useCommandCenter.setState({ chatSessionId: 'session-A' }));
     expect(field().value).toBe('draft for A');

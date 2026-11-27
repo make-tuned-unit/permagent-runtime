@@ -26,8 +26,6 @@ function mergeRetainedDraft(failed: { text: string; files: File[] }, current: { 
   return { text, files };
 }
 
-const newChatDraftKey = '__new_chat__';
-
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
 const composerControl = () => control.extraLarge.height;
@@ -43,6 +41,7 @@ export interface ChatInputHandle {
   addFiles: (files: File[]) => void;
   restoreDraft: (text: string, files: File[], pendingSetup?: ChatSetupIntentRecord | null) => void;
   freezeDraft: () => { text: string; files: File[]; source: string; revision: number } | null;
+  isSubmitting: () => boolean;
   releaseDraft: () => void;
 }
 
@@ -67,9 +66,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const detached = new URLSearchParams(window.location.search).get('view') === 'chat';
   const waitsForHandoff = detached && new URLSearchParams(window.location.search).has('draft_handoff');
   const [handoffReady, setHandoffReady] = useState(() => !waitsForHandoff);
-  const [input, setInput] = useState(() => waitsForHandoff ? '' : (useCommandCenter.getState().chatDraft?.text || peekWizardIntent() || ''));
+  const [input, setInput] = useState(() => {
+    if (waitsForHandoff) return '';
+    const draft = useCommandCenter.getState().getChatDraftForSession(chatSessionId);
+    return draft.text || (chatSessionId === null ? (peekWizardIntent() ?? '') : '');
+  });
   const [pendingSetup, setPendingSetup] = useState(() => peekChatSetupIntentRecord());
-  const [pendingFiles, setPendingFiles] = useState<File[]>(() => waitsForHandoff ? [] : (useCommandCenter.getState().chatDraft?.files ?? []));
+  const [pendingFiles, setPendingFiles] = useState<File[]>(() => waitsForHandoff ? [] : useCommandCenter.getState().getChatDraftForSession(chatSessionId).files);
   // Local "cancel requested" state: set on Stop click, cleared when the turn
   // actually settles (isStreaming → false via the Finish event). Kept out of the
   // global store — it's pure per-input affordance state.
@@ -82,13 +85,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const [closeFrozen, setCloseFrozen] = useState(false);
   const closeFrozenRef = useRef(false);
   const submittingRef = useRef(false);
-  const sessionDrafts = useRef(new Map<string, { text: string; files: File[] }>());
   const draftSessionRef = useRef(chatSessionId);
   const fileSyncRevision = useRef(0);
   const draftRevision = useRef(0);
   const draftSyncSource = useRef(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
   const latestDraft = useRef({ text: input, files: pendingFiles });
   latestDraft.current = { text: input, files: pendingFiles };
+  const mountedRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const disabled = isStreaming || !handoffReady || closeFrozen || (!detached && chatWindowOpen);
@@ -101,25 +104,26 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
     if (draftSessionRef.current === chatSessionId) return;
-    const previousKey = draftSessionRef.current ?? newChatDraftKey;
     const previous = latestDraft.current;
-    if (previous.text || previous.files.length) {
-      sessionDrafts.current.set(previousKey, { text: previous.text, files: [...previous.files] });
-    }
+    useCommandCenter.getState().saveChatDraftForSession(draftSessionRef.current, previous);
     draftSessionRef.current = chatSessionId;
-    const nextKey = chatSessionId ?? newChatDraftKey;
-    const next = sessionDrafts.current.get(nextKey) ?? { text: '', files: [] };
-    sessionDrafts.current.delete(nextKey);
+    const next = useCommandCenter.getState().activateChatDraftForSession(chatSessionId);
     latestDraft.current = next;
-    useCommandCenter.getState().setChatDraft({ text: next.text, files: next.files });
     setInput(next.text);
     setPendingFiles(next.files);
   }, [chatSessionId]);
 
   useEffect(() => {
-    useCommandCenter.getState().setChatDraft?.({ text: input, files: pendingFiles });
-  }, [input, pendingFiles]);
+    if (draftSessionRef.current === chatSessionId) {
+      useCommandCenter.getState().saveChatDraftForSession(chatSessionId, { text: input, files: pendingFiles });
+    }
+  }, [chatSessionId, input, pendingFiles]);
 
   // "Ask about this" while the dock is already open: the draft above is read at
   // mount only, so an outside insert arrives as a store event and replaces the
@@ -211,6 +215,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     draftRevision.current += 1;
     latestDraft.current = { ...latestDraft.current, files: next };
     setPendingFiles(next);
+    useCommandCenter.getState().saveChatDraftForSession(useCommandCenter.getState().chatSessionId, latestDraft.current);
   }, [detached]);
 
   useImperativeHandle(ref, () => ({
@@ -220,6 +225,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       latestDraft.current = { text, files: [...files, ...latestDraft.current.files] };
       setInput(text);
       setPendingFiles(latestDraft.current.files);
+      useCommandCenter.getState().saveChatDraftForSession(useCommandCenter.getState().chatSessionId, latestDraft.current);
       adoptChatSetupIntentRecord(setup ?? null);
       setHandoffReady(true);
     },
@@ -229,6 +235,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       setCloseFrozen(true);
       return { ...latestDraft.current, files: [...latestDraft.current.files], source: draftSyncSource.current, revision: draftRevision.current };
     },
+    isSubmitting: () => submittingRef.current,
     releaseDraft: () => { closeFrozenRef.current = false; setCloseFrozen(false); },
   }), [addFiles, handoffReady]);
 
@@ -238,6 +245,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
     draftRevision.current += 1;
     latestDraft.current = { ...latestDraft.current, files: next };
     setPendingFiles(next);
+    useCommandCenter.getState().saveChatDraftForSession(useCommandCenter.getState().chatSessionId, latestDraft.current);
   }, [detached]);
 
 
@@ -245,6 +253,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const canSend = Boolean(input.trim()) || pendingFiles.length > 0;
 
   const handleSend = async () => {
+    if (submittingRef.current) return;
     const msg = input.trim();
     if ((!msg && pendingFiles.length === 0) || disabled || closeFrozenRef.current) return;
     if (modelReadiness === 'needs-model') {
@@ -254,11 +263,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
 
     const failedDraft = { text: input, files: [...pendingFiles] };
     const submittedSessionId = chatSessionId;
+    const submissionId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    const store = useCommandCenter.getState();
+    store.beginChatDraftSubmission(submittedSessionId, submissionId, failedDraft);
     const files = [...pendingFiles];
     draftRevision.current += 1;
     latestDraft.current = { text: '', files: [] };
     setInput('');
     setPendingFiles([]);
+    store.saveChatDraftForSession(submittedSessionId, { text: '', files: [] });
     let result: Awaited<ReturnType<typeof sendMessage>>;
     submittingRef.current = true;
     try {
@@ -267,6 +280,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       console.error('[chat] send failed before dispatch; restoring composer draft:', error);
       result = { restoreDraft: true };
     } finally {
+      useCommandCenter.getState().finishChatDraftSubmission(submittedSessionId, submissionId);
       submittingRef.current = false;
     }
     if (result === false || (typeof result === 'object' && result?.restoreDraft)) {
@@ -276,19 +290,30 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       const targetSessionId = typeof result === 'object' && result?.restoreDraft && 'sessionId' in result
         ? result.sessionId ?? null
         : submittedSessionId;
-      const currentSessionId = useCommandCenter.getState().chatSessionId;
+      const state = useCommandCenter.getState();
+      const currentSessionId = state.chatSessionId;
       const sameDraftSession = currentSessionId === targetSessionId
-        && draftSessionRef.current === (targetSessionId ?? null);
-      const edits = sameDraftSession ? latestDraft.current : { text: '', files: [] };
+        && draftSessionRef.current === targetSessionId;
+      const originEdits = state.getChatDraftForSession(submittedSessionId);
+      const targetEdits = targetSessionId === submittedSessionId
+        ? originEdits
+        : state.getChatDraftForSession(targetSessionId);
+      const edits = sameDraftSession
+        ? latestDraft.current
+        : targetSessionId === submittedSessionId
+          ? targetEdits
+          : mergeRetainedDraft(originEdits, targetEdits);
       const restored = mergeRetainedDraft(failedDraft, edits);
-      if (!sameDraftSession) {
-        sessionDrafts.current.set(targetSessionId ?? newChatDraftKey, restored);
-        return;
-      }
+      if (targetSessionId !== submittedSessionId) state.clearChatDraftForSession(submittedSessionId);
+      state.saveChatDraftForSession(targetSessionId, restored);
+      if (!sameDraftSession || !mountedRef.current) return;
       draftRevision.current += 1;
       latestDraft.current = restored;
       setInput(restored.text);
       setPendingFiles(restored.files);
+    } else if (submittedSessionId === null) {
+      const resolvedSessionId = useCommandCenter.getState().chatSessionId;
+      if (resolvedSessionId) useCommandCenter.getState().moveChatDraftToSession(null, resolvedSessionId);
     }
   };
 
@@ -444,6 +469,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             draftRevision.current += 1;
             latestDraft.current = { ...latestDraft.current, text: e.target.value };
             setInput(e.target.value);
+            useCommandCenter.getState().saveChatDraftForSession(useCommandCenter.getState().chatSessionId, latestDraft.current);
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}

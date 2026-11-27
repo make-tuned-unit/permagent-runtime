@@ -34,7 +34,7 @@ beforeEach(() => {
   root = createRoot(container);
   originalSendMessage = useCommandCenter.getState().sendMessage;
   originalChatWindowOpen = useCommandCenter.getState().chatWindowOpen;
-  act(() => useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] } }));
+  act(() => useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] }, chatDraftsBySession: {}, pendingChatDraftsBySession: {}, chatSessionId: null }));
 });
 
 afterEach(() => {
