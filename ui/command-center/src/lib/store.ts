@@ -364,6 +364,7 @@ interface CommandCenterStore {
   chatDraftsBySession: Record<string, { text: string; files: File[] }>;
   pendingChatDraftsBySession: Record<string, Array<{ id: string; draft: { text: string; files: File[] } }>>;
   hasPendingChatDraftSubmission: (sessionId: string | null) => boolean;
+  getChatSessionSelectionEpoch: () => number;
   setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
   getChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
   saveChatDraftForSession: (sessionId: string | null, draft: { text: string; files: File[] }) => void;
@@ -371,7 +372,7 @@ interface CommandCenterStore {
   moveChatDraftToSession: (fromSessionId: string | null, toSessionId: string | null) => void;
   clearChatDraftForSession: (sessionId: string | null) => void;
   beginChatDraftSubmission: (sessionId: string | null, id: string, draft: { text: string; files: File[] }) => void;
-  finishChatDraftSubmission: (sessionId: string | null, id: string) => void;
+  settleChatDraftSubmission: (id: string, failedDraft?: { text: string; files: File[] }) => { sessionId: string | null; draft: { text: string; files: File[] } | null } | null;
   /** An outside write to the composer ("Ask about this"). The composer reads
    *  `chatDraft` only when it mounts, so a dock that is already open needs to
    *  be told: it applies `text` whenever `nonce` changes. */
@@ -1476,6 +1477,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   chatDraftsBySession: {},
   pendingChatDraftsBySession: {},
   hasPendingChatDraftSubmission: (sessionId) => Boolean(get().pendingChatDraftsBySession[chatDraftKey(sessionId)]?.length),
+  getChatSessionSelectionEpoch: () => _chatSessionSelectionEpoch,
   setChatDraft: (patch) => set(s => {
     const key = chatDraftKey(s.chatSessionId);
     const base = s.chatDraftSessionKey === key
@@ -1547,19 +1549,42 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       [chatDraftKey(sessionId)]: [...(s.pendingChatDraftsBySession[chatDraftKey(sessionId)] ?? []), { id, draft: { text: draft.text, files: [...draft.files] } }],
     },
   })),
-  finishChatDraftSubmission: (sessionId, id) => set(s => {
-    const next = { ...s.pendingChatDraftsBySession };
-    const keys = [chatDraftKey(sessionId), ...Object.keys(next)];
-    for (const key of new Set(keys)) {
-      const entries = next[key];
-      if (!entries) continue;
-      const remaining = entries.filter(entry => entry.id !== id);
-      if (remaining.length === entries.length) continue;
-      if (remaining.length) next[key] = remaining;
-      else delete next[key];
-    }
-    return { pendingChatDraftsBySession: next };
-  }),
+  settleChatDraftSubmission: (id, failedDraft) => {
+    let settled: { sessionId: string | null; draft: { text: string; files: File[] } | null } | null = null;
+    set(s => {
+      const ownerEntry = Object.entries(s.pendingChatDraftsBySession)
+        .flatMap(([key, entries]) => entries.filter(entry => entry.id === id).map(entry => ({ key, entry })))[0];
+      if (!ownerEntry) return {};
+      const sessionId = ownerEntry.key === NEW_CHAT_DRAFT_KEY ? null : ownerEntry.key;
+      let chatDraftsBySession = s.chatDraftsBySession;
+      let chatDraft: { text: string; files: File[] } | undefined;
+      if (failedDraft) {
+        const current = s.chatDraftsBySession[ownerEntry.key]
+          ?? (s.chatDraftSessionKey === ownerEntry.key ? s.chatDraft : { text: '', files: [] });
+        const text = !current.text ? failedDraft.text
+          : !failedDraft.text || current.text === failedDraft.text ? current.text
+            : `${failedDraft.text}\n\n${current.text}`;
+        const files = [...failedDraft.files];
+        for (const file of current.files) if (!files.includes(file)) files.push(file);
+        chatDraft = { text, files };
+        chatDraftsBySession = { ...s.chatDraftsBySession, [ownerEntry.key]: chatDraft };
+      }
+      const pendingChatDraftsBySession = { ...s.pendingChatDraftsBySession };
+      for (const [key, entries] of Object.entries(pendingChatDraftsBySession)) {
+        const remaining = entries.filter(entry => entry.id !== id);
+        if (remaining.length === entries.length) continue;
+        if (remaining.length) pendingChatDraftsBySession[key] = remaining;
+        else delete pendingChatDraftsBySession[key];
+      }
+      settled = { sessionId, draft: chatDraft ?? null };
+      return {
+        pendingChatDraftsBySession,
+        chatDraftsBySession,
+        ...(chatDraft && s.chatSessionId === sessionId ? { chatDraft, chatDraftSessionKey: ownerEntry.key } : {}),
+      };
+    });
+    return settled;
+  },
   chatDraftInsert: null,
   insertChatDraft: (text) => set(s => {
     const key = chatDraftKey(s.chatSessionId);
