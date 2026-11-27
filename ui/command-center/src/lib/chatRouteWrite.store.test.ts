@@ -5,6 +5,9 @@ const mocks = vi.hoisted(() => ({
   sendReply: vi.fn(),
   getConfig: vi.fn(),
   getProviders: vi.fn(),
+  getSessionChatRoute: vi.fn(),
+  uploadAttachments: vi.fn(),
+  prepareImage: vi.fn(),
 }));
 
 vi.mock('./api', () => ({
@@ -13,6 +16,8 @@ vi.mock('./api', () => ({
     sendReply: mocks.sendReply,
     getConfig: mocks.getConfig,
     getProviders: mocks.getProviders,
+    getSessionChatRoute: mocks.getSessionChatRoute,
+    uploadAttachments: mocks.uploadAttachments,
   },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
@@ -21,6 +26,10 @@ vi.mock('./api', () => ({
   hasToolActivity: vi.fn(() => false),
   fileToBase64: vi.fn(),
   readerIngest: vi.fn(),
+}));
+vi.mock('./imageIngest', async (orig) => ({
+  ...(await orig<typeof import('./imageIngest')>()),
+  prepareImageForVision: mocks.prepareImage,
 }));
 
 import { useCommandCenter } from './store';
@@ -39,6 +48,9 @@ beforeEach(() => {
   mocks.getConfig.mockResolvedValue({ config: {}, resolved_routes: { chat: routeA } });
   mocks.getProviders.mockResolvedValue([]);
   mocks.sendReply.mockResolvedValue({ request_id: 'r1' });
+  mocks.getSessionChatRoute.mockResolvedValue({ ...routeA, supports_image_input: true });
+  mocks.uploadAttachments.mockResolvedValue({ attachments: [] });
+  mocks.prepareImage.mockResolvedValue({ data: 'prepared', mime_type: 'image/jpeg' });
   useCommandCenter.setState({
     chatResolvedRoute: routeA,
     chatSessionId: 'session-1',
@@ -152,5 +164,29 @@ describe('chat route choice serialization', () => {
     await expect(sending).resolves.toBe(false);
     expect(mocks.sendReply).not.toHaveBeenCalled();
     expect(useCommandCenter.getState().chatMessages).toEqual([]);
+  });
+
+  it('releases the image preparation reservation when a route write is refused', async () => {
+    const imageRoute = { provider: 'openai', model: 'gpt-4o', source: 'session_model', supports_image_input: true };
+    mocks.getSessionChatRoute.mockResolvedValue(imageRoute);
+    useCommandCenter.setState({ chatResolvedRoute: imageRoute });
+    let finishPreparation!: (value: { data: string; mime_type: string }) => void;
+    mocks.prepareImage.mockReturnValueOnce(new Promise(resolve => { finishPreparation = resolve; }));
+    const image = new File(['pixels'], 'screen.png', { type: 'image/png' });
+    const sending = useCommandCenter.getState().sendMessage('keep this', [image], { origin: 'typed' });
+    await vi.waitFor(() => expect(mocks.prepareImage).toHaveBeenCalledOnce());
+
+    const routeWrite = deferred<void>();
+    mocks.setModelRoute.mockReturnValueOnce(routeWrite.promise);
+    const choosing = useCommandCenter.getState().setChatRoute('cloud', 'model');
+    await vi.waitFor(() => expect(mocks.setModelRoute).toHaveBeenCalledOnce());
+    routeWrite.reject(new Error('route refused during image preparation'));
+    await expect(choosing).resolves.toBe(false);
+    finishPreparation({ data: 'prepared', mime_type: 'image/jpeg' });
+
+    await expect(sending).resolves.toBe(false);
+    expect(mocks.sendReply).not.toHaveBeenCalled();
+    await expect(useCommandCenter.getState().sendMessage('next send')).resolves.toBe(true);
+    expect(mocks.sendReply).toHaveBeenCalledOnce();
   });
 });

@@ -49,6 +49,24 @@ describe('api.sendReply origin', () => {
     const texts = body.user_message.content.filter(c => c.type === 'text').map(c => c.text);
     expect(texts).toEqual(['what is in this?', '📎 f.pdf — send the draft to Sam']);
   });
+
+  it('binds prepared image turns to the concrete provider and model', async () => {
+    const fetchMock = mockFetchOk({ request_id: 'r' });
+    vi.stubGlobal('fetch', fetchMock);
+    await api.sendReply('s1', 'inspect', [{ data: 'small', mime_type: 'image/jpeg' }], undefined, [], 'typed', undefined, {
+      provider: 'openai', model: 'gpt-6-sol',
+    });
+    expect(sentBody(fetchMock).expected_chat_route).toEqual({ provider: 'openai', model: 'gpt-6-sol' });
+  });
+
+  it('fetches the session-aware resolved route projection', async () => {
+    const route = { provider: 'openai', model: 'gpt-6-sol', source: 'session_model', supports_image_input: true };
+    const fetchMock = mockFetchOk(route);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.getSessionChatRoute('session/42')).resolves.toEqual(route);
+    expect((fetchMock as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0])
+      .toContain('/config/chat-route/session%2F42');
+  });
 });
 
 describe('api.createSession', () => {

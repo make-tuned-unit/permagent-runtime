@@ -2,8 +2,8 @@
  * Durable Chat attachment contract.
  *
  * A sparse screenshot must travel as three complementary forms: a stable
- * server-side attachment reference, any partial local OCR, and the original
- * pixels for provider vision. Losing any one of them recreated the incident
+ * server-side attachment reference, any partial local OCR, and bounded pixels
+ * for provider vision. Losing any one of them recreated the incident
  * where Henry had only an inaccurate one-line OCR summary and could not retry.
  */
 
@@ -11,14 +11,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   uploadAttachments: vi.fn(),
+  getSessionChatRoute: vi.fn(),
   sendReply: vi.fn(),
   readerIngest: vi.fn(),
   fileToBase64: vi.fn(),
+  prepare: vi.fn(),
 }));
 
 vi.mock('./api', () => ({
   api: {
     uploadAttachments: mocks.uploadAttachments,
+    getSessionChatRoute: mocks.getSessionChatRoute,
     sendReply: mocks.sendReply,
   },
   apiFetch: vi.fn(),
@@ -28,6 +31,11 @@ vi.mock('./api', () => ({
   hasToolActivity: vi.fn(() => false),
   readerIngest: mocks.readerIngest,
   fileToBase64: mocks.fileToBase64,
+}));
+
+vi.mock('./imageIngest', async (orig) => ({
+  ...(await orig<typeof import('./imageIngest')>()),
+  prepareImageForVision: mocks.prepare,
 }));
 
 import { useCommandCenter } from './store';
@@ -54,6 +62,8 @@ beforeEach(() => {
     already_ingested: false,
   });
   mocks.fileToBase64.mockResolvedValue('base64-pixels');
+  mocks.getSessionChatRoute.mockResolvedValue({ provider: 'deepseek', model: 'deepseek-v4-flash', source: 'session_model', supports_image_input: null });
+  mocks.prepare.mockResolvedValue({ data: 'bounded-pixels', mime_type: 'image/jpeg', downscaled: true, originalBytes: 12 });
   mocks.sendReply.mockResolvedValue({ request_id: 'request-7' });
   useCommandCenter.setState({
     chatSessionId: 'session-1',
@@ -77,8 +87,9 @@ describe('Chat attachment send contract', () => {
     expect(sessionId).toBe('session-1');
     expect(text).toContain('[attachment:attachment-42]');
     expect(text).toContain('partial but useful screenshot text');
-    expect(images).toEqual([{ data: 'base64-pixels', mime_type: 'image/png' }]);
+    expect(images).toEqual([{ data: 'bounded-pixels', mime_type: 'image/jpeg' }]);
     expect(attachmentIds).toEqual(['attachment-42']);
+    expect(mocks.prepare).toHaveBeenCalledOnce();
   });
 
   it('typed text travels alone in the first block; the attachment digest is a separate block (origin)', async () => {
@@ -136,7 +147,7 @@ describe('Chat attachment send contract', () => {
     const [, text, images, , attachmentIds] = mocks.sendReply.mock.calls[0];
     expect(text).toContain('Durable attachment upload failed');
     expect(text).not.toContain('[attachment:attachment-42]');
-    expect(images).toEqual([{ data: 'base64-pixels', mime_type: 'image/png' }]);
+    expect(images).toEqual([{ data: 'bounded-pixels', mime_type: 'image/jpeg' }]);
     expect(attachmentIds).toEqual([]);
   });
 });

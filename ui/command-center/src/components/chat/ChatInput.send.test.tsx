@@ -12,10 +12,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
+import { createRef } from 'react';
 
 vi.mock('../voice/VoiceButton', () => ({ VoiceButton: () => null }));
 
-import { ChatInput } from './ChatInput';
+import { ChatInput, type ChatInputHandle } from './ChatInput';
 import { useCommandCenter } from '../../lib/store';
 import { getThemedColors, setTheme } from '../../styles/tokens';
 
@@ -23,6 +24,7 @@ import { getThemedColors, setTheme } from '../../styles/tokens';
 
 let container: HTMLDivElement;
 let root: Root;
+const chatInputRef = createRef<ChatInputHandle>();
 const originalSendMessage = useCommandCenter.getState().sendMessage;
 beforeEach(() => {
   setTheme('dark');
@@ -30,7 +32,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => { useCommandCenter.setState({ isStreaming: false, chatDraft: { text: '', files: [] } }); });
-  act(() => root.render(<ChatInput />));
+  act(() => root.render(<ChatInput ref={chatInputRef} />));
 });
 afterEach(() => {
   act(() => {
@@ -105,32 +107,40 @@ describe('send button', () => {
     expect(useCommandCenter.getState().chatDraft.text).toBe('  keep this if the route is refused  ');
   });
 
-  it('merges the submitted text and files with edits made while a choice waits', async () => {
-    let resolveSend!: (value: boolean) => void;
-    const pendingSend = new Promise<boolean>(resolve => { resolveSend = resolve; });
-    const sendMessage = vi.fn(() => pendingSend);
+  it('restores a route-refused image send with edits made during preparation', async () => {
+    let finish!: (value: boolean | void) => void;
+    const pendingSend = new Promise<boolean | void>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn().mockReturnValueOnce(pendingSend).mockResolvedValueOnce(undefined);
     act(() => useCommandCenter.setState({ sendMessage }));
-    type('original words');
-    const submittedFile = new File(['submitted'], 'submitted.txt', { type: 'text/plain' });
-    const picker = container.querySelector('input[type="file"]') as HTMLInputElement;
-    act(() => {
-      Object.defineProperty(picker, 'files', { configurable: true, value: [submittedFile] });
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const first = new File(['image bytes'], 'original.png', { type: 'image/png' });
+    const second = new File(['note'], 'later.txt', { type: 'text/plain' });
+    type('original question');
+    act(() => chatInputRef.current?.addFiles([first]));
+    act(() => send().click());
+    type('newer draft while preparing');
+    act(() => chatInputRef.current?.addFiles([second]));
+    await act(async () => { finish(false); await pendingSend; });
+    expect(field().value).toBe('original question\n\nnewer draft while preparing');
+    expect(container.textContent).toContain('original.png');
+    expect(container.textContent).toContain('later.txt');
+    expect(useCommandCenter.getState().chatDraft.files).toEqual([first, second]);
+  });
 
-    await act(async () => { send().click(); await Promise.resolve(); });
-    type('new words while waiting');
-    const laterFile = new File(['later'], 'later.txt', { type: 'text/plain' });
-    act(() => {
-      Object.defineProperty(picker, 'files', { configurable: true, value: [laterFile] });
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-
-    await act(async () => { resolveSend(false); await pendingSend; });
-
-    expect(field().value).toBe('original words\nnew words while waiting');
-    expect(useCommandCenter.getState().chatDraft.text).toBe('original words\nnew words while waiting');
-    expect(useCommandCenter.getState().chatDraft.files).toEqual([submittedFile, laterFile]);
+  it('restores failed text and attachments while preserving edits made during preparation', async () => {
+    let finish!: (value: { restoreDraft: true }) => void;
+    const sendMessage = vi.fn(() => new Promise<{ restoreDraft: true }>(resolve => { finish = resolve; }));
+    act(() => useCommandCenter.setState({ sendMessage }));
+    const first = new File(['a'], 'original.png', { type: 'image/png' });
+    const second = new File(['b'], 'new-note.txt', { type: 'text/plain' });
+    type('original question');
+    act(() => chatInputRef.current?.addFiles([first]));
+    act(() => send().click());
+    type('newer draft while preparing');
+    act(() => chatInputRef.current?.addFiles([second]));
+    await act(async () => { finish({ restoreDraft: true }); await Promise.resolve(); });
+    expect(field().value).toBe('original question\n\nnewer draft while preparing');
+    expect(container.textContent).toContain('original.png');
+    expect(container.textContent).toContain('new-note.txt');
   });
 
   it('is square with the field, not a smaller box beside it', () => {

@@ -21,14 +21,9 @@ import { VoiceHost } from './components/voice/VoiceHost';
 import { VoiceConfirmCard } from './components/voice/VoiceConfirmCard';
 import { GoalDetailModalHost } from './components/goals/GoalDetailModal';
 import { PersonDetailModalHost } from './components/projects/PersonDetailModal';
-import { DropZone } from './components/chat/DropZone';
 import { NotificationHost } from './components/notifications/NotificationHost';
-import { toast } from './lib/notifications';
 import { VersionSkewBanner } from './components/version/VersionSkewBanner';
 import { StateBlock } from './components/common/StateBlock';
-import { fileToBase64 } from './lib/api';
-import { createChatWindow } from './lib/chatWindow';
-import type { LayoutNode } from './lib/store';
 import { useAppNavigate } from './hooks/useAppNavigate';
 import { applyOpenOnLaunch, getOpenOnLaunch } from './lib/openOnLaunch';
 import { useVersionSkew } from './hooks/useVersionSkew';
@@ -157,7 +152,6 @@ function App() {
   const loadSkills = useCommandCenter(s => s.loadSkills);
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
   const activePanel = useCommandCenter(s => s.activePanel);
-  const activeWorkspace = useCommandCenter(s => s.workspaces.find(w => w.id === s.activeWorkspaceId));
   const { colors, gradient, density, theme, themePref } = useTheme();
 
   // One-time native window setup.
@@ -297,61 +291,6 @@ function App() {
     return () => window.removeEventListener('keydown', handler);
   }, [setActivePanel, activePanel]);
 
-  const handleDrop = useCallback(async (files: File[]) => {
-    if (!('__TAURI_INTERNALS__' in window)) return;
-    // Don't accept drops on World View — it's a watch-only surface
-    if (activeWorkspace && hasToolType(activeWorkspace.layoutJson, 'world')) return;
-    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-    const { emitTo, once } = await import('@tauri-apps/api/event');
-
-    // The DOCK is a chat surface too: with it open, hand the files straight to
-    // its composer instead of popping a whole chat window out over the app —
-    // that pop-out was the reported bug ("the drop goes over the main app").
-    // With the dock closed, open it and queue; the window path below stays the
-    // route only when a detached window already exists.
-    {
-      const { chatWindowOpen, chatDockOpen, queueChatFiles, openChatDock } =
-        useCommandCenter.getState();
-      if (!chatWindowOpen) {
-        queueChatFiles(files);
-        if (!chatDockOpen) openChatDock();
-        return;
-      }
-    }
-
-    const payload = await Promise.all(
-      files.map(async (f) => ({ name: f.name, mime_type: f.type, data_b64: await fileToBase64(f) }))
-    );
-
-    const existing = await WebviewWindow.getByLabel('chat');
-    if (existing) {
-      await emitTo('chat', 'chat_drop_files', { files: payload });
-      return;
-    }
-
-    // Register before creation: createChatWindow may itself wait for an
-    // acknowledged draft handoff, so subscribing after it returns misses ready.
-    let resolveReady: ((ready: true) => void) | undefined;
-    const readySignal = new Promise<true>(resolve => { resolveReady = resolve; });
-    const unready = await once('chat_ready', () => resolveReady?.(true));
-    try {
-      const chatWindow = await createChatWindow(theme);
-      chatWindow.once('tauri://error', (e) => console.error('Chat window error:', e));
-      const ready = await Promise.race([
-        readySignal,
-        new Promise<false>((resolve) => setTimeout(() => resolve(false), 3000)),
-      ]);
-      if (ready) {
-        await emitTo('chat', 'chat_drop_files', { files: payload });
-      } else {
-        console.error('[drop] chat window did not become ready');
-        toast('Could not deliver files to chat', 'The chat window did not answer — please try the drop again.');
-      }
-    } finally {
-      unready();
-    }
-  }, [activeWorkspace, theme]);
-
   if (phase === 'loading') {
     return <BootScreen onReady={onBootReady} onMalformed={onBootMalformed} />;
   }
@@ -418,9 +357,7 @@ function App() {
         )}
         <div className="flex flex-1 min-h-0">
           <main className="flex-1 min-w-0 overflow-hidden relative">
-            <DropZone zoneId="workspace-chat-fallback" onDrop={handleDrop} disabled={!!(activeWorkspace && (hasToolType(activeWorkspace.layoutJson, 'world') || hasToolType(activeWorkspace.layoutJson, 'memory')))}>
-              <MainContent />
-            </DropZone>
+            <MainContent />
           </main>
           <ChatLauncher />
           <ChatDock />
@@ -450,12 +387,6 @@ function App() {
 // arise and the takeover has nowhere to leak to.
 function VoiceConversationFallback() {
   return null;
-}
-
-function hasToolType(node: LayoutNode, tool: string): boolean {
-  if (node.type === 'panel') return (node as { tool: string }).tool === tool;
-  if (node.type === 'split') return (node as { children: LayoutNode[] }).children.some(c => hasToolType(c, tool));
-  return false;
 }
 
 

@@ -1,7 +1,8 @@
 import { create } from 'zustand';
+import { chatModelSupportsVision, prepareImageForVision, IMAGE_UNTRUSTED_NOTE } from './imageIngest';
 import { INITIAL_PRESENCE, presenceReducer, type PresenceEvent, type PresenceState } from './voicePresence';
 import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
-import { api, apiFetch, extractSystemNotice, extractText, extractThinking, fileToBase64, hasToolActivity, readerIngest } from './api';
+import { api, apiFetch, extractSystemNotice, extractText, extractThinking, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
 import type { SessionSummary, SendOptions, MessageOrigin, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
@@ -21,6 +22,7 @@ let _chatRouteWriteEpoch = 0;
 let _chatRouteWriteTail: Promise<boolean> = Promise.resolve(true);
 let _chatRoutePendingCount = 0;
 let _chatRouteConfirmed: ResolvedModelRoute | null = null;
+let _chatRouteLastRefusedEpoch = 0;
 
 function waitForPendingChatRoute(): Promise<boolean> {
   if (_chatRoutePendingCount === 0) return Promise.resolve(true);
@@ -30,6 +32,7 @@ function waitForPendingChatRoute(): Promise<boolean> {
     return _chatRoutePendingCount === 0 ? true : waitForPendingChatRoute();
   });
 }
+let _sendMessageInFlight = false;
 
 // --- Types ---
 
@@ -45,6 +48,9 @@ export interface EventRecord {
   correlation_id: string | null;
   payload: Record<string, unknown>;
 }
+
+/** Returned when ChatInput must keep the submitted draft available for retry. */
+export interface SendMessageResult { restoreDraft: true }
 
 export interface ToolCall {
   /** Tool-request block id, used to join the tool's response back to its call. */
@@ -399,6 +405,8 @@ interface CommandCenterStore {
    *  re-pin to the live end (a reader who scrolled up earlier has just spoken,
    *  so they want the reply), identically in the dock and the pop-out. */
   chatSendNonce: number;
+  /** Honest progress line while attachments upload / are prepared; null when idle. */
+  attachmentStatus: string | null;
   /** Files dropped on the app shell, awaiting the dock chat's composer. The
    *  shell drop handler queues here when the DOCK is the open chat surface —
    *  popping a whole window out over the app was the old (wrong) behavior. */
@@ -461,7 +469,7 @@ interface CommandCenterStore {
    *  prompt the app builds (Grow, Echo, enrichment...) is 'composed', and so is
    *  any caller that says nothing (the safe default: it can embed CRM or RSS
    *  text, so the daemon must not count it as the owner's own instruction). */
-  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<boolean | void>;
+  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<SendMessageResult | boolean | void>;
   /** Interrupt the in-flight turn: POST /sessions/{id}/cancel with the active
    *  request_id. Returns true when the daemon confirmed a live request was
    *  cancelled (a terminal Finish follows on SSE and settles the UI); false
@@ -1433,6 +1441,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         return true;
       } catch (e) {
         console.error('Failed to set chat route:', e);
+        _chatRouteLastRefusedEpoch = request;
         if (request === _chatRouteWriteEpoch) set({ chatResolvedRoute: _chatRouteConfirmed });
         return false;
       }
@@ -1490,6 +1499,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   daemonAuthError: getDaemonTokenError(),
   chatHistoryLoaded: true,
   chatSendNonce: 0,
+  attachmentStatus: null,
   pendingChatFiles: null,
   queueChatFiles: (files) => set({ pendingChatFiles: files }),
   takeChatFiles: () => {
@@ -1728,10 +1738,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    */
   sendMessage: async (text: string, files?: File[], opts?: SendOptions) => {
     if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return false;
+    const sendRouteEpoch = _chatRouteWriteEpoch;
     const origin: MessageOrigin = opts?.origin === 'typed' ? 'typed' : 'composed';
     console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
     const state = get();
-    if (state.isStreaming) return;
+    if (state.isStreaming || _sendMessageInFlight) return { restoreDraft: true };
+    _sendMessageInFlight = true;
+    const releaseSendSlot = () => { _sendMessageInFlight = false; };
+    try {
     // A history request must not overwrite this new turn while ensureSession,
     // attachment ingestion, or reply setup are still awaiting work.
     ++_sessionMessagesTurnEpoch;
@@ -1741,7 +1755,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // new turn if its POST reply arrives late.
     set({ _explicitStopAttempt: null });
 
-    const sessionId = await get().ensureSession();
+    let sessionId: string | null;
+    try {
+      sessionId = await get().ensureSession();
+    } catch (err) {
+      releaseSendSlot();
+      throw err;
+    }
     // Sending is what commits to a conversation: opening an old chat from
     // History leaves the suite's current chat alone, but the first message
     // sent in a non-current chat makes it current (phone, voice and watch
@@ -1762,7 +1782,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           timestamp: new Date().toISOString(),
         }],
       }));
-      return;
+      releaseSendSlot();
+      return { restoreDraft: true };
     }
 
     // Route EVERY dropped file through the local Reader (#296) BEFORE it enters
@@ -1772,16 +1793,57 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Only "visual" images (little/no text, e.g. a photo) also send pixels so
     // the agent can still SEE them. Documents previously died silently on drop.
     let images: Array<{ data: string; mime_type: string }> | undefined;
+    let expectedChatRoute: { provider: string; model: string } | undefined;
     const digests: Array<{ name: string; summary: string; recall_query: string; ocr: boolean }> = [];
     // Keep a durable server-side identity for every dropped file. References
     // remain visible in text, while attachment_ids binds them atomically to
     // the persisted request/message for later turns and OCR retries.
     const attachmentRefs: Array<{ id: string; filename: string }> = [];
     const attachmentWarnings: string[] = [];
+    const retainDraftWithError = (content: string): SendMessageResult => {
+      releaseSendSlot();
+      set(s => ({ attachmentStatus: null, chatMessages: [...s.chatMessages, {
+        id: `msg-${Date.now()}-err`, role: 'system' as const, content, timestamp: new Date().toISOString(),
+      }] }));
+      return { restoreDraft: true };
+    };
     if (files && files.length > 0) {
+      const imageFiles = files.filter(f => f.type.startsWith('image/'));
+      let selectedRoute: ResolvedModelRoute | null = null;
+      let modelName: string | null = null;
+      const routeKey = (route: ResolvedModelRoute | null, model: string | null) => route
+        ? `route:${route.provider}\u0000${route.model}`
+        : `model:${model ?? ''}`;
+      const refreshChatRoute = async () => {
+        const routeEpoch = _chatRouteWriteEpoch;
+        const freshRoute = await api.getSessionChatRoute(sessionId);
+        const freshModel = freshRoute.model;
+        // A session read can complete after a newer picker write. Keep its
+        // result for this send's validation, but do not roll the picker back.
+        if (routeEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0) {
+          set({ currentModel: freshModel, chatResolvedRoute: freshRoute });
+        }
+        return { route: freshRoute, model: freshRoute?.model ?? freshModel };
+      };
+
+      // Resolve the actual server route at send time. The route can change
+      // between provider-picker state and this send (or while files upload).
+      if (imageFiles.length > 0) {
+        set({ attachmentStatus: 'Checking image support…' });
+        try {
+          const fresh = await refreshChatRoute();
+          selectedRoute = fresh.route;
+          modelName = fresh.model;
+          if (selectedRoute) expectedChatRoute = { provider: selectedRoute.provider, model: selectedRoute.model };
+        } catch (err) {
+          console.error('[send] could not resolve the current image route:', err);
+          return retainDraftWithError('Could not verify the current model before sending this image. Your text and attachments are still in the composer; check the connection and try again.');
+        }
+      }
       console.log('[send] total files:', files.length,
         'types:', files.map(f => `${f.name}(type="${f.type}")`));
       try {
+        set({ attachmentStatus: files.length === 1 ? 'Uploading attachment…' : `Uploading ${files.length} attachments…` });
         const uploaded = await api.uploadAttachments(sessionId, files);
         attachmentRefs.push(...uploaded.attachments.map(a => ({ id: a.id, filename: a.filename })));
       } catch (err) {
@@ -1794,7 +1856,33 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         );
       }
       const visualImages: File[] = [];
-      for (const f of files) {
+      // Fast path: a vision-capable chat model gets images as native image
+      // blocks in this same turn. No OCR pre-pass, no Reader round trip.
+      const nativeVision = chatModelSupportsVision(modelName,
+        selectedRoute?.model === modelName ? selectedRoute : null);
+      let explicitTextOnly = selectedRoute?.supports_image_input === false;
+      const nativeImages: File[] = nativeVision ? files.filter(f => f.type.startsWith('image/')) : [];
+      const readerFiles = files.filter(f => !nativeImages.includes(f));
+      if (nativeImages.length > 0) {
+        if (!expectedChatRoute) {
+          return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
+        set({ attachmentStatus: nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…` });
+        try {
+          const prepared = await Promise.all(nativeImages.map(f => prepareImageForVision(f)));
+          images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));
+          attachmentWarnings.push(IMAGE_UNTRUSTED_NOTE);
+        } catch (err) {
+          console.error('[send] native image prepare failed:', err);
+          return retainDraftWithError('Could not prepare this image within the vision size limit. Your full draft and attachments are still in the composer; resize the image or try again.');
+        }
+      }
+      if (readerFiles.some(f => f.type.startsWith('image/'))) {
+        set({ attachmentStatus: 'This model cannot see images, so the text in the image is read first (OCR)…' });
+      } else if (readerFiles.length > 0) {
+        set({ attachmentStatus: 'Reading the attached file…' });
+      }
+      for (const f of readerFiles) {
         const isImage = f.type.startsWith('image/');
         try {
           const d = await readerIngest(f);
@@ -1850,28 +1938,38 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
       }
-      if (visualImages.length > 0) {
+      if (imageFiles.length > 0) {
+        let fresh: { route: ResolvedModelRoute | null; model: string | null };
+        try { fresh = await refreshChatRoute(); }
+        catch (err) {
+          console.error('[send] could not recheck the image route:', err);
+          return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
+        const routeChanged = routeKey(fresh.route, fresh.model) !== routeKey(selectedRoute, modelName);
+        const refreshedTextOnly = fresh.route?.supports_image_input === false;
+        if (routeChanged || refreshedTextOnly && nativeImages.length > 0) {
+          return retainDraftWithError('The selected model changed while this image was being prepared. Your full draft and attachments are still in the composer; review the model and send again.');
+        }
+        explicitTextOnly ||= refreshedTextOnly;
+        selectedRoute = fresh.route;
+        modelName = fresh.model;
+        expectedChatRoute = selectedRoute ? { provider: selectedRoute.provider, model: selectedRoute.model } : undefined;
+      }
+
+      if (visualImages.length > 0 && explicitTextOnly) {
+        return retainDraftWithError('This model is text-only and OCR could not read enough to continue safely. No image pixels were sent. Your full draft and image are still in the composer; switch to an image-capable model and resend.');
+      }
+
+      if (visualImages.length > 0 && !explicitTextOnly) {
+        if (!expectedChatRoute) {
+          return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
         try {
-          images = await Promise.all(
-            visualImages.map(async f => ({
-              data: await fileToBase64(f),
-              mime_type: f.type || 'image/png',
-            })),
-          );
+          const prepared = await Promise.all(visualImages.map(f => prepareImageForVision(f)));
+          images = [...(images ?? []), ...prepared.map(p => ({ data: p.data, mime_type: p.mime_type }))];
         } catch (err) {
-          console.error('[send] fileToBase64 FAILED:', err);
-          // The message still sends, but WITHOUT these images — say so in the
-          // transcript instead of silently dropping files the user watched
-          // themselves attach.
-          const n = visualImages.length;
-          set(s => ({
-            chatMessages: [...s.chatMessages, {
-              id: `msg-${Date.now()}-imgerr`,
-              role: 'system' as const,
-              content: `Couldn't read ${n} attached image${n === 1 ? '' : 's'} — sending the message without ${n === 1 ? 'it' : 'them'}.`,
-              timestamp: new Date().toISOString(),
-            }],
-          }));
+          console.error('[send] reader-fallback image prepare failed:', err);
+          return retainDraftWithError('Could not prepare this image within the vision size limit. Your full draft and attachments are still in the composer; resize the image or try again.');
         }
       }
     }
@@ -1905,7 +2003,36 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // A route may have changed while attachment extraction was in flight.
     // Abort before adding a user bubble or dispatching on a route that was
     // just refused; the composer restores the captured draft on `false`.
-    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return false;
+    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) {
+      releaseSendSlot();
+      set({ attachmentStatus: null });
+      return false;
+    }
+    // The picker write may have finished (and refused) while preparation was
+    // in progress, before the pending counter is observed here.
+    if (_chatRouteLastRefusedEpoch > sendRouteEpoch
+      && _chatRouteLastRefusedEpoch === _chatRouteWriteEpoch) {
+      releaseSendSlot();
+      set({ attachmentStatus: null });
+      return false;
+    }
+    // A picker write may have settled while Reader/OCR or image preparation
+    // was running. Recheck this session's effective route before dispatch.
+    if (files?.some(file => file.type.startsWith('image/'))) {
+      try {
+        const finalRoute = await api.getSessionChatRoute(sessionId);
+        if ((expectedChatRoute && (expectedChatRoute.provider !== finalRoute.provider
+          || expectedChatRoute.model !== finalRoute.model))
+          || finalRoute.supports_image_input === false && images?.length) {
+          return retainDraftWithError('The selected model changed while this image was being prepared. Your full draft and attachments are still in the composer; review the model and send again.');
+        }
+        expectedChatRoute = { provider: finalRoute.provider, model: finalRoute.model };
+      } catch (err) {
+        console.error('[send] could not verify the final session route:', err);
+        return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
+      }
+    }
+    set({ attachmentStatus: null });
 
     // Add user message to chat — includes inline images for rendering in the bubble
     const userMsg: ChatMessage = {
@@ -1934,6 +2061,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         timestamp: new Date().toISOString(),
       }],
     }));
+    // The in-flight server turn now owns the streaming guard; free the
+    // preparation reservation only after its own placeholder is installed.
+    releaseSendSlot();
 
     // Build app_context from current UI state
     const appContext = buildAppContext(get());
@@ -1951,6 +2081,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         attachmentRefs.map(attachment => attachment.id),
         origin,
         origin === 'typed' ? attachedText : undefined,
+        expectedChatRoute,
       );
       set({ _activeRequestId: request_id });
       return true;
@@ -1962,13 +2093,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         _activeRequestId: null,
         // Drop the empty assistant placeholder — nothing will ever stream into
         // it, and leaving it renders a blank agent bubble above the failure.
-        chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId), {
+        chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId && !(expectedChatRoute && m.id === userMsg.id)), {
           id: `msg-${Date.now()}-err`,
           role: 'system' as const,
           content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
           timestamp: new Date().toISOString(),
         }],
       }));
+      if (expectedChatRoute) return { restoreDraft: true };
+    }
+    } finally {
+      // Idempotent: the reservation is normally released when the streaming
+      // placeholder takes ownership, and every early exit releases it here.
+      releaseSendSlot();
     }
   },
 

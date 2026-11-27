@@ -17,6 +17,15 @@ import { CHAT_DRAFT_SYNC, encodeDraftFiles } from '../../lib/chatDraftHandoff';
 import { Tooltip } from '../common/Tooltip';
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
+function mergeRetainedDraft(failed: { text: string; files: File[] }, current: { text: string; files: File[] }) {
+  const text = !current.text ? failed.text
+    : !failed.text || current.text === failed.text ? current.text
+      : `${failed.text}\n\n${current.text}`;
+  const files = [...failed.files];
+  for (const file of current.files) if (!files.includes(file)) files.push(file);
+  return { text, files };
+}
+
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
 const composerControl = () => control.extraLarge.height;
@@ -213,7 +222,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const canSend = Boolean(input.trim()) || pendingFiles.length > 0;
 
   const handleSend = async () => {
-    const submittedDraftText = input;
     const msg = input.trim();
     if ((!msg && pendingFiles.length === 0) || disabled || closeFrozenRef.current) return;
     if (modelReadiness === 'needs-model') {
@@ -221,26 +229,28 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       return;
     }
 
+    const failedDraft = { text: input, files: [...pendingFiles] };
     const files = [...pendingFiles];
     draftRevision.current += 1;
     latestDraft.current = { text: '', files: [] };
     setInput('');
     setPendingFiles([]);
-    const sent = await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined, { origin: 'typed' });
-    if (sent === false) {
-      const edits = latestDraft.current;
-      const editedText = edits.text.trim();
-      const submittedText = submittedDraftText.trim();
-      const mergedText = editedText
-        ? !submittedText ? edits.text
-          : editedText === submittedText ? submittedDraftText
-            : `${submittedDraftText}\n${edits.text}`
-        : submittedDraftText;
-      const mergedFiles = [...new Set([...files, ...edits.files])];
+    let result: Awaited<ReturnType<typeof sendMessage>>;
+    try {
+      result = await sendMessage(msg || '(file upload)', files.length > 0 ? files : undefined, { origin: 'typed' });
+    } catch (error) {
+      console.error('[chat] send failed before dispatch; restoring composer draft:', error);
+      result = { restoreDraft: true };
+    }
+    if (result === false || (typeof result === 'object' && result?.restoreDraft)) {
+      // The user can keep typing while images are uploaded/prepared. Retain
+      // both the failed submission and those newer edits without clobbering
+      // either, while avoiding a duplicate File object.
+      const restored = mergeRetainedDraft(failedDraft, latestDraft.current);
       draftRevision.current += 1;
-      latestDraft.current = { text: mergedText, files: mergedFiles };
-      setInput(mergedText);
-      setPendingFiles(mergedFiles);
+      latestDraft.current = restored;
+      setInput(restored.text);
+      setPendingFiles(restored.files);
     }
   };
 
