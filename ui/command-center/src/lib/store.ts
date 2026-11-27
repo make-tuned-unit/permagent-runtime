@@ -360,7 +360,17 @@ interface CommandCenterStore {
   chatMessages: ChatMessage[];
   /** Unsent composer content survives dock unmounts in this window. */
   chatDraft: { text: string; files: File[] };
+  chatDraftSessionKey: string;
+  chatDraftsBySession: Record<string, { text: string; files: File[] }>;
+  pendingChatDraftsBySession: Record<string, { id: string; draft: { text: string; files: File[] } }>;
   setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
+  getChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
+  saveChatDraftForSession: (sessionId: string | null, draft: { text: string; files: File[] }) => void;
+  activateChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
+  moveChatDraftToSession: (fromSessionId: string | null, toSessionId: string | null) => void;
+  clearChatDraftForSession: (sessionId: string | null) => void;
+  beginChatDraftSubmission: (sessionId: string | null, id: string, draft: { text: string; files: File[] }) => void;
+  finishChatDraftSubmission: (sessionId: string | null, id: string) => void;
   /** An outside write to the composer ("Ask about this"). The composer reads
    *  `chatDraft` only when it mounts, so a dock that is already open needs to
    *  be told: it applies `text` whenever `nonce` changes. */
@@ -1169,6 +1179,8 @@ let _sessionMessagesTurnEpoch = 0;
 let _chatSessionSelectionEpoch = 0;
 let _nonQuietSessionLoadInFlight = false;
 const _visibleStreamText = new Map<string, string>();
+const NEW_CHAT_DRAFT_KEY = '__new_chat__';
+const chatDraftKey = (sessionId: string | null) => sessionId ?? NEW_CHAT_DRAFT_KEY;
 /** Record the live prefix actually painted so Finish can reconcile only text
  *  already seen, while never hiding a corrected authoritative segment. */
 export function recordStreamVisibleContent(messageId: string, content: string): void {
@@ -1457,12 +1469,94 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   // Chat
   chatMessages: [],
   chatDraft: { text: '', files: [] },
-  setChatDraft: (patch) => set(s => ({ chatDraft: { ...s.chatDraft, ...patch } })),
-  chatDraftInsert: null,
-  insertChatDraft: (text) => set(s => ({
-    chatDraft: { ...s.chatDraft, text },
-    chatDraftInsert: { text, nonce: (s.chatDraftInsert?.nonce ?? 0) + 1 },
+  chatDraftSessionKey: (() => {
+    try { return chatDraftKey(localStorage.getItem('permagent-chat-session-id')); } catch { return NEW_CHAT_DRAFT_KEY; }
+  })(),
+  chatDraftsBySession: {},
+  pendingChatDraftsBySession: {},
+  setChatDraft: (patch) => set(s => {
+    const key = chatDraftKey(s.chatSessionId);
+    const base = s.chatDraftSessionKey === key
+      ? s.chatDraft
+      : s.chatDraftsBySession[key] ?? { text: '', files: [] };
+    const chatDraft = { ...base, ...patch };
+    return { chatDraft, chatDraftSessionKey: key, chatDraftsBySession: { ...s.chatDraftsBySession, [key]: chatDraft } };
+  }),
+  getChatDraftForSession: (sessionId) => {
+    const s = get();
+    const key = chatDraftKey(sessionId);
+    const draft = s.chatDraftsBySession[key]
+      ?? (s.chatDraftSessionKey === key ? s.chatDraft : { text: '', files: [] });
+    return { text: draft.text, files: [...draft.files] };
+  },
+  saveChatDraftForSession: (sessionId, draft) => set(s => {
+    const key = chatDraftKey(sessionId);
+    const saved = { text: draft.text, files: [...draft.files] };
+    return {
+      chatDraftsBySession: { ...s.chatDraftsBySession, [key]: saved },
+      ...(s.chatSessionId === sessionId ? { chatDraft: saved, chatDraftSessionKey: key } : {}),
+    };
+  }),
+  activateChatDraftForSession: (sessionId) => {
+    const s = get();
+    const key = chatDraftKey(sessionId);
+    const draft = s.chatDraftsBySession[key]
+      ?? (s.chatDraftSessionKey === key ? s.chatDraft : { text: '', files: [] });
+    const active = { text: draft.text, files: [...draft.files] };
+    set({ chatDraft: active, chatDraftSessionKey: key });
+    return active;
+  },
+  moveChatDraftToSession: (fromSessionId, toSessionId) => set(s => {
+    const fromKey = chatDraftKey(fromSessionId);
+    const toKey = chatDraftKey(toSessionId);
+    const from = s.chatDraftsBySession[fromKey]
+      ?? (s.chatDraftSessionKey === fromKey ? s.chatDraft : { text: '', files: [] });
+    const to = s.chatDraftsBySession[toKey] ?? { text: '', files: [] };
+    const text = !to.text ? from.text : !from.text || to.text === from.text ? to.text : `${from.text}\n\n${to.text}`;
+    const files = [...from.files];
+    for (const file of to.files) if (!files.includes(file)) files.push(file);
+    const next = { ...s.chatDraftsBySession, [toKey]: { text, files } };
+    if (fromKey !== toKey) delete next[fromKey];
+    return {
+      chatDraftsBySession: next,
+      ...(s.chatSessionId === toSessionId ? { chatDraft: { text, files }, chatDraftSessionKey: toKey } : {}),
+    };
+  }),
+  clearChatDraftForSession: (sessionId) => set(s => {
+    const key = chatDraftKey(sessionId);
+    const next = { ...s.chatDraftsBySession };
+    delete next[key];
+    return {
+      chatDraftsBySession: next,
+      ...(s.chatSessionId === sessionId && s.chatDraftSessionKey === key
+        ? { chatDraft: { text: '', files: [] } }
+        : {}),
+    };
+  }),
+  beginChatDraftSubmission: (sessionId, id, draft) => set(s => ({
+    pendingChatDraftsBySession: { ...s.pendingChatDraftsBySession, [chatDraftKey(sessionId)]: { id, draft: { text: draft.text, files: [...draft.files] } } },
   })),
+  finishChatDraftSubmission: (sessionId, id) => set(s => {
+    const key = chatDraftKey(sessionId);
+    if (s.pendingChatDraftsBySession[key]?.id !== id) return {};
+    const next = { ...s.pendingChatDraftsBySession };
+    delete next[key];
+    return { pendingChatDraftsBySession: next };
+  }),
+  chatDraftInsert: null,
+  insertChatDraft: (text) => set(s => {
+    const key = chatDraftKey(s.chatSessionId);
+    const base = s.chatDraftSessionKey === key
+      ? s.chatDraft
+      : s.chatDraftsBySession[key] ?? { text: '', files: [] };
+    const chatDraft = { ...base, text };
+    return {
+      chatDraft,
+      chatDraftSessionKey: key,
+      chatDraftsBySession: { ...s.chatDraftsBySession, [key]: chatDraft },
+      chatDraftInsert: { text, nonce: (s.chatDraftInsert?.nonce ?? 0) + 1 },
+    };
+  }),
   chatReturnPending: false,
   chatSessionId: (() => {
     try { return localStorage.getItem('permagent-chat-session-id'); } catch { return null; }
@@ -1728,6 +1822,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // waiting on its own resolver. Invalidate that stale send before making
       // this new selection visible.
       if (selectionEpoch === undefined) ++_chatSessionSelectionEpoch;
+      if (get().chatSessionId === null) get().moveChatDraftToSession(null, sessionId);
       set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null, attachmentStatus: null });
       try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
       get().connectSession(sessionId);

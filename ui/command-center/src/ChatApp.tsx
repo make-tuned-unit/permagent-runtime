@@ -148,7 +148,9 @@ export default function ChatApp() {
     if (returningRef.current) return;
     const draft = chatInputRef.current?.freezeDraft();
     if (!draft) {
-      setReturnError('Wait for your draft to finish restoring, then try again.');
+      setReturnError(chatInputRef.current?.isSubmitting()
+        ? 'Wait for your message and attachments to finish preparing, then try again.'
+        : 'Wait for your draft to finish restoring, then try again.');
       return;
     }
     returningRef.current = true;
