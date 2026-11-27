@@ -156,6 +156,16 @@ it('preserves an existing custom search engine', async () => {
   expect(bridge.invoke).toHaveBeenCalledWith('create_browser_webview', expect.objectContaining({ url: 'https://search.example/?q=custom%20query' }));
 });
 
+it('allows the address field to wrap below navigation controls in a narrow pane', async () => {
+  await mount();
+  const toolbar = container.querySelector('[aria-label="Search or enter URL"]')?.parentElement?.parentElement as HTMLElement;
+  const address = container.querySelector('[aria-label="Search or enter URL"]')?.parentElement as HTMLElement;
+  expect(toolbar.style.flexWrap).toBe('wrap');
+  expect(address.style.flex).toBe('1 1 260px');
+  expect(container.querySelector('[aria-label="Search engine"]')).toBeTruthy();
+  expect(toolbar.firstElementChild?.children.length).toBeGreaterThan(0);
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });

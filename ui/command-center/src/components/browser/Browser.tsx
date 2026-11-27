@@ -1491,6 +1491,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         <div
           className="flex items-center"
           style={{
+            // The browser can live in a narrow dock beside chat and the
+            // expanded workspace rail. Let the address field move to its own
+            // row before the engine picker or navigation controls get clipped.
+            flexWrap: 'wrap',
             gap: CHROME_GEOM.toolbarGap,
             padding: `${CHROME_GEOM.toolbarPadY}px ${CHROME_GEOM.toolbarPadX}px`,
             borderBottom: `1px solid ${colors.border}`,
@@ -1580,6 +1584,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           <div
             className="flex-1 flex items-center"
             style={{
+              flex: '1 1 260px',
+              minWidth: 0,
               backgroundColor: colors.inputBg,
               border: `1px solid ${colors.border}`,
               borderRadius: ADDRESS_RADIUS,
