@@ -121,7 +121,7 @@ fn failure_occurrence_id(job_id: &str, run: &FailedScheduleRun) -> String {
 
 fn opaque_failure_id(job_id: &str, occurrence: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(format!("{job_id}\0{occurrence}").as_bytes()))
+    hex::encode(Sha256::digest(format!("{job_id}\0{occurrence}").as_bytes()))
 }
 
 fn verified_guard_failure_id(
@@ -166,11 +166,20 @@ async fn failure_acknowledgements(pool: &Pool<Sqlite>, jobs: &[ExpectedJob]) -> 
     // Keep below SQLite's bind parameter ceiling while querying only incidents
     // that this response can display.
     for chunk in current.chunks(300) {
-        let values = std::iter::repeat("(?, ?)").take(chunk.len()).collect::<Vec<_>>().join(",");
-        let query = format!("SELECT job_id, failure_at AS failure_id FROM job_health_acknowledgements WHERE (job_id, failure_at) IN ({values})");
-        let mut q = sqlx::query(&query);
-        for (id, failure_id) in chunk { q = q.bind(id.as_str()).bind(failure_id.as_str()); }
-        if let Ok(rows) = q.fetch_all(pool).await {
+        let mut query = sqlx::QueryBuilder::<Sqlite>::new(
+            "SELECT job_id, failure_at AS failure_id FROM job_health_acknowledgements WHERE (job_id, failure_at) IN (",
+        );
+        let mut separated = query.separated(", ");
+        for (id, failure_id) in chunk {
+            separated
+                .push("(")
+                .push_bind_unseparated(id.as_str())
+                .push_unseparated(", ")
+                .push_bind_unseparated(failure_id.as_str())
+                .push_unseparated(")");
+        }
+        separated.push_unseparated(")");
+        if let Ok(rows) = query.build().fetch_all(pool).await {
             found.extend(rows.iter().map(|r| FailureAcknowledgement { id: r.get("job_id"), failure_id: r.get("failure_id") }));
         }
     }
