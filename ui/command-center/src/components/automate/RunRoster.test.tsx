@@ -226,6 +226,48 @@ describe('RunRoster rows', () => {
     expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('all resting');
   });
 
+  it('does not claim to show rows after a partial read fails with no visible rows', async () => {
+    apiFetch.mockResolvedValueOnce({ runs: [], sources: { sessions: 'unavailable' } })
+      .mockRejectedValueOnce(new Error('private database error'));
+    await mount();
+    await act(async () => {
+      (Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('Retry')) as HTMLButtonElement).click();
+      await new Promise(resolve => setTimeout(resolve, 750));
+    });
+    expect(container.textContent).toContain('no activity rows are currently available.');
+    expect(container.textContent).not.toContain('showing 0 known rows');
+    expect(container.textContent).not.toContain('private database error');
+    expect(Array.from(container.querySelectorAll('button')).filter(button => button.textContent?.includes('Retry'))).toHaveLength(1);
+  });
+
+  it('discards a Retry response superseded by the four-second poll', async () => {
+    const retryRead = deferred<{ runs: RosterRunItem[]; sources: { sessions: 'fresh' | 'unavailable' } }>();
+    const partial = { runs: [], sources: { sessions: 'unavailable' as const } };
+    apiFetch.mockResolvedValueOnce(partial).mockReturnValueOnce(retryRead.promise).mockResolvedValueOnce(partial);
+    vi.useFakeTimers();
+    try {
+      await mount();
+      const retry = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('Retry')) as HTMLButtonElement;
+      act(() => { retry.click(); });
+      expect(apiFetch).toHaveBeenCalledTimes(2);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(apiFetch).toHaveBeenCalledTimes(3);
+      expect(container.querySelector('[data-testid="run-roster-partial"]')).toBeTruthy();
+
+      await act(async () => {
+        retryRead.resolve({ runs: [], sources: { sessions: 'fresh' } });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="run-roster-partial"]')).toBeTruthy();
+      expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('sessions unavailable');
+      expect(retry.getAttribute('data-state')).not.toBe('success');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not let an older failed poll replace a newer successful activity response', async () => {
     const oldRead = deferred<{ runs: RosterRunItem[] }>();
     apiFetch.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce({ runs: [{
