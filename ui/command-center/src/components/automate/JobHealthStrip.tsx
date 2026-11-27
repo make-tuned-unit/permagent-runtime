@@ -17,13 +17,16 @@ const KIND_WORD: Record<HealthProblem['kind'], string> = {
   dead_letters: 'Undelivered',
 };
 
-export function JobHealthStrip({ summary, onOpen, canOpen }: {
+export function JobHealthStrip({ summary, onOpen, canOpen, onClear, clearBusy, clearError }: {
   summary: HealthSummary | null;
   /** Open a schedule's detail. */
   onOpen?: (id: string) => void;
   /** Which problem ids are schedules on this page. Built-in loops (the Guard,
    *  the Librarian) have no detail here, so they are not buttons. */
   canOpen?: (id: string) => boolean;
+  onClear?: () => void;
+  clearBusy?: boolean;
+  clearError?: string | null;
 }) {
   const { colors } = useTheme();
   if (!summary) return null;
@@ -79,6 +82,14 @@ export function JobHealthStrip({ summary, onOpen, canOpen }: {
           })}
         </span>
       )}
+      {summary.state === 'problems' && onClear && summary.problems.some(p => p.failureAt) && (
+        <button type="button" className="pa-btn pa-btn--composite" disabled={clearBusy} onClick={onClear}
+          data-testid="clear-stale-failures"
+          style={{ color: colors.textMuted, fontFamily: font.body, fontSize: textSize.micro, marginLeft: 'auto', whiteSpace: 'nowrap' }}>
+          {clearBusy ? 'Saving…' : 'Clear stale failures'}
+        </button>
+      )}
+      {clearError && <span role="alert" style={{ width: '100%', color: colors.danger, fontSize: textSize.micro }}>{clearError}</span>}
     </div>
   );
 }

@@ -35,9 +35,10 @@ export interface JobHealthDigest {
   generated_at?: string;
   all_green?: boolean;
   jobs?: JobHealthRow[];
-  dead_letters?: { dead: number; pending: number; oldest_dead_at?: string | null };
+  dead_letters?: { dead: number; pending: number; oldest_dead_at?: string | null; failure_fingerprint?: string | null };
   /** Present instead of `jobs` when the runtime database is unavailable. */
   error?: string;
+  acknowledged_failures?: Array<{ id: string; failure_at: string }>;
 }
 
 export interface HealthScheduleFacts extends ScheduleHealthFacts {
@@ -59,6 +60,8 @@ export interface HealthProblem {
   kind: ProblemKind;
   /** Short reason, e.g. "failed 3 times in a row" or "running for 5h". */
   reason: string;
+  /** Server-verifiable identity of this observed failure instance. */
+  failureAt?: string;
 }
 
 export type HealthSummary =
@@ -82,6 +85,7 @@ export function summarizeHealth(
   const byId = new Map(schedules.map(s => [s.id, s] as const));
   const problems: HealthProblem[] = [];
   const seen = new Set<string>();
+  const acknowledged = new Set((digest?.acknowledged_failures ?? []).map(a => `${a.id}\u001f${a.failure_at}`));
 
   // Wedged runs come from the live list; the digest has no "in flight" column.
   for (const s of schedules) {
@@ -102,16 +106,23 @@ export function summarizeHealth(
         // Resumed past, or the recipe changed since: waiting, not failing.
         if (schedule && lastFailure(schedule).kind === 'historical') continue;
         const streak = row.failure_streak ?? 0;
-        problems.push({ id: row.id, label, kind: 'failing', reason: streak > 1 ? `failed ${streak} times in a row` : 'last run failed' });
+        const failureAt = row.last_run ?? undefined;
+        if (failureAt && acknowledged.has(`${row.id}\u001f${failureAt}`)) continue;
+        problems.push({ id: row.id, label, kind: 'failing', reason: streak > 1 ? `failed ${streak} times in a row` : 'last run failed', failureAt });
       } else if (row.outcome === 'missed') {
-        problems.push({ id: row.id, label, kind: 'missed', reason: 'missed its last window' });
+        const failureAt = row.last_run ?? undefined;
+        if (failureAt && acknowledged.has(`${row.id}\u001f${failureAt}`)) continue;
+        problems.push({ id: row.id, label, kind: 'missed', reason: 'missed its last window', failureAt });
       } else if (row.outcome === 'never') {
         problems.push({ id: row.id, label, kind: 'never', reason: 'has never completed' });
       }
     }
     const dead = digest!.dead_letters?.dead ?? 0;
     if (dead > 0) {
-      problems.push({ id: 'dead-letters', label: `${dead} undelivered effect${dead === 1 ? '' : 's'}`, kind: 'dead_letters', reason: 'gave up after retries' });
+      const failureAt = digest!.dead_letters?.failure_fingerprint ?? undefined;
+      if (!failureAt || !acknowledged.has(`dead-letters\u001f${failureAt}`)) {
+        problems.push({ id: 'dead-letters', label: `${dead} undelivered effect${dead === 1 ? '' : 's'}`, kind: 'dead_letters', reason: 'gave up after retries', failureAt });
+      }
     }
   }
 

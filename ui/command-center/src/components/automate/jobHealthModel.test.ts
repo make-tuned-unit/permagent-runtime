@@ -70,6 +70,15 @@ describe('summarizeHealth', () => {
     }
   });
 
+  it('hides only the acknowledged failing run and shows a later run for the same job', () => {
+    const first = '2026-09-25T10:00:00Z';
+    const acknowledged = [{ id: 'a', failure_at: first }];
+    const old = summarizeHealth({ jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', last_run: first }], acknowledged_failures: acknowledged }, [], now);
+    expect(old).toMatchObject({ state: 'ok' });
+    const fresh = summarizeHealth({ jobs: [{ id: 'a', label: 'A', cadence: 'hourly', outcome: 'failed', last_run: '2026-09-25T11:00:00Z' }], acknowledged_failures: acknowledged }, [], now);
+    expect(fresh).toMatchObject({ state: 'problems', problems: [{ id: 'a', failureAt: '2026-09-25T11:00:00Z' }] });
+  });
+
   it('does not flag a failure the schedule has already resumed past', () => {
     // QA 2026-09-24: fixed + resumed, still said "1 needs attention" until
     // this cross-check landed.
@@ -118,6 +127,15 @@ describe('summarizeHealth', () => {
     const summary = summarizeHealth(digest, [], now);
     expect(summary.state).toBe('problems');
     if (summary.state === 'problems') expect(summary.problems[0]).toMatchObject({ kind: 'dead_letters', label: '2 undelivered effects' });
+  });
+
+  it('shows the dead-letter aggregate again when a new event changes its full-set fingerprint', () => {
+    const acknowledged = [{ id: 'dead-letters', failure_at: '[["old","2026-09-01T00:00:00Z"]]' }];
+    const digest: JobHealthDigest = {
+      jobs: [], dead_letters: { dead: 2, pending: 0, failure_fingerprint: '[["new","2026-09-02T00:00:00Z"],["old","2026-09-01T00:00:00Z"]]' },
+      acknowledged_failures: acknowledged,
+    };
+    expect(summarizeHealth(digest, [], now)).toMatchObject({ state: 'problems', problems: [{ kind: 'dead_letters' }] });
   });
 
   it('sorts wedged before failing before missed/never/dead-letters', () => {

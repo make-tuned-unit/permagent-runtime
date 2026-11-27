@@ -86,6 +86,10 @@ pub struct DeadLetters {
     /// ISO-8601 of the oldest dead entry, so "how long has this been true" is
     /// answerable without opening the database.
     pub oldest_dead_at: Option<String>,
+    /// Stable identity of the currently dead set. Includes each event id and
+    /// update time, so adding a newer dead letter changes the fingerprint
+    /// even while an older letter remains unresolved.
+    pub failure_fingerprint: Option<String>,
     /// (reason, count), most common first.
     pub by_reason: Vec<(String, u64)>,
 }
@@ -99,6 +103,52 @@ pub struct JobHealthDigest {
     pub all_green: bool,
     pub jobs: Vec<ExpectedJob>,
     pub dead_letters: DeadLetters,
+    /// Exact problem instances acknowledged from Automate. The timestamp is
+    /// part of the identity so a later failure for the same job reappears.
+    #[serde(default)]
+    pub acknowledged_failures: Vec<FailureAcknowledgement>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FailureAcknowledgement {
+    pub id: String,
+    pub failure_at: String,
+}
+
+fn dead_letter_fingerprint(dead: &[crate::decisions_effects::DeadEffect]) -> Option<String> {
+    let mut identity: Vec<_> = dead.iter().map(|d| (&d.id, &d.updated_at)).collect();
+    identity.sort();
+    (!identity.is_empty()).then(|| serde_json::to_string(&identity).unwrap_or_default())
+}
+
+/// Acknowledge one observed failure instance. This ledger is deliberately
+/// separate from schedules and run history: clearing the UI never mutates
+/// either source of truth.
+pub async fn acknowledge_failure(
+    pool: &Pool<Sqlite>,
+    id: &str,
+    failure_at: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("CREATE TABLE IF NOT EXISTS job_health_acknowledgements (job_id TEXT NOT NULL, failure_at TEXT NOT NULL, acknowledged_at TEXT NOT NULL, PRIMARY KEY(job_id, failure_at))")
+        .execute(pool).await?;
+    sqlx::query("INSERT INTO job_health_acknowledgements (job_id, failure_at, acknowledged_at) VALUES (?1, ?2, ?3) ON CONFLICT(job_id, failure_at) DO UPDATE SET acknowledged_at = excluded.acknowledged_at")
+        .bind(id).bind(failure_at).bind(chrono::Utc::now().to_rfc3339()).execute(pool).await?;
+    Ok(())
+}
+
+async fn failure_acknowledgements(pool: &Pool<Sqlite>) -> Vec<FailureAcknowledgement> {
+    if sqlx::query("CREATE TABLE IF NOT EXISTS job_health_acknowledgements (job_id TEXT NOT NULL, failure_at TEXT NOT NULL, acknowledged_at TEXT NOT NULL, PRIMARY KEY(job_id, failure_at))")
+        .execute(pool).await.is_err() { return Vec::new(); }
+    sqlx::query("SELECT job_id, failure_at FROM job_health_acknowledgements")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| FailureAcknowledgement {
+            id: r.get("job_id"),
+            failure_at: r.get("failure_at"),
+        })
+        .collect()
 }
 
 impl JobHealthDigest {
@@ -280,6 +330,7 @@ pub async fn dead_letters(pool: &Pool<Sqlite>) -> DeadLetters {
         pending: pending.max(0) as u64,
         // `dead_effects` returns oldest first.
         oldest_dead_at: dead.first().map(|d| d.updated_at.clone()),
+        failure_fingerprint: dead_letter_fingerprint(&dead),
         by_reason,
     }
 }
@@ -291,12 +342,14 @@ pub async fn collect(pool: &Pool<Sqlite>, scheduled: &[ScheduledJob]) -> JobHeal
     jobs.extend(guard_sweep_jobs(pool).await);
     jobs.push(audit_chain_job(pool).await);
     let dead_letters = dead_letters(pool).await;
+    let acknowledged_failures = failure_acknowledgements(pool).await;
     let all_green = jobs.iter().all(|j| j.outcome.is_healthy()) && dead_letters.dead == 0;
     JobHealthDigest {
         generated_at: chrono::Utc::now().to_rfc3339(),
         all_green,
         jobs,
         dead_letters,
+        acknowledged_failures,
     }
 }
 
@@ -406,5 +459,78 @@ mod tests {
         let broken = collect(&pool, &[job("stale", None)]).await;
         assert!(!broken.all_green);
         assert_eq!(broken.unhealthy().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn failure_acknowledgement_is_durable_and_does_not_change_run_truth() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        let failure_at = "2026-09-25T10:00:00+00:00";
+        acknowledge_failure(&pool, "job-a", failure_at)
+            .await
+            .unwrap();
+        // Retry is safe: it is an upsert over the same exact failure identity.
+        acknowledge_failure(&pool, "job-a", failure_at)
+            .await
+            .unwrap();
+        let mut failing = job("job-a", Some(ScheduleRunStatus::Error));
+        failing.last_run = Some(
+            chrono::DateTime::parse_from_rfc3339(failure_at)
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        );
+        let digest = collect(&pool, &[failing.clone()]).await;
+        assert!(
+            digest
+                .acknowledged_failures
+                .iter()
+                .any(|ack| ack.id == "job-a" && ack.failure_at == failure_at)
+        );
+        assert_eq!(
+            digest
+                .jobs
+                .iter()
+                .find(|j| j.id == "job-a")
+                .unwrap()
+                .outcome,
+            Outcome::Failed,
+            "acknowledgement never edits the job or its run history"
+        );
+        failing.last_run = Some(
+            chrono::DateTime::parse_from_rfc3339("2026-09-25T11:00:00+00:00")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        );
+        let later = collect(&pool, &[failing]).await;
+        assert!(
+            !later
+                .acknowledged_failures
+                .iter()
+                .any(|ack| ack.id == "job-a" && ack.failure_at == "2026-09-25T11:00:00+00:00"),
+            "a later run has a distinct, unacknowledged identity"
+        );
+    }
+
+    #[test]
+    fn a_new_dead_letter_changes_the_aggregate_fingerprint_even_with_old_items_present() {
+        let old = crate::decisions_effects::DeadEffect {
+            id: "old".into(),
+            updated_at: "2026-09-01T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let newer = crate::decisions_effects::DeadEffect {
+            id: "new".into(),
+            updated_at: "2026-09-02T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let cleared = dead_letter_fingerprint(std::slice::from_ref(&old));
+        let after_new_arrival = dead_letter_fingerprint(&[old, newer]);
+        assert_ne!(cleared, after_new_arrival);
     }
 }

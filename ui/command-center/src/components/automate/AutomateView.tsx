@@ -462,6 +462,8 @@ export function AutomateView() {
   /** `/api/job-health`; null until it answers (or when it cannot). */
   const [health, setHealth] = useState<JobHealthDigest | null>(null);
   const [healthLoaded, setHealthLoaded] = useState(false);
+  const [clearFailuresBusy, setClearFailuresBusy] = useState(false);
+  const [clearFailuresError, setClearFailuresError] = useState<string | null>(null);
   const prevRunningRef = useRef<Set<string>>(new Set());
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
@@ -633,6 +635,26 @@ export function AutomateView() {
     () => healthLoaded ? summarizeHealth(health, jobs) : null,
     [health, healthLoaded, jobs],
   );
+  const clearStaleFailures = useCallback(async () => {
+    const current = healthSummary?.state === 'problems' ? healthSummary.problems.filter(p => p.failureAt) : [];
+    if (!current.length || clearFailuresBusy) return;
+    setClearFailuresBusy(true);
+    setClearFailuresError(null);
+    try {
+      // Each acknowledgement is idempotent and bound to the exact fingerprint
+      // shown. The server rejects stale clicks if a newer run arrived meanwhile.
+      await Promise.all(current.map(p => apiFetch('/api/job-health/acknowledge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: p.id, failure_at: p.failureAt }),
+      })));
+      await fetchHealth();
+    } catch (err) {
+      setClearFailuresError(err instanceof Error ? err.message : 'Could not save the acknowledgement. Refresh and try again.');
+      await fetchHealth();
+    } finally {
+      setClearFailuresBusy(false);
+    }
+  }, [healthSummary, clearFailuresBusy, fetchHealth]);
   const jobIds = useMemo(() => new Set(jobs.map(j => j.id)), [jobs]);
 
   // ── Action state tracking (in-button feedback) ──
@@ -859,6 +881,9 @@ export function AutomateView() {
             strip's own absence, not a spinner). */}
         <JobHealthStrip
           summary={healthSummary}
+          onClear={clearStaleFailures}
+          clearBusy={clearFailuresBusy}
+          clearError={clearFailuresError}
           onOpen={id => { const job = jobs.find(j => j.id === id); if (job) setDetail({ kind: 'recipe', job }); }}
           canOpen={id => jobIds.has(id)}
         />
