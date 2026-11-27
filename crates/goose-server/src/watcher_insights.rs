@@ -106,7 +106,11 @@ async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
             // A successful review can find nothing worth interrupting the user
             // for. Remember it so the next tick does not ask the model again.
             composed_empty += 1;
-            record_reviewed(&pool, &project.id, &evidence_key).await?;
+            let previous_key = evidence
+                .metadata
+                .get("watcher_evidence_key")
+                .and_then(serde_json::Value::as_str);
+            record_reviewed(&pool, &project.id, &evidence_key, previous_key).await?;
             continue;
         }
         match publish_insight(&pool, &project.id, &text, &evidence.card_refs, &evidence_key).await {
@@ -369,6 +373,18 @@ fn already_observed(metadata: &serde_json::Value, key: &str) -> bool {
         == Some(key)
 }
 
+fn has_retained_publication(metadata: &serde_json::Value, key: &str) -> bool {
+    metadata
+        .get(METADATA_KEY)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            entry.get("id").and_then(serde_json::Value::as_str) == Some(key)
+                || entry.get("evidence_key").and_then(serde_json::Value::as_str) == Some(key)
+        })
+}
+
 async fn record_check(pool: &Pool<Sqlite>, project_id: &str, status: &str) -> Result<(), String> {
     let check =
         serde_json::json!({"status": status, "checked_at": chrono::Utc::now().to_rfc3339()});
@@ -381,12 +397,19 @@ async fn record_reviewed(
     pool: &Pool<Sqlite>,
     project_id: &str,
     evidence_key: &str,
-) -> Result<(), String> {
+    expected_previous_key: Option<&str>,
+) -> Result<bool, String> {
     let check =
         serde_json::json!({"status": "reviewed", "checked_at": chrono::Utc::now().to_rfc3339()});
-    sqlx::query("UPDATE projects SET metadata_json = CASE WHEN json_valid(metadata_json) THEN CASE WHEN json_type(metadata_json) = 'object' THEN json_set(metadata_json, '$.watcher_check', json(?1), '$.watcher_evidence_key', ?2) ELSE metadata_json END ELSE metadata_json END WHERE id = ?3")
-        .bind(check.to_string()).bind(evidence_key).bind(project_id).execute(pool).await.map_err(|e| e.to_string())?;
-    Ok(())
+    let result = sqlx::query("UPDATE projects SET metadata_json = json_set(metadata_json, '$.watcher_check', json(?1), '$.watcher_evidence_key', ?2) WHERE id = ?3 AND status = 'active' AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json) = 'object' ELSE 0 END AND json_extract(metadata_json, '$.watcher_evidence_key') IS ?4")
+        .bind(check.to_string())
+        .bind(evidence_key)
+        .bind(project_id)
+        .bind(expected_previous_key)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// Phrase the stalled-card signal so the composer can NAME what stalled.
@@ -459,8 +482,20 @@ async fn compose(project_name: &str, signals: &[String]) -> Option<String> {
 fn parse_insight(text: &str) -> Option<String> {
     let (start, end) = (text.find('{')?, text.rfind('}')?);
     let v: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
-    let words = v.get("insight")?.as_str()?.split_whitespace().take(25).collect::<Vec<_>>().join(" ");
-    Some(words.chars().take(280).collect())
+    Some(bound_insight_text(v.get("insight")?.as_str()?))
+}
+
+/// Bound text at every presentation boundary, including legacy metadata that
+/// predates the composer limit. Preserve stored history; callers project this
+/// bounded value without rewriting the source record.
+pub(crate) fn bound_insight_text(text: &str) -> String {
+    text.split_whitespace()
+        .take(25)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(280)
+        .collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -543,7 +578,9 @@ async fn publish_insight_at(
         tx.rollback().await.map_err(|e| e.to_string())?;
         return Ok(PublishResult::AlreadyPublished);
     }
-    if already_observed(&metadata, evidence_key) {
+    if already_observed(&metadata, evidence_key)
+        || has_retained_publication(&metadata, evidence_key)
+    {
         tx.rollback().await.map_err(|e| e.to_string())?;
         return Ok(PublishResult::AlreadyObserved);
     }
@@ -753,6 +790,51 @@ mod tests {
         assert_eq!(claimed, 0);
     }
 
+    #[tokio::test]
+    async fn delayed_quiet_review_cannot_replace_a_newer_published_evidence_key() {
+        let pool = publication_pool("active", r#"{"watcher_evidence_key":"key-old"}"#).await;
+        let now = utc("2026-11-27T12:00:00Z");
+        assert_eq!(
+            publish_insight_at(&pool, "p", "Newer Y.", &[], "key-y", now)
+                .await
+                .unwrap(),
+            PublishResult::Published {
+                name: "Project".to_string()
+            }
+        );
+
+        // X was reviewed against key-old before Y finished composing. Its
+        // delayed quiet write must lose the compare-and-set.
+        assert!(!record_reviewed(&pool, "p", "key-x", Some("key-old"))
+            .await
+            .unwrap());
+        let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(metadata["watcher_evidence_key"], "key-y");
+        assert_eq!(metadata[METADATA_KEY][0]["id"], "key-y");
+
+        // A later pass still sees Y's retained publication identity, even if
+        // a different reviewed key has since become the latest check key.
+        sqlx::query("UPDATE projects SET metadata_json=json_set(metadata_json, '$.watcher_evidence_key', 'key-reviewed-later') WHERE id='p'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            publish_insight_at(&pool, "p", "Duplicate Y.", &[], "key-y", utc("2026-11-28T12:00:00Z"))
+                .await
+                .unwrap(),
+            PublishResult::AlreadyObserved
+        );
+        let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watcher_daily_publications WHERE day='2026-11-28'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(claimed, 0);
+    }
+
     #[test]
     fn an_insight_pass_is_produced_failed_or_idle() {
         assert!(matches!(
@@ -930,7 +1012,9 @@ mod tests {
         assert_eq!(data["manual"], "keep");
         assert_eq!(data["watcher_check"]["status"], "failed");
         assert!(data.get("watcher_insights").is_none());
-        record_reviewed(&pool, "p", "quiet-evidence").await.unwrap();
+        assert!(record_reviewed(&pool, "p", "quiet-evidence", None)
+            .await
+            .unwrap());
         let raw: String = sqlx::query_scalar("SELECT metadata_json FROM projects WHERE id='p'")
             .fetch_one(&pool)
             .await

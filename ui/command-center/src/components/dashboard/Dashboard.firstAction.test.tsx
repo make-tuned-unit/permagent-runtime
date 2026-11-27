@@ -18,6 +18,20 @@ vi.mock('./useDashboard', () => ({ useDashboard: () => ({ data: {
   stats: { sessions_total: fixture.sessions, sessions_today: 0, memory_count: fixture.memories, memory_delta_today: 0 },
   in_flight: [], recent: [],
 }, loading: false, error: false, failing: false, lastOkAt: 0 }) }));
+vi.mock('./cards/useDashboardInsights', () => ({ useDashboardInsights: () => ({
+  data: {
+    todayFocus: { top: null, runnersUp: [] },
+    overnightDigest: { finished: [], stalledNew: [], newDecisions: [], newMemories: 0, quiet: true },
+    fleetKpis: { projectCount: 0, activeGoalCount: 0, stalledGoalCount: 0, pendingDecisionCount: 0, sessionsToday: 0 },
+    stalledPatterns: [], projectHealthGrid: [],
+    // A returning profile can have a confirmed daily Watcher card. Keep the
+    // success fixture representative so snapshots don't freeze a fetch error.
+    watcherInsight: fixture.sessions > 0 ? { isToday: true, latest: {
+      text: 'The launch checklist changed today.', projectId: 'launch', projectName: 'Launch', createdAt: '2026-11-24T00:00:00Z',
+    } } : null,
+  },
+  loading: false, error: false, refreshError: false, watcherUnavailable: false, refresh: vi.fn(),
+}) }));
 vi.mock('./useLayout', async importOriginal => ({ ...await importOriginal<typeof import('./useLayout')>(),
   useLayout: () => ({ layout: fixture.layout, layoutLoaded: fixture.loaded, persistLayout: fixture.persist }),
 }));

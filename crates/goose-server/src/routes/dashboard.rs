@@ -705,7 +705,9 @@ fn home_watcher_insight(
                 .into_iter()
                 .flatten()
                 .filter_map(move |insight| {
-                    let text = insight.get("text")?.as_str()?.trim();
+                    let text = crate::watcher_insights::bound_insight_text(
+                        insight.get("text")?.as_str()?,
+                    );
                     let created_at = insight.get("created_at")?.as_str()?;
                     if text.is_empty() {
                         return None;
@@ -732,12 +734,23 @@ fn home_watcher_insight(
     }
 }
 
-fn watcher_metadata_rows_are_valid(rows: &[String]) -> bool {
-    rows.iter().all(|raw| {
-        serde_json::from_str::<serde_json::Value>(raw)
-            .map(|value| value.is_object())
-            .unwrap_or(false)
-    })
+async fn watcher_metadata_is_valid(pool: &sqlx::Pool<sqlx::Sqlite>) -> Result<bool, String> {
+    // `list_projects` already reads default-user project metadata for the
+    // dashboard. This aggregate only checks the Watcher's relevant rows and
+    // does not fetch every user's metadata a second time.
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM projects
+            WHERE user_id = 'default' AND status = 'active' AND id != ?1
+              AND CASE WHEN json_valid(metadata_json)
+                       THEN json_type(metadata_json) != 'object'
+                       ELSE 1 END
+        )",
+    )
+    .bind(permagent::projects::PERSONAL_PROJECT_ID)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 async fn get_insights(
@@ -785,10 +798,8 @@ async fn get_insights(
     let watcher_metadata_valid = if watcher_project_read_failed {
         false
     } else {
-        sqlx::query_scalar::<_, String>("SELECT metadata_json FROM projects WHERE status = 'active'")
-            .fetch_all(&pool)
+        watcher_metadata_is_valid(&pool)
             .await
-            .map(|rows| watcher_metadata_rows_are_valid(&rows))
             .unwrap_or(false)
     };
     let projects: Vec<permagent::dashboard_insights::ProjectFact> = projects_raw
@@ -930,7 +941,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_watcher_insight, watcher_metadata_rows_are_valid, DateTime, Utc};
+    use super::{home_watcher_insight, watcher_metadata_is_valid, DateTime, Utc};
 
     fn project(
         id: &str,
@@ -1010,10 +1021,72 @@ mod tests {
     }
 
     #[test]
-    fn malformed_or_scalar_project_metadata_marks_watcher_unavailable() {
-        assert!(!watcher_metadata_rows_are_valid(&["not json".to_string()]));
-        assert!(!watcher_metadata_rows_are_valid(&["[]".to_string()]));
-        assert!(watcher_metadata_rows_are_valid(&["{}".to_string()]));
+    fn watcher_projection_bounds_legacy_text_without_rewriting_history() {
+        let raw = (0..40).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        let projects = vec![project(
+            "p",
+            "Project",
+            serde_json::json!({"watcher_insights": [
+                {"text": raw, "created_at": "2026-11-27T11:00:00Z"}
+            ]}),
+        )];
+        let original = projects[0].metadata_json["watcher_insights"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let projected = home_watcher_insight(&projects, now);
+        let projected_text = projected["latest"]["text"].as_str().unwrap();
+        assert_eq!(projected_text.split_whitespace().count(), 25);
+        assert!(projected_text.chars().count() <= 280);
+        assert_eq!(projects[0].metadata_json["watcher_insights"][0]["text"], original);
+    }
+
+    #[test]
+    fn watcher_projection_caps_unicode_by_characters_not_bytes() {
+        let raw = "界".repeat(400);
+        let projects = vec![project(
+            "p",
+            "Project",
+            serde_json::json!({"watcher_insights": [
+                {"text": raw, "created_at": "2026-11-27T11:00:00Z"}
+            ]}),
+        )];
+        let now = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let text = home_watcher_insight(&projects, now)["latest"]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(text.chars().count(), 280);
+        assert_eq!(text, "界".repeat(280));
+    }
+
+    #[tokio::test]
+    async fn malformed_metadata_outside_watcher_scope_does_not_hide_the_insight() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT, user_id TEXT, status TEXT, metadata_json TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO projects VALUES ('p-default', 'default', 'active', '{}'), ('p-other', 'other-user', 'active', 'not json'), ('p-deleted', 'default', 'deleted', 'not json'), (?1, 'default', 'active', 'not json')")
+            .bind(permagent::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(watcher_metadata_is_valid(&pool).await.unwrap());
+
+        sqlx::query("INSERT INTO projects VALUES ('p-bad', 'default', 'active', '[]')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!watcher_metadata_is_valid(&pool).await.unwrap());
     }
 
     fn summary(
