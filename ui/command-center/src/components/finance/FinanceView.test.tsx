@@ -33,6 +33,7 @@ vi.mock('../../lib/store', () => ({
 import { FinanceView } from './FinanceView';
 import { requestFinanceArea, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { POLYBOT_DISCLAIMER } from './financeLabs';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -102,6 +103,38 @@ it('hides Polybot and Picker cards until the user turns them on', async () => {
   expect(container.querySelector('[data-testid="finance-enable-polybot"]')).toBeTruthy();
   expect(container.querySelector('[data-testid="finance-enable-picker"]')).toBeTruthy();
   expect(container.textContent).not.toMatch(/POLYBOT/);
+});
+
+it('does not poll while its workspace is hidden and refreshes once when shown', async () => {
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+    });
+    await flush();
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 

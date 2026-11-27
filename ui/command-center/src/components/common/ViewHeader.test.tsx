@@ -48,6 +48,8 @@ describe('ViewHeader', () => {
     render(<ViewHeader title="Projects" />);
     const title = container.querySelector('[data-testid="view-title"]') as HTMLElement;
     expect(title.textContent).toBe('Projects');
+    expect(title.tagName).toBe('H1');
+    expect(title.style.margin).toBe('0px');
     expect(title.style.fontSize).toBe(`${type.title.fontSize}px`);
     // A3: the title role carries no manual tracking any more — SF tracks
     // itself per size under system-ui (spec §3.2), so none is written.

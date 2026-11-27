@@ -21,6 +21,8 @@ import { Select, TextArea, TextField } from '../common/Field';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, pollingRunner, type LongRunningJob } from '../../hooks/useLongRunningJob';
 import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
+import { usePollWhenVisible } from '../../lib/usePollWhenVisible';
 import { consumeNavigationRequest, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { GLOSSARY } from '../../lib/vocabulary';
 import { AGENT_TRIM } from '../world/shared/palette';
@@ -421,6 +423,8 @@ export function FinanceView() {
   useTheme();
   const colors = getOnGlassColors();
   const [board, setBoard] = useState<FinanceBoard | null>(null);
+  const workspaceVisible = useWorkspaceVisible();
+  const readGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<TradeDraft>(emptyDraft);
@@ -437,14 +441,18 @@ export function FinanceView() {
   const money = makeMoney(currency, fx.rates);
 
   const load = useCallback(async () => {
+    if (!workspaceVisible) return;
+    const generation = ++readGeneration.current;
     try {
       const next = await apiFetch<FinanceBoard>('/api/finance');
+      if (generation !== readGeneration.current) return;
       setBoard(next);
       setError(null);
     } catch (e) {
+      if (generation !== readGeneration.current) return;
       setError(e instanceof Error ? e.message : 'Could not load the Finance tab');
     }
-  }, []);
+  }, [workspaceVisible]);
 
   useEffect(() => {
     let live = true;
@@ -524,10 +532,15 @@ export function FinanceView() {
   // scanner's progress, neither of which emits).
   const financeRev = useCommandCenter(s => s.financeRev);
   useEffect(() => {
+    if (!workspaceVisible) {
+      // Invalidate any request started before this workspace was hidden.
+      readGeneration.current++;
+      return;
+    }
     void load();
-    const t = setInterval(() => { void load(); }, scanRunning ? 10_000 : POLL_MS);
-    return () => clearInterval(t);
-  }, [load, scanRunning, financeRev]);
+    return () => { readGeneration.current++; };
+  }, [load, scanRunning, financeRev, workspaceVisible]);
+  usePollWhenVisible(load, scanRunning ? 10_000 : POLL_MS, workspaceVisible, false);
 
   // Returns whether the action actually succeeded. The error is still shown in
   // the banner, but the boolean is what lets a Button decide between a success

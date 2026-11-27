@@ -164,18 +164,19 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, tabs
           minHeight: `calc(${type.title.lineHeight} + ${space.xxs}px + ${type.micro.lineHeight})`,
         }}
       >
-        <div
+        <h1
           data-testid="view-title"
           style={{
             ...type.title,
             fontFamily: font.display,
+            margin: 0,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}
         >
           {title}
-        </div>
+        </h1>
         {subtitle !== undefined && subtitle !== null && (
           // One line only: it truncates rather than wrapping the header taller.
           <div
