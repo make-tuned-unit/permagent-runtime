@@ -189,9 +189,15 @@ describe('send button', () => {
   });
 
   it('moves the in-flight null-session lock to A before remount and restores a rejected first send with later edits', async () => {
-    let finish!: (value: { restoreDraft: true; sessionId: string }) => void;
-    const pending = new Promise<{ restoreDraft: true; sessionId: string }>(resolve => { finish = resolve; });
-    const sendMessage = vi.fn(() => pending);
+    let finish!: (value: { restoreDraft: true }) => void;
+    const pending = new Promise<{ restoreDraft: true }>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn(() => {
+      // Session hydration can move token ownership while the picker write is
+      // still unresolved; the eventual refusal does not identify its owner.
+      useCommandCenter.getState().moveChatDraftToSession(null, 'session-A');
+      useCommandCenter.setState({ chatSessionId: 'session-A' });
+      return pending;
+    });
     const originalFile = new File(['original'], 'first.png', { type: 'image/png' });
     const laterFile = new File(['later'], 'later.txt', { type: 'text/plain' });
     act(() => useCommandCenter.setState({ sendMessage, chatSessionId: null }));
@@ -199,10 +205,7 @@ describe('send button', () => {
     act(() => chatInputRef.current?.addFiles([originalFile]));
     act(() => send().click());
 
-    act(() => {
-      useCommandCenter.getState().moveChatDraftToSession(null, 'session-A');
-      useCommandCenter.setState({ chatSessionId: 'session-A' });
-    });
+    act(() => useCommandCenter.setState({ chatSessionId: 'session-A' }));
     expect(useCommandCenter.getState().hasPendingChatDraftSubmission(null)).toBe(false);
     expect(useCommandCenter.getState().hasPendingChatDraftSubmission('session-A')).toBe(true);
     act(() => root.unmount());
@@ -214,7 +217,7 @@ describe('send button', () => {
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(chatInputRef.current?.freezeDraft()).toBeNull();
 
-    await act(async () => { finish({ restoreDraft: true, sessionId: 'session-A' }); await pending; });
+    await act(async () => { finish({ restoreDraft: true }); await pending; });
     expect(field().value).toBe('first session payload\n\nedits after reopening');
     expect(container.textContent).toContain('first.png');
     expect(container.textContent).toContain('later.txt');
@@ -222,6 +225,29 @@ describe('send button', () => {
     expect(useCommandCenter.getState().getChatDraftForSession('session-A')).toEqual({
       text: 'first session payload\n\nedits after reopening', files: [originalFile, laterFile],
     });
+  });
+
+  it('releases a successful null-session send from A without moving its draft over B', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn(async () => {
+      useCommandCenter.getState().moveChatDraftToSession(null, 'session-A');
+      useCommandCenter.setState({ chatSessionId: 'session-A' });
+      await pending;
+      return undefined;
+    });
+    const bFile = new File(['B'], 'b.txt', { type: 'text/plain' });
+    act(() => useCommandCenter.setState({ sendMessage, chatSessionId: null }));
+    type('message for A');
+    act(() => send().click());
+    act(() => {
+      useCommandCenter.getState().saveChatDraftForSession('session-B', { text: 'unrelated B draft', files: [bFile] });
+      useCommandCenter.setState({ chatSessionId: 'session-B' });
+    });
+    await act(async () => { finish(); await pending; });
+    expect(useCommandCenter.getState().getChatDraftForSession('session-B')).toEqual({ text: 'unrelated B draft', files: [bFile] });
+    expect(useCommandCenter.getState().getChatDraftForSession('session-A')).toEqual({ text: '', files: [] });
+    expect(useCommandCenter.getState().hasPendingChatDraftSubmission('session-A')).toBe(false);
   });
 
   it('keeps an A draft scoped to A when selection changes to B during preparation', async () => {

@@ -20,6 +20,7 @@ vi.mock('../../lib/voiceHomeSession', () => ({
 
 import { VoiceHost } from './VoiceHost';
 import { useCommandCenter } from '../../lib/store';
+const realSwitchToSession = useCommandCenter.getState().switchToSession;
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -96,6 +97,29 @@ describe('VoiceHost session binding', () => {
     await act(async () => { useCommandCenter.getState().applyCurrentChatSession('current-2'); });
     expect(lastOpts().sessionId).toBe('current-2');
     expect(switchToSession).toHaveBeenLastCalledWith('current-2');
+  });
+
+  it('does not apply an initial voice-home read over a local session selected while it was pending', async () => {
+    let resolve!: (id: string) => void;
+    resolveMock.mockReturnValue(new Promise<string>(done => { resolve = done; }));
+    useCommandCenter.setState({
+      chatSessionId: null,
+      currentChatSessionId: null,
+      pendingFollowSessionId: null,
+      switchToSession: realSwitchToSession,
+      loadSessionMessages: vi.fn(async () => {}),
+      connectSession: vi.fn(),
+      disconnectSession: vi.fn(),
+    } as never);
+    await act(async () => { root.render(<VoiceHost />); });
+    await act(async () => { await useCommandCenter.getState().switchToSession('local-B'); });
+    await act(async () => { resolve('voice-home-A'); });
+
+    expect(useCommandCenter.getState().chatSessionId).toBe('local-B');
+    expect(useCommandCenter.getState().currentChatSessionId).toBeNull();
+    expect(useCommandCenter.getState().pendingFollowSessionId).toBeNull();
+    // The voice engine still uses its dedicated home identity.
+    expect(lastOpts().sessionId).toBe('voice-home-A');
   });
 
   it('defers a change while a voice turn is in flight, then applies it', async () => {

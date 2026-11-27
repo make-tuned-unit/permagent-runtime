@@ -52,14 +52,17 @@ export function VoiceHost() {
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const startingSelectionEpoch = useCommandCenter.getState().getChatSessionSelectionEpoch();
     const attempt = () => {
       resolveVoiceHomeSession().then(
         id => {
           if (cancelled) return;
           setVoiceSessionId(id);
           // First sight of the current chat this launch: the dock adopts it too.
-          if (!useCommandCenter.getState().currentChatSessionId) {
-            useCommandCenter.getState().applyCurrentChatSession(id);
+          const store = useCommandCenter.getState();
+          if (!store.currentChatSessionId
+            && store.getChatSessionSelectionEpoch() === startingSelectionEpoch) {
+            store.applyCurrentChatSession(id);
           }
         },
         () => { if (!cancelled) timer = setTimeout(attempt, 5000); },

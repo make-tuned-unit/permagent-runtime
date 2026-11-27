@@ -17,15 +17,6 @@ import { CHAT_DRAFT_SYNC, encodeDraftFiles } from '../../lib/chatDraftHandoff';
 import { Tooltip } from '../common/Tooltip';
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
-function mergeRetainedDraft(failed: { text: string; files: File[] }, current: { text: string; files: File[] }) {
-  const text = !current.text ? failed.text
-    : !failed.text || current.text === failed.text ? current.text
-      : `${failed.text}\n\n${current.text}`;
-  const files = [...failed.files];
-  for (const file of current.files) if (!files.includes(file)) files.push(file);
-  return { text, files };
-}
-
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
 const composerControl = () => control.extraLarge.height;
@@ -303,41 +294,20 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       submittingRef.current = false;
     }
     if (result === false || (typeof result === 'object' && result?.restoreDraft)) {
-      // The user can keep typing while images are uploaded/prepared. Retain
-      // both the failed submission and those newer edits without clobbering
-      // either, while avoiding a duplicate File object.
-      const targetSessionId = typeof result === 'object' && result?.restoreDraft && 'sessionId' in result
-        ? result.sessionId ?? null
-        : submittedSessionId;
+      // Submission ownership follows the token through null-session hydration
+      // and session selection. The store settles it atomically against that
+      // owner's latest edits, avoiding guesses from this (possibly old) view.
       const state = useCommandCenter.getState();
-      const currentSessionId = state.chatSessionId;
-      const sameDraftSession = currentSessionId === targetSessionId
-        && draftSessionRef.current === targetSessionId;
-      const originEdits = state.getChatDraftForSession(submittedSessionId);
-      const targetEdits = targetSessionId === submittedSessionId
-        ? originEdits
-        : state.getChatDraftForSession(targetSessionId);
-      const edits = sameDraftSession && mountedRef.current
-        ? latestDraft.current
-        : targetSessionId === submittedSessionId
-          ? targetEdits
-          : mergeRetainedDraft(originEdits, targetEdits);
-      const restored = mergeRetainedDraft(failedDraft, edits);
-      if (targetSessionId !== submittedSessionId) state.clearChatDraftForSession(submittedSessionId);
-      state.saveChatDraftForSession(targetSessionId, restored);
-      state.finishChatDraftSubmission(submittedSessionId, submissionId);
-      if (sameDraftSession && mountedRef.current) {
+      const recovery = state.settleChatDraftSubmission(submissionId, failedDraft);
+      if (recovery?.draft && state.chatSessionId === recovery.sessionId
+        && draftSessionRef.current === recovery.sessionId && mountedRef.current) {
         draftRevision.current += 1;
-        latestDraft.current = restored;
-        setInput(restored.text);
-        setPendingFiles(restored.files);
+        latestDraft.current = recovery.draft;
+        setInput(recovery.draft.text);
+        setPendingFiles(recovery.draft.files);
       }
-    } else if (submittedSessionId === null) {
-      const resolvedSessionId = useCommandCenter.getState().chatSessionId;
-      if (resolvedSessionId) useCommandCenter.getState().moveChatDraftToSession(null, resolvedSessionId);
-      useCommandCenter.getState().finishChatDraftSubmission(submittedSessionId, submissionId);
     } else {
-      useCommandCenter.getState().finishChatDraftSubmission(submittedSessionId, submissionId);
+      useCommandCenter.getState().settleChatDraftSubmission(submissionId);
     }
   };
 
