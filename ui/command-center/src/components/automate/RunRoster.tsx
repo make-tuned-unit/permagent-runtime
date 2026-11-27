@@ -61,6 +61,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
   const openAgentSettings = useCommandCenter(s => s.openAgentSettings);
   const [runs, setRuns] = useState<RunItem[]>([]);
   const [sessionsAvailable, setSessionsAvailable] = useState(true);
+  const [hasSuccessfulRead, setHasSuccessfulRead] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const requestGeneration = useRef(0);
   const mountedRef = useRef(false);
@@ -72,9 +73,12 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
       if (!mountedRef.current || generation !== requestGeneration.current) return true;
       setRuns(Array.isArray(r.runs) ? r.runs : []);
       // Older servers omit source metadata; preserve their historical meaning.
-      setSessionsAvailable(r.sources?.sessions !== 'unavailable');
+      const sessionsFresh = r.sources?.sessions !== 'unavailable';
+      setSessionsAvailable(sessionsFresh);
+      setHasSuccessfulRead(true);
       setStatus('ready');
-      return true;
+      // Retry's success tick means the missing source actually recovered.
+      return sessionsFresh;
     } catch {
       if (mountedRef.current && generation === requestGeneration.current) setStatus('error');
       // Swallowed on purpose (the roster shows its own error row), so it reports
@@ -195,7 +199,13 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
 
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
-          <span style={{ fontSize: textSize.caption, color: colors.danger, fontFamily: font.body }}>Couldn't load activity.</span>
+          <span style={{ fontSize: textSize.caption, color: colors.danger, fontFamily: font.body }}>
+            {!hasSuccessfulRead
+              ? "Couldn't load activity."
+              : sessionsAvailable
+                ? "Couldn't refresh activity. Showing the last successful read."
+                : `Couldn't refresh activity. Session activity is unavailable; showing ${activeOnly ? 'known active rows' : 'workers and schedules'} from the last successful read.`}
+          </span>
           <Button size="legacy"
             colors={colors}
             variant="bare"
@@ -214,10 +224,12 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
         </div>
       )}
 
-      {status !== 'loading' && !sessionsAvailable && (
+      {status === 'ready' && !sessionsAvailable && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: sorted.length ? space.md : 0 }}>
           <span data-testid="run-roster-partial" style={{ fontSize: textSize.caption, color: colors.warning, fontFamily: font.body }}>
-            Session activity is unavailable. Showing workers and schedules{status === 'error' ? ' from the last successful read' : ''}.
+            {activeOnly
+              ? 'Session activity is unavailable, so active work may be missing.'
+              : 'Session activity is unavailable. Showing workers and schedules.'}
           </span>
           <Button size="legacy" colors={colors} variant="bare" onClick={load} style={{
             '--pa-btn-fg': colors.accentText, '--pa-btn-bg-hover': 'transparent', '--pa-btn-pad': '0',

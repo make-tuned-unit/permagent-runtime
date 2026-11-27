@@ -195,6 +195,37 @@ describe('RunRoster rows', () => {
     expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('all resting');
   });
 
+  it('keeps one Retry through partial, failed, and recovered reads, ticking only after recovery', async () => {
+    apiFetch.mockResolvedValueOnce({ runs: [], sources: { sessions: 'unavailable' } })
+      .mockRejectedValueOnce(new Error('database internals must not be shown'))
+      .mockResolvedValueOnce({ runs: [], sources: { sessions: 'fresh' } });
+    await mount();
+
+    const retry = () => Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('Retry')) as HTMLButtonElement;
+    expect(container.querySelectorAll('button').length).toBe(1);
+    expect(container.querySelector('[data-testid="run-roster-partial"]')).toBeTruthy();
+    expect(Array.from(container.querySelectorAll('button')).filter(button => button.textContent?.includes('Retry'))).toHaveLength(1);
+    expect(retry().getAttribute('data-state')).not.toBe('success');
+
+    await act(async () => {
+      retry().click();
+      await new Promise(resolve => setTimeout(resolve, 750));
+    });
+    expect(Array.from(container.querySelectorAll('button')).filter(button => button.textContent?.includes('Retry'))).toHaveLength(1);
+    expect(container.textContent).toContain("Couldn't refresh activity.");
+    expect(container.textContent).not.toContain('database internals');
+    expect(retry().getAttribute('data-state')).not.toBe('success');
+    expect(retry().disabled).toBe(false);
+    expect(container.textContent).not.toContain('Session activity is unavailable. Showing workers and schedules.');
+
+    await act(async () => {
+      retry().click();
+      await new Promise(resolve => setTimeout(resolve, 750));
+    });
+    expect(container.querySelector('[data-testid="run-roster-partial"]')).toBeNull();
+    expect(container.querySelector('[data-testid="run-roster-activity-state"]')?.textContent).toBe('all resting');
+  });
+
   it('does not let an older failed poll replace a newer successful activity response', async () => {
     const oldRead = deferred<{ runs: RosterRunItem[] }>();
     apiFetch.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce({ runs: [{
