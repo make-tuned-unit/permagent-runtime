@@ -362,7 +362,7 @@ interface CommandCenterStore {
   chatDraft: { text: string; files: File[] };
   chatDraftSessionKey: string;
   chatDraftsBySession: Record<string, { text: string; files: File[] }>;
-  pendingChatDraftsBySession: Record<string, { id: string; draft: { text: string; files: File[] } }>;
+  pendingChatDraftsBySession: Record<string, Array<{ id: string; draft: { text: string; files: File[] } }>>;
   hasPendingChatDraftSubmission: (sessionId: string | null) => boolean;
   setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
   getChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
@@ -1475,7 +1475,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   })(),
   chatDraftsBySession: {},
   pendingChatDraftsBySession: {},
-  hasPendingChatDraftSubmission: (sessionId) => Boolean(get().pendingChatDraftsBySession[chatDraftKey(sessionId)]),
+  hasPendingChatDraftSubmission: (sessionId) => Boolean(get().pendingChatDraftsBySession[chatDraftKey(sessionId)]?.length),
   setChatDraft: (patch) => set(s => {
     const key = chatDraftKey(s.chatSessionId);
     const base = s.chatDraftSessionKey === key
@@ -1519,8 +1519,14 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     for (const file of to.files) if (!files.includes(file)) files.push(file);
     const next = { ...s.chatDraftsBySession, [toKey]: { text, files } };
     if (fromKey !== toKey) delete next[fromKey];
+    const pending = { ...s.pendingChatDraftsBySession };
+    if (fromKey !== toKey && pending[fromKey]?.length) {
+      pending[toKey] = [...(pending[toKey] ?? []), ...pending[fromKey]];
+      delete pending[fromKey];
+    }
     return {
       chatDraftsBySession: next,
+      pendingChatDraftsBySession: pending,
       ...(s.chatSessionId === toSessionId ? { chatDraft: { text, files }, chatDraftSessionKey: toKey } : {}),
     };
   }),
@@ -1536,13 +1542,22 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     };
   }),
   beginChatDraftSubmission: (sessionId, id, draft) => set(s => ({
-    pendingChatDraftsBySession: { ...s.pendingChatDraftsBySession, [chatDraftKey(sessionId)]: { id, draft: { text: draft.text, files: [...draft.files] } } },
+    pendingChatDraftsBySession: {
+      ...s.pendingChatDraftsBySession,
+      [chatDraftKey(sessionId)]: [...(s.pendingChatDraftsBySession[chatDraftKey(sessionId)] ?? []), { id, draft: { text: draft.text, files: [...draft.files] } }],
+    },
   })),
   finishChatDraftSubmission: (sessionId, id) => set(s => {
-    const key = chatDraftKey(sessionId);
-    if (s.pendingChatDraftsBySession[key]?.id !== id) return {};
     const next = { ...s.pendingChatDraftsBySession };
-    delete next[key];
+    const keys = [chatDraftKey(sessionId), ...Object.keys(next)];
+    for (const key of new Set(keys)) {
+      const entries = next[key];
+      if (!entries) continue;
+      const remaining = entries.filter(entry => entry.id !== id);
+      if (remaining.length === entries.length) continue;
+      if (remaining.length) next[key] = remaining;
+      else delete next[key];
+    }
     return { pendingChatDraftsBySession: next };
   }),
   chatDraftInsert: null,
@@ -1814,16 +1829,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   ensureSession: async (selectionEpoch?: number) => {
     let sessionId = get().chatSessionId;
     if (sessionId) return sessionId;
+    const startingEpoch = selectionEpoch ?? _chatSessionSelectionEpoch;
 
     try {
       // Adopt the suite's current chat rather than minting an orphan; the
       // resolver itself falls back to a fresh plain chat if the daemon is old.
       sessionId = await resolveCurrentChatSession();
-      if (selectionEpoch !== undefined && selectionEpoch !== _chatSessionSelectionEpoch) return sessionId;
-      // A non-send caller may create/select a session while another send is
-      // waiting on its own resolver. Invalidate that stale send before making
-      // this new selection visible.
-      if (selectionEpoch === undefined) ++_chatSessionSelectionEpoch;
+      // A user selection always wins over this mount-time resolver. If another
+      // concurrent resolver already selected a session, reuse that same choice.
+      if (startingEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== null) {
+        return get().chatSessionId;
+      }
       if (get().chatSessionId === null) get().moveChatDraftToSession(null, sessionId);
       set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null, attachmentStatus: null });
       try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }

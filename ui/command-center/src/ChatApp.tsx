@@ -133,6 +133,7 @@ export default function ChatApp() {
   }, []);
 
   const ensureSession = useCommandCenter(s => s.ensureSession);
+  const switchToSession = useCommandCenter(s => s.switchToSession);
   const connectSession = useCommandCenter(s => s.connectSession);
   const loadSessionMessages = useCommandCenter(s => s.loadSessionMessages);
 
@@ -252,13 +253,14 @@ export default function ChatApp() {
       // greeting over the dock conversation the user was mid-way through.
       const handedOff = new URLSearchParams(location.search).get('session');
       if (handedOff) {
-        useCommandCenter.setState({ chatSessionId: handedOff });
-        try { localStorage.setItem('permagent-chat-session-id', handedOff); } catch { /* */ }
+        await switchToSession(handedOff);
+        if (useCommandCenter.getState().chatSessionId !== handedOff) return;
+        return;
       }
       const sid = await ensureSession();
-      if (sid) {
+      if (sid && useCommandCenter.getState().chatSessionId === sid) {
         await loadSessionMessages(sid);
-        connectSession(sid);
+        if (useCommandCenter.getState().chatSessionId === sid) connectSession(sid);
       }
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
