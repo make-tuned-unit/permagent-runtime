@@ -1392,7 +1392,6 @@ mod tests {
         assert!(!prepared_route_matches(&expected, None));
     }
 
-    #[test]
     #[tokio::test(flavor = "multi_thread")]
     #[serial]
     async fn rejected_prepared_provider_leaves_attachments_unlinked_and_releases_slot() {
