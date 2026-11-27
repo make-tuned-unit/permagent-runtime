@@ -120,6 +120,28 @@ it('keeps a file-only draft separate until its attachment is removed', () => {
   expect(field().value).toBe('Help me set up Tailscale');
 });
 
+it('refuses cross-window freeze while a send is pending and preserves its failed payload', async () => {
+  window.history.replaceState({}, '', '/?view=chat');
+  const ref = createRef<ChatInputHandle>();
+  let finish!: (value: false) => void;
+  const sendMessage = vi.fn(() => new Promise<false>(resolve => { finish = resolve; }));
+  const file = new File(['pixels'], 'screen.png', { type: 'image/png' });
+  useCommandCenter.setState({ sendMessage });
+  act(() => root.render(<ChatInput ref={ref} />));
+  type('Keep this if image preparation fails');
+  act(() => ref.current?.addFiles([file]));
+
+  act(() => { (container.querySelector('[aria-label="Send message"]') as HTMLButtonElement).click(); });
+  let frozenWhileSending: ReturnType<ChatInputHandle['freezeDraft']> = null;
+  act(() => { frozenWhileSending = ref.current?.freezeDraft() ?? null; });
+  expect(frozenWhileSending).toBeNull();
+  await act(async () => { finish(false); await Promise.resolve(); });
+  let restored: ReturnType<ChatInputHandle['freezeDraft']> = null;
+  act(() => { restored = ref.current?.freezeDraft() ?? null; });
+  expect(restored?.text).toBe('Keep this if image preparation fails');
+  expect(restored?.files).toEqual([file]);
+});
+
 it('can dismiss a queued setup request without changing the current draft', () => {
   act(() => root.render(<ChatInput />));
   type('My unsent message');

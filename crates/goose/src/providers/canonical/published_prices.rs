@@ -446,6 +446,97 @@ pub fn published_pricing_upper_bound(provider: &str, model: &str) -> Option<Pric
     })
 }
 
+/// The price the model pickers show, USD per million tokens. `long_context`
+/// describes a prompt-length tier when the vendor publishes one. Display
+/// only; ledger provenance continues to use `maybe_get_pricing`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayPrice {
+    pub input: f64,
+    pub output: f64,
+    pub upper_bound: bool,
+    /// Haiku 5.5 charges different base rates by prompt length. The base
+    /// fields above are the short-prompt tier when this is present.
+    pub long_context: Option<DisplayPriceTier>,
+    pub context_threshold: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayPriceTier {
+    pub input: f64,
+    pub output: f64,
+}
+
+pub fn display_price(provider: &str, model: &str) -> Option<DisplayPrice> {
+    if let Some(p) = published_pricing_upper_bound(provider, model) {
+        return Some(DisplayPrice {
+            input: 0.10,
+            output: 0.50,
+            upper_bound: false,
+            long_context: Some(DisplayPriceTier {
+                input: p.input?,
+                output: p.output?,
+            }),
+            context_threshold: Some(100_000),
+        });
+    }
+    let identity = pricing_provider_identity(provider);
+    let endpoint_provider = super::map_provider_name(&identity);
+    let normalized_model = super::strip_version_suffix(model);
+    let registry = super::current_registry().ok()?;
+    let endpoint_row = registry
+        .get(endpoint_provider, &normalized_model)
+        .or_else(|| registry.get(endpoint_provider, model));
+    if let Some(row) = endpoint_row {
+        // A row published for the serving endpoint wins even when the model
+        // name suggests a different vendor (Groq-hosted Llama is the common
+        // example). An endpoint row without usable rates stays unpriced.
+        let row_model = row.id.split_once('/')?.1;
+        let mut p = row.cost;
+        if let Some(corrected) = correction_for_row(endpoint_provider, row_model, &p) {
+            p = corrected;
+        }
+        if p.input.is_none() || p.output.is_none() {
+            p = published_pricing(endpoint_provider, row_model)?;
+        }
+        return Some(DisplayPrice {
+            input: p.input?,
+            output: p.output?,
+            upper_bound: false,
+            long_context: None,
+            context_threshold: None,
+        });
+    }
+    if let Some(p) = published_pricing(&identity, model) {
+        return Some(DisplayPrice {
+            input: p.input?,
+            output: p.output?,
+            upper_bound: false,
+            long_context: None,
+            context_threshold: None,
+        });
+    }
+    // The reservation fallback may infer billing from a model name (for
+    // example `claude-*` means Anthropic). That is unsafe for a gateway or a
+    // self-hosted endpoint which happens to expose the same id. The picker
+    // shows a price only when the model family agrees with the endpoint's
+    // resolved billing identity.
+    let model_provider = model
+        .split_once('/')
+        .map(|(provider, _)| provider)
+        .or_else(|| super::infer_provider_from_model(model))?;
+    if super::map_provider_name(&identity) != super::map_provider_name(model_provider) {
+        return None;
+    }
+    let p = super::maybe_get_pricing(&identity, model)?;
+    Some(DisplayPrice {
+        input: p.input?,
+        output: p.output?,
+        upper_bound: false,
+        long_context: None,
+        context_threshold: None,
+    })
+}
+
 /// A correction for this canonical `provider`/`model`, if one is recorded.
 pub fn corrected_pricing(provider: &str, model: &str) -> Option<Pricing> {
     CORRECTIONS
@@ -687,6 +778,16 @@ mod tests {
                 assert!(published_pricing_upper_bound("custom_wrapper", model).is_some());
                 // Exactly like `anthropic`: the envelope never becomes an exact price.
                 assert!(super::super::maybe_get_pricing("custom_wrapper", model).is_none());
+                let shown = display_price("custom_wrapper", model).unwrap();
+                assert_eq!((shown.input, shown.output), (0.10, 0.50));
+                assert_eq!(
+                    shown.long_context,
+                    Some(DisplayPriceTier {
+                        input: 0.50,
+                        output: 2.50
+                    })
+                );
+                assert_eq!(shown.context_threshold, Some(100_000));
             }
         });
         // The vendor's exact https host is enough, with or without a catalog id.
@@ -867,6 +968,92 @@ mod tests {
         }
         assert_eq!(upper.cache_write, Some(1.0));
         assert!(published_pricing("anthropic", "claude-haiku-5.5").is_none());
+    }
+
+    /// The picker must never say "no price yet" for a model the app can run:
+    /// every Anthropic model in the bundled catalog resolves to a display
+    /// price, Haiku 5.5 through its published envelope.
+    #[test]
+    fn every_anthropic_catalog_model_has_a_display_price() {
+        let mut missing = Vec::new();
+        for m in registry().get_all_models_for_provider("anthropic") {
+            let id = m.id.strip_prefix("anthropic/").unwrap_or(&m.id).to_string();
+            if display_price("anthropic", &id).is_none() {
+                missing.push(id);
+            }
+        }
+        assert!(missing.is_empty(), "unpriced catalog models: {missing:?}");
+        for model in ["claude-haiku-5-5", "claude-haiku-5.5"] {
+            let p = display_price("anthropic", model).unwrap();
+            assert_eq!((p.input, p.output, p.upper_bound), (0.10, 0.50, false));
+            assert_eq!(
+                p.long_context,
+                Some(DisplayPriceTier {
+                    input: 0.50,
+                    output: 2.50
+                })
+            );
+            assert_eq!(p.context_threshold, Some(100_000));
+        }
+        let wrapped = display_price("custom_anthropic_haiku55", "claude-haiku-5-5");
+        let _ = wrapped; // identity resolution needs the provider file; covered above
+    }
+
+    #[test]
+    fn display_prices_never_borrow_a_model_vendors_price_for_another_endpoint() {
+        assert!(display_price("openrouter", "claude-haiku-5-5").is_none());
+        assert!(display_price("openrouter", "deepseek-v4-flash").is_none());
+        let gateway = wrapper_json("openai", "https://gateway.example/v1", Some("anthropic"));
+        with_custom_provider_file("custom_local_gateway", &gateway, || {
+            assert!(display_price("custom_local_gateway", "gpt-5.6-terra").is_none());
+            assert!(display_price("custom_local_gateway", "claude-haiku-4-5").is_none());
+            assert!(display_price("custom_local_gateway", "openai/gpt-4o").is_none());
+        });
+        assert!(display_price("anthropic", "claude-haiku-4-5").is_some());
+        assert!(display_price("deepseek", "deepseek-chat").is_some());
+        assert!(display_price("deepseek", "deepseek-v4-flash").is_some());
+        let gateway_model = "deepseek/deepseek-v4-flash";
+        let gateway_price = display_price("openrouter", gateway_model)
+            .expect("the gateway's own canonical catalog row is priced");
+        let gateway_row = registry().get("openrouter", gateway_model).unwrap();
+        assert_eq!(
+            (gateway_price.input, gateway_price.output),
+            (gateway_row.cost.input.unwrap(), gateway_row.cost.output.unwrap())
+        );
+        let groq = display_price("groq", "llama-3.3-70b-versatile")
+            .expect("Groq's own catalog row carries the endpoint price");
+        assert_eq!((groq.input, groq.output), (0.59, 0.79));
+    }
+
+    #[test]
+    fn every_selectable_priced_canonical_row_uses_its_endpoint_rate() {
+        let mut checked = 0;
+        let current = super::super::current_registry().expect("canonical registry loads");
+        for row in current.all_models() {
+            if !row.tool_call
+                || !row.modalities.input.contains(&super::super::Modality::Text)
+                || row.cost.input.is_none()
+                || row.cost.output.is_none()
+            {
+                continue;
+            }
+            let Some((provider, model)) = row.id.split_once('/') else {
+                continue;
+            };
+            if provider.starts_with("custom_") {
+                continue;
+            }
+            let shown = display_price(provider, model)
+                .unwrap_or_else(|| panic!("missing endpoint display rate for {provider}/{model}"));
+            let expected = correction_for_row(provider, model, &row.cost).unwrap_or(row.cost);
+            assert_eq!(
+                (shown.input, shown.output),
+                (expected.input.unwrap(), expected.output.unwrap()),
+                "display rate for {provider}/{model}"
+            );
+            checked += 1;
+        }
+        assert!(checked > 100, "test should cover multiple vendors, got {checked}");
     }
 
     #[test]

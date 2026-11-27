@@ -11,6 +11,8 @@ const state = vi.hoisted(() => ({
   currentModel: 'claude-opus-4-6',
   loadProviders: vi.fn(),
   setDefaultProvider: vi.fn(),
+  setChatRoute: vi.fn(),
+  chatResolvedRoute: null as null | { provider: string; model: string; source: string },
 }));
 
 vi.mock('../../lib/store', () => {
@@ -86,6 +88,8 @@ beforeEach(() => {
   ];
   state.loadProviders.mockReset();
   state.setDefaultProvider.mockReset();
+  state.setChatRoute.mockReset().mockResolvedValue(true);
+  state.chatResolvedRoute = null;
 });
 
 afterEach(() => {
@@ -93,27 +97,98 @@ afterEach(() => {
   container.remove();
 });
 
+const open = async () => {
+  await act(async () => { root.render(<ModelPicker />); });
+  await act(async () => { (container.querySelector('button[aria-haspopup="listbox"]') as HTMLButtonElement).click(); });
+};
+const type = async (text: string) => {
+  const input = document.body.querySelector('input') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+const key = async (k: string) => {
+  const input = document.body.querySelector('input') as HTMLInputElement;
+  await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); });
+};
+const optionLabels = () => Array.from(document.body.querySelectorAll('[role="option"]')).map(o => o.textContent ?? '');
+
 describe('ModelPicker', () => {
-  it('typeahead haiku hides opus', async () => {
-    await act(async () => { root.render(<ModelPicker />); });
-    const toggle = container.querySelector('button');
-    expect(toggle).toBeTruthy();
-    await act(async () => { toggle!.click(); });
+  beforeEach(() => {
+    state.providers = [
+      provider({ name: 'openai', displayName: 'OpenAI', knownModels: ['gpt-5.4'], vendor: 'openai' }),
+      provider({
+        name: 'custom_anthropic_haiku55', displayName: 'Anthropic - Haiku 5.5', knownModels: ['claude-haiku-5-5', 'claude-sonnet-5-5'],
+        vendor: 'anthropic', isCustom: true, isDefault: true,
+        modelPrices: { 'claude-haiku-5-5': { input: 0.5, output: 2.5, upperBound: true } },
+      }),
+      provider({ name: 'lmstudio', displayName: 'LM Studio', knownModels: [], vendor: 'lmstudio', local: true }),
+    ];
+    state.currentModel = 'claude-sonnet-5-5';
+  });
 
-    // The menu portals to document.body now, so it is no longer inside the
-    // component's own container: a picker in a clipped toolbar (the Build
-    // tab's glass tab strip) could not otherwise escape to be seen at all.
-    const input = document.body.querySelector('input') as HTMLInputElement;
-    expect(input).toBeTruthy();
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      setter?.call(input, 'haiku');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+  it('shows the model and vendor on the trigger, never the provider name', async () => {
+    await open();
+    const trigger = container.querySelector('button[aria-haspopup="listbox"]')!.textContent!;
+    expect(trigger).toContain('Claude Sonnet 5.5');
+    expect(trigger).toContain('Anthropic');
+    expect(trigger).not.toContain('Haiku 5.5 ');
+    expect(trigger).not.toContain('custom_anthropic_haiku55');
+  });
+
+  it('is one flat listbox: Anthropic once, no raw ids, empty providers last', async () => {
+    await open();
+    const text = document.body.querySelector('[role="dialog"]')!.textContent ?? '';
+    expect(text.match(/Anthropic/g)?.length ?? 0).toBe(1); // one vendor heading, not repeated
+    const groups = Array.from(document.body.querySelectorAll('[role="group"]')).map(g => g.getAttribute('aria-label'));
+    expect(groups).toEqual(['In use', 'Anthropic', 'OpenAI', 'Not available']);
+    expect(text).not.toContain('claude-sonnet-5-5');
+    expect(text).not.toContain('custom_anthropic_haiku55');
+    expect(text).toContain('LM Studio');
+    expect(text).toContain('Fast \u00b7 up to $0.50 / $2.50 per M tokens');
+    expect(text).not.toContain('no price yet');
+  });
+
+  it('switches instantly: one click writes the chat route and updates the trigger at once', async () => {
+    state.setChatRoute.mockImplementation(async (provider: string, model: string) => {
+      state.chatResolvedRoute = { provider, model, source: 'configured' };
+      return true;
     });
+    await open();
+    const row = Array.from(document.body.querySelectorAll('[role="option"]')).find(o => o.textContent!.includes('GPT 5.4'))!;
+    await act(async () => { (row as HTMLElement).click(); });
+    expect(state.setChatRoute).toHaveBeenCalledWith('openai', 'gpt-5.4');
+    expect(state.setDefaultProvider).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => { root.render(<ModelPicker />); });
+    expect(container.querySelector('button[aria-haspopup="listbox"]')!.textContent).toContain('GPT 5.4');
+  });
 
-    const items = Array.from(document.body.querySelectorAll('[role="dialog"] button'))
-      .map(b => b.textContent ?? '');
-    expect(items.some(t => t.includes('claude-haiku-4-5'))).toBe(true);
-    expect(items.some(t => t.includes('claude-opus-4-6'))).toBe(false);
+  it('keyboard: arrows move, Enter selects, Escape returns focus to the trigger', async () => {
+    await open();
+    const labels = optionLabels();
+    expect(labels.length).toBeGreaterThan(2);
+    await key('ArrowDown');
+    const input = document.body.querySelector('input') as HTMLInputElement;
+    const activeId = input.getAttribute('aria-activedescendant')!;
+    expect(document.getElementById(activeId)).toBeTruthy();
+    await key('End');
+    await key('Enter');
+    expect(state.setChatRoute).toHaveBeenCalledTimes(1);
+    await open();
+    await key('Escape');
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('button[aria-haspopup="listbox"]'));
+  });
+
+  it('search narrows rows and names the failure in words, not ids', async () => {
+    await open();
+    await type('gpt');
+    expect(optionLabels().join('|')).toContain('GPT 5.4');
+    expect(optionLabels().join('|')).not.toContain('Haiku');
+    state.setChatRoute.mockResolvedValue(false);
+    await act(async () => { (document.body.querySelector('[role="option"]') as HTMLElement).click(); });
+    expect(container.querySelector('[role="alert"]')!.textContent).toMatch(/Couldn't switch to GPT 5\.4\. Still using Claude Sonnet 5\.5\./);
   });
 });

@@ -14,7 +14,9 @@ use permagent::config::ExtensionEntry;
 use permagent::config::{Config, ConfigError, ModelRole, RoleModelSource};
 use permagent::model::ModelConfig;
 use permagent::providers::base::{ProviderMetadata, ProviderType};
-use permagent::providers::canonical::maybe_get_canonical_model;
+use permagent::providers::canonical::{
+    current_registry, map_to_canonical_model, maybe_get_canonical_model, Modality,
+};
 use permagent::providers::catalog::{
     get_provider_template, get_providers_by_format, ProviderCatalogEntry, ProviderFormat,
     ProviderTemplate,
@@ -126,6 +128,10 @@ pub struct ResolvedWorkerRoute {
 pub struct ResolvedModelRoute {
     pub provider: String,
     pub model: String,
+    /// Canonical catalog input modality, when known for this exact route.
+    /// Missing for older/unlisted models so clients can retain their fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_image_input: Option<bool>,
     /// `configured` | `session_model` | `default` | `half_configured` |
     /// `disabled` — where the route came from — or, for `harness` only,
     /// `coordinator_fallback` when the coordinator gate replaced the
@@ -169,6 +175,25 @@ fn route_price_per_mtok(provider: &str, model: &str) -> (Option<f64>, Option<f64
     }
 }
 
+/// Return a modality answer only when canonical metadata has an input modality
+/// list. Empty lists are unknown, not evidence that the model is text-only.
+fn route_supports_image_input(provider: &str, model: &str) -> Option<bool> {
+    if provider.is_empty() || model.is_empty() {
+        return None;
+    }
+    // Do not use maybe_get_canonical_model here: it synthesizes a Text-only
+    // pricing row for some models absent from the real modality catalog.
+    let registry = current_registry().ok()?;
+    let canonical_id = map_to_canonical_model(provider, model, &registry)?;
+    let (canonical_provider, canonical_model) = canonical_id.split_once('/')?;
+    let canonical = registry.get(canonical_provider, canonical_model)?;
+    let input = &canonical.modalities.input;
+    if input.is_empty() {
+        return None;
+    }
+    Some(input.contains(&Modality::Image))
+}
+
 fn source_label(source: RoleModelSource) -> &'static str {
     match source {
         RoleModelSource::Configured => "configured",
@@ -186,9 +211,11 @@ fn resolved_route(
     source: &str,
 ) -> ResolvedModelRoute {
     let (provider, model) = route.unwrap_or(fallback);
+    let supports_image_input = route_supports_image_input(&provider, &model);
     ResolvedModelRoute {
         provider,
         model,
+        supports_image_input,
         source: source.to_string(),
         notice: None,
         requested_provider: None,
@@ -213,6 +240,8 @@ fn harness_resolved_route(
     };
     let (input_usd_per_mtok, output_usd_per_mtok) =
         route_price_per_mtok(&effective.route.provider, &effective.route.model);
+    let supports_image_input =
+        route_supports_image_input(&effective.route.provider, &effective.route.model);
     let (requested_provider, requested_model) = match effective.requested {
         Some(requested) => (Some(requested.provider), Some(requested.model)),
         None => (None, None),
@@ -220,6 +249,7 @@ fn harness_resolved_route(
     ResolvedModelRoute {
         provider: effective.route.provider,
         model: effective.route.model,
+        supports_image_input,
         source: source.to_string(),
         notice: effective.notice,
         requested_provider,
@@ -251,6 +281,41 @@ fn resolved_worker_routes() -> Vec<ResolvedWorkerRoute> {
         .collect()
 }
 
+/// The concrete route for one session's Chat reply. Role routes take
+/// precedence, then a complete global pair, then the saved session route.
+pub(crate) fn effective_session_chat_route(
+    role: permagent::config::RoleResolution,
+    session_fallback: Option<permagent::config::RoleModel>,
+) -> Option<(permagent::config::RoleModel, &'static str)> {
+    let config = Config::global();
+    let global_route = config
+        .get_goose_provider()
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .zip(
+            config
+                .get_goose_model()
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+        )
+        .map(|(provider, model)| permagent::config::RoleModel::new(provider, model));
+    resolve_session_chat_route(role, global_route, session_fallback)
+}
+
+fn resolve_session_chat_route(
+    role: permagent::config::RoleResolution,
+    global_route: Option<permagent::config::RoleModel>,
+    session_fallback: Option<permagent::config::RoleModel>,
+) -> Option<(permagent::config::RoleModel, &'static str)> {
+    if let Some(route) = role.route {
+        return Some((route, source_label(role.source)));
+    }
+    if let Some(route) = global_route {
+        return Some((route, source_label(role.source)));
+    }
+    session_fallback.map(|route| (route, "session_model"))
+}
+
 fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
     let config = Config::global();
     let fallback = || {
@@ -277,6 +342,7 @@ fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
         "voice".to_string(),
         match voice {
             Some((route, source)) => ResolvedModelRoute {
+                supports_image_input: route_supports_image_input(&route.provider, &route.model),
                 provider: route.provider,
                 model: route.model,
                 source: match source {
@@ -333,6 +399,15 @@ pub struct ProviderDetails {
     /// instead of in a section of its own. Selecting a row still uses `name`.
     #[serde(default)]
     pub vendor: String,
+    /// Published price per model id (discovered and known models).
+    #[serde(default)]
+    pub model_prices: HashMap<String, ModelPriceDetails>,
+    /// Context windows from the canonical registry, keyed by model id.
+    #[serde(default)]
+    pub model_context_limits: HashMap<String, usize>,
+    /// True for providers on this machine or LAN (shown as "Local & private").
+    #[serde(default)]
+    pub local: bool,
     /// The wire engine: `anthropic`, `openai`, `ollama` for a declarative or
     /// custom provider, the provider's own name for a built-in one.
     #[serde(default)]
@@ -352,11 +427,29 @@ pub struct ProviderGrouping {
 
 /// The host of a URL, lower-cased, without scheme, port or path.
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let host = rest.split(['/', '?', '#']).next()?;
-    let host = host.rsplit('@').next()?;
-    let host = host.split(':').next()?.trim().to_lowercase();
-    (!host.is_empty()).then_some(host)
+    let candidate = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+    match url::Url::parse(&candidate).ok()?.host()? {
+        url::Host::Domain(host) => Some(host.to_lowercase()),
+        url::Host::Ipv4(host) => Some(host.to_string()),
+        url::Host::Ipv6(host) => Some(host.to_string()),
+    }
+}
+
+fn host_is_local(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => false,
+    }
 }
 
 /// Vendor for a known API host, when the host says who makes the models.
@@ -435,6 +528,77 @@ pub struct DiscoveredModelDetails {
     pub recommended: bool,
     /// False when no price is known for this model yet.
     pub priced: bool,
+}
+
+/// Published price of one model, USD per million tokens. Display only.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelPriceDetails {
+    pub input: f64,
+    pub output: f64,
+    /// True when only an upper bound is known ("up to").
+    pub upper_bound: bool,
+    /// Present for pricing that depends on prompt length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context: Option<ModelPriceTier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_threshold: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelPriceTier {
+    pub input: f64,
+    pub output: f64,
+}
+
+fn declared_model_price(model: &permagent::providers::base::ModelInfo) -> Option<ModelPriceDetails> {
+    let currency = model.currency.as_deref();
+    if currency.is_some_and(|currency| !matches!(currency, "$" | "USD")) {
+        return None;
+    }
+    let input = model.input_token_cost? * 1_000_000.0;
+    let output = model.output_token_cost? * 1_000_000.0;
+    (input.is_finite() && output.is_finite() && input >= 0.0 && output >= 0.0).then_some(
+        ModelPriceDetails {
+            input,
+            output,
+            upper_bound: false,
+            long_context: None,
+            context_threshold: None,
+        },
+    )
+}
+
+fn declared_model_context_limits(
+    known: &[permagent::providers::base::ModelInfo],
+    declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>,
+) -> HashMap<String, usize> {
+    let mut limits = HashMap::new();
+    for model in known {
+        if model.context_limit > 0 {
+            limits.insert(model.name.clone(), model.context_limit);
+        }
+    }
+    if let Some(config) = declarative {
+        for model in &config.models {
+            if model.context_limit > 0 {
+                limits.insert(model.name.clone(), model.context_limit);
+            }
+        }
+    }
+    limits
+}
+
+/// Whether a provider runs on this machine or the local network.
+fn provider_is_local(name: &str, declarative: Option<&permagent::config::declarative_providers::DeclarativeProviderConfig>) -> bool {
+    if matches!(name, "ollama" | "lmstudio" | "lm_studio" | "llamaswap" | "llama_swap" | "local") {
+        return true;
+    }
+    let Some(config) = declarative else { return false };
+    if serde_json::to_value(&config.engine).ok().and_then(|v| v.as_str().map(str::to_string)).as_deref() == Some("ollama") {
+        return true;
+    }
+    let Some(host) = url_host(&config.base_url) else { return false };
+    host_is_local(&host)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -934,6 +1098,56 @@ pub async fn remove_extension(Path(name): Path<String>) -> Result<Json<String>, 
 
 #[utoipa::path(
     get,
+    path = "/config/chat-route/{session_id}",
+    params(("session_id" = String, Path, description = "Session whose effective Chat route is required")),
+    responses(
+        (status = 200, description = "Effective session Chat provider/model and image capability", body = ResolvedModelRoute),
+        (status = 404, description = "Session not found"),
+        (status = 409, description = "No complete Chat route is available")
+    )
+)]
+pub async fn read_session_chat_route(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<ResolvedModelRoute>, ErrorResponse> {
+    let session = state
+        .session_manager()
+        .get_session(&session_id, false)
+        .await
+        .map_err(|_| ErrorResponse::not_found(format!("Session {} not found", session_id)))?;
+    let session_fallback = session
+        .provider_name
+        .clone()
+        .filter(|provider| !provider.trim().is_empty())
+        .zip(
+            session
+                .model_config
+                .as_ref()
+                .map(|model| model.model_name.clone())
+                .filter(|model| !model.trim().is_empty()),
+        )
+        .map(|(provider, model)| permagent::config::RoleModel::new(provider, model));
+    let role = permagent::config::role_model_from_config(ModelRole::Chat);
+    let (route, source) = effective_session_chat_route(role.clone(), session_fallback)
+        .filter(|(route, _)| !route.provider.trim().is_empty() && !route.model.trim().is_empty())
+        .ok_or_else(|| {
+            ErrorResponse::conflict(
+                "No complete Chat provider/model route is available for this session.",
+            )
+        })?;
+    let mut projection = resolved_route(
+        Some((route.provider, route.model)),
+        (String::new(), String::new()),
+        source,
+    );
+    if source != "session_model" {
+        projection.notice = role.source.reason().map(str::to_string);
+    }
+    Ok(Json(projection))
+}
+
+#[utoipa::path(
+    get,
     path = "/config",
     responses(
         (status = 200, description = "All configuration values retrieved successfully", body = ConfigResponse)
@@ -997,11 +1211,13 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             .collect(),
     );
 
-    let declarative: HashMap<String, permagent::config::declarative_providers::DeclarativeProviderConfig> =
-        permagent::config::declarative_providers::all_declarative_provider_configs()
-            .into_iter()
-            .map(|c| (c.name.clone(), c))
-            .collect();
+    let declarative: HashMap<
+        String,
+        permagent::config::declarative_providers::DeclarativeProviderConfig,
+    > = permagent::config::declarative_providers::all_declarative_provider_configs()
+        .into_iter()
+        .map(|c| (c.name.clone(), c))
+        .collect();
     let providers = get_providers().await;
     let providers_response: Vec<ProviderDetails> = providers
         .into_iter()
@@ -1010,11 +1226,75 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             let is_default = default_provider_name.as_deref() == Some(metadata.name.as_str());
             let env_override_active = env_override_active(&metadata, &stored_secrets);
             let snapshot = discovered.get(&metadata.name);
-            let grouping =
-                derive_provider_grouping(&metadata.name, provider_type, declarative.get(&metadata.name));
+            let grouping = derive_provider_grouping(
+                &metadata.name,
+                provider_type,
+                declarative.get(&metadata.name),
+            );
+
+            let mut model_prices = HashMap::new();
+            let mut model_context_limits = declared_model_context_limits(
+                &metadata.known_models,
+                declarative.get(&metadata.name),
+            );
+            let ids = metadata
+                .known_models
+                .iter()
+                .map(|m| m.name.clone())
+                .chain(
+                    declarative
+                        .get(&metadata.name)
+                        .into_iter()
+                        .flat_map(|config| config.models.iter().map(|model| model.name.clone())),
+                )
+                .chain(snapshot.iter().flat_map(|s| s.models.iter().map(|m| m.id.clone())));
+            for id in ids {
+                if let Some(model) = maybe_get_canonical_model(&grouping.vendor, &id) {
+                    model_context_limits
+                        .entry(id.clone())
+                        .or_insert(model.limit.context);
+                }
+                let declared_price = metadata
+                    .known_models
+                    .iter()
+                    .chain(
+                        declarative
+                            .get(&metadata.name)
+                            .into_iter()
+                            .flat_map(|config| config.models.iter()),
+                    )
+                    .find(|model| model.name == id)
+                    .and_then(declared_model_price);
+                let price = declared_price.or_else(|| {
+                    permagent::providers::canonical::published_prices::display_price(
+                        &metadata.name,
+                        &id,
+                    )
+                    .map(|p| ModelPriceDetails {
+                        input: p.input,
+                        output: p.output,
+                        upper_bound: p.upper_bound,
+                        long_context: p.long_context.map(|tier| ModelPriceTier {
+                            input: tier.input,
+                            output: tier.output,
+                        }),
+                        context_threshold: p.context_threshold,
+                    })
+                });
+                if let Some(price) = price {
+                    model_prices.insert(
+                        id,
+                        price,
+                    );
+                }
+            }
+            let local = provider_is_local(&metadata.name, declarative.get(&metadata.name));
 
             ProviderDetails {
                 name: metadata.name.clone(),
+                model_prices,
+                model_context_limits,
+                local,
                 metadata,
                 is_configured,
                 is_default,
@@ -2222,6 +2502,10 @@ pub async fn untrust_workspace(
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/config", get(read_all_config))
+        .route(
+            "/config/chat-route/{session_id}",
+            get(read_session_chat_route),
+        )
         .route("/config/startup", get(read_startup_config))
         .route("/config/upsert", post(upsert_config))
         .route("/config/model-route", post(set_model_route))
@@ -2280,6 +2564,47 @@ mod tests {
     use super::*;
     use permagent::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
 
+    #[test]
+    fn session_chat_route_prefers_role_then_complete_global_pair_then_saved_session() {
+        let role = permagent::config::RoleModel::new("openai", "gpt-6-sol");
+        let inherited = permagent::config::RoleModel::new("anthropic", "claude-sonnet-5-5");
+        let session = permagent::config::RoleModel::new("ollama", "llama3");
+        let role_resolution = permagent::config::RoleResolution {
+            route: Some(role.clone()),
+            source: ModelRoleSource::Configured,
+        };
+        assert_eq!(
+            resolve_session_chat_route(
+                role_resolution,
+                Some(inherited.clone()),
+                Some(session.clone())
+            ),
+            Some((role, "configured"))
+        );
+        assert_eq!(
+            resolve_session_chat_route(
+                permagent::config::RoleResolution {
+                    route: None,
+                    source: ModelRoleSource::Disabled
+                },
+                Some(inherited.clone()),
+                Some(session.clone())
+            ),
+            Some((inherited, "disabled"))
+        );
+        assert_eq!(
+            resolve_session_chat_route(
+                permagent::config::RoleResolution {
+                    route: None,
+                    source: ModelRoleSource::Disabled
+                },
+                None,
+                Some(session.clone())
+            ),
+            Some((session, "session_model"))
+        );
+    }
+
     fn declared(
         name: &str,
         engine: ProviderEngine,
@@ -2322,35 +2647,96 @@ mod tests {
     #[test]
     fn vendor_falls_back_to_the_api_host_then_the_engine_then_the_id() {
         // No catalog id: the host decides, whatever the wire engine is.
-        let ds = declared("custom_deepseek", ProviderEngine::OpenAI, "https://api.deepseek.com/v1", None);
+        let ds = declared(
+            "custom_deepseek",
+            ProviderEngine::OpenAI,
+            "https://api.deepseek.com/v1",
+            None,
+        );
         let g = derive_provider_grouping(&ds.name, ProviderType::Custom, Some(&ds));
-        assert_eq!((g.vendor.as_str(), g.engine.as_str(), g.is_custom), ("deepseek", "openai", true));
+        assert_eq!(
+            (g.vendor.as_str(), g.engine.as_str(), g.is_custom),
+            ("deepseek", "openai", true)
+        );
 
-        let or = declared("custom_router", ProviderEngine::OpenAI, "https://openrouter.ai/api/v1", None);
-        assert_eq!(derive_provider_grouping(&or.name, ProviderType::Custom, Some(&or)).vendor, "openrouter");
+        let or = declared(
+            "custom_router",
+            ProviderEngine::OpenAI,
+            "https://openrouter.ai/api/v1",
+            None,
+        );
+        assert_eq!(
+            derive_provider_grouping(&or.name, ProviderType::Custom, Some(&or)).vendor,
+            "openrouter"
+        );
 
         // A local engine groups as ollama.
-        let local = declared("custom_box", ProviderEngine::Ollama, "http://192.168.1.5:11434", None);
-        assert_eq!(derive_provider_grouping(&local.name, ProviderType::Custom, Some(&local)).vendor, "ollama");
+        let local = declared(
+            "custom_box",
+            ProviderEngine::Ollama,
+            "http://192.168.1.5:11434",
+            None,
+        );
+        assert_eq!(
+            derive_provider_grouping(&local.name, ProviderType::Custom, Some(&local)).vendor,
+            "ollama"
+        );
 
         // Unknown host and engine: the id without its custom_ prefix.
-        let odd = declared("custom_acme", ProviderEngine::OpenAI, "https://llm.acme.example/v1", None);
-        assert_eq!(derive_provider_grouping(&odd.name, ProviderType::Custom, Some(&odd)).vendor, "acme");
+        let odd = declared(
+            "custom_acme",
+            ProviderEngine::OpenAI,
+            "https://llm.acme.example/v1",
+            None,
+        );
+        assert_eq!(
+            derive_provider_grouping(&odd.name, ProviderType::Custom, Some(&odd)).vendor,
+            "acme"
+        );
 
         // A bundled (non-custom) declarative provider is not marked custom.
-        let bundled = declared("deepseek", ProviderEngine::OpenAI, "https://api.deepseek.com", None);
+        let bundled = declared(
+            "deepseek",
+            ProviderEngine::OpenAI,
+            "https://api.deepseek.com",
+            None,
+        );
         let b = derive_provider_grouping(&bundled.name, ProviderType::Declarative, Some(&bundled));
         assert_eq!((b.vendor.as_str(), b.is_custom), ("deepseek", false));
     }
 
     #[test]
     fn url_hosts_are_read_without_scheme_port_or_credentials() {
-        assert_eq!(url_host("https://API.Anthropic.com/v1/x").as_deref(), Some("api.anthropic.com"));
-        assert_eq!(url_host("http://user:pw@localhost:11434/").as_deref(), Some("localhost"));
-        assert_eq!(url_host("api.openai.com").as_deref(), Some("api.openai.com"));
+        assert_eq!(
+            url_host("https://API.Anthropic.com/v1/x").as_deref(),
+            Some("api.anthropic.com")
+        );
+        assert_eq!(
+            url_host("http://user:pw@localhost:11434/").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            url_host("api.openai.com").as_deref(),
+            Some("api.openai.com")
+        );
+        assert_eq!(
+            url_host("http://[fd00::1]:11434/v1").as_deref(),
+            Some("fd00::1")
+        );
         assert_eq!(url_host("").as_deref(), None);
         assert_eq!(vendor_for_host("eu.api.openai.com"), Some("openai"));
         assert_eq!(vendor_for_host("notopenai.com"), None);
+        assert!(host_is_local("fd00::1"));
+        assert!(host_is_local("::1"));
+        assert!(!host_is_local("10.example.com"));
+        assert!(host_is_local("10.2.3.4"));
+    }
+
+    #[test]
+    fn local_providers_are_recognised_by_name_and_by_host() {
+        assert!(provider_is_local("ollama", None));
+        assert!(provider_is_local("lmstudio", None));
+        assert!(!provider_is_local("anthropic", None));
     }
 
     /// The wire shape clients read: the three new keys are always present.
@@ -2372,6 +2758,21 @@ mod tests {
             is_default: false,
             provider_type: ProviderType::Custom,
             env_override_active: false,
+            model_prices: HashMap::from([(
+                "claude-haiku-5-5".into(),
+                ModelPriceDetails {
+                    input: 0.10,
+                    output: 0.50,
+                    upper_bound: false,
+                    long_context: Some(ModelPriceTier {
+                        input: 0.50,
+                        output: 2.50,
+                    }),
+                    context_threshold: Some(100_000),
+                },
+            )]),
+            model_context_limits: HashMap::from([("claude-haiku-5-5".into(), 1_000_000)]),
+            local: false,
             discovered_models: vec![],
             discovered_at: None,
             vendor: "anthropic".into(),
@@ -2382,7 +2783,58 @@ mod tests {
         assert_eq!(json["vendor"], "anthropic");
         assert_eq!(json["engine"], "anthropic");
         assert_eq!(json["is_custom"], true);
-        assert_eq!(json["name"], "custom_anthropic_haiku55", "the exact id still goes to model-route");
+        assert_eq!(json["model_context_limits"]["claude-haiku-5-5"], 1_000_000);
+        assert_eq!(json["model_prices"]["claude-haiku-5-5"]["input"], 0.10);
+        assert_eq!(
+            json["model_prices"]["claude-haiku-5-5"]["long_context"]["input"],
+            0.50
+        );
+        assert_eq!(
+            json["model_prices"]["claude-haiku-5-5"]["context_threshold"],
+            100_000
+        );
+        assert_eq!(
+            json["name"], "custom_anthropic_haiku55",
+            "the exact id still goes to model-route"
+        );
+    }
+
+    #[test]
+    fn canonical_model_context_is_available_without_provider_discovery() {
+        let model = maybe_get_canonical_model("anthropic", "claude-haiku-5-5")
+            .expect("Haiku 5.5 is in the canonical registry");
+        assert_eq!(model.limit.context, 1_000_000);
+    }
+
+    #[test]
+    fn custom_declared_context_limit_survives_without_discovery_or_canonical_data() {
+        let mut custom = declared(
+            "custom_private",
+            ProviderEngine::OpenAI,
+            "http://127.0.0.1:8000/v1",
+            None,
+        );
+        custom.models.push(permagent::providers::base::ModelInfo::new(
+            "self-hosted-private-model",
+            65_536,
+        ));
+        let limits = declared_model_context_limits(&[], Some(&custom));
+        assert_eq!(limits.get("self-hosted-private-model"), Some(&65_536));
+        assert!(maybe_get_canonical_model("custom_private", "self-hosted-private-model").is_none());
+    }
+
+    #[test]
+    fn declared_endpoint_catalog_prices_convert_per_token_rates_to_per_million() {
+        let model = permagent::providers::base::ModelInfo::with_cost(
+            "llama-3.3-70b-versatile",
+            131_072,
+            0.00000059,
+            0.00000079,
+        );
+        let price = declared_model_price(&model).unwrap();
+        assert!((price.input - 0.59).abs() < f64::EPSILON);
+        assert!((price.output - 0.79).abs() < f64::EPSILON);
+        assert!(price.long_context.is_none());
     }
 
     #[test]
@@ -2476,6 +2928,7 @@ mod tests {
             ResolvedModelRoute {
                 provider: "anthropic".into(),
                 model: "claude-haiku".into(),
+                supports_image_input: route_supports_image_input("anthropic", "claude-haiku"),
                 source: "configured".into(),
                 notice: None,
                 ..Default::default()
@@ -2490,6 +2943,36 @@ mod tests {
         assert_eq!(fallback.provider, "custom_deepseek");
         assert_eq!(fallback.model, "deepseek-chat");
         assert_eq!(fallback.source, "session_model");
+    }
+
+    #[test]
+    fn resolved_chat_route_projects_canonical_image_input_modality() {
+        assert_eq!(
+            route_supports_image_input("openai", "gpt-6-sol"),
+            Some(true)
+        );
+        assert_eq!(
+            route_supports_image_input("openai", "gpt-4-turbo"),
+            Some(true)
+        );
+        assert_eq!(
+            route_supports_image_input("google", "gemma-4-31b-it"),
+            Some(true)
+        );
+        assert_eq!(route_supports_image_input("openai", "o3-mini"), Some(false));
+        assert_eq!(route_supports_image_input("custom", "unknown-model"), None);
+        // A published-price-only synthetic row must not turn missing modality
+        // metadata into an explicit text-only answer.
+        assert_eq!(route_supports_image_input("google", "gemini-3-pro"), None);
+        assert_eq!(
+            resolved_route(
+                Some(("openai".into(), "o3-mini".into())),
+                (String::new(), String::new()),
+                "session_model",
+            )
+            .supports_image_input,
+            Some(false),
+        );
     }
 
     #[test]
@@ -2508,6 +2991,15 @@ mod tests {
         // Absent, not null, when there is nothing to say — older mobile
         // decoders never see a new key on chat/voice.
         assert!(value.get("notice").is_none());
+        assert!(value.get("supports_image_input").is_none());
+
+        let image_route = resolved_route(
+            Some(("openai".into(), "gpt-6-sol".into())),
+            (String::new(), String::new()),
+            "session_model",
+        );
+        let image_value = serde_json::to_value(image_route).expect("route is JSON-compatible");
+        assert_eq!(image_value["supports_image_input"], true);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 import { create } from 'zustand';
+import { chatModelSupportsVision, prepareImageForVision, IMAGE_UNTRUSTED_NOTE } from './imageIngest';
 import { INITIAL_PRESENCE, presenceReducer, type PresenceEvent, type PresenceState } from './voicePresence';
 import { resolveCurrentChatSession, setCachedCurrentChatSession } from './voiceHomeSession';
-import { api, apiFetch, extractSystemNotice, extractText, extractThinking, fileToBase64, hasToolActivity, readerIngest } from './api';
+import { api, apiFetch, extractSystemNotice, extractText, extractThinking, hasToolActivity, readerIngest } from './api';
 import { getDaemonTokenError, onDaemonTokenError } from './daemonAuth';
 import { emitActivity, type ActivityEventName, type ActivitySourceSurface } from './emitActivity';
 import type { SessionSummary, SendOptions, MessageOrigin, DaemonMessage, SSEEvent, AppContextPayload, TokenState, HarnessRunView, SystemNotice, ResolvedModelRoute } from './api';
@@ -17,6 +18,21 @@ import type { BrainMemoryTarget } from '../components/brain/brainMemoryFocus';
 
 let sessionsLoadGeneration = 0;
 let proposalsLoadGeneration = 0;
+let _chatRouteWriteEpoch = 0;
+let _chatRouteWriteTail: Promise<boolean> = Promise.resolve(true);
+let _chatRoutePendingCount = 0;
+let _chatRouteConfirmed: ResolvedModelRoute | null = null;
+let _chatRouteLastRefusedEpoch = 0;
+
+function waitForPendingChatRoute(): Promise<boolean> {
+  if (_chatRoutePendingCount === 0) return Promise.resolve(true);
+  const tail = _chatRouteWriteTail;
+  return tail.then(result => {
+    if (!result) return false;
+    return _chatRoutePendingCount === 0 ? true : waitForPendingChatRoute();
+  });
+}
+let _sendMessageInFlight: symbol | null = null;
 
 // --- Types ---
 
@@ -32,6 +48,9 @@ export interface EventRecord {
   correlation_id: string | null;
   payload: Record<string, unknown>;
 }
+
+/** Returned when ChatInput must keep the submitted draft available for retry. */
+export interface SendMessageResult { restoreDraft: true; sessionId?: string | null }
 
 export interface ToolCall {
   /** Tool-request block id, used to join the tool's response back to its call. */
@@ -265,6 +284,15 @@ export interface ProviderInfo {
   engine?: string;
   /** A user-defined provider (`custom_*`). */
   isCustom?: boolean;
+  /** Published USD per million tokens by model id (display only). */
+  modelPrices?: Record<string, {
+    input: number; output: number; upperBound: boolean;
+    longContext?: { input: number; output: number };
+    contextThreshold?: number;
+  }>;
+  modelContextLimits?: Record<string, number>;
+  /** Runs on this machine or the local network ("Local & private"). */
+  local?: boolean;
 }
 
 interface CommandCenterStore {
@@ -313,9 +341,13 @@ interface CommandCenterStore {
   /** Daemon-resolved Chat route, including role and session overrides. Null on
       older daemons that do not expose the projection. */
   chatResolvedRoute: ResolvedModelRoute | null;
-  loadProviders: () => Promise<void>;
+  loadProviders: (routeWriteEpoch?: number) => Promise<void>;
   /** Resolves `false` when the provider was not switched — see `deleteSkill`. */
   setDefaultProvider: (name: string, model: string) => Promise<boolean>;
+  /** Point chat (desktop and phone) at this model. Writes the chat role route,
+   *  the same `/config/model-route` the phone uses, and the next message uses it.
+   *  Resolves `false` when the daemon refused; nothing changes then. */
+  setChatRoute: (provider: string, model: string) => Promise<boolean>;
 
   // --- Operational state ---
   events: EventRecord[];
@@ -373,6 +405,8 @@ interface CommandCenterStore {
    *  re-pin to the live end (a reader who scrolled up earlier has just spoken,
    *  so they want the reply), identically in the dock and the pop-out. */
   chatSendNonce: number;
+  /** Honest progress line while attachments upload / are prepared; null when idle. */
+  attachmentStatus: string | null;
   /** Files dropped on the app shell, awaiting the dock chat's composer. The
    *  shell drop handler queues here when the DOCK is the open chat surface —
    *  popping a whole window out over the app was the old (wrong) behavior. */
@@ -435,7 +469,7 @@ interface CommandCenterStore {
    *  prompt the app builds (Grow, Echo, enrichment...) is 'composed', and so is
    *  any caller that says nothing (the safe default: it can embed CRM or RSS
    *  text, so the daemon must not count it as the owner's own instruction). */
-  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<void>;
+  sendMessage: (text: string, files?: File[], opts?: SendOptions) => Promise<SendMessageResult | boolean | void>;
   /** Interrupt the in-flight turn: POST /sessions/{id}/cancel with the active
    *  request_id. Returns true when the daemon confirmed a live request was
    *  cancelled (a terminal Finish follows on SSE and settles the UI); false
@@ -843,7 +877,7 @@ interface CommandCenterStore {
   /** Async: awaits the daemon token before opening the SSE (C1/C2 auth). */
   connectSession: (sessionId: string) => Promise<void>;
   disconnectSession: () => void;
-  ensureSession: () => Promise<string | null>;
+  ensureSession: (selectionEpoch?: number) => Promise<string | null>;
 }
 
 const MAX_EVENTS_BUFFER = 1000;
@@ -1132,6 +1166,7 @@ let _lastSyncedSig = '';
 let _sessionMessagesLoadEpoch = 0;
 let _quietSessionMessagesLoadEpoch = 0;
 let _sessionMessagesTurnEpoch = 0;
+let _chatSessionSelectionEpoch = 0;
 let _nonQuietSessionLoadInFlight = false;
 const _visibleStreamText = new Map<string, string>();
 /** Record the live prefix actually painted so Finish can reconcile only text
@@ -1315,7 +1350,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   providersError: false,
   currentModel: null,
   chatResolvedRoute: null,
-  loadProviders: async () => {
+  loadProviders: async (routeWriteEpoch?: number) => {
+    const routeEpoch = _chatRouteWriteEpoch;
+    const startedDuringPendingWrite = _chatRoutePendingCount > 0 && routeWriteEpoch === undefined;
+    const isWriteRefresh = routeWriteEpoch !== undefined && routeWriteEpoch === routeEpoch;
+    const mayAdoptRoute = () => routeEpoch === _chatRouteWriteEpoch
+      && !startedDuringPendingWrite
+      && (_chatRoutePendingCount === 0 || isWriteRefresh);
     try {
       const configResp = await api.getConfig();
       const cfgMap = ((configResp as Record<string, unknown>)['config'] ?? configResp) as Record<string, unknown>;
@@ -1325,7 +1366,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       set({
         providersError: false,
         currentModel: currentModel || null,
-        chatResolvedRoute: configResp.resolved_routes?.chat ?? null,
+        chatResolvedRoute: mayAdoptRoute()
+          ? configResp.resolved_routes?.chat ?? null
+          : get().chatResolvedRoute,
         providers: raw.map(p => ({
           name: p.name,
           displayName: p.metadata.display_name,
@@ -1349,10 +1392,23 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           vendor: p.vendor,
           engine: p.engine,
           isCustom: p.is_custom,
+          modelPrices: p.model_prices
+            ? Object.fromEntries(Object.entries(p.model_prices).map(([id, v]) => [id, {
+              input: v.input, output: v.output, upperBound: v.upper_bound,
+              longContext: v.long_context, contextThreshold: v.context_threshold,
+            }]))
+            : undefined,
+          modelContextLimits: p.model_context_limits,
+          local: p.local,
         })),
       });
+      if (mayAdoptRoute()) {
+        _chatRouteConfirmed = configResp.resolved_routes?.chat ?? null;
+      }
     } catch {
-      set({ providers: [], providersError: true, chatResolvedRoute: null });
+      set({ providers: [], providersError: true,
+        ...(mayAdoptRoute() && _chatRoutePendingCount === 0 ? { chatResolvedRoute: null } : {}) });
+      if (mayAdoptRoute() && _chatRoutePendingCount === 0) _chatRouteConfirmed = null;
     }
   },
 
@@ -1369,6 +1425,30 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       console.error('Failed to set default provider:', e);
       return false;
     }
+  },
+
+  setChatRoute: (provider: string, model: string) => {
+    if (_chatRoutePendingCount === 0) _chatRouteConfirmed = get().chatResolvedRoute;
+    _chatRoutePendingCount += 1;
+    const request = ++_chatRouteWriteEpoch;
+    // Serialize picker writes so a slower refusal cannot roll back a newer
+    // selection. The optimistic row remains visible while this request waits.
+    set({ chatResolvedRoute: { provider, model, source: 'configured', notice: null } });
+    const write = _chatRouteWriteTail.then(async () => {
+      try {
+        await api.setModelRoute('chat', provider, model);
+        _chatRouteConfirmed = { provider, model, source: 'configured', notice: null };
+        if (request === _chatRouteWriteEpoch) await get().loadProviders(request);
+        return true;
+      } catch (e) {
+        console.error('Failed to set chat route:', e);
+        _chatRouteLastRefusedEpoch = request;
+        if (request === _chatRouteWriteEpoch) set({ chatResolvedRoute: _chatRouteConfirmed });
+        return false;
+      }
+    }).finally(() => { _chatRoutePendingCount = Math.max(0, _chatRoutePendingCount - 1); });
+    _chatRouteWriteTail = write;
+    return write;
   },
 
   // State
@@ -1420,6 +1500,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   daemonAuthError: getDaemonTokenError(),
   chatHistoryLoaded: true,
   chatSendNonce: 0,
+  attachmentStatus: null,
   pendingChatFiles: null,
   queueChatFiles: (files) => set({ pendingChatFiles: files }),
   takeChatFiles: () => {
@@ -1634,7 +1715,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Ensure a session exists. Creates one via POST /api/sessions if needed.
    * Returns the session ID or null on failure.
    */
-  ensureSession: async () => {
+  ensureSession: async (selectionEpoch?: number) => {
     let sessionId = get().chatSessionId;
     if (sessionId) return sessionId;
 
@@ -1642,7 +1723,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // Adopt the suite's current chat rather than minting an orphan; the
       // resolver itself falls back to a fresh plain chat if the daemon is old.
       sessionId = await resolveCurrentChatSession();
-      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null });
+      if (selectionEpoch !== undefined && selectionEpoch !== _chatSessionSelectionEpoch) return sessionId;
+      // A non-send caller may create/select a session while another send is
+      // waiting on its own resolver. Invalidate that stale send before making
+      // this new selection visible.
+      if (selectionEpoch === undefined) ++_chatSessionSelectionEpoch;
+      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null, attachmentStatus: null });
       try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
       get().connectSession(sessionId);
       return sessionId;
@@ -1657,10 +1743,28 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * Events arrive on the per-session SSE channel and update chat state.
    */
   sendMessage: async (text: string, files?: File[], opts?: SendOptions) => {
+    const state = get();
+    const originatingSessionId = state.chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
+    const sendRouteEpoch = _chatRouteWriteEpoch;
+    const capturedAppContext = buildAppContext(state);
+    const restoreForSession = (sessionId?: string | null): SendMessageResult => ({
+      restoreDraft: true,
+      ...(sessionId !== originatingSessionId ? { sessionId } : {}),
+    });
     const origin: MessageOrigin = opts?.origin === 'typed' ? 'typed' : 'composed';
     console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
-    const state = get();
-    if (state.isStreaming) return;
+    if (state.isStreaming || _sendMessageInFlight !== null) return restoreForSession(originatingSessionId);
+    const reservation = Symbol('chat-send');
+    _sendMessageInFlight = reservation;
+    const releaseSendSlot = () => { if (_sendMessageInFlight === reservation) _sendMessageInFlight = null; };
+    try {
+    if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) {
+      return restoreForSession(originatingSessionId);
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== originatingSessionId) {
+      return restoreForSession(originatingSessionId);
+    }
     // A history request must not overwrite this new turn while ensureSession,
     // attachment ingestion, or reply setup are still awaiting work.
     ++_sessionMessagesTurnEpoch;
@@ -1670,7 +1774,18 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // new turn if its POST reply arrives late.
     set({ _explicitStopAttempt: null });
 
-    const sessionId = await get().ensureSession();
+    let sessionId: string | null;
+    try {
+      sessionId = await get().ensureSession(selectionEpoch);
+    } catch (err) {
+      releaseSendSlot();
+      throw err;
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch
+      || (originatingSessionId !== null && get().chatSessionId !== originatingSessionId)
+      || (originatingSessionId === null && get().chatSessionId !== sessionId)) {
+      return restoreForSession(originatingSessionId);
+    }
     // Sending is what commits to a conversation: opening an old chat from
     // History leaves the suite's current chat alone, but the first message
     // sent in a non-current chat makes it current (phone, voice and watch
@@ -1679,7 +1794,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (sessionId && get().currentChatSessionId !== sessionId) {
       set({ currentChatSessionId: sessionId });
       void Promise.resolve().then(() => api.setCurrentChatSession(sessionId, 'desktop')).catch(() => {
-        set(s => (s.currentChatSessionId === sessionId ? { currentChatSessionId: null } : s));
+        if (_chatSessionSelectionEpoch === selectionEpoch) {
+          set(s => (s.currentChatSessionId === sessionId ? { currentChatSessionId: null } : s));
+        }
       });
     }
     if (!sessionId) {
@@ -1691,7 +1808,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           timestamp: new Date().toISOString(),
         }],
       }));
-      return;
+      releaseSendSlot();
+      return restoreForSession(sessionId);
     }
 
     // Route EVERY dropped file through the local Reader (#296) BEFORE it enters
@@ -1701,16 +1819,67 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Only "visual" images (little/no text, e.g. a photo) also send pixels so
     // the agent can still SEE them. Documents previously died silently on drop.
     let images: Array<{ data: string; mime_type: string }> | undefined;
+    let expectedChatRoute: { provider: string; model: string } | undefined;
     const digests: Array<{ name: string; summary: string; recall_query: string; ocr: boolean }> = [];
     // Keep a durable server-side identity for every dropped file. References
     // remain visible in text, while attachment_ids binds them atomically to
     // the persisted request/message for later turns and OCR retries.
     const attachmentRefs: Array<{ id: string; filename: string }> = [];
     const attachmentWarnings: string[] = [];
+    const selectionIsCurrent = () => _chatSessionSelectionEpoch === selectionEpoch
+      && get().chatSessionId === sessionId;
+    const setAttachmentStatus = (attachmentStatus: string | null) => {
+      if (selectionIsCurrent()) set({ attachmentStatus });
+    };
+    const retainDraft = (): SendMessageResult => {
+      setAttachmentStatus(null);
+      return restoreForSession(sessionId);
+    };
+    const retainDraftWithError = (content: string): SendMessageResult => {
+      releaseSendSlot();
+      if (selectionIsCurrent()) set(s => ({ attachmentStatus: null, chatMessages: [...s.chatMessages, {
+        id: `msg-${Date.now()}-err`, role: 'system' as const, content, timestamp: new Date().toISOString(),
+      }] }));
+      return restoreForSession(sessionId);
+    };
     if (files && files.length > 0) {
+      const imageFiles = files.filter(f => f.type.startsWith('image/'));
+      let selectedRoute: ResolvedModelRoute | null = null;
+      let modelName: string | null = null;
+      const routeKey = (route: ResolvedModelRoute | null, model: string | null) => route
+        ? `route:${route.provider}\u0000${route.model}`
+        : `model:${model ?? ''}`;
+      const refreshChatRoute = async () => {
+        const routeEpoch = _chatRouteWriteEpoch;
+        const freshRoute = await api.getSessionChatRoute(sessionId);
+        const freshModel = freshRoute.model;
+        // A session read can complete after a newer picker write. Keep its
+        // result for this send's validation, but do not roll the picker back.
+        if (routeEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0
+          && selectionEpoch === _chatSessionSelectionEpoch && get().chatSessionId === sessionId) {
+          set({ currentModel: freshModel, chatResolvedRoute: freshRoute });
+        }
+        return { route: freshRoute, model: freshRoute?.model ?? freshModel };
+      };
+
+      // Resolve the actual server route at send time. The route can change
+      // between provider-picker state and this send (or while files upload).
+      if (imageFiles.length > 0) {
+        setAttachmentStatus('Checking image support…');
+        try {
+          const fresh = await refreshChatRoute();
+          selectedRoute = fresh.route;
+          modelName = fresh.model;
+          if (selectedRoute) expectedChatRoute = { provider: selectedRoute.provider, model: selectedRoute.model };
+        } catch (err) {
+          console.error('[send] could not resolve the current image route:', err);
+          return retainDraftWithError('Could not verify the current model before sending this image. Your text and attachments are still in the composer; check the connection and try again.');
+        }
+      }
       console.log('[send] total files:', files.length,
         'types:', files.map(f => `${f.name}(type="${f.type}")`));
       try {
+        setAttachmentStatus(files.length === 1 ? 'Uploading attachment…' : `Uploading ${files.length} attachments…`);
         const uploaded = await api.uploadAttachments(sessionId, files);
         attachmentRefs.push(...uploaded.attachments.map(a => ({ id: a.id, filename: a.filename })));
       } catch (err) {
@@ -1723,7 +1892,33 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         );
       }
       const visualImages: File[] = [];
-      for (const f of files) {
+      // Fast path: a vision-capable chat model gets images as native image
+      // blocks in this same turn. No OCR pre-pass, no Reader round trip.
+      const nativeVision = chatModelSupportsVision(modelName,
+        selectedRoute?.model === modelName ? selectedRoute : null);
+      let explicitTextOnly = selectedRoute?.supports_image_input === false;
+      const nativeImages: File[] = nativeVision ? files.filter(f => f.type.startsWith('image/')) : [];
+      const readerFiles = files.filter(f => !nativeImages.includes(f));
+      if (nativeImages.length > 0) {
+        if (!expectedChatRoute) {
+          return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
+        setAttachmentStatus(nativeImages.length === 1 ? 'Preparing image for Henry…' : `Preparing ${nativeImages.length} images for Henry…`);
+        try {
+          const prepared = await Promise.all(nativeImages.map(f => prepareImageForVision(f)));
+          images = prepared.map(p => ({ data: p.data, mime_type: p.mime_type }));
+          attachmentWarnings.push(IMAGE_UNTRUSTED_NOTE);
+        } catch (err) {
+          console.error('[send] native image prepare failed:', err);
+          return retainDraftWithError('Could not prepare this image within the vision size limit. Your full draft and attachments are still in the composer; resize the image or try again.');
+        }
+      }
+      if (readerFiles.some(f => f.type.startsWith('image/'))) {
+        setAttachmentStatus('This model cannot see images, so the text in the image is read first (OCR)…');
+      } else if (readerFiles.length > 0) {
+        setAttachmentStatus('Reading the attached file…');
+      }
+      for (const f of readerFiles) {
         const isImage = f.type.startsWith('image/');
         try {
           const d = await readerIngest(f);
@@ -1779,28 +1974,38 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           }
         }
       }
-      if (visualImages.length > 0) {
+      if (imageFiles.length > 0) {
+        let fresh: { route: ResolvedModelRoute | null; model: string | null };
+        try { fresh = await refreshChatRoute(); }
+        catch (err) {
+          console.error('[send] could not recheck the image route:', err);
+          return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
+        const routeChanged = routeKey(fresh.route, fresh.model) !== routeKey(selectedRoute, modelName);
+        const refreshedTextOnly = fresh.route?.supports_image_input === false;
+        if (routeChanged || refreshedTextOnly && nativeImages.length > 0) {
+          return retainDraftWithError('The selected model changed while this image was being prepared. Your full draft and attachments are still in the composer; review the model and send again.');
+        }
+        explicitTextOnly ||= refreshedTextOnly;
+        selectedRoute = fresh.route;
+        modelName = fresh.model;
+        expectedChatRoute = selectedRoute ? { provider: selectedRoute.provider, model: selectedRoute.model } : undefined;
+      }
+
+      if (visualImages.length > 0 && explicitTextOnly) {
+        return retainDraftWithError('This model is text-only and OCR could not read enough to continue safely. No image pixels were sent. Your full draft and image are still in the composer; switch to an image-capable model and resend.');
+      }
+
+      if (visualImages.length > 0 && !explicitTextOnly) {
+        if (!expectedChatRoute) {
+          return retainDraftWithError('Could not verify the selected model route for this image. Your full draft and attachments are still in the composer; retry when the model route is available.');
+        }
         try {
-          images = await Promise.all(
-            visualImages.map(async f => ({
-              data: await fileToBase64(f),
-              mime_type: f.type || 'image/png',
-            })),
-          );
+          const prepared = await Promise.all(visualImages.map(f => prepareImageForVision(f)));
+          images = [...(images ?? []), ...prepared.map(p => ({ data: p.data, mime_type: p.mime_type }))];
         } catch (err) {
-          console.error('[send] fileToBase64 FAILED:', err);
-          // The message still sends, but WITHOUT these images — say so in the
-          // transcript instead of silently dropping files the user watched
-          // themselves attach.
-          const n = visualImages.length;
-          set(s => ({
-            chatMessages: [...s.chatMessages, {
-              id: `msg-${Date.now()}-imgerr`,
-              role: 'system' as const,
-              content: `Couldn't read ${n} attached image${n === 1 ? '' : 's'} — sending the message without ${n === 1 ? 'it' : 'them'}.`,
-              timestamp: new Date().toISOString(),
-            }],
-          }));
+          console.error('[send] reader-fallback image prepare failed:', err);
+          return retainDraftWithError('Could not prepare this image within the vision size limit. Your full draft and attachments are still in the composer; resize the image or try again.');
         }
       }
     }
@@ -1831,6 +2036,57 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       attachedText = combinedBlock;
     }
 
+    // A route may have changed while attachment extraction was in flight.
+    // Abort before adding a user bubble or dispatching on a route that was
+    // just refused; the composer restores the submission scoped to its session.
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+      return restoreForSession(sessionId);
+    }
+    // A picker write may have settled while Reader/OCR or image preparation
+    // was running. Recheck this session's effective route before dispatch.
+    if (files?.some(file => file.type.startsWith('image/'))) {
+      try {
+        let finalRoute: ResolvedModelRoute;
+        while (true) {
+          if (_chatRoutePendingCount > 0) {
+            if (!(await waitForPendingChatRoute())) return retainDraft();
+          }
+          if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+          const routeEpoch = _chatRouteWriteEpoch;
+          finalRoute = await api.getSessionChatRoute(sessionId);
+          if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+            return restoreForSession(sessionId);
+          }
+          if (routeEpoch !== _chatRouteWriteEpoch || _chatRoutePendingCount > 0) continue;
+          if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+          set({ currentModel: finalRoute.model, chatResolvedRoute: finalRoute });
+          break;
+        }
+        if ((expectedChatRoute && (expectedChatRoute.provider !== finalRoute.provider
+          || expectedChatRoute.model !== finalRoute.model))
+          || finalRoute.supports_image_input === false && images?.length) {
+          return retainDraftWithError('The selected model changed while this image was being prepared. Your full draft and attachments are still in the composer; review the model and send again.');
+        }
+        expectedChatRoute = { provider: finalRoute.provider, model: finalRoute.model };
+      } catch (err) {
+        console.error('[send] could not verify the final session route:', err);
+        return retainDraftWithError('The selected model could not be rechecked after image preparation. Your full draft and attachments are still in the composer; retry when the model route is available.');
+      }
+    }
+    // Text-only sends also wait for picker operations started during session
+    // creation or attachment work. Refusals must restore the draft before any
+    // user bubble is committed.
+    while (true) {
+      if (_chatRoutePendingCount > 0 && !(await waitForPendingChatRoute())) return retainDraft();
+      if (_chatRouteLastRefusedEpoch > sendRouteEpoch) return retainDraft();
+      const stableEpoch = _chatRouteWriteEpoch;
+      if (stableEpoch === _chatRouteWriteEpoch && _chatRoutePendingCount === 0) break;
+    }
+    if (_chatSessionSelectionEpoch !== selectionEpoch || get().chatSessionId !== sessionId) {
+      return restoreForSession(sessionId);
+    }
+    setAttachmentStatus(null);
+
     // Add user message to chat — includes inline images for rendering in the bubble
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}`,
@@ -1858,10 +2114,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         timestamp: new Date().toISOString(),
       }],
     }));
-
-    // Build app_context from current UI state
-    const appContext = buildAppContext(get());
-
+    // Keep this reservation until the reply POST hands off its request id;
+    // ownership prevents an older turn's finally block from releasing a newer send.
     try {
       // Fire-and-forget: the turn streams on the SSE channel. Capture the
       // request_id it returns so the Stop button can cancel THIS turn.
@@ -1871,27 +2125,36 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // rides in a second one. A composed send is just its text.
         origin === 'typed' && attachedText ? (!text || text === '(file upload)' ? '(file upload)' : text) : outgoingText,
         images,
-        appContext,
+        capturedAppContext,
         attachmentRefs.map(attachment => attachment.id),
         origin,
         origin === 'typed' ? attachedText : undefined,
+        expectedChatRoute,
       );
-      set({ _activeRequestId: request_id });
+      if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
+        && get()._streamingMessageId === streamMsgId) set({ _activeRequestId: request_id });
+      return true;
     } catch (err) {
       console.error('[send] api.sendReply FAILED:', err);
-      set(s => ({
-        isStreaming: false,
-        _streamingMessageId: null,
-        _activeRequestId: null,
-        // Drop the empty assistant placeholder — nothing will ever stream into
-        // it, and leaving it renders a blank agent bubble above the failure.
-        chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId), {
-          id: `msg-${Date.now()}-err`,
-          role: 'system' as const,
-          content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
-          timestamp: new Date().toISOString(),
-        }],
-      }));
+      if (_chatSessionSelectionEpoch === selectionEpoch && get().chatSessionId === sessionId
+        && get()._streamingMessageId === streamMsgId) {
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          chatMessages: [...s.chatMessages.filter(m => m.id !== streamMsgId && !(expectedChatRoute && m.id === userMsg.id)), {
+            id: `msg-${Date.now()}-err`, role: 'system' as const,
+            content: `Failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+            timestamp: new Date().toISOString(),
+          }],
+        }));
+      }
+      return restoreForSession(sessionId);
+    }
+    } finally {
+      // Idempotent: the reservation is normally released when the streaming
+      // placeholder takes ownership, and every early exit releases it here.
+      releaseSendSlot();
     }
   },
 
@@ -2018,6 +2281,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     // Sessions), but nothing said that either, so the visible effect was a chat
     // that vanished when you pressed a button about something else.
     const previousSessionId = get().chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
     let sessionId: string;
     try {
       const session = await api.createSession();
@@ -2032,6 +2296,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       });
       return false;
     }
+    if (selectionEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== previousSessionId) return false;
     if (previousSessionId && previousSessionId !== sessionId) {
       set({
         discussNotice: {
@@ -2040,8 +2305,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         },
       });
     }
+    ++_chatSessionSelectionEpoch;
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     get().connectSession(sessionId);
     get().setActivePanel('chat');
@@ -2061,8 +2327,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   clearDiscussNotice: () => set({ discussNotice: null }),
 
   switchToSession: async (sessionId: string) => {
+    ++_chatSessionSelectionEpoch;
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     await get().loadSessionMessages(sessionId);
     // A 404 inside loadSessionMessages disowns the id (the session is gone);
@@ -2089,7 +2356,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       throw e;
     }
     if (get().chatSessionId === sessionId) {
-      set({ chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [] });
+      ++_chatSessionSelectionEpoch;
+      set({ chatSessionId: null, chatSessionRouteEvidence: false, chatMessages: [], attachmentStatus: null });
       try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
     }
     // loadSessions never throws (it latches sessionsError internally), so a
@@ -2333,11 +2601,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (quiet && _nonQuietSessionLoadInFlight) return;
     const epoch = quiet ? ++_quietSessionMessagesLoadEpoch : ++_sessionMessagesLoadEpoch;
     const turnEpoch = _sessionMessagesTurnEpoch;
+    const selectionEpoch = _chatSessionSelectionEpoch;
     if (!quiet) {
       _nonQuietSessionLoadInFlight = true;
       ++_quietSessionMessagesLoadEpoch;
     }
     const isCurrent = () => get().chatSessionId === sessionId
+      && selectionEpoch === _chatSessionSelectionEpoch
       && turnEpoch === _sessionMessagesTurnEpoch
       && (quiet
         ? epoch === _quietSessionMessagesLoadEpoch && !_nonQuietSessionLoadInFlight
@@ -2434,6 +2704,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       if ((err as { status?: number }).status === 404) {
         // Session no longer exists — clear the stale ID and start fresh.
         console.warn('Session not found, will create new on next message');
+        ++_chatSessionSelectionEpoch;
         set({ chatMessages: [], chatSessionId: null, chatSessionRouteEvidence: false });
         try { localStorage.removeItem('permagent-chat-session-id'); } catch { /* */ }
       } else {
@@ -2445,7 +2716,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         });
       }
     } finally {
-      if (!quiet && epoch === _sessionMessagesLoadEpoch && turnEpoch === _sessionMessagesTurnEpoch) {
+      if (!quiet && epoch === _sessionMessagesLoadEpoch && turnEpoch === _sessionMessagesTurnEpoch
+        && selectionEpoch === _chatSessionSelectionEpoch) {
         _nonQuietSessionLoadInFlight = false;
         set({ chatHistoryLoaded: true });
       }
@@ -3051,6 +3323,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const es = new EventSource(url);
 
     es.onopen = () => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       set({ connectionStatus: 'connected', _reconnectAttempts: 0 });
       get().loadSkills();
       get().loadProposals();
@@ -3058,6 +3331,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     };
 
     es.onmessage = (ev) => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       // Store Last-Event-ID for reconnection
       if (ev.lastEventId) {
         set({ _lastEventId: ev.lastEventId });
@@ -3078,6 +3352,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     };
 
     es.onerror = () => {
+      if (epoch !== _sseConnectEpoch || get().chatSessionId !== sessionId) return;
       es.close();
       set({ connectionStatus: 'disconnected', _eventSource: null });
       const attempts = get()._reconnectAttempts;

@@ -667,6 +667,8 @@ export interface ResolvedWorkerRoute {
 export interface ResolvedModelRoute {
   provider: string;
   model: string;
+  /** Canonical catalog image-input capability for this resolved provider/model. */
+  supports_image_input?: boolean | null;
   /** `configured` | `session_model` | `default` | `half_configured` |
    *  `disabled`, or for `harness` `coordinator_fallback`. */
   source: string;
@@ -2196,6 +2198,7 @@ export const api = {
     attachmentIds: string[] = [],
     origin: MessageOrigin = 'composed',
     attachedText?: string,
+    expectedChatRoute?: { provider: string; model: string },
   ): Promise<{ request_id: string }> => {
     // uuidV4, not crypto.randomUUID: companion devices reach the hub over
     // plain-HTTP tailnet URLs (insecure origin), where randomUUID is undefined
@@ -2219,6 +2222,7 @@ export const api = {
     if (attachmentIds.length > 0) {
       body.attachment_ids = attachmentIds;
     }
+    if (expectedChatRoute) body.expected_chat_route = expectedChatRoute;
     const result = await apiFetch<{ request_id: string }>(
       `/sessions/${encodeURIComponent(sessionId)}/reply`,
       {
@@ -2338,6 +2342,9 @@ export const api = {
 
   // Config
   getConfig: (signal?: AbortSignal) => apiFetch<PermagentConfig>('/config', signal ? { signal } : undefined),
+  /** Session-specific effective Chat route (role/global/session precedence). */
+  getSessionChatRoute: (sessionId: string) =>
+    apiFetch<ResolvedModelRoute>(`/config/chat-route/${encodeURIComponent(sessionId)}`),
   getStartupConfig: (signal?: AbortSignal) =>
     apiFetch<{ config: { wizard_complete?: unknown } }>('/config/startup', signal ? { signal } : undefined),
 
@@ -2598,6 +2605,16 @@ export const api = {
       vendor?: string;
       engine?: string;
       is_custom?: boolean;
+      /** Published USD per million tokens, by model id. `upper_bound`: only a
+       *  ceiling is known ("up to"). */
+      model_prices?: Record<string, {
+        input: number; output: number; upper_bound: boolean;
+        long_context?: { input: number; output: number };
+        context_threshold?: number;
+      }>;
+      model_context_limits?: Record<string, number>;
+      /** Runs on this machine or the local network. */
+      local?: boolean;
     }>>('/config/providers'),
 
   getProviderModels: (name: string) =>

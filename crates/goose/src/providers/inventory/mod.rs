@@ -1049,7 +1049,7 @@ async fn read_discovered_snapshots(
         let mut models = Vec::with_capacity(rows.len());
         for row in rows {
             let id: String = row.try_get("model_id")?;
-            let priced = super::canonical::maybe_get_pricing(&provider_id, &id).is_some();
+            let priced = super::canonical::published_prices::display_price(&provider_id, &id).is_some();
             models.push(DiscoveredModel {
                 priced,
                 context_limit: row

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     chatResolvedRoute: { provider: '', model: '', source: 'unconfigured' } as { provider: string; model: string; source: string } | null,
     chatSessionRouteEvidence: false,
     chatMessages: [] as Array<{ id: string }>, chatHistoryLoaded: true,
+    attachmentStatus: null as string | null,
     isStreaming: false, sessionLoadError: null as string | null,
     daemonAuthError: null as string | null,
   },
@@ -96,6 +97,7 @@ beforeEach(() => {
   mocks.state.chatResolvedRoute = { provider: '', model: '', source: 'unconfigured' };
   mocks.state.chatSessionRouteEvidence = false;
   mocks.state.chatMessages = [];
+  mocks.state.attachmentStatus = null;
   mocks.state.chatHistoryLoaded = true;
   host = document.createElement('div');
   document.body.append(host);
@@ -119,6 +121,17 @@ it('shows the conversation when a provider is configured', async () => {
   expect(host.querySelector('[data-testid="message-list"]')).not.toBeNull();
   expect(host.querySelector('[data-testid="chat-setup-card"]')).toBeNull();
   expect(host.querySelector('[data-testid="chat-input"]')?.getAttribute('data-readiness')).toBe('configured');
+});
+
+it('shows image preparation and OCR status in the popped-out chat window', async () => {
+  mocks.state.providers = [{ name: 'openai', isConfigured: true }];
+  mocks.state.chatResolvedRoute = { provider: 'openai', model: 'gpt-5', source: 'session_model' };
+  mocks.state.attachmentStatus = 'Preparing image for Henry…';
+  await act(async () => root.render(<ChatApp />));
+  expect(host.querySelector('[data-testid="chat-attachment-status"]')?.textContent).toContain('Preparing image');
+  mocks.state.attachmentStatus = 'This model cannot see images, so the text in the image is read first (OCR)…';
+  await act(async () => root.render(<ChatApp />));
+  expect(host.querySelector('[data-testid="chat-attachment-status"]')?.textContent).toContain('OCR');
 });
 
 it('does not treat a stale saved model name as a configured provider', async () => {

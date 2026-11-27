@@ -116,7 +116,14 @@ export function describeModel(id: string): ModelEntry {
   // how a menu starts lying about what it will send.
   let label: string;
   if (version === null) {
-    label = id;
+    // Common vendor family ids are meaningful names even without a version.
+    // Keep unknown identifiers literal so the picker never invents a model.
+    const noVersionNames: Record<string, string> = {
+      'deepseek-chat': 'DeepSeek Chat',
+      'deepseek-reasoner': 'DeepSeek Reasoner',
+      'deepseek-coder': 'DeepSeek Coder',
+    };
+    label = noVersionNames[lower] ?? id;
   } else {
     const words: string[] = [];
     const parts = baseAsWritten.split('-').filter(Boolean);

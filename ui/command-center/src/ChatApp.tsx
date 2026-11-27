@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState, useCallback, type CSSProperties } from 'react';
 import { FiArrowLeft, FiEye } from 'react-icons/fi';
-import { font, radius, space } from './styles/tokens';
+import { font, radius, space, textSize } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
@@ -49,6 +49,7 @@ export default function ChatApp() {
   const chatMessages = useCommandCenter(s => s.chatMessages);
   const chatHistoryLoaded = useCommandCenter(s => s.chatHistoryLoaded);
   const isStreaming = useCommandCenter(s => s.isStreaming);
+  const attachmentStatus = useCommandCenter(s => s.attachmentStatus);
   const sessionLoadError = useCommandCenter(s => s.sessionLoadError);
   const daemonAuthError = useCommandCenter(s => s.daemonAuthError);
   const [providerCheckKnown, setProviderCheckKnown] = useState(false);
@@ -331,6 +332,10 @@ export default function ChatApp() {
       </div>
 
       {/* Chat body */}
+      {attachmentStatus && <div role="status" aria-live="polite" data-testid="chat-attachment-status"
+        style={{ flexShrink: 0, padding: `${space.xs}px ${space.xxl}px`, fontSize: textSize.micro, opacity: 0.75 }}>
+        {attachmentStatus}
+      </div>}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {returning && <div role="status" style={{ padding: space.sm, color: colors.textMuted }}>Saving your unsent draft and attachments…</div>}
         {returnError && <div role="alert" style={{ padding: space.sm, color: colors.warning }}>
