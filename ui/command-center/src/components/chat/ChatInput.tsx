@@ -61,6 +61,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const agentName = configuredName?.trim() || (storeName && storeName !== 'Agent' ? storeName : 'your agent');
   const sendMessage = useCommandCenter(s => s.sendMessage);
   const chatSessionId = useCommandCenter(s => s.chatSessionId);
+  const storedDraft = useCommandCenter(s => s.chatDraft);
+  const storedDraftSessionKey = useCommandCenter(s => s.chatDraftSessionKey);
   const stopStreaming = useCommandCenter(s => s.stopStreaming);
 
   const detached = new URLSearchParams(window.location.search).get('view') === 'chat';
@@ -91,6 +93,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const draftSyncSource = useRef(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
   const latestDraft = useRef({ text: input, files: pendingFiles });
   latestDraft.current = { text: input, files: pendingFiles };
+  const lastObservedStoredDraft = useRef(storedDraft);
   const mountedRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -124,6 +127,22 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       useCommandCenter.getState().saveChatDraftForSession(chatSessionId, { text: input, files: pendingFiles });
     }
   }, [chatSessionId, input, pendingFiles]);
+
+  // A send can outlive this composer while the dock is closed. A replacement
+  // composer for the same session observes the eventual authoritative recovery.
+  useEffect(() => {
+    if (storedDraftSessionKey !== (chatSessionId ?? '__new_chat__')) return;
+    if (lastObservedStoredDraft.current === storedDraft) return;
+    lastObservedStoredDraft.current = storedDraft;
+    const current = latestDraft.current;
+    const sameFiles = current.files.length === storedDraft.files.length
+      && current.files.every((file, index) => file === storedDraft.files[index]);
+    if (current.text === storedDraft.text && sameFiles) return;
+    const next = { text: storedDraft.text, files: [...storedDraft.files] };
+    latestDraft.current = next;
+    setInput(next.text);
+    setPendingFiles(next.files);
+  }, [storedDraft, storedDraftSessionKey, chatSessionId]);
 
   // "Ask about this" while the dock is already open: the draft above is read at
   // mount only, so an outside insert arrives as a store event and replaces the
@@ -230,14 +249,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       setHandoffReady(true);
     },
     freezeDraft: () => {
-      if (!handoffReady || closeFrozenRef.current || submittingRef.current) return null;
+      if (!handoffReady || closeFrozenRef.current || submittingRef.current
+        || useCommandCenter.getState().hasPendingChatDraftSubmission(chatSessionId)) return null;
       closeFrozenRef.current = true;
       setCloseFrozen(true);
       return { ...latestDraft.current, files: [...latestDraft.current.files], source: draftSyncSource.current, revision: draftRevision.current };
     },
     isSubmitting: () => submittingRef.current,
     releaseDraft: () => { closeFrozenRef.current = false; setCloseFrozen(false); },
-  }), [addFiles, handoffReady]);
+  }), [addFiles, handoffReady, chatSessionId]);
 
   const removeFile = useCallback((index: number) => {
     if (closeFrozenRef.current || (!detached && useCommandCenter.getState().chatWindowOpen)) return;
@@ -253,7 +273,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   const canSend = Boolean(input.trim()) || pendingFiles.length > 0;
 
   const handleSend = async () => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || useCommandCenter.getState().hasPendingChatDraftSubmission(chatSessionId)) return;
     const msg = input.trim();
     if ((!msg && pendingFiles.length === 0) || disabled || closeFrozenRef.current) return;
     if (modelReadiness === 'needs-model') {
@@ -280,7 +300,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       console.error('[chat] send failed before dispatch; restoring composer draft:', error);
       result = { restoreDraft: true };
     } finally {
-      useCommandCenter.getState().finishChatDraftSubmission(submittedSessionId, submissionId);
       submittingRef.current = false;
     }
     if (result === false || (typeof result === 'object' && result?.restoreDraft)) {
@@ -298,7 +317,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       const targetEdits = targetSessionId === submittedSessionId
         ? originEdits
         : state.getChatDraftForSession(targetSessionId);
-      const edits = sameDraftSession
+      const edits = sameDraftSession && mountedRef.current
         ? latestDraft.current
         : targetSessionId === submittedSessionId
           ? targetEdits
@@ -306,14 +325,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       const restored = mergeRetainedDraft(failedDraft, edits);
       if (targetSessionId !== submittedSessionId) state.clearChatDraftForSession(submittedSessionId);
       state.saveChatDraftForSession(targetSessionId, restored);
-      if (!sameDraftSession || !mountedRef.current) return;
-      draftRevision.current += 1;
-      latestDraft.current = restored;
-      setInput(restored.text);
-      setPendingFiles(restored.files);
+      state.finishChatDraftSubmission(submittedSessionId, submissionId);
+      if (sameDraftSession && mountedRef.current) {
+        draftRevision.current += 1;
+        latestDraft.current = restored;
+        setInput(restored.text);
+        setPendingFiles(restored.files);
+      }
     } else if (submittedSessionId === null) {
       const resolvedSessionId = useCommandCenter.getState().chatSessionId;
       if (resolvedSessionId) useCommandCenter.getState().moveChatDraftToSession(null, resolvedSessionId);
+      useCommandCenter.getState().finishChatDraftSubmission(submittedSessionId, submissionId);
+    } else {
+      useCommandCenter.getState().finishChatDraftSubmission(submittedSessionId, submissionId);
     }
   };
 

@@ -159,6 +159,35 @@ describe('send button', () => {
     expect(field().value).toBe('first payload\n\nnew edits');
   });
 
+  it('restores the failed A payload into a remounted A composer without allowing another send or handoff', async () => {
+    let finish!: (value: false) => void;
+    const pending = new Promise<false>(resolve => { finish = resolve; });
+    const sendMessage = vi.fn(() => pending);
+    const originalFile = new File(['original'], 'original.png', { type: 'image/png' });
+    const newFile = new File(['new'], 'new.txt', { type: 'text/plain' });
+    act(() => useCommandCenter.setState({ sendMessage, chatSessionId: 'session-A' }));
+    type('submitted A');
+    act(() => chatInputRef.current?.addFiles([originalFile]));
+    act(() => send().click());
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    act(() => root.render(<ChatInput ref={chatInputRef} />));
+    type('newer A text');
+    act(() => chatInputRef.current?.addFiles([newFile]));
+    act(() => send().click());
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(chatInputRef.current?.freezeDraft()).toBeNull();
+
+    await act(async () => { finish(false); await pending; });
+    expect(field().value).toBe('submitted A\n\nnewer A text');
+    expect(container.textContent).toContain('original.png');
+    expect(container.textContent).toContain('new.txt');
+    expect(useCommandCenter.getState().getChatDraftForSession('session-A')).toEqual({
+      text: 'submitted A\n\nnewer A text', files: [originalFile, newFile],
+    });
+  });
+
   it('keeps an A draft scoped to A when selection changes to B during preparation', async () => {
     let finish!: (value: { restoreDraft: true; sessionId: string }) => void;
     const pending = new Promise<{ restoreDraft: true; sessionId: string }>(resolve => { finish = resolve; });

@@ -363,6 +363,7 @@ interface CommandCenterStore {
   chatDraftSessionKey: string;
   chatDraftsBySession: Record<string, { text: string; files: File[] }>;
   pendingChatDraftsBySession: Record<string, { id: string; draft: { text: string; files: File[] } }>;
+  hasPendingChatDraftSubmission: (sessionId: string | null) => boolean;
   setChatDraft: (patch: Partial<{ text: string; files: File[] }>) => void;
   getChatDraftForSession: (sessionId: string | null) => { text: string; files: File[] };
   saveChatDraftForSession: (sessionId: string | null, draft: { text: string; files: File[] }) => void;
@@ -1474,6 +1475,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   })(),
   chatDraftsBySession: {},
   pendingChatDraftsBySession: {},
+  hasPendingChatDraftSubmission: (sessionId) => Boolean(get().pendingChatDraftsBySession[chatDraftKey(sessionId)]),
   setChatDraft: (patch) => set(s => {
     const key = chatDraftKey(s.chatSessionId);
     const base = s.chatDraftSessionKey === key
