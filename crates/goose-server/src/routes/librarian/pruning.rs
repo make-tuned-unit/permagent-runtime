@@ -86,7 +86,7 @@ fn pruning_result(
 ///
 /// Conservative by construction: short content, written by the activity
 /// ingester, never recalled, not a consolidation source, and carrying no
-/// entity annotations. Read-only — the caller deletes.
+/// entity annotations after description. Read-only — the caller deletes.
 ///
 /// Deletion is deliberately NOT done on this connection. `PRAGMA
 /// foreign_keys = ON` (#276) cascades to the child tables of `memories`, but a
@@ -107,13 +107,16 @@ pub(super) fn prune_candidates(conn: &rusqlite::Connection) -> Result<Vec<PruneC
         .map_err(|error| format!("Could not check for memory annotations: {error}"))?
         > 0;
 
-    // Find candidates: short content, activity source, never recalled, not consolidated
+    // An undescribed memory has not had a chance to earn protective entity
+    // annotations. Fail closed instead of deleting it during maintenance.
     let mut stmt = conn
         .prepare(
             "SELECT m.id, m.key, m.content FROM memories m \
              WHERE length(m.content) < 20 \
                AND m.source = 'permagent.activity' \
                AND m.last_reinforced_at IS NULL \
+               AND m.description_generated_at IS NOT NULL \
+               AND trim(m.description, ' ' || char(9, 10, 11, 12, 13)) <> '' \
                AND m.key NOT IN (SELECT source_key FROM consolidation_edges)",
         )
         .map_err(|e| format!("Prune query failed: {e}"))?;
@@ -182,10 +185,10 @@ mod tests {
     fn pruning_refuses_candidates_when_annotation_check_fails() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE memories (id TEXT, key TEXT, content TEXT, source TEXT, last_reinforced_at TEXT);
+            "CREATE TABLE memories (id TEXT, key TEXT, content TEXT, source TEXT, last_reinforced_at TEXT, description TEXT, description_generated_at TEXT);
              CREATE TABLE consolidation_edges (source_key TEXT);
              CREATE TABLE memory_annotations (unexpected_column TEXT);
-             INSERT INTO memories VALUES ('1', 'memory', 'tiny', 'permagent.activity', NULL);",
+             INSERT INTO memories VALUES ('1', 'memory', 'tiny', 'permagent.activity', NULL, 'description', '2026-11-27');",
         )
         .unwrap();
         match prune_candidates(&conn) {
@@ -204,7 +207,9 @@ mod tests {
                  key                 TEXT NOT NULL UNIQUE,
                  content             TEXT NOT NULL,
                  source              TEXT DEFAULT NULL,
-                 last_reinforced_at  TEXT DEFAULT NULL
+                 last_reinforced_at  TEXT DEFAULT NULL,
+                 description        TEXT DEFAULT NULL,
+                 description_generated_at TEXT DEFAULT NULL
              );
              CREATE TABLE constellation_fingerprints (
                  id                TEXT PRIMARY KEY,
@@ -238,8 +243,8 @@ mod tests {
     /// reinforced) plus fingerprint + spectrogram children pointing at it.
     fn insert_noise_with_children(conn: &Connection, id: &str, key: &str) {
         conn.execute(
-            "INSERT INTO memories (id, key, content, source, last_reinforced_at) \
-             VALUES (?1, ?2, 'x', 'permagent.activity', NULL)",
+            "INSERT INTO memories (id, key, content, source, last_reinforced_at, description, description_generated_at) \
+             VALUES (?1, ?2, 'x', 'permagent.activity', NULL, 'description', '2026-11-27')",
             rusqlite::params![id, key],
         )
         .unwrap();
@@ -282,6 +287,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prune_requires_a_completed_nonblank_description() {
+        let conn = Connection::open_in_memory().unwrap();
+        schema(&conn);
+        conn.execute_batch(
+            "INSERT INTO memories (id, key, content, source, description, description_generated_at) VALUES
+             ('none', 'k-none', 'x', 'permagent.activity', NULL, NULL),
+             ('blank', 'k-blank', 'x', 'permagent.activity', char(9, 10, 32), '2026-11-27'),
+             ('unconfirmed', 'k-unconfirmed', 'x', 'permagent.activity', 'description', NULL),
+             ('complete', 'k-complete', 'x', 'permagent.activity', 'description', '2026-11-27');",
+        ).unwrap();
+        let keys: Vec<_> = prune_candidates(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|memory| memory.key)
+            .collect();
+        assert_eq!(keys, ["k-complete"]);
+        assert_eq!(count(&conn, "memories"), 4);
+    }
+
     /// #276 was fixed by turning FK enforcement on so a raw delete cascaded to
     /// the child tables of `memories`. That cascade cannot cross a database
     /// file, and recognition state lives in `recognition.db`, so a raw delete
@@ -313,7 +338,7 @@ mod tests {
 
         // Annotated → protected.
         conn.execute(
-            "INSERT INTO memories (id, key, content, source) VALUES ('a', 'k-a', 'x', 'permagent.activity')",
+            "INSERT INTO memories (id, key, content, source, description, description_generated_at) VALUES ('a', 'k-a', 'x', 'permagent.activity', 'description', '2026-11-27')",
             [],
         ).unwrap();
         conn.execute(
@@ -324,7 +349,7 @@ mod tests {
 
         // Consolidation source → protected.
         conn.execute(
-            "INSERT INTO memories (id, key, content, source) VALUES ('b', 'k-b', 'x', 'permagent.activity')",
+            "INSERT INTO memories (id, key, content, source, description, description_generated_at) VALUES ('b', 'k-b', 'x', 'permagent.activity', 'description', '2026-11-27')",
             [],
         ).unwrap();
         conn.execute(
@@ -335,13 +360,21 @@ mod tests {
 
         // Non-activity source → protected.
         conn.execute(
-            "INSERT INTO memories (id, key, content, source) VALUES ('c', 'k-c', 'x', 'permagent.reader')",
+            "INSERT INTO memories (id, key, content, source, description, description_generated_at) VALUES ('c', 'k-c', 'x', 'permagent.reader', 'description', '2026-11-27')",
             [],
         ).unwrap();
 
         // Long content → protected.
         conn.execute(
-            "INSERT INTO memories (id, key, content, source) VALUES ('d', 'k-d', 'this content is way longer than twenty chars', 'permagent.activity')",
+            "INSERT INTO memories (id, key, content, source, description, description_generated_at) VALUES ('d', 'k-d', 'this content is way longer than twenty chars', 'permagent.activity', 'description', '2026-11-27')",
+            [],
+        ).unwrap();
+
+        // Reinforced → protected independently of source, length and annotations.
+        conn.execute(
+            "INSERT INTO memories (id, key, content, source, last_reinforced_at, description,
+                                  description_generated_at)
+             VALUES ('e', 'k-e', 'x', 'permagent.activity', '2026-11-27', 'description', '2026-11-27')",
             [],
         ).unwrap();
 
@@ -350,6 +383,6 @@ mod tests {
             candidates.is_empty(),
             "no protected memory should be selected for pruning"
         );
-        assert_eq!(count(&conn, "memories"), 4);
+        assert_eq!(count(&conn, "memories"), 5);
     }
 }
