@@ -724,7 +724,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           covering half of "Walk the world". The lane's bottom clears whatever
           the pill currently measures (null while it is hidden). */}
       <div className={`forum-lane forum-lane-right ${compact ? 'habitat-view-tools' : agoraOpen ? 'forum-agora-tools' : ''}`} role={compact ? 'group' : undefined} aria-label={compact ? 'Explore World' : undefined} style={compact || agoraOpen ? undefined : { bottom: forumRightLaneBottom(chatLauncherSize) }}>
-      {!conversation && <div className="forum-agora-return"><Button size="legacy" colors={colors} variant={agoraOpen ? 'primary' : 'ghost'} flashSuccess={false} onClick={agoraOpen ? leaveMesh : enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter Agora'}</Button></div>}
+      {!conversation && <div className="forum-agora-return"><Button size="regular" colors={colors} variant={agoraOpen ? 'primary' : 'ghost'} flashSuccess={false} onClick={agoraOpen ? leaveMesh : enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter Agora'}</Button></div>}
       {compact && !agoraOpen && <Button size="legacy" colors={colors} variant={overview && !walking ? 'ghostOn' : 'bare'} flashSuccess={false} aria-pressed={overview && !walking} onClick={showOverview}>Overview</Button>}
       <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending} failed={Boolean(light.error)}
         status={light.error ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : light.pending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
@@ -754,7 +754,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       <div className="agent-desk-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: space.xxxl }}>
       {!compact && <><div className="eyebrow">Agent Desk</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
       {onNavigate && district.tool && district.id !== 'commons' && <Button size="legacy" colors={colors} variant="ghost" onClick={()=>onNavigate(district.tool!)} flashSuccess={false}>Open {district.name} ↗</Button>}
-      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Step through the gate to meet a friend in the Agora. The portal plaque shows your inference pool separately.</p><Button size="legacy" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
+      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Step through the gate to meet a friend in the Agora. The portal plaque shows your inference pool separately.</p><Button size="regular" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
       {!compact && <div className="note"><b>{configuredName || 'Your agent'}</b><p>Your sovereign orchestrator · leads your team</p><Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>{
         setWalking(false); selectAndFocusAgent('henry', { markUnsaved: true });
       }}>Find {configuredName || 'your orchestrator'}</Button></div>}

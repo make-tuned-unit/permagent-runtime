@@ -1,9 +1,18 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { Button } from '../../common/Button';
+import { TextArea } from '../../common/Field';
+import { useTheme } from '../../../styles/useTheme';
 import { meshRtcSupported, type MeshRoomController } from './meshRoom';
 
 /** Manual, private signaling for one presence-only WebRTC room. */
 export function MeshAgoraControls({ room: controller, visible = true }: { room: MeshRoomController; visible?: boolean }) {
   const room = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const { colors } = useTheme();
+  const id = useId();
+  const offerId = `mesh-offer-${id}`;
+  const answerId = `mesh-answer-${id}`;
+  const offerCodeId = `mesh-offer-code-${id}`;
+  const answerCodeId = `mesh-answer-code-${id}`;
   const [mode, setMode] = useState<'idle' | 'host' | 'join' | 'answer'>('idle');
   const [offer, setOffer] = useState('');
   const [answer, setAnswer] = useState('');
@@ -57,37 +66,33 @@ export function MeshAgoraControls({ room: controller, visible = true }: { room: 
 
     {!supported && <p role="status">This WebView does not support secure WebRTC room IDs and data channels.</p>}
     {supported && room.phase === 'idle' && mode === 'idle' && <div className="forum-mesh-actions">
-      <button type="button" onClick={() => void startHost()}>Invite a friend</button>
-      <button type="button" onClick={() => setMode('join')}>Join with a code</button>
+      <Button size="regular" colors={colors} variant="primary" flashSuccess={false} onClick={() => void startHost()}>Invite a friend</Button>
+      <Button size="regular" colors={colors} flashSuccess={false} onClick={() => setMode('join')}>Join with a code</Button>
     </div>}
     {supported && mode === 'join' && room.phase === 'idle' && <div>
-      <label htmlFor="mesh-offer">Paste the host’s one-time offer</label>
-      <textarea id="mesh-offer" value={offer} onChange={event => setOffer(event.target.value)} rows={4} autoComplete="off" spellCheck={false} />
+      <TextArea id={offerId} label="Paste the host’s one-time offer" className="forum-mesh-code" value={offer} onChange={event => setOffer(event.target.value)} rows={4} autoComplete="off" spellCheck={false} />
       <div className="forum-mesh-actions">
-        <button type="button" disabled={!offer.trim()} onClick={() => void join()}>Join friend</button>
-        <button type="button" onClick={() => setMode('idle')}>Cancel</button>
+        <Button size="regular" colors={colors} variant="primary" flashSuccess={false} disabled={!offer.trim()} onClick={() => void join()}>Join friend</Button>
+        <Button size="small" colors={colors} flashSuccess={false} onClick={() => setMode('idle')}>Cancel</Button>
       </div>
     </div>}
     {supported && room.signal && mode === 'host' && <div>
-      <label htmlFor="mesh-signal">One-time host offer</label>
-      <textarea id="mesh-signal" readOnly value={room.signal} rows={4} spellCheck={false} onFocus={event => event.currentTarget.select()} />
-      <button type="button" onClick={() => void copySignal(room.signal)}>Copy offer</button>
+      <TextArea id={offerCodeId} label="One-time host offer" className="forum-mesh-code" readOnly value={room.signal} rows={4} spellCheck={false} onFocus={event => event.currentTarget.select()} />
+      <Button size="small" colors={colors} flashSuccess={false} onClick={() => void copySignal(room.signal)}>Copy offer</Button>
     </div>}
     {supported && room.phase === 'waiting-answer' && mode === 'host' && <div>
-      <label htmlFor="mesh-answer">Paste the friend’s answer</label>
-      <textarea id="mesh-answer" value={answer} onChange={event => setAnswer(event.target.value)} rows={4} autoComplete="off" spellCheck={false} />
-      <button type="button" disabled={!answer.trim()} onClick={() => void applyAnswer()}>Connect</button>
+      <TextArea id={answerId} label="Paste the friend’s answer" className="forum-mesh-code" value={answer} onChange={event => setAnswer(event.target.value)} rows={4} autoComplete="off" spellCheck={false} />
+      <Button size="regular" colors={colors} variant="primary" flashSuccess={false} disabled={!answer.trim()} onClick={() => void applyAnswer()}>Connect</Button>
     </div>}
     {supported && room.signal && mode === 'answer' && <div>
-      <label htmlFor="mesh-answer-code">One-time answer for the host</label>
-      <textarea id="mesh-answer-code" readOnly value={room.signal} rows={4} spellCheck={false} onFocus={event => event.currentTarget.select()} />
-      <button type="button" onClick={() => void copySignal(room.signal)}>Copy answer</button>
+      <TextArea id={answerCodeId} label="One-time answer for the host" className="forum-mesh-code" readOnly value={room.signal} rows={4} spellCheck={false} onFocus={event => event.currentTarget.select()} />
+      <Button size="small" colors={colors} flashSuccess={false} onClick={() => void copySignal(room.signal)}>Copy answer</Button>
     </div>}
     {supported && room.phase === 'preparing' && <p role="status">{room.message}</p>}
     {supported && room.message && room.phase !== 'preparing' && room.phase !== 'idle' && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
     {copyMessage && <p role="status">{copyMessage}</p>}
     {(room.phase !== 'idle') &&
-      <button type="button" onClick={leave}>Disconnect</button>}
+      <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={leave}>Disconnect</Button>}
     <details>
       <summary>Connection details</summary>
       <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. This flow does not verify identity. Connection is encrypted and direct, with no relay configured, so some networks cannot connect.</p>

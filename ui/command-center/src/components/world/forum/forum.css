@@ -396,12 +396,14 @@
 .forum-mesh-plaque[data-state="connected"] { color:#CFE2FF; border-color:#5599FF; }
 .forum-mesh-friend-label {
   padding:3px 8px;
-  border:1px solid #7187A6;
-  border-radius:999px;
-  background:#111721E8;
-  color:#E4EAF3;
-  font:600 11px/1.2 var(--forum-mono);
-  letter-spacing:.04em;
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius);
+  background:var(--forum-panel);
+  color:var(--forum-text);
+  font-family:var(--forum-mono);
+  font-size:var(--pa-text-micro, 11px);
+  font-weight:600;
+  line-height:var(--pa-leading-micro, 14px);
   white-space:nowrap}
 .forum-mesh-controls {
   position:absolute;
@@ -412,27 +414,22 @@
   max-height:calc(100% - 116px);
   overflow:auto;
   padding:16px;
-  border:1px solid #7187A655;
-  border-radius:12px;
-  background:#10141CF2;
-  color:#E4EAF3;
-  box-shadow:0 16px 44px #0008;
-  font:13px/1.45 var(--forum-body)}
+  border:1px solid var(--forum-border);
+  border-radius:var(--forum-radius);
+  background:var(--forum-panel);
+  color:var(--forum-text);
+  box-shadow:var(--forum-shadow, 0 16px 44px #0008);
+  font-family:var(--forum-body);
+  font-size:var(--pa-text-small, 13px);
+  line-height:1.45}
 .forum-mesh-controls header,
 .forum-mesh-actions { display:flex; align-items:center; justify-content:space-between; gap:8px }
 .forum-mesh-controls header { margin-bottom:8px }
-.forum-mesh-controls header span { color:#AEBBD0; font:11px var(--forum-mono); text-transform:uppercase }
-.forum-mesh-controls p { color:#C0C9D6; margin:8px 0 }
-.forum-mesh-controls label { display:block; margin:10px 0 4px; color:#DCE4EF }
-.forum-mesh-controls textarea {
-  display:block; width:100%; resize:vertical; min-height:76px; padding:8px;
-  border:1px solid #59677B; border-radius:6px; background:#090C11; color:#DDE7F4;
-  font:11px/1.35 var(--forum-mono)}
-.forum-mesh-controls button {
-  margin-top:8px; padding:7px 11px; border:1px solid #8298B7; border-radius:6px;
-  background:#202A39; color:#F0F4FA; cursor:pointer}
-.forum-mesh-controls button:disabled { opacity:.5; cursor:not-allowed }
-.forum-mesh-controls details { margin-top:8px; color:#AEBBD0; font-size:11px }
+.forum-mesh-controls header span { color:var(--forum-muted); font:var(--pa-text-micro, 11px) var(--forum-mono) }
+.forum-mesh-controls p { color:var(--forum-muted); margin:8px 0 }
+.forum-mesh-controls .forum-mesh-code { min-height:76px; font-family:var(--forum-mono); font-size:var(--pa-text-micro, 11px) }
+.forum-mesh-controls .forum-mesh-actions .pa-btn { flex:1 }
+.forum-mesh-controls details { margin-top:8px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
 .forum-mesh-controls summary { cursor:pointer }
 .forum-crosshair { pointer-events:none; position:absolute; top:50%; left:50%; color:var(--forum-accent); font:20px var(--forum-mono); transform:translate(-50%,-50%); text-shadow:0 0 4px #000; }
 .forum-interaction-prompt { pointer-events:none; position:absolute; top:58%; left:50%; transform:translateX(-50%); color:var(--forum-text); background:var(--forum-bg); border:1px solid var(--forum-border); border-left:2px solid var(--forum-accent); border-radius:var(--forum-radius); padding:8px 12px; font:var(--pa-text-micro, 11px) var(--forum-mono);white-space:nowrap; }

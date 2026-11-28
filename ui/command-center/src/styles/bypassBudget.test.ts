@@ -188,7 +188,7 @@ const BUDGET = {
     'components/voice': 3,
     'components/wizard': 2,
     'components/workspaces': 2,
-    'components/world': 99,
+    'components/world': 97,
   } as Record<string, number>,
   inlineZ: {
     'ChatApp.tsx': 1,

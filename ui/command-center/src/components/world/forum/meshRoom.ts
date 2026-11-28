@@ -214,10 +214,15 @@ export class MeshRoomController {
       }
       await pc.setRemoteDescription(answer.description);
       if (this.pc !== pc || this.snapshot.roomId !== roomId) throw new Error('This Agora session was closed. Create a fresh invitation.');
-      this.publish({ ...this.snapshot, phase: 'connecting', message: 'Answer accepted. Waiting for the friend to join…' });
+      const current = this.getSnapshot();
+      if (!current.peerPresent && current.phase !== 'connected') {
+        this.publish({ ...current, phase: 'connecting', message: 'Answer accepted. Waiting for the friend to join…' });
+      }
     } catch (error) {
-      const message = actionableError(error);
-      this.publish({ ...this.snapshot, message });
+      if (this.pc === pc && this.snapshot.roomId === roomId) {
+        const message = actionableError(error);
+        this.publish({ ...this.snapshot, message });
+      }
       throw error;
     }
   }
@@ -236,11 +241,7 @@ export class MeshRoomController {
   private attachChannel(pc: RTCPeerConnection, channel: RTCDataChannel, roomId: string) {
     if (pc !== this.pc || channel.label !== MESH_CHANNEL || this.channel) { channel.close(); return; }
     this.channel = channel;
-    channel.onopen = () => {
-      if (this.channel !== channel || this.helloSent) return;
-      this.helloSent = true;
-      channel.send(HELLO(roomId));
-    };
+    channel.onopen = () => this.sendHello(channel, roomId);
     channel.onmessage = event => {
       if (this.channel !== channel || typeof event.data !== 'string' || event.data.length > 256) { channel.close(); return; }
       let packet: unknown;
@@ -266,8 +267,26 @@ export class MeshRoomController {
     };
     channel.onerror = () => {
       if (this.channel !== channel) return;
-      this.fail(new Error('The direct connection failed. Create a new invitation and try again on the same LAN.'));
+      if (this.snapshot.peerPresent || this.snapshot.phase === 'connected') {
+        this.dropConnection('Connection ended. Create a new invitation if you want to reconnect.');
+      } else {
+        this.fail(new Error('The direct connection failed. Create a new invitation and try again on the same LAN.'));
+      }
     };
+    // A remotely-created channel can already be open when `ondatachannel`
+    // arrives. Install all handlers before checking readyState so its first
+    // hello cannot race ahead of our message listener.
+    this.sendHello(channel, roomId);
+  }
+
+  private sendHello(channel: RTCDataChannel, roomId: string) {
+    if (this.channel !== channel || channel.readyState !== 'open' || this.helloSent) return;
+    this.helloSent = true;
+    try {
+      channel.send(HELLO(roomId));
+    } catch {
+      if (this.channel === channel) this.fail(new Error('Could not confirm friend presence. Create a fresh invitation.'));
+    }
   }
 
   private onConnectionState(pc: RTCPeerConnection) {

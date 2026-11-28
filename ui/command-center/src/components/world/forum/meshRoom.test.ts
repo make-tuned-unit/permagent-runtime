@@ -17,6 +17,7 @@ class FakeChannel {
   close() { this.closed = true; this.readyState = 'closed'; this.onclose?.(); }
   open() { this.readyState = 'open'; this.onopen?.(); }
   receive(value: string) { this.onmessage?.({ data: value }); }
+  error() { this.onerror?.(); }
 }
 
 class FakePeerConnection extends EventTarget {
@@ -27,7 +28,8 @@ class FakePeerConnection extends EventTarget {
   ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
   channel = new FakeChannel();
   closed = false;
-  constructor(private readonly localSdp = candidateSdp) { super(); }
+  onRemoteDescription: (() => Promise<void>) | null = null;
+  constructor(private readonly localSdp = candidateSdp, private readonly incomingChannelAlreadyOpen = false) { super(); }
   createDataChannel() { return this.channel as unknown as RTCDataChannel; }
   async createOffer() { return { type: 'offer' as const, sdp: 'v=0\r\n' }; }
   async createAnswer() { return { type: 'answer' as const, sdp: 'v=0\r\n' }; }
@@ -37,7 +39,13 @@ class FakePeerConnection extends EventTarget {
       toJSON: () => ({ ...description, sdp: this.localSdp }),
     } as RTCSessionDescription;
   }
-  async setRemoteDescription() {}
+  async setRemoteDescription(description?: RTCSessionDescriptionInit) {
+    if (description?.type === 'offer') {
+      if (this.incomingChannelAlreadyOpen) this.channel.readyState = 'open';
+      this.ondatachannel?.({ channel: this.channel } as unknown as RTCDataChannelEvent);
+    }
+    await this.onRemoteDescription?.();
+  }
   close() { this.closed = true; this.connectionState = 'closed'; }
   disconnect() { this.connectionState = 'disconnected'; this.onconnectionstatechange?.(new Event('connectionstatechange')); }
 }
@@ -60,6 +68,57 @@ describe('MeshRoomController', () => {
     room.leave();
     expect(pc.closed).toBe(true);
     expect(room.getSnapshot()).toMatchObject({ phase: 'idle', peerPresent: false, signal: '' });
+  });
+
+  it('sends one hello when the incoming data channel is already open at delivery', async () => {
+    const host = rtc(new FakePeerConnection());
+    const offer = await host.host();
+    const guestPc = new FakePeerConnection(candidateSdp, true);
+    const guest = rtc(guestPc);
+    const answer = await guest.join(offer);
+    expect(JSON.parse(answer).description.type).toBe('answer');
+    expect(guestPc.channel.sent).toHaveLength(1);
+    expect(JSON.parse(guestPc.channel.sent[0])).toMatchObject({
+      v: 1, type: 'hello', roomId: guest.getSnapshot().roomId,
+    });
+    // Some runtimes may follow the event with onopen; the same hello must not
+    // be duplicated.
+    guestPc.channel.onopen?.();
+    expect(guestPc.channel.sent).toHaveLength(1);
+    host.leave(); guest.leave();
+  });
+
+  it('does not regress connected status when answer application resolves late', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    const offer = JSON.parse(await room.host());
+    let resolveRemote!: () => void;
+    pc.onRemoteDescription = () => new Promise<void>(resolve => { resolveRemote = resolve; });
+    const applying = room.acceptAnswer(signal(offer.roomId, 'answer', offer.expiresAt));
+    await Promise.resolve();
+    pc.channel.open();
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: offer.roomId }));
+    expect(room.getSnapshot().phase).toBe('connected');
+    resolveRemote();
+    await applying;
+    expect(room.getSnapshot()).toMatchObject({ phase: 'connected', peerPresent: true });
+    room.leave();
+  });
+
+  it('does not publish a late answer failure into a replacement session', async () => {
+    const first = new FakePeerConnection(); const second = new FakePeerConnection(); const pcs = [first, second];
+    const room = new MeshRoomController(() => pcs.shift() as unknown as RTCPeerConnection, () => 10_000);
+    const offer = JSON.parse(await room.host());
+    let rejectRemote!: (reason: Error) => void;
+    first.onRemoteDescription = () => new Promise<void>((_, reject) => { rejectRemote = reject; });
+    const applying = room.acceptAnswer(signal(offer.roomId, 'answer', offer.expiresAt));
+    await Promise.resolve();
+    room.leave();
+    await room.host();
+    const replacement = room.getSnapshot();
+    rejectRemote(new Error('old session failed'));
+    await expect(applying).rejects.toThrow('old session failed');
+    expect(room.getSnapshot()).toEqual(replacement);
+    room.leave();
   });
 
   it('does not expose an unusable offer when the platform gathers zero candidates', async () => {
@@ -110,6 +169,16 @@ describe('MeshRoomController', () => {
     expect(room.getSnapshot().phase).toBe('waiting-answer');
     room.leave();
     expect(next.closed).toBe(true);
+  });
+
+  it('reports a post-handshake channel error as a normal connection end', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    await room.host(); pc.channel.open();
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: room.getSnapshot().roomId }));
+    pc.channel.error();
+    expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false });
+    expect(room.getSnapshot().message).toMatch(/^Connection ended/);
+    expect(pc.closed).toBe(true);
   });
 
   it('keeps two Agora controllers isolated when one occupant leaves', async () => {

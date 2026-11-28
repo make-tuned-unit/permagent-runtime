@@ -20,7 +20,7 @@ function mount(visible: boolean) {
 afterEach(() => {
   if (root) act(() => root!.unmount());
   host?.remove(); root = undefined; host = undefined;
-  vi.restoreAllMocks(); room = new MeshRoomController();
+  vi.restoreAllMocks(); vi.unstubAllGlobals(); room = new MeshRoomController();
 });
 
 it('closes the session as soon as the host hides the Agora controls', () => {
@@ -38,4 +38,24 @@ it('uses Disconnect for the session action and explains that forum return is sep
   const view = mount(true);
   expect(view.textContent).toContain('Leaving Agora closes the connection.');
   expect(view.querySelector('button')?.textContent).toBe('Disconnect');
+});
+
+it('associates unique labels with fields in two simultaneously mounted controls', () => {
+  vi.stubGlobal('RTCPeerConnection', class {});
+  vi.stubGlobal('crypto', { randomUUID: () => 'test-id' });
+  const first = new MeshRoomController(); const second = new MeshRoomController();
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  act(() => root!.render(<>
+    <MeshAgoraControls room={first} />
+    <MeshAgoraControls room={second} />
+  </>));
+  const joinActions = [...host.querySelectorAll('button')].filter(button => button.textContent === 'Join with a code');
+  expect(joinActions).toHaveLength(2);
+  act(() => joinActions.forEach(button => button.click()));
+  const fields = [...host.querySelectorAll('textarea')];
+  expect(fields).toHaveLength(2);
+  expect(new Set(fields.map(field => field.id)).size).toBe(2);
+  for (const field of fields) {
+    expect([...host.querySelectorAll('label')].find(label => label.htmlFor === field.id)).toBeTruthy();
+  }
 });
