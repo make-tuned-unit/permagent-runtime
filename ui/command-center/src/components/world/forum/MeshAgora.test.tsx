@@ -23,6 +23,7 @@ vi.mock('@react-three/drei', async () => {
 // InstancedProp writes matrices straight onto an InstancedMesh; there is no
 // renderer here, so the chevrons and steles are stubbed out.
 vi.mock('../shared/instancing', () => ({ InstancedProp: () => null }));
+vi.mock('./walkCollision', () => ({ registerAgoraCollision: () => () => {} }));
 import { MeshAgora } from './MeshAgora';
 import { meshRoom } from './meshRoom';
 

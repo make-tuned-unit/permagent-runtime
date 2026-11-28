@@ -42,7 +42,7 @@ const STONE_DARK = '#121419';
 // Shared module-level materials: this room is a handful of draw calls and every
 // one of them is reused across mounts (same approach as the legacy Stargate).
 const stoneMat = new THREE.MeshStandardMaterial({ color: STONE, roughness: 0.94, metalness: 0.04 });
-const darkStoneMat = new THREE.MeshStandardMaterial({ color: STONE_DARK, roughness: 0.97, metalness: 0.02 });
+const darkStoneMat = new THREE.MeshStandardMaterial({ color: STONE_DARK, roughness: 0.97, metalness: 0.02, side: THREE.DoubleSide });
 const bronzeMat = new THREE.MeshStandardMaterial({ color: ENV.bronze, roughness: 0.34, metalness: 0.78 });
 const dormantChevronMat = new THREE.MeshStandardMaterial({ color: ENV.bronze, roughness: 0.4, metalness: 0.7 });
 const liveChevronMat = new THREE.MeshStandardMaterial({

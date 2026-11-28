@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BoxGeometry, Mesh, MeshStandardMaterial, Vector3 } from 'three';
-import { attemptWalk } from './walkCollision';
+import { BoxGeometry, Group, Mesh, MeshStandardMaterial, Vector3 } from 'three';
+import { attemptWalk, getAgoraColliders, registerAgoraCollision, registerForumCollision } from './walkCollision';
 function box(x:number,y:number,z:number,w:number,h:number,d:number,name='Stone') {
   const material=new MeshStandardMaterial();material.name=name;
   const mesh=new Mesh(new BoxGeometry(w,h,d),material);mesh.position.set(x,y,z);mesh.updateMatrixWorld(true);return mesh;
@@ -27,4 +27,26 @@ describe('grounded forum exploration',()=>{
     const water=box(0,-.05,0,4,.1,4,'Water');
     expect(attemptWalk(new Vector3(),.2,0,[water])).toBe(false);
   });
+});
+
+it('walks the Agora floor in world coordinates and retains the hidden garden for return', () => {
+  const garden=new Group(), room=new Group();
+  garden.add(box(0,-.1,0,8,.2,8));
+  room.position.set(-39,0,-39);
+  room.rotation.y=Math.PI/4;
+  room.add(box(0,-.1,0,8,.2,8));
+  const releaseGarden=registerForumCollision(garden), releaseRoom=registerAgoraCollision(room);
+  try {
+    const visitor=new Vector3(-39,0,-39);
+    expect(attemptWalk(visitor,.1,0)).toBe(false);
+    expect(attemptWalk(visitor,.1,0,getAgoraColliders())).toBe(true);
+    releaseRoom();
+    expect(getAgoraColliders()).toHaveLength(0);
+    expect(attemptWalk(new Vector3(),.1,0)).toBe(true);
+  } finally {
+    releaseRoom();releaseGarden();
+    for(const group of [room,garden])group.traverse(mesh=>{
+      if(mesh instanceof Mesh){mesh.geometry.dispose();mesh.material.dispose();}
+    });
+  }
 });
