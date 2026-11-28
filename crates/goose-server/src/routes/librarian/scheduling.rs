@@ -52,12 +52,16 @@ pub fn schedule_enabled() -> bool {
 }
 
 fn read_schedule(path: &std::path::Path) -> Result<LibrarianSchedule, String> {
-    let schedule = match std::fs::read_to_string(path) {
+    let mut schedule: LibrarianSchedule = match std::fs::read_to_string(path) {
         Ok(contents) => serde_json::from_str(&contents)
             .map_err(|error| format!("Invalid Librarian schedule: {error}"))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => LibrarianSchedule::default(),
         Err(error) => return Err(format!("Could not read the Librarian schedule: {error}")),
     };
+    // Earlier versions accepted an empty model in an otherwise valid schedule.
+    if schedule.model.trim().is_empty() {
+        schedule.model = permagent::config::local_default_model();
+    }
     validate_schedule(&schedule)?;
     Ok(schedule)
 }
@@ -1031,6 +1035,28 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert!(super::read_schedule(&path).is_err());
         assert!(super::read_schedule(root.path()).is_err());
+    }
+
+    #[test]
+    fn legacy_blank_model_preserves_owner_schedule() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("schedule.json");
+        let legacy = super::LibrarianSchedule {
+            model: "  ".into(),
+            enabled: false,
+            start_time: "23:45".into(),
+            run_if_launched_in_window: false,
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let schedule = super::read_schedule(&path).unwrap();
+        assert_eq!(schedule.model, permagent::config::local_default_model());
+        assert_eq!(schedule.start_time, "23:45");
+        assert!(!schedule.enabled);
+        assert!(!schedule.run_if_launched_in_window);
+        assert!(!schedule.pruning_enabled);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[test]
