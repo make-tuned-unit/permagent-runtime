@@ -5,7 +5,7 @@ import { act } from 'react-dom/test-utils';
 import { WorldDataFixturePanel } from './WorldDataFixturePanel';
 import { WORLD_FIXTURES, FIXTURE_MARKER } from './fixtures/worldFixtures';
 import { runFixture, type FixtureRun } from './fixtures/fixtureSnapshots';
-import { WORLD_PLACE_IDS } from './identity';
+import { EVIDENCE_PLACE_IDS } from './identity';
 import { MAX_REQUESTS_PER_PLACE_VISIT } from './bounds';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,7 +54,7 @@ describe('World W1 fixture panel', () => {
       act(() => button.click());
       expect(button.getAttribute('aria-pressed')).toBe('true');
       const places = el.querySelectorAll('[data-place]');
-      expect(Array.from(places).map((p) => p.getAttribute('data-place'))).toEqual([...WORLD_PLACE_IDS]);
+      expect(Array.from(places).map((p) => p.getAttribute('data-place'))).toEqual([...EVIDENCE_PLACE_IDS]);
       for (const place of Array.from(places)) {
         const count = Number(place.textContent!.match(/(\d+) request\(s\) this visit/)![1]);
         expect(count).toBeLessThanOrEqual(MAX_REQUESTS_PER_PLACE_VISIT);
@@ -75,7 +75,7 @@ describe('World W1 fixture panel', () => {
 
   it('every fixture state yields at least one non-ready section somewhere or real records — never a blank place', () => {
     for (const run of runs) {
-      for (const p of WORLD_PLACE_IDS) {
+      for (const p of EVIDENCE_PLACE_IDS) {
         expect(Object.keys(run.snapshots[p].sections).length).toBeGreaterThan(0);
       }
     }

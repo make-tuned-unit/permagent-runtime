@@ -22,12 +22,15 @@
 import { agentIdForWorldAgent } from '../../../../lib/worldAgentIds';
 import type { AgentDetail, WorkReview } from '../../../../lib/agentsApi';
 
-import { WORLD_PLACE_IDS } from '../../../../lib/appNavigationRequests';
-export { WORLD_PLACE_IDS };
-export type WorldPlaceId = (typeof WORLD_PLACE_IDS)[number];
+import { WORLD_PLACE_IDS as navigablePlaceIds } from '../../../../lib/appNavigationRequests';
+
+/** The social gate has its own session UI. The other places have hub evidence and project drafts. */
+export const EVIDENCE_PLACE_IDS = navigablePlaceIds.filter(id => id !== 'mesh');
+export { EVIDENCE_PLACE_IDS as WORLD_PLACE_IDS };
+export type WorldPlaceId = (typeof EVIDENCE_PLACE_IDS)[number];
 
 export function isWorldPlaceId(id: string): id is WorldPlaceId {
-  return (WORLD_PLACE_IDS as readonly string[]).includes(id);
+  return (EVIDENCE_PLACE_IDS as readonly string[]).includes(id);
 }
 
 /** Host agent per place, as authored in habitatLayout.ts:69-75. */
@@ -37,7 +40,6 @@ export const PLACE_HOST: Readonly<Record<WorldPlaceId, string>> = {
   maker: 'steward',
   council_garden: 'forecaster',
   observatory_garden: 'forecaster',
-  mesh: 'council',
   conservatory: 'growth_measurement',
 };
 

@@ -7,7 +7,7 @@ import { createApiEvidenceClient, type WorldNoteWriter } from './evidenceClient'
 import { createWorldSnapshotLoader } from './snapshotLoader';
 import { openRecordLink, recordLinkKey, type WorldNavigation } from './recordLinks';
 import { PLACE_SCHEMAS } from './placeSchema';
-import { WORLD_PLACE_IDS } from './identity';
+import { EVIDENCE_PLACE_IDS } from './identity';
 import { FIXTURE_NOW, WORLD_FIXTURES, createFixtureClient } from './fixtures/worldFixtures';
 
 function memStorage(): KeyValueStorage & { map: Map<string, string> } {
@@ -70,7 +70,7 @@ describe('drafts', () => {
 
   it('replay: parsing the same stored payload twice is deep-equal, and serialize∘parse is stable', () => {
     const store = createDraftStore(memStorage(), clock);
-    for (const p of WORLD_PLACE_IDS) store.update(p, null, 'henry', { brief: `brief ${p}`, evidenceRefs: [recordLinkKey({ to: 'goal', projectId: 'p', goalId: 'g' })] });
+    for (const p of EVIDENCE_PLACE_IDS) store.update(p, null, 'henry', { brief: `brief ${p}`, evidenceRefs: [recordLinkKey({ to: 'goal', projectId: 'p', goalId: 'g' })] });
     const raw = serializeDrafts(store.all());
     expect(parseDrafts(raw)).toEqual(parseDrafts(raw));
     expect(serializeDrafts(parseDrafts(raw))).toBe(raw);

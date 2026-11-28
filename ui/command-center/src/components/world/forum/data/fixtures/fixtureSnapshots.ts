@@ -7,7 +7,7 @@
  * fixture's `displayPhase`.
  */
 import { STALE_AFTER_MS } from '../bounds';
-import { WORLD_PLACE_IDS, type WorldPlaceId } from '../identity';
+import { EVIDENCE_PLACE_IDS, type WorldPlaceId } from '../identity';
 import { createWorldSnapshotLoader, type PlaceSnapshot } from '../snapshotLoader';
 import { FIXTURE_NOW, createFixtureClient, type WorldFixture } from './worldFixtures';
 
@@ -36,10 +36,10 @@ export async function runFixture(fixture: WorldFixture): Promise<FixtureRun> {
       loader.invalidate(['/']);
     }
     snapshots = {} as Record<WorldPlaceId, PlaceSnapshot>;
-    for (const placeId of WORLD_PLACE_IDS) {
+    for (const placeId of EVIDENCE_PLACE_IDS) {
       snapshots[placeId] = await loader.loadPlace(placeId, { projectId: fixture.projectId });
     }
   }
-  const requestCounts = Object.fromEntries(WORLD_PLACE_IDS.map((p) => [p, snapshots[p].requestCount])) as Record<WorldPlaceId, number>;
+  const requestCounts = Object.fromEntries(EVIDENCE_PLACE_IDS.map((p) => [p, snapshots[p].requestCount])) as Record<WorldPlaceId, number>;
   return { fixture, snapshots, now: clock, requestCounts, calls };
 }

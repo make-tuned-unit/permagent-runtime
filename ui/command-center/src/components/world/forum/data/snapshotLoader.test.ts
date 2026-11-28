@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOUNDS, MAX_REQUESTS_PER_PLACE_VISIT, STALE_AFTER_MS } from './bounds';
-import { WORLD_PLACE_IDS } from './identity';
+import { EVIDENCE_PLACE_IDS } from './identity';
 import { createWorldSnapshotLoader, PLACE_REQUEST_PLAN } from './snapshotLoader';
 import { sectionFreshness, visibleItems } from './types';
 import { FIXTURE_NOW, FIXTURE_PROJECT, WORLD_FIXTURES, createFixtureClient, type FixtureData } from './fixtures/worldFixtures';
@@ -21,7 +21,7 @@ describe('request-count discipline', () => {
     const measured: Record<string, number> = {};
     for (const f of WORLD_FIXTURES) {
       for (const projectId of [null, FIXTURE_PROJECT]) {
-        for (const placeId of WORLD_PLACE_IDS) {
+        for (const placeId of EVIDENCE_PLACE_IDS) {
           // A fresh loader per visit: the worst case, nothing cached.
           const { loader, calls } = setup(f.phases[0]);
           const snap = await loader.loadPlace(placeId, { projectId });
@@ -40,7 +40,6 @@ describe('request-count discipline', () => {
       maker: 3, 'maker+project': 3,
       council_garden: 2, 'council_garden+project': 3,
       observatory_garden: 0, 'observatory_garden+project': 1,
-      mesh: 0, 'mesh+project': 0,
       conservatory: 3, 'conservatory+project': 3,
     });
   });

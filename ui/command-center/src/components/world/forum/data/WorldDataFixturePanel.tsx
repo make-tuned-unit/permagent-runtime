@@ -9,7 +9,7 @@
 import { useState, type CSSProperties } from 'react';
 import { Button } from '../../../common/Button';
 import { getThemedColors, radius, space, textSize } from '../../../../styles/tokens';
-import { resolveWorldAgent, WORLD_PLACE_IDS } from './identity';
+import { resolveWorldAgent, EVIDENCE_PLACE_IDS } from './identity';
 import { PLACE_SCHEMAS } from './placeSchema';
 import { recordLinkLabel } from './recordLinks';
 import { sectionFreshness, visibleItems, type Section } from './types';
@@ -94,7 +94,7 @@ export function WorldDataFixturePanel({ runs, initialFixtureId }: { runs: readon
       </div>
       <p style={{ margin: '0 0 10px' }}>{run.fixture.description}{run.fixture.projectId ? ` Project: ${run.fixture.projectId}.` : ' No project chosen.'}</p>
       <div style={GRID}>
-        {WORLD_PLACE_IDS.map((placeId) => {
+        {EVIDENCE_PLACE_IDS.map((placeId) => {
           const schema = PLACE_SCHEMAS.find((p) => p.id === placeId)!;
           const snap = run.snapshots[placeId];
           const host = resolveWorldAgent(schema.host);

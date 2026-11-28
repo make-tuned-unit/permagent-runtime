@@ -3,14 +3,16 @@ import { agentIdForWorldAgent } from '../../../../lib/worldAgentIds';
 import { HABITAT_PLACES } from '../habitatLayout';
 import { ROSTER } from '../../agents';
 import {
-  PLACE_HOST, WORLD_AGENT_IDS, WORLD_PLACE_IDS, resolveWorldAgent, truthFromAgent, truthFromHenryStatus, workAgentIdFor,
+  PLACE_HOST, WORLD_AGENT_IDS, EVIDENCE_PLACE_IDS, isWorldPlaceId, resolveWorldAgent, truthFromAgent, truthFromHenryStatus, workAgentIdFor,
 } from './identity';
 import type { AgentDetail, WorkReview } from '../../../../lib/agentsApi';
 
 describe('World identity mapping', () => {
   it('names every current place, with the hosts habitatLayout authors', () => {
-    expect(HABITAT_PLACES.map((p) => p.id)).toEqual([...WORLD_PLACE_IDS]);
-    for (const p of HABITAT_PLACES) expect(PLACE_HOST[p.id as keyof typeof PLACE_HOST]).toBe(p.agent);
+    expect(isWorldPlaceId('mesh')).toBe(false);
+    const evidencePlaces = HABITAT_PLACES.filter(p => p.id !== 'mesh');
+    expect(evidencePlaces.map((p) => p.id)).toEqual([...EVIDENCE_PLACE_IDS]);
+    for (const p of evidencePlaces) expect(PLACE_HOST[p.id as keyof typeof PLACE_HOST]).toBe(p.agent);
   });
 
   it('covers every World roster id', () => {
@@ -40,8 +42,8 @@ describe('World identity mapping', () => {
     }
   });
 
-  it('every place host resolves to something supported', () => {
-    for (const p of WORLD_PLACE_IDS) expect(resolveWorldAgent(PLACE_HOST[p]).status).not.toBe('unsupported');
+  it('every evidence place host resolves to something supported', () => {
+    for (const p of EVIDENCE_PLACE_IDS) expect(resolveWorldAgent(PLACE_HOST[p]).status).not.toBe('unsupported');
   });
 });
 

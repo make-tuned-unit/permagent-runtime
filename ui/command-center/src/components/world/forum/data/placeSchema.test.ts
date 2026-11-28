@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { PLACE_SCHEMAS, placeSchema } from './placeSchema';
-import { PLACE_HOST, WORLD_PLACE_IDS } from './identity';
+import { PLACE_HOST, EVIDENCE_PLACE_IDS } from './identity';
 import { PLACE_REQUEST_PLAN } from './snapshotLoader';
 
 describe('six-place interaction schema', () => {
   it('covers exactly the six places, in order, with their hosts', () => {
-    expect(PLACE_SCHEMAS.map((p) => p.id)).toEqual([...WORLD_PLACE_IDS]);
+    expect(PLACE_SCHEMAS.map((p) => p.id)).toEqual([...EVIDENCE_PLACE_IDS]);
     for (const p of PLACE_SCHEMAS) expect(p.host).toBe(PLACE_HOST[p.id]);
     expect(() => placeSchema('nowhere' as never)).toThrow();
   });
