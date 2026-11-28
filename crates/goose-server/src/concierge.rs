@@ -25,7 +25,7 @@ use permagent::concierge::{
     self, plan_triage, proposal_for, template_reply_body, InboxMessage, TriageProposal,
 };
 use permagent::decision_inbox::escalate::DecisionSink;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +39,9 @@ const MIN_GAP_HOURS: i64 = 20;
 /// Max unread messages triaged per pass — a gentle, bounded read.
 const MAX_TRIAGE: usize = 10;
 const MAX_FILED_IDS: usize = 256;
+// Four full pages cover the whole filed-ID cache plus a fresh triage batch.
+const GMAIL_PAGE_SIZE: &str = "100";
+const MAX_GMAIL_LIST_PAGES: usize = 4;
 // The local model used to draft replies. Same family the Reader summarizes with,
 // and it runs on-device (see the local-tier pin in `permagent::concierge`).
 
@@ -172,7 +175,10 @@ pub fn spawn(_state: Arc<AppState>) {
             // Reload the stored connection before reading and discard any cached
             // credential when the user disconnects or reconnects Gmail.
             let token_json = permagent::config::gmail_oauth::load_token();
-            let messages = match gmail_session.read(token_json, MAX_TRIAGE).await {
+            let messages = match gmail_session
+                .read(token_json, MAX_TRIAGE, &budget.filed_message_ids)
+                .await
+            {
                 Ok(None) => continue,
                 Ok(Some(messages)) => messages,
                 Err(error) => {
@@ -330,6 +336,7 @@ impl GmailSession {
         &mut self,
         stored: Option<String>,
         max: usize,
+        filed_message_ids: &VecDeque<String>,
     ) -> Result<Option<Vec<InboxMessage>>, String> {
         if stored != self.stored {
             self.reader = None;
@@ -344,6 +351,7 @@ impl GmailSession {
         let reader = self.reader.get_or_insert_with(|| GmailReader {
             access_token,
             reconnect: false,
+            next_scan_page: None,
         });
         let client = reqwest::Client::builder()
             .user_agent("Permagent/1.0 (concierge)")
@@ -352,7 +360,14 @@ impl GmailSession {
             .build()
             .map_err(|error| error.to_string())?;
         reader
-            .fetch_with_refresh(&client, GMAIL_API, GOOGLE_TOKEN_ENDPOINT, stored, max)
+            .fetch_with_refresh(
+                &client,
+                GMAIL_API,
+                GOOGLE_TOKEN_ENDPOINT,
+                stored,
+                max,
+                filed_message_ids,
+            )
             .await
             .map(Some)
     }
@@ -363,18 +378,21 @@ impl GmailSession {
 struct GmailReader {
     access_token: String,
     reconnect: bool,
+    next_scan_page: Option<String>,
 }
 
 #[derive(Debug)]
 enum GmailReadError {
     Http(reqwest::StatusCode),
     Transport(reqwest::Error),
+    InvalidList,
 }
 
 impl std::fmt::Display for GmailReadError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Http(status) => write!(out, "gmail api status {status}"),
+            Self::InvalidList => write!(out, "Gmail returned an unreadable message list"),
             Self::Transport(error) => write!(
                 out,
                 "Gmail request failed: {}",
@@ -396,13 +414,14 @@ impl GmailReader {
         token_endpoint: &str,
         stored: &str,
         max: usize,
+        filed_message_ids: &VecDeque<String>,
     ) -> Result<Vec<InboxMessage>, String> {
         use reqwest::StatusCode;
 
         if self.reconnect {
             return Err(GMAIL_RECONNECT.into());
         }
-        match self.fetch_unread(client, api, max).await {
+        match self.fetch_unread(client, api, max, filed_message_ids).await {
             Ok(messages) => return Ok(messages),
             Err(GmailReadError::Http(StatusCode::UNAUTHORIZED)) => {}
             Err(error) => return Err(error.to_string()),
@@ -418,7 +437,7 @@ impl GmailReader {
         };
         self.access_token = token;
 
-        match self.fetch_unread(client, api, max).await {
+        match self.fetch_unread(client, api, max, filed_message_ids).await {
             Ok(messages) => Ok(messages),
             Err(GmailReadError::Http(StatusCode::UNAUTHORIZED)) => {
                 self.reconnect = true;
@@ -429,28 +448,64 @@ impl GmailReader {
     }
 
     async fn fetch_unread(
-        &self,
+        &mut self,
         client: &reqwest::Client,
         api: &str,
         max: usize,
+        filed_message_ids: &VecDeque<String>,
     ) -> Result<Vec<InboxMessage>, GmailReadError> {
-        let list_url = format!("{api}?q=is%3Aunread&maxResults={max}");
-        let list_body = self.get_text(client, &list_url).await?;
-        let ids = parse_message_ids(&list_body);
-
         let mut out = Vec::new();
-        for (id, thread_id) in ids.into_iter().take(max) {
-            let meta_url =
-                format!("{api}/{id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject");
-            let body = match self.get_text(client, &meta_url).await {
-                Ok(body) => body,
-                // The message may disappear between the list and metadata GET.
-                Err(GmailReadError::Http(reqwest::StatusCode::NOT_FOUND)) => continue,
-                Err(error) => return Err(error),
-            };
-            if let Some(msg) = parse_message_metadata(&id, &thread_id, &body) {
-                out.push(msg);
+        let mut seen = HashSet::new();
+        let mut inspected = 0;
+        let mut page_token = self.next_scan_page.take();
+        for page_index in 0..MAX_GMAIL_LIST_PAGES {
+            if inspected >= max {
+                break;
             }
+            let mut url = reqwest::Url::parse(api).map_err(|_| GmailReadError::InvalidList)?;
+            {
+                let mut query = url.query_pairs_mut();
+                query
+                    .append_pair("q", "is:unread")
+                    .append_pair("maxResults", GMAIL_PAGE_SIZE);
+                if let Some(token) = &page_token {
+                    query.append_pair("pageToken", token);
+                }
+            }
+            let body = self.get_text(client, url.as_str()).await?;
+            let (ids, next_page) = parse_message_page(&body).ok_or(GmailReadError::InvalidList)?;
+            for (id, thread_id) in ids {
+                if filed_message_ids.contains(&id) || !seen.insert(id.clone()) {
+                    continue;
+                }
+                inspected += 1;
+                let meta_url = format!(
+                    "{api}/{id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
+                );
+                match self.get_text(client, &meta_url).await {
+                    Ok(body) => {
+                        if let Some(msg) = parse_message_metadata(&id, &thread_id, &body) {
+                            out.push(msg);
+                        }
+                    }
+                    // The message may disappear between the list and metadata GET.
+                    Err(GmailReadError::Http(reqwest::StatusCode::NOT_FOUND)) => {}
+                    Err(error) => return Err(error),
+                }
+                if inspected >= max {
+                    break;
+                }
+            }
+            if next_page.is_none() || next_page == page_token {
+                break;
+            }
+            if page_index + 1 == MAX_GMAIL_LIST_PAGES && inspected == 0 {
+                // Sparse list pages may consume the request budget without
+                // finding anything new. Continue this walk on the next tick.
+                self.next_scan_page = next_page;
+                break;
+            }
+            page_token = next_page;
         }
         Ok(out)
     }
@@ -548,12 +603,12 @@ fn access_token_from_token_json(json: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Parse a Gmail `messages.list` response into `(id, threadId)` pairs. Pure.
-fn parse_message_ids(json: &str) -> Vec<(String, String)> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
-        return Vec::new();
-    };
-    v.get("messages")
+/// Parse a Gmail list page and its continuation token.
+fn parse_message_page(json: &str) -> Option<(Vec<(String, String)>, Option<String>)> {
+    let v = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let messages = v
+        .as_object()?
+        .get("messages")
         .and_then(|m| m.as_array())
         .map(|arr| {
             arr.iter()
@@ -568,7 +623,12 @@ fn parse_message_ids(json: &str) -> Vec<(String, String)> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let next_page = v["nextPageToken"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+    Some((messages, next_page))
 }
 
 /// Parse a Gmail `messages.get?format=metadata` response into an `InboxMessage`.
@@ -731,6 +791,128 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gmail_lists_past_filed_unread_messages_before_fetching_metadata() {
+        use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let filed: VecDeque<_> = (0..MAX_TRIAGE).map(|i| format!("known{i}")).collect();
+        let known: Vec<_> = filed
+            .iter()
+            .map(|id| serde_json::json!({ "id": id }))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/messages"))
+            .and(query_param_is_missing("pageToken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "messages": known, "nextPageToken": "page+2=="
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/messages"))
+            .and(query_param("pageToken", "page+2=="))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "messages": [{"id":"fresh"}, {"id":"too-many"}], "nextPageToken": "unused"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/messages/fresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "snippet": "Can you send the documents?", "labelIds": ["UNREAD"],
+                "payload": {"headers": [{"name": "From", "value": "test@example.invalid"}]}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut reader = GmailReader {
+            access_token: "synthetic".into(),
+            reconnect: false,
+            next_scan_page: None,
+        };
+        let messages = reader
+            .fetch_unread(
+                &reqwest::Client::new(),
+                &format!("{}/messages", server.uri()),
+                1,
+                &filed,
+            )
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "fresh");
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn gmail_filed_backlog_continues_next_tick_without_exceeding_the_page_budget() {
+        use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for index in 0..MAX_GMAIL_LIST_PAGES {
+            let builder = Mock::given(method("GET")).and(path("/messages"));
+            let builder = if index == 0 {
+                builder.and(query_param_is_missing("pageToken"))
+            } else {
+                builder.and(query_param("pageToken", index.to_string()))
+            };
+            builder
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "messages": [{"id":"known"}], "nextPageToken": (index + 1).to_string()
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let mut reader = GmailReader {
+            access_token: "synthetic".into(),
+            reconnect: false,
+            next_scan_page: None,
+        };
+        let filed = VecDeque::from(["known".to_string()]);
+        let messages = reader
+            .fetch_unread(
+                &reqwest::Client::new(),
+                &format!("{}/messages", server.uri()),
+                MAX_TRIAGE,
+                &filed,
+            )
+            .await
+            .unwrap();
+        assert!(messages.is_empty());
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            MAX_GMAIL_LIST_PAGES
+        );
+        assert_eq!(reader.next_scan_page.as_deref(), Some("4"));
+        Mock::given(method("GET"))
+            .and(path("/messages"))
+            .and(query_param("pageToken", MAX_GMAIL_LIST_PAGES.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let messages = reader
+            .fetch_unread(
+                &reqwest::Client::new(),
+                &format!("{}/messages", server.uri()),
+                MAX_TRIAGE,
+                &filed,
+            )
+            .await
+            .unwrap();
+        assert!(messages.is_empty());
+        assert!(reader.next_scan_page.is_none());
+        server.verify().await;
+    }
+
+    #[tokio::test]
     async fn expired_gmail_access_token_refreshes_once_and_retries_read_only() {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -764,6 +946,7 @@ mod tests {
         let mut reader = GmailReader {
             access_token: "expired".into(),
             reconnect: false,
+            next_scan_page: None,
         };
         let stored = r#"{"token":"expired","refresh_token":"grant","client_id":"client"}"#;
         for _ in 0..2 {
@@ -774,6 +957,7 @@ mod tests {
                     &format!("{uri}/oauth"),
                     stored,
                     10,
+                    &VecDeque::new(),
                 )
                 .await
                 .unwrap();
@@ -808,6 +992,7 @@ mod tests {
         let mut reader = GmailReader {
             access_token: "expired".into(),
             reconnect: false,
+            next_scan_page: None,
         };
         let stored = r#"{"token":"expired","refresh_token":"revoked","client_id":"client"}"#;
         for _ in 0..2 {
@@ -818,6 +1003,7 @@ mod tests {
                     &format!("{uri}/oauth"),
                     stored,
                     10,
+                    &VecDeque::new(),
                 )
                 .await;
             assert!(matches!(error, Err(message) if message == GMAIL_RECONNECT));
@@ -867,11 +1053,12 @@ mod tests {
     #[test]
     fn parses_message_ids_and_metadata() {
         let list = r#"{"messages":[{"id":"a","threadId":"ta"},{"id":"b"}],"resultSizeEstimate":2}"#;
-        let ids = parse_message_ids(list);
+        let (ids, next) = parse_message_page(list).unwrap();
+        assert!(next.is_none());
         assert_eq!(ids.len(), 2);
         assert_eq!(ids[0], ("a".to_string(), "ta".to_string()));
         assert_eq!(ids[1], ("b".to_string(), "b".to_string()));
-        assert!(parse_message_ids("{}").is_empty());
+        assert!(parse_message_page("{}").unwrap().0.is_empty());
 
         let meta = r#"{
             "snippet":"hello there",
