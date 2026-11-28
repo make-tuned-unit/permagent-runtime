@@ -75,7 +75,7 @@ it('keeps the reverse arrival framed by planted rear depth', () => {
 
 
 it.each([.65, 1, 1.6])('frames the Agora opening and crown from the standard arrival at aspect %s', aspect => {
-  for (const point of [[GARDEN_GATE.x,1.6,GARDEN_GATE.z], [GARDEN_GATE.x,5.42,GARDEN_GATE.z]]) {
+  for (const point of [[GARDEN_GATE.x,1.6,GARDEN_GATE.z], [GARDEN_GATE.x,5.42,GARDEN_GATE.z]] as const) {
     const clip=project(point,HABITAT_ARRIVAL,aspect);
     expect(clip.depth).toBeGreaterThan(0);
     expect(Math.abs(clip.x)).toBeLessThan(.9);
