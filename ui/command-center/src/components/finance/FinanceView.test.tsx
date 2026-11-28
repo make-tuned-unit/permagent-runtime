@@ -9,14 +9,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { apiFetch, focusWorldAgent } = vi.hoisted(() => ({ apiFetch: vi.fn(), focusWorldAgent: vi.fn() }));
+const { apiFetch, focusWorldAgent, readConfig, upsertConfig } = vi.hoisted(() => ({
+  apiFetch: vi.fn(), focusWorldAgent: vi.fn(), readConfig: vi.fn(async () => false), upsertConfig: vi.fn(async () => ({})),
+}));
 
 vi.mock('../../lib/api', () => ({
   apiFetch,
   uploadFinanceStatement: vi.fn(),
   api: {
-    readConfig: vi.fn(async () => false),
-    upsertConfig: vi.fn(async () => ({})),
+    readConfig,
+    upsertConfig,
     readSecretConfig: vi.fn(async () => null),
     removeConfig: vi.fn(async () => ({})),
   },
@@ -82,6 +84,8 @@ function board(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   useAppNavigationRequests.setState({ financeArea: null });
   apiFetch.mockReset();
+  readConfig.mockReset().mockResolvedValue(false);
+  upsertConfig.mockReset().mockResolvedValue({});
   focusWorldAgent.mockReset().mockReturnValue(true);
   apiFetch.mockResolvedValue(board());
   container = document.createElement('div');
@@ -113,12 +117,14 @@ it('does not poll while its workspace is hidden and refreshes once when shown', 
     });
     await flush();
     expect(apiFetch).not.toHaveBeenCalled();
+    expect(readConfig).not.toHaveBeenCalled();
 
     await act(async () => {
       root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
     });
     await flush();
     expect(apiFetch).toHaveBeenCalledTimes(1);
+    expect(readConfig).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
@@ -135,6 +141,56 @@ it('does not poll while its workspace is hidden and refreshes once when shown', 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('does not publish a board response that finishes after the workspace is hidden', async () => {
+  let resolveBoard!: (value: ReturnType<typeof board>) => void;
+  apiFetch.mockImplementationOnce(() => new Promise(resolve => { resolveBoard = resolve; }));
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  await act(async () => { resolveBoard(board()); await Promise.resolve(); });
+  expect(container.textContent).not.toContain('+$0.00');
+  expect(apiFetch).toHaveBeenCalledTimes(1);
+});
+
+it('does not let an older opt-in config read undo a completed user toggle', async () => {
+  const pendingReads: Array<(value: boolean) => void> = [];
+  readConfig.mockImplementation(() => new Promise(resolve => { pendingReads.push(resolve); }));
+  apiFetch.mockResolvedValue(board({ pickerEnabled: null, polybotEnabled: null }));
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  await act(async () => { (container.querySelector('[data-testid="finance-enable-picker"]') as HTMLButtonElement).click(); });
+  const enable = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Enable Picker');
+  expect(enable).toBeTruthy();
+  await act(async () => { (enable as HTMLButtonElement).click(); await Promise.resolve(); });
+  await flush();
+  expect(upsertConfig).toHaveBeenCalled();
+  expect(container.querySelector('[data-testid="finance-picker-card"]')).toBeTruthy();
+
+  await act(async () => { pendingReads.forEach(resolve => resolve(false)); await Promise.resolve(); });
+  await flush();
+  expect(container.querySelector('[data-testid="finance-enable-picker"]')).toBeNull();
+  expect(container.querySelector('[data-testid="finance-picker-card"]')).toBeTruthy();
+});
+
+it('does not start a mutation refresh when the workspace hides during the write', async () => {
+  let finishWrite!: (value: unknown) => void;
+  upsertConfig.mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve; }));
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>); });
+  await flush();
+  await act(async () => { (container.querySelector('[data-testid="finance-enable-picker"]') as HTMLButtonElement).click(); });
+  const enable = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Enable Picker')!;
+  await act(async () => { (enable as HTMLButtonElement).click(); await Promise.resolve(); });
+  expect(upsertConfig).toHaveBeenCalledTimes(1);
+
+  await act(async () => { root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>); });
+  await act(async () => { finishWrite({}); await Promise.resolve(); await Promise.resolve(); });
+  expect(apiFetch).toHaveBeenCalledTimes(1);
 });
 
 

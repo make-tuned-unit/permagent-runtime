@@ -424,7 +424,11 @@ export function FinanceView() {
   const colors = getOnGlassColors();
   const [board, setBoard] = useState<FinanceBoard | null>(null);
   const workspaceVisible = useWorkspaceVisible();
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
   const readGeneration = useRef(0);
+  const optInReadGeneration = useRef(0);
+  const optInEditGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<TradeDraft>(emptyDraft);
@@ -437,33 +441,46 @@ export function FinanceView() {
   }, [requestedArea]);
   const [optIn, setOptIn] = useState({ polybot: false, picker: false });
   const [currency, setCurrency] = useDisplayCurrency();
-  const fx = useFxRates(currency);
+  const fx = useFxRates(currency, workspaceVisible);
   const money = makeMoney(currency, fx.rates);
 
-  const load = useCallback(async () => {
-    if (!workspaceVisible) return;
+  const readBoard = useCallback(async (): Promise<FinanceBoard | null> => {
+    if (!workspaceVisibleRef.current) return null;
     const generation = ++readGeneration.current;
     try {
       const next = await apiFetch<FinanceBoard>('/api/finance');
-      if (generation !== readGeneration.current) return;
+      if (!workspaceVisibleRef.current || generation !== readGeneration.current) return null;
       setBoard(next);
       setError(null);
+      return next;
     } catch (e) {
-      if (generation !== readGeneration.current) return;
+      if (!workspaceVisibleRef.current || generation !== readGeneration.current) return null;
       setError(e instanceof Error ? e.message : 'Could not load the Finance tab');
+      throw e;
     }
-  }, [workspaceVisible]);
+  }, []);
+
+  const load = useCallback(async () => {
+    try { return await readBoard(); } catch { return null; }
+  }, [readBoard]);
 
   useEffect(() => {
-    let live = true;
+    if (!workspaceVisible) {
+      optInReadGeneration.current++;
+      return;
+    }
+    const readId = ++optInReadGeneration.current;
+    const editId = optInEditGeneration.current;
     void Promise.all([
       api.readConfig(POLYBOT_ENABLED_KEY).then((v) => v === true).catch(() => false),
       api.readConfig(PICKER_ENABLED_KEY).then((v) => v === true).catch(() => false),
     ]).then(([polybot, picker]) => {
-      if (live) setOptIn({ polybot, picker });
+      if (workspaceVisibleRef.current && readId === optInReadGeneration.current && editId === optInEditGeneration.current) {
+        setOptIn({ polybot, picker });
+      }
     });
-    return () => { live = false; };
-  }, []);
+    return () => { optInReadGeneration.current++; };
+  }, [workspaceVisible]);
 
   /**
    * The Picker scan, as a job rather than a boolean.
@@ -495,9 +512,10 @@ export function FinanceView() {
         let sawRunning = false;
         let quiet = 0;
         return async () => {
-          const next = await apiFetch<FinanceBoard>('/api/finance');
-          setBoard(next);
-          setError(null);
+          const next = await readBoard();
+          // A hidden or superseded read must not publish an obsolete board or
+          // conclude a still-running job from stale state.
+          if (!next) return { done: false, reading: { stage: 'scanning', status: 'Scan is still running' } };
           const p = next.picker;
           if (!p.reachable) {
             return { done: true, error: p.detail ?? 'the scanner stopped answering' };
@@ -569,13 +587,17 @@ export function FinanceView() {
     fundamentalsConfigured: board.fundamentalsConfigured ?? false,
   };
 
-  const setLab = (key: typeof POLYBOT_ENABLED_KEY | typeof PICKER_ENABLED_KEY, on: boolean) =>
-    mutate(async () => {
+  const setLab = (key: typeof POLYBOT_ENABLED_KEY | typeof PICKER_ENABLED_KEY, on: boolean) => {
+    // A config read begun before this user action must not be allowed to win
+    // after the write completes (or while it is in flight).
+    optInEditGeneration.current++;
+    return mutate(async () => {
       await api.upsertConfig(key, on);
       setOptIn((s) => (
         key === POLYBOT_ENABLED_KEY ? { ...s, polybot: on } : { ...s, picker: on }
       ));
     });
+  };
 
   return (
     <MoneyContext.Provider value={money}>

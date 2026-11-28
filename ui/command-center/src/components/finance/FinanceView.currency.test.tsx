@@ -38,6 +38,7 @@ vi.mock('../../lib/store', () => ({
 
 import { FinanceView } from './FinanceView';
 import { DISPLAY_CURRENCY_KEY, FX_ENDPOINT } from './displayCurrency';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -178,6 +179,29 @@ it('converts, marks every figure, and states the rate once with its age', async 
   // Converted, and marked as converted.
   expect(container.textContent).toContain('+CA$137.00');
   expect(container.textContent).toContain('CA$1,370.00');
+});
+
+it('pauses FX reads while hidden and ignores a rate that resolves after hiding', async () => {
+  localStorage.setItem(DISPLAY_CURRENCY_KEY, 'CAD');
+  let resolveRate!: (value: unknown) => void;
+  routes(() => new Promise(resolve => { resolveRate = resolve; }));
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  await flush();
+  expect(apiFetch.mock.calls.some(([endpoint]) => String(endpoint).startsWith(FX_ENDPOINT))).toBe(false);
+
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  await flush();
+  expect(apiFetch.mock.calls.filter(([endpoint]) => String(endpoint).startsWith(FX_ENDPOINT))).toHaveLength(1);
+
+  await act(async () => {
+    root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>);
+  });
+  await act(async () => { resolveRate({ rates: { CAD: 1.4 }, asOf: '2026-11-27T00:00:00Z' }); await Promise.resolve(); });
+  expect(localStorage.getItem('permagent-finance-fx')).toBeNull();
 });
 
 it('tells the journal apart from the display — the form still records US dollars', async () => {
