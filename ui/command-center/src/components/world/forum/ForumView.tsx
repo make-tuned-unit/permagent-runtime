@@ -55,7 +55,7 @@ import { FORUM_AGENT_PROFILES } from './agentProfiles';
 import { ForumWalk } from './ForumWalk';
 import { FORUM_ASSET_REVISION } from './assetRevision';
 import { registerForumCollision } from './walkCollision';
-import { MeshAgora } from './MeshAgora';
+import { MeshAgora, MeshAgoraControls } from './MeshAgora';
 import { ForumPostProcessing } from './ForumPostProcessing';
 import { useCommandCenter } from '../../../lib/store';
 import { useIdentityStore } from '../../../stores/identityStore';
@@ -710,6 +710,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         </Button>
       </div>}
 
+      {agoraOpen && <MeshAgoraControls />}
       {active && conversation && <OrchestratorConversation name={configuredName || 'Your orchestrator'} onLeave={leaveTable} />}
       {walking && <div className="forum-crosshair" aria-hidden="true">+</div>}
       {walking && interactionPrompt && !meshPrompt && !agoraOpen && <div className="forum-interaction-prompt" role="status">{interactionPrompt}</div>}
