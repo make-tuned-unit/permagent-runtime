@@ -46,7 +46,11 @@ it('walks the Agora floor in world coordinates and retains the hidden garden for
   } finally {
     releaseRoom();releaseGarden();
     for(const group of [room,garden])group.traverse(mesh=>{
-      if(mesh instanceof Mesh){mesh.geometry.dispose();mesh.material.dispose();}
+      if(mesh instanceof Mesh){
+        mesh.geometry.dispose();
+        const materials=Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        materials.forEach(material=>material.dispose());
+      }
     });
   }
 });
