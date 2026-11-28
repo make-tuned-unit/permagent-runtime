@@ -541,8 +541,8 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -1622,8 +1622,8 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -2703,8 +2703,8 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -3784,8 +3784,8 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -4865,8 +4865,8 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -5946,8 +5946,8 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -7027,8 +7027,8 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -8108,8 +8108,8 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -9189,8 +9189,8 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -10272,8 +10272,8 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -11355,8 +11355,8 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -12438,8 +12438,8 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -13521,8 +13521,8 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -14604,8 +14604,8 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -15687,8 +15687,8 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -16770,8 +16770,8 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -17664,8 +17664,8 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -18557,8 +18557,8 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -19450,8 +19450,8 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -20343,8 +20343,8 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -21236,8 +21236,8 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -22129,8 +22129,8 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -23022,8 +23022,8 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -23915,8 +23915,8 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -24997,8 +24997,8 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -26079,8 +26079,8 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -27161,8 +27161,8 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -28243,8 +28243,8 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -29325,8 +29325,8 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -30407,8 +30407,8 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -31489,8 +31489,8 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -32571,8 +32571,8 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -33464,8 +33464,8 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -34356,8 +34356,8 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -35248,8 +35248,8 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -36140,8 +36140,8 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -37032,8 +37032,8 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -37924,8 +37924,8 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -38816,8 +38816,8 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
@@ -39708,8 +39708,8 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
         >
           <button
             class="pa-btn pa-btn--ghost"
-            data-size="legacy"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px;"
+            data-size="regular"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0 12px; height: 24px; font-size: 13px;"
           >
             <span
               class="pa-btn__label"
