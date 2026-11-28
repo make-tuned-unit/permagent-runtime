@@ -612,6 +612,9 @@ mod tests {
         permagent::session::spectral_schema::init_spectral_db(&pool)
             .await
             .unwrap();
+        permagent::session::spectral_schema::apply_briefings_schema(&pool)
+            .await
+            .unwrap();
         let project = projects::create_project(
             &pool,
             projects::CreateProject {
