@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MESH_SIGNAL_PROTOCOL, MeshRoomController, MESH_SIGNAL_TTL_MS } from './meshRoom';
+
+const candidateSdp = 'v=0\r\na=candidate:1 1 udp 1 192.168.1.2 5000 typ host\r\n';
+const noCandidateSdp = 'v=0\r\n';
+
+class FakeChannel {
+  label = 'permagent-mesh-presence-v1';
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readyState = 'connecting';
+  sent: string[] = [];
+  closed = false;
+  send(value: string) { this.sent.push(value); }
+  close() { this.closed = true; this.readyState = 'closed'; this.onclose?.(); }
+  open() { this.readyState = 'open'; this.onopen?.(); }
+  receive(value: string) { this.onmessage?.({ data: value }); }
+}
+
+class FakePeerConnection extends EventTarget {
+  connectionState: RTCPeerConnectionState = 'new';
+  iceGatheringState: RTCIceGatheringState = 'complete';
+  localDescription: RTCSessionDescription | null = null;
+  onconnectionstatechange: ((event: Event) => void) | null = null;
+  ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
+  channel = new FakeChannel();
+  closed = false;
+  constructor(private readonly localSdp = candidateSdp) { super(); }
+  createDataChannel() { return this.channel as unknown as RTCDataChannel; }
+  async createOffer() { return { type: 'offer' as const, sdp: 'v=0\r\n' }; }
+  async createAnswer() { return { type: 'answer' as const, sdp: 'v=0\r\n' }; }
+  async setLocalDescription(description: RTCSessionDescriptionInit) {
+    this.localDescription = {
+      ...description, sdp: this.localSdp,
+      toJSON: () => ({ ...description, sdp: this.localSdp }),
+    } as RTCSessionDescription;
+  }
+  async setRemoteDescription() {}
+  close() { this.closed = true; this.connectionState = 'closed'; }
+}
+
+const rtc = (pc: FakePeerConnection) => new MeshRoomController(() => pc as unknown as RTCPeerConnection, () => 10_000);
+const signal = (roomId: string, type: 'offer' | 'answer', expiresAt = 10_000 + MESH_SIGNAL_TTL_MS) => JSON.stringify({
+  protocol: MESH_SIGNAL_PROTOCOL, version: 1, roomId, createdAt: 10_000,
+  expiresAt, description: { type, sdp: candidateSdp },
+});
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe('MeshRoomController', () => {
+  it('publishes an offer only after gathering at least one candidate and closes on leave', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    const offer = JSON.parse(await room.host());
+    expect(offer.description.type).toBe('offer');
+    expect(offer.description.sdp).toContain('a=candidate:');
+    expect(room.getSnapshot().phase).toBe('waiting-answer');
+    room.leave();
+    expect(pc.closed).toBe(true);
+    expect(room.getSnapshot()).toMatchObject({ phase: 'idle', peerPresent: false, signal: '' });
+  });
+
+  it('does not expose an unusable offer when the platform gathers zero candidates', async () => {
+    const pc = new FakePeerConnection(noCandidateSdp); const room = rtc(pc);
+    await expect(room.host()).rejects.toThrow(/No direct network candidate/);
+    expect(room.getSnapshot()).toMatchObject({ phase: 'error', signal: '' });
+    expect(pc.closed).toBe(true);
+  });
+
+  it('binds answers to the current room and rejects expired offers', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    await room.host();
+    const wrong = signal('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'answer');
+    await expect(room.acceptAnswer(wrong)).rejects.toThrow(/different invitation/);
+    const expired = signal('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'offer', 9_999);
+    const joining = rtc(new FakePeerConnection());
+    await expect(joining.join(expired)).rejects.toThrow(/expired/);
+    room.leave(); joining.leave();
+  });
+
+  it('allows one occupant only, accepts only the room hello, and removes presence on close', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    await room.host();
+    await expect(room.host()).rejects.toThrow(/already active/);
+    pc.channel.open();
+    expect(JSON.parse(pc.channel.sent[0])).toMatchObject({ type: 'hello', v: 1 });
+    const roomId = room.getSnapshot().roomId;
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId }));
+    expect(room.getSnapshot()).toMatchObject({ phase: 'connected', peerPresent: true });
+    pc.channel.close();
+    expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false });
+  });
+
+  it('closes the channel on any message outside the minimal presence protocol', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    await room.host(); pc.channel.open();
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: room.getSnapshot().roomId, url: 'https://example.test' }));
+    expect(pc.channel.closed).toBe(true);
+    expect(room.getSnapshot().peerPresent).toBe(false);
+    room.leave();
+  });
+});

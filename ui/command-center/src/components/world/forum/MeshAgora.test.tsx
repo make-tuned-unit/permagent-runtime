@@ -24,6 +24,7 @@ vi.mock('@react-three/drei', async () => {
 // renderer here, so the chevrons and steles are stubbed out.
 vi.mock('../shared/instancing', () => ({ InstancedProp: () => null }));
 import { MeshAgora } from './MeshAgora';
+import { meshRoom } from './meshRoom';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 // react-three-fiber's intrinsic elements (<mesh/>, <torusGeometry/> …) are not
@@ -51,6 +52,7 @@ afterEach(() => {
   host?.remove();
   root = undefined;
   status.value = { state: 'offline' };
+  vi.restoreAllMocks();
 });
 
 it('says the Mesh is not connected while the shared status is offline', () => {
@@ -73,4 +75,11 @@ it('prints the real peer count only when the shared status is connected', () => 
 it('speaks of a single peer in the singular', () => {
   status.value = { state: 'connected', peerCount: 1 };
   expect(render().textContent).toContain('MESH: CONNECTED · 1 peer');
+});
+
+it('renders a second occupant only while a validated room peer is present', () => {
+  vi.spyOn(meshRoom, 'getSnapshot').mockReturnValue({
+    phase: 'connected', peerPresent: true, roomId: 'room', signal: '', message: 'Friend is present in this Agora.',
+  });
+  expect(render().textContent).toContain('Friend');
 });

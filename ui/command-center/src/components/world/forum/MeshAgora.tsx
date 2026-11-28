@@ -12,7 +12,7 @@
 // not a new tool or tab: `ForumView` hides the forum group and mounts this
 // instead, so the GLB is never loaded twice.
 
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { registerAgoraCollision } from './walkCollision';
 import { Html, OrbitControls } from '@react-three/drei';
@@ -22,6 +22,8 @@ import { useMeshStatus, type MeshStatus } from '../shared/meshStatus';
 import { InstancedProp, type InstanceTransform } from '../shared/instancing';
 import { getReduceMotion } from '../../../styles/tokens';
 import { MESH_GATE, gateLocalToWorld, gateYaw } from './meshPortal';
+import { meshRoom } from './meshRoom';
+export { MeshAgoraControls } from './MeshAgoraControls';
 
 /** The only sentence this room is allowed to say about the Mesh. */
 export function meshPlaqueText(status: MeshStatus): string {
@@ -224,6 +226,25 @@ function Steles() {
   return <InstancedProp name="meshGate.stele" geometry={steleGeo} material={steleMat} transforms={transforms} />;
 }
 
+/** A real occupant marker appears only after the peer proves room membership. */
+function FriendPresence() {
+  const room = useSyncExternalStore(meshRoom.subscribe, meshRoom.getSnapshot, meshRoom.getSnapshot);
+  if (!room.peerPresent) return null;
+  return <group position={[3.2, 0, MESH_GATE.exedra.offset + 2.2]}>
+    <mesh position={[0, 0.82, 0]} castShadow>
+      <capsuleGeometry args={[0.32, 0.72, 4, 8]} />
+      <meshStandardMaterial color="#8298B7" roughness={0.72} emissive="#25354B" emissiveIntensity={0.35} />
+    </mesh>
+    <mesh position={[0, 1.62, 0]} castShadow>
+      <sphereGeometry args={[0.25, 12, 10]} />
+      <meshStandardMaterial color="#C2C9D5" roughness={0.64} />
+    </mesh>
+    <Html position={[0, 2.05, 0]} center distanceFactor={18} zIndexRange={[8, 0]}>
+      <span className="forum-mesh-friend-label">Friend</span>
+    </Html>
+  </group>;
+}
+
 function AgoraCamera() {
   const camera = useThree((s) => s.camera);
   const controls = useRef<React.ComponentRef<typeof OrbitControls>>(null);
@@ -256,6 +277,7 @@ export function MeshAgora({ walking = false }: { walking?: boolean }) {
       <hemisphereLight args={['#36435F', '#05070C', 0.5]} />
       <group position={[cx, 0, cz]} rotation-y={gateYaw()}>
         <Chamber />
+        <FriendPresence />
         <PortalRing connected={connected} />
         <Steles />
         {/* The single cold downlight and its housing. */}
