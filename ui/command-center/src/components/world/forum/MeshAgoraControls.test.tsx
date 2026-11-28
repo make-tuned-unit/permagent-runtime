@@ -40,6 +40,21 @@ it('uses Disconnect for the session action and explains that forum return is sep
   expect([...view.querySelectorAll('button')].some(button => button.textContent === 'Disconnect')).toBe(true);
 });
 
+it.each(['disconnected', 'error'] as const)('offers Start again after terminal %s and returns to Agora without reconnecting', phase => {
+  vi.spyOn(room, 'getSnapshot').mockReturnValue({
+    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.',
+  });
+  const leave = vi.spyOn(room, 'leave').mockImplementation(() => {});
+  const onReturnToAgora = vi.fn();
+  const view = mount(true, room, { onReturnToAgora });
+  const action = [...view.querySelectorAll('button')].find(button => button.textContent === 'Start again');
+  expect(action).toBeTruthy();
+  expect([...view.querySelectorAll('button')].some(button => button.textContent === 'Disconnect')).toBe(false);
+  act(() => action!.click());
+  expect(leave).toHaveBeenCalledTimes(1);
+  expect(onReturnToAgora).toHaveBeenCalledTimes(1);
+});
+
 it('associates unique labels with fields in two simultaneously mounted controls', () => {
   vi.stubGlobal('RTCPeerConnection', class {});
   vi.stubGlobal('crypto', { randomUUID: () => 'test-id' });
@@ -72,4 +87,6 @@ it('shows an explicit local Join action for a friend in the Forum', () => {
   act(() => action!.click());
   expect(setLocation).toHaveBeenCalledWith('forum');
   expect(onEnterForum).toHaveBeenCalledTimes(1);
+  expect(view.querySelector('[role="status"]')?.textContent).toBe('Friend is in the Forum');
+  expect([...view.querySelectorAll('p')].some(paragraph => paragraph.textContent === 'Friend is in the Forum.')).toBe(false);
 });

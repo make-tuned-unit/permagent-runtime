@@ -23,6 +23,7 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
   const [answer, setAnswer] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
   const supported = meshRtcSupported();
+  const terminal = room.phase === 'disconnected' || room.phase === 'error';
   const statusText = room.peerPresent ? room.peerLocation ? `Friend is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'}` : 'Friend is connected' : ({
     idle: 'No one connected', preparing: 'Preparing invite…', 'waiting-answer': 'Waiting for their answer',
     connecting: 'Connecting…', connected: 'Friend is here', disconnected: 'Connection ended', error: 'Could not connect',
@@ -101,10 +102,10 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
     </Button>}
     {room.peerPresent && room.location === 'forum' && <Button size="regular" colors={colors} flashSuccess={false} onClick={() => { controller.setLocation('agora'); onReturnToAgora?.(); }}>Return to Agora</Button>}
     {supported && room.phase === 'preparing' && <p role="status">{room.message}</p>}
-    {supported && room.message && room.phase !== 'preparing' && room.phase !== 'idle' && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
+    {supported && room.message && room.phase !== 'preparing' && room.phase !== 'idle' && !(room.peerPresent && room.message.replace(/[.!?]$/, '') === statusText) && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
     {copyMessage && <p role="status">{copyMessage}</p>}
     {(room.phase !== 'idle') &&
-      <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={leave}>Disconnect</Button>}
+      <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={terminal ? () => { leave(); onReturnToAgora?.(); } : leave}>{terminal ? 'Start again' : 'Disconnect'}</Button>}
     <details>
       <summary>Connection details</summary>
       <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. This flow does not verify identity. Connection is encrypted and direct, with no relay configured, so some networks cannot connect.</p>
