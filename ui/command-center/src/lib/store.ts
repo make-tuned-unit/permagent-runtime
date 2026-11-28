@@ -23,6 +23,17 @@ let _chatRouteWriteTail: Promise<boolean> = Promise.resolve(true);
 let _chatRoutePendingCount = 0;
 let _chatRouteConfirmed: ResolvedModelRoute | null = null;
 let _chatRouteLastRefusedEpoch = 0;
+let _activeWorkspaceSaveGeneration = 0;
+let _activeWorkspaceSaveTail: Promise<void> = Promise.resolve();
+
+function enqueueActiveWorkspaceSave(workspaceId: string) {
+  const generation = ++_activeWorkspaceSaveGeneration;
+  const request = _activeWorkspaceSaveTail
+    .catch(() => undefined)
+    .then(() => api.setActiveWorkspace(workspaceId));
+  _activeWorkspaceSaveTail = request.then(() => undefined, () => undefined);
+  return { generation, request };
+}
 
 function waitForPendingChatRoute(): Promise<boolean> {
   if (_chatRoutePendingCount === 0) return Promise.resolve(true);
@@ -1274,14 +1285,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     set({ activeWorkspaceId: workspaceId });
     // The switch is applied optimistically (the tab must feel instant); the
     // persistence result is surfaced honestly instead of the old silent catch.
-    api.setActiveWorkspace(workspaceId)
+    const save = enqueueActiveWorkspaceSave(workspaceId);
+    save.request
       .then(() => {
-        // A later success supersedes a stale unsaved-active failure.
-        if (get().workspaceSaveFailure?.kind === 'active') {
-          set({ workspaceSaveFailure: null });
-        }
+        // Older saves may finish after the user has switched again. Their
+        // response cannot clear the newer selection's failure state.
+        if (save.generation !== _activeWorkspaceSaveGeneration || get().activeWorkspaceId !== workspaceId) return;
+        if (get().workspaceSaveFailure?.kind === 'active') set({ workspaceSaveFailure: null });
       })
       .catch((err: unknown) => {
+        if (save.generation !== _activeWorkspaceSaveGeneration || get().activeWorkspaceId !== workspaceId) return;
         console.error('Failed to persist active workspace:', err);
         set({
           workspaceSaveFailure: {
@@ -1333,24 +1346,40 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   retryWorkspaceSave: async () => {
     const failure = get().workspaceSaveFailure;
     if (!failure) return;
-    try {
-      if (failure.kind === 'layout') {
-        const ws = get().workspaces.find(w => w.id === failure.workspaceId);
-        if (ws) await api.updateWorkspaceLayout(failure.workspaceId, ws.layoutJson);
-      } else {
-        // Persist whichever workspace is active NOW — the user may have
-        // switched again since the failed save; current truth wins.
-        const active = get().activeWorkspaceId;
-        if (active) await api.setActiveWorkspace(active);
+    if (failure.kind === 'active') {
+      const active = get().activeWorkspaceId;
+      if (!active) return;
+      const save = enqueueActiveWorkspaceSave(active);
+      try {
+        await save.request;
+        if (save.generation === _activeWorkspaceSaveGeneration
+          && get().activeWorkspaceId === active
+          && get().workspaceSaveFailure === failure) {
+          set({ workspaceSaveFailure: null });
+        }
+      } catch (err) {
+        if (save.generation === _activeWorkspaceSaveGeneration
+          && get().activeWorkspaceId === active
+          && get().workspaceSaveFailure === failure) {
+          set({ workspaceSaveFailure: {
+            kind: 'active', workspaceId: active,
+            message: err instanceof Error ? err.message : String(err),
+          } });
+        }
       }
-      set({ workspaceSaveFailure: null });
+      return;
+    }
+    try {
+      const ws = get().workspaces.find(w => w.id === failure.workspaceId);
+      if (ws) await api.updateWorkspaceLayout(failure.workspaceId, ws.layoutJson);
+      if (get().workspaceSaveFailure === failure) set({ workspaceSaveFailure: null });
     } catch (err) {
-      set({
-        workspaceSaveFailure: {
+      if (get().workspaceSaveFailure === failure) {
+        set({ workspaceSaveFailure: {
           ...failure,
           message: err instanceof Error ? err.message : String(err),
-        },
-      });
+        } });
+      }
     }
   },
 
