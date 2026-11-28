@@ -317,5 +317,3 @@ export class MeshRoomController {
 export function meshRtcSupported(): boolean {
   return typeof globalThis.RTCPeerConnection === 'function' && typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function';
 }
-
-export const meshRoom = new MeshRoomController();

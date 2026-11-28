@@ -1,9 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { meshRoom, meshRtcSupported } from './meshRoom';
+import { meshRtcSupported, type MeshRoomController } from './meshRoom';
 
 /** Manual, private signaling for one presence-only WebRTC room. */
-export function MeshAgoraControls({ visible = true }: { visible?: boolean }) {
-  const room = useSyncExternalStore(meshRoom.subscribe, meshRoom.getSnapshot, meshRoom.getSnapshot);
+export function MeshAgoraControls({ room: controller, visible = true }: { room: MeshRoomController; visible?: boolean }) {
+  const room = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const [mode, setMode] = useState<'idle' | 'host' | 'join' | 'answer'>('idle');
   const [offer, setOffer] = useState('');
   const [answer, setAnswer] = useState('');
@@ -18,12 +18,12 @@ export function MeshAgoraControls({ visible = true }: { visible?: boolean }) {
   // and closes the data channel; nothing continues in the background.
   useEffect(() => {
     if (!visible) {
-      meshRoom.leave();
+      controller.leave();
       setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage('');
       return;
     }
-    return () => meshRoom.leave();
-  }, [visible]);
+    return () => controller.leave();
+  }, [controller, visible]);
 
   const copySignal = async (value: string) => {
     try {
@@ -36,17 +36,17 @@ export function MeshAgoraControls({ visible = true }: { visible?: boolean }) {
 
   const startHost = async () => {
     setMode('host'); setAnswer(''); setCopyMessage('');
-    try { await meshRoom.host(); } catch { /* state carries the actionable reason */ }
+    try { await controller.host(); } catch { /* state carries the actionable reason */ }
   };
   const join = async () => {
     setCopyMessage('');
-    try { await meshRoom.join(offer); setMode('answer'); } catch { /* state carries the actionable reason */ }
+    try { await controller.join(offer); setMode('answer'); } catch { /* state carries the actionable reason */ }
   };
   const applyAnswer = async () => {
     setCopyMessage('');
-    try { await meshRoom.acceptAnswer(answer); } catch { /* keep the current offer available */ }
+    try { await controller.acceptAnswer(answer); } catch { /* keep the current offer available */ }
   };
-  const leave = () => { meshRoom.leave(); setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage(''); };
+  const leave = () => { controller.leave(); setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage(''); };
 
   return <section className="forum-mesh-controls" role="region" aria-label="Private friend presence">
     <header>

@@ -56,6 +56,7 @@ import { ForumWalk } from './ForumWalk';
 import { FORUM_ASSET_REVISION } from './assetRevision';
 import { registerForumCollision } from './walkCollision';
 import { MeshAgora, MeshAgoraControls } from './MeshAgora';
+import { MeshRoomController } from './meshRoom';
 import { ForumPostProcessing } from './ForumPostProcessing';
 import { useCommandCenter } from '../../../lib/store';
 import { useIdentityStore } from '../../../stores/identityStore';
@@ -403,6 +404,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // one Canvas, not a tool or a tab, and everything it claims about the Mesh
   // comes from `shared/meshStatus.ts`.
   const [agoraOpen, setAgoraOpen] = useState(false);
+  const [agoraRoom, setAgoraRoom] = useState(() => new MeshRoomController());
   const [meshPrompt, setMeshPrompt] = useState(false);
   // Set when the walker is put down somewhere the selected district does not
   // imply — today only on the way back out of the Agora.
@@ -412,14 +414,16 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const enterMesh = useCallback(()=>{
     setMeshPrompt(false); setInteractionPrompt(null); setFlying(false); setConversation(false);
     setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
+    setAgoraRoom(new MeshRoomController());
     setAgoraOpen(true);
   },[]);
   const leaveMesh = useCallback(()=>{
+    agoraRoom.leave();
     setMeshPrompt(false); setAgoraOpen(false); setDistrictId('mesh');
     // A fresh array each time, so ForumWalk's placement effect re-runs and puts
     // the walker back down on the spur in front of the ring.
     setWalkStartOverride(null); setWalkFrom(compact ? gardenGateApproach() : gateApproachPoint());
-  },[compact]);
+  },[agoraRoom,compact]);
   // Escape leaves the Agora. While walking, ForumWalk owns Escape and calls the
   // same handler; this listener covers the overview (non-walking) case.
   useEffect(()=>{
@@ -606,7 +610,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         <Suspense fallback={null}>
         {startupStage >= 2 && onPanel && pageVisible && <ForumLightingPreparation key={`${requestedAppearance}:${compact}:${light.attempt}`} appearance={requestedAppearance} compact={compact} attempt={light.attempt} onPrepared={light.prepared} onFailure={light.failed} />}
         <ForumStageReady active={active && startupStage >= 4 && (!compact || habitatReady)} onReady={stageReady} onFailure={stageFailed} />
-        {startupStage >= 2 && (agoraOpen ? <MeshAgora walking={walking} /> : compact ? <HabitatLighting appearance={appearance} skyAttempt={light.attempt} /> : <ForumLighting appearance={appearance} />)}
+        {startupStage >= 2 && (agoraOpen ? <MeshAgora walking={walking} room={agoraRoom} /> : compact ? <HabitatLighting appearance={appearance} skyAttempt={light.attempt} /> : <ForumLighting appearance={appearance} />)}
         {/* The forum is hidden rather than unmounted while the Agora is open:
             an invisible group costs no draw calls, and keeping it mounted means
             the GLB is never fetched twice and its collision BVH — which the
@@ -710,7 +714,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         </Button>
       </div>}
 
-      {agoraOpen && <MeshAgoraControls visible={active && agoraOpen} />}
+      {agoraOpen && <MeshAgoraControls room={agoraRoom} visible={active && agoraOpen} />}
       {active && conversation && <OrchestratorConversation name={configuredName || 'Your orchestrator'} onLeave={leaveTable} />}
       {walking && <div className="forum-crosshair" aria-hidden="true">+</div>}
       {walking && interactionPrompt && !meshPrompt && !agoraOpen && <div className="forum-interaction-prompt" role="status">{interactionPrompt}</div>}

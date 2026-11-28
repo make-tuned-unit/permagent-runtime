@@ -112,6 +112,22 @@ describe('MeshRoomController', () => {
     expect(next.closed).toBe(true);
   });
 
+  it('keeps two Agora controllers isolated when one occupant leaves', async () => {
+    const hostPc = new FakePeerConnection(); const otherPc = new FakePeerConnection();
+    const hostRoom = rtc(hostPc); const otherRoom = rtc(otherPc);
+    const hostOffer = JSON.parse(await hostRoom.host());
+    const otherOffer = JSON.parse(await otherRoom.host());
+    expect(hostOffer.roomId).not.toBe(otherOffer.roomId);
+    otherPc.channel.open();
+    otherPc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: otherOffer.roomId }));
+    expect(otherRoom.getSnapshot().peerPresent).toBe(true);
+    hostRoom.leave();
+    expect(hostRoom.getSnapshot().phase).toBe('idle');
+    expect(otherRoom.getSnapshot()).toMatchObject({ phase: 'connected', peerPresent: true, roomId: otherOffer.roomId });
+    expect(otherPc.closed).toBe(false);
+    otherRoom.leave();
+  });
+
   it('closes the channel on any message outside the minimal presence protocol', async () => {
     const pc = new FakePeerConnection(); const room = rtc(pc);
     await room.host(); pc.channel.open();

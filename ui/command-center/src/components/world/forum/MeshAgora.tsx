@@ -20,7 +20,7 @@ import { useMeshStatus, type MeshStatus } from '../shared/meshStatus';
 import { InstancedProp, type InstanceTransform } from '../shared/instancing';
 import { getReduceMotion } from '../../../styles/tokens';
 import { MESH_GATE, gateLocalToWorld, gateYaw } from './meshPortal';
-import { meshRoom } from './meshRoom';
+import type { MeshRoomController } from './meshRoom';
 export { MeshAgoraControls } from './MeshAgoraControls';
 
 /** The plaque describes the inference pool, not session-only friend presence. */
@@ -226,9 +226,9 @@ function Steles() {
 }
 
 /** A real occupant marker appears only after the peer proves room membership. */
-function FriendPresence() {
-  const room = useSyncExternalStore(meshRoom.subscribe, meshRoom.getSnapshot, meshRoom.getSnapshot);
-  if (!room.peerPresent) return null;
+function FriendPresence({ room }: { room: MeshRoomController }) {
+  const snapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
+  if (!snapshot.peerPresent) return null;
   return <group position={[3.2, 0, MESH_GATE.exedra.offset + 2.2]}>
     <mesh position={[0, 0.82, 0]} castShadow>
       <capsuleGeometry args={[0.32, 0.72, 4, 8]} />
@@ -264,7 +264,7 @@ function AgoraCamera() {
  * @param walking true while the Sovereign is on foot — the room then leaves the
  * camera alone so they can keep walking (and walk back in through the ring).
  */
-export function MeshAgora({ walking = false }: { walking?: boolean }) {
+export function MeshAgora({ walking = false, room }: { walking?: boolean; room: MeshRoomController }) {
   const status = useMeshStatus();
   const connected = status.state === 'connected';
   const plaque = meshPlaqueText(status);
@@ -276,7 +276,7 @@ export function MeshAgora({ walking = false }: { walking?: boolean }) {
       <hemisphereLight args={['#36435F', '#05070C', 0.5]} />
       <group position={[cx, 0, cz]} rotation-y={gateYaw()}>
         <Chamber />
-        <FriendPresence />
+        <FriendPresence room={room} />
         <PortalRing connected={connected} />
         <Steles />
         {/* The single cold downlight and its housing. */}

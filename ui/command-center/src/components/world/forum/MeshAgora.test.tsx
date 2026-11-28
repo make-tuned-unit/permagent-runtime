@@ -25,7 +25,7 @@ vi.mock('@react-three/drei', async () => {
 vi.mock('../shared/instancing', () => ({ InstancedProp: () => null }));
 vi.mock('./walkCollision', () => ({ registerAgoraCollision: () => () => {} }));
 import { MeshAgora } from './MeshAgora';
-import { meshRoom } from './meshRoom';
+import { MeshRoomController } from './meshRoom';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 // react-three-fiber's intrinsic elements (<mesh/>, <torusGeometry/> …) are not
@@ -41,11 +41,12 @@ beforeAll(() => {
 afterAll(() => { console.error = realError; });
 
 let root: Root | undefined, host: HTMLDivElement | undefined;
-function render() {
+let room = new MeshRoomController();
+function render(rooms: MeshRoomController[] = [room]) {
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  act(() => root!.render(<MeshAgora walking />));
+  act(() => root!.render(<>{rooms.map((controller, index) => <MeshAgora key={index} walking room={controller} />)}</>));
   return host;
 }
 afterEach(() => {
@@ -53,6 +54,7 @@ afterEach(() => {
   host?.remove();
   root = undefined;
   status.value = { state: 'offline' };
+  room = new MeshRoomController();
   vi.restoreAllMocks();
 });
 
@@ -79,8 +81,20 @@ it('speaks of a single peer in the singular', () => {
 });
 
 it('renders a second occupant only while a validated room peer is present', () => {
-  vi.spyOn(meshRoom, 'getSnapshot').mockReturnValue({
+  vi.spyOn(room, 'getSnapshot').mockReturnValue({
     phase: 'connected', peerPresent: true, roomId: 'room', signal: '', message: 'Friend is present in this Agora.',
   });
   expect(render().textContent).toContain('Friend');
+});
+
+it('keeps one mounted Agora occupant visible when a second Agora is cleared', () => {
+  const first = new MeshRoomController(); const second = new MeshRoomController();
+  vi.spyOn(first, 'getSnapshot').mockReturnValue({
+    phase: 'connected', peerPresent: true, roomId: 'first-room', signal: '', message: 'Friend is present in this Agora.',
+  });
+  const view = render([first, second]);
+  expect(view.textContent?.match(/Friend/g)).toHaveLength(1);
+  act(() => second.leave());
+  expect(view.textContent?.match(/Friend/g)).toHaveLength(1);
+  expect(first.getSnapshot().peerPresent).toBe(true);
 });
