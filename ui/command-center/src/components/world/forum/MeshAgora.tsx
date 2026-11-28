@@ -29,7 +29,7 @@ export function meshPlaqueText(status: MeshStatus): string {
     return `Inference pool: Connected · ${status.peerCount} ${status.peerCount === 1 ? 'peer' : 'peers'}`;
   }
   if (status.state === 'connecting') return 'Inference pool: Connecting';
-  return 'Inference pool: Not Connected';
+  return 'Inference pool: No connection reported';
 }
 
 const AGORA_BG = '#080A10';

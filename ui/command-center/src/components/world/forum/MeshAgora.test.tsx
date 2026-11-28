@@ -59,7 +59,7 @@ afterEach(() => {
 });
 
 it('says the Mesh is not connected while the shared status is offline', () => {
-  expect(render().textContent).toContain('Inference pool: Not Connected');
+  expect(render().textContent).toContain('Inference pool: No connection reported');
 });
 
 it('says the Mesh is connecting while the shared status is connecting', () => {
@@ -71,7 +71,7 @@ it('prints the real peer count only when the shared status is connected', () => 
   status.value = { state: 'connected', peerCount: 3 };
   const text = render().textContent ?? '';
   expect(text).toContain('Inference pool: Connected · 3 peers');
-  expect(text).not.toContain('Inference pool: Not Connected');
+  expect(text).not.toContain('Inference pool: No connection reported');
   expect(host!.querySelector('[data-testid="mesh-plaque"]')?.getAttribute('data-state')).toBe('connected');
 });
 
