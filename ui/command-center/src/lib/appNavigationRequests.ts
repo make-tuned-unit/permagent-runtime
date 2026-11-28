@@ -4,7 +4,7 @@ import { create } from 'zustand';
 export const PROJECT_LENSES = ['overview', 'details', 'kanban'] as const;
 /** Direct project destinations. `notes` is a collection inside Details → Knowledge. */
 export const PROJECT_SECTIONS = [...PROJECT_LENSES, 'notes'] as const;
-export const WORLD_PLACE_IDS = ['commons', 'gallery', 'maker', 'council_garden', 'observatory_garden', 'conservatory'] as const;
+export const WORLD_PLACE_IDS = ['commons', 'gallery', 'maker', 'council_garden', 'observatory_garden', 'mesh', 'conservatory'] as const;
 /** Bundled code cards plus daemon built-in manifests; never arbitrary skill cards. */
 export const HOME_CARD_TYPES = [
   'decisions',

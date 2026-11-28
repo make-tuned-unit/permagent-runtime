@@ -211,6 +211,7 @@ const WORLD_SECTIONS: &[&str] = &[
     "maker",
     "council_garden",
     "observatory_garden",
+    "mesh",
     "conservatory",
 ];
 
@@ -619,7 +620,7 @@ impl AppConductorClient {
                  section \"overview\", \"details\", \"kanban\", or \"notes\" (the Notes collection under Details → Knowledge). Resolve the id with \
                  project_resolve first. World section selects a compact place: commons \
                  (Arrival table), gallery (Garden archive), maker (Maker workshop), \
-                 council_garden (Observatory), observatory_garden, or conservatory. \
+                 council_garden (Observatory), observatory_garden, mesh (Agora gate), or conservatory. \
                  Requests do not confirm rendering; do not claim a screen receipt.\n\n\
                  To open the People directory, navigate to the \"People\" tab. To open \
                  a specific person's detail panel, pass state: { \"person\": \"<display name>\" } \

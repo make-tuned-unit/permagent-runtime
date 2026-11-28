@@ -22,8 +22,8 @@
 import { agentIdForWorldAgent } from '../../../../lib/worldAgentIds';
 import type { AgentDetail, WorkReview } from '../../../../lib/agentsApi';
 
-/** The six current places (habitatLayout.ts:69-75 HABITAT_PLACES ids). */
-export const WORLD_PLACE_IDS = ['commons', 'gallery', 'maker', 'council_garden', 'observatory_garden', 'conservatory'] as const;
+import { WORLD_PLACE_IDS } from '../../../../lib/appNavigationRequests';
+export { WORLD_PLACE_IDS };
 export type WorldPlaceId = (typeof WORLD_PLACE_IDS)[number];
 
 export function isWorldPlaceId(id: string): id is WorldPlaceId {
@@ -37,6 +37,7 @@ export const PLACE_HOST: Readonly<Record<WorldPlaceId, string>> = {
   maker: 'steward',
   council_garden: 'forecaster',
   observatory_garden: 'forecaster',
+  mesh: 'council',
   conservatory: 'growth_measurement',
 };
 

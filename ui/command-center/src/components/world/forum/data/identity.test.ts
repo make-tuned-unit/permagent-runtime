@@ -8,7 +8,7 @@ import {
 import type { AgentDetail, WorkReview } from '../../../../lib/agentsApi';
 
 describe('World identity mapping', () => {
-  it('names exactly the six current places, with the hosts habitatLayout authors', () => {
+  it('names every current place, with the hosts habitatLayout authors', () => {
     expect(HABITAT_PLACES.map((p) => p.id)).toEqual([...WORLD_PLACE_IDS]);
     for (const p of HABITAT_PLACES) expect(PLACE_HOST[p.id as keyof typeof PLACE_HOST]).toBe(p.agent);
   });
