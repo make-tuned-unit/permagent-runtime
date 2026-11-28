@@ -12,6 +12,7 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { font, radius, space, textSize, alpha, transition, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
@@ -39,6 +40,7 @@ type Status = 'loading' | 'error' | 'ready';
 
 export function PeopleGraph() {
   const { colors, reduceMotion } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   const openPersonDetail = useCommandCenter(s => s.openPersonDetail);
   const personDetail = useCommandCenter(s => s.personDetail);
   const peopleRev = useCommandCenter(s => s.peopleRev);
@@ -63,6 +65,7 @@ export function PeopleGraph() {
   );
 
   useEffect(() => {
+    if (!workspaceVisible) return;
     let cancelled = false;
     (async () => {
       try {
@@ -76,7 +79,7 @@ export function PeopleGraph() {
       }
     })();
     return () => { cancelled = true; };
-  }, [peopleRev]);
+  }, [peopleRev, workspaceVisible]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -212,6 +215,7 @@ export function PeopleGraph() {
       {status === 'ready' && people.length > 0 && (
         <ErrorBoundary surface="the people graph">
         <Canvas
+          frameloop={workspaceVisible ? 'always' : 'never'}
           onCreated={({ gl }) => {
             const el = gl.domElement;
             el.addEventListener('webglcontextlost', e => { e.preventDefault(); setGlLost(true); });

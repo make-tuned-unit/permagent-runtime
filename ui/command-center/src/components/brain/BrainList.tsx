@@ -6,6 +6,7 @@ import { ListRow } from '../common/ListRow';
 import type { GraphMemory, GraphEntity } from './useBrainData';
 import type { TypeFilters } from './BrainScene';
 import { useTheme } from '../../styles/useTheme';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 // Title derivation is shared with the cross-surface "View in Brain" focus seam
 // (brainMemoryFocus) so a memory reads the same in the list and when deep-linked.
 import { deriveMemoryTitle, MEMORY_STALE_AFTER_DAYS } from './brainMemoryFocus';
@@ -90,6 +91,7 @@ export function BrainList({
   entities = [], graphMemories = [], filters,
 }: BrainListProps) {
   const { colors, reduceMotion } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   // Hard scroll edge (D11/§1.8): the stats bar is pinned above the scrolling
   // rows. An opaque hairline appears under it only once something has
   // actually scrolled beneath — never decorative, off at rest.
@@ -132,11 +134,12 @@ export function BrainList({
   // Reset and load first page when query, time or the source filter changes
   // (browse mode only).
   useEffect(() => {
-    if (isSearch) return;
+    if (!workspaceVisible || isSearch) return;
     setState({ memories: [], total: 0, hasMore: false, loading: true, error: false, lastTimestamp: null, lastId: null, searchOffset: 0 });
     loadPage(true);
+    return () => { requestGeneration.current++; loadingMore.current = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, timeValue, sourceFilter, isSearch]);
+  }, [searchQuery, timeValue, sourceFilter, isSearch, workspaceVisible]);
 
   // Resolves `true` only when a page actually landed, so the Retry button that
   // awaits it cannot tick success over the error it is standing next to.
@@ -334,6 +337,7 @@ export function BrainList({
       {/* Scrollable list */}
       <div
         ref={scrollRef}
+        data-testid="brain-list-content"
         onScroll={handleScroll}
         style={{
           flex: 1, overflowY: 'auto', padding: '0 12px 12px',

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { readWithDeadline } from '../../lib/readWithDeadline';
 import { apiFetch } from '../../lib/api';
 import { subscribeWorldEvents } from '../world/shared/worldEvents';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 
 export interface GraphSelf { name: string; id: string }
 export interface GraphEntityField {
@@ -40,6 +41,7 @@ export interface GraphMemory {
 export interface BrainGraph { self: GraphSelf; entities: GraphEntity[]; edges?: GraphEdge[]; memories: GraphMemory[] }
 
 export function useBrainData(searchQuery = '') {
+  const workspaceVisible = useWorkspaceVisible();
   const [data, setData] = useState<BrainGraph | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,15 +85,17 @@ export function useBrainData(searchQuery = '') {
   // query changes, and poll on one interval. (Previously a mount effect and a
   // query effect both fired on mount — a double-fetch race.)
   useEffect(() => {
+    if (!workspaceVisible) return;
     fetchGraph();
     const interval = setInterval(fetchGraph, 60_000);
     return () => { clearInterval(interval); ++seqRef.current; };
-  }, [searchQuery, fetchGraph]);
+  }, [searchQuery, fetchGraph, workspaceVisible]);
 
   // Live growth (#24): a new memory or entity link lands → refetch soon, so
   // the graph visibly grows while the user works instead of waiting out the
   // 60s poll. Debounced — a burst of ingestion collapses to one refetch.
   useEffect(() => {
+    if (!workspaceVisible) return;
     let debounce: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscribeWorldEvents((evt) => {
       if (evt.replayed) return;
@@ -108,7 +112,7 @@ export function useBrainData(searchQuery = '') {
       clearTimeout(debounce);
       unsubscribe();
     };
-  }, [fetchGraph]);
+  }, [fetchGraph, workspaceVisible]);
 
   return { data, loading, error, refresh: fetchGraph };
 }

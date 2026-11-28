@@ -27,6 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { FiSliders } from 'react-icons/fi';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { font, radius, space, textSize, pageInset } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { GlassView } from '../common/GlassView';
@@ -90,6 +91,7 @@ function duplicateIds(people: DirectoryPerson[]): Set<string> {
 
 export function PeopleDirectory() {
   const { colors } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   const rowVeil = colors.fillSubtle;
   /** The surface's three text affordances (+ Add person / Add / Retry). They
    *  are ink on nothing, so hover brightens the ink rather than painting a box
@@ -167,8 +169,10 @@ export function PeopleDirectory() {
   }, [debouncedQuery]);
 
   useEffect(() => {
-    load();
-  }, [load, peopleRev]);
+    if (!workspaceVisible) return;
+    void load();
+    return () => { loadGeneration.current++; };
+  }, [load, peopleRev, workspaceVisible]);
 
   // Self is never a "duplicate contact" of themself — it is the same person as
   // whatever other record carries their name, and flagging it just repeats

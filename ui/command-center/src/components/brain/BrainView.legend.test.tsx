@@ -71,6 +71,8 @@ vi.mock('../world/shared/worldEvents', () => ({ subscribeWorldEvents: () => () =
 import { BrainView } from './BrainView';
 import { BrainScene } from './BrainScene';
 import { VIEW_MODE_KEY } from './viewMode';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
+import { api, apiFetch } from '../../lib/api';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -78,6 +80,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  vi.mocked(BrainScene).mockClear();
   localStorage.clear();
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -153,6 +156,64 @@ describe('Brain graph key', () => {
     await render('list');
     expect(legend()).toBeNull();
     expect(container.querySelector('[data-testid="canvas-legend-open"]')).toBeNull();
+  });
+
+  it('exposes the selected graph/list mode to assistive technology', async () => {
+    await render('list');
+    const toggle = container.querySelector('[aria-label="Brain view"]')!;
+    const buttons = [...toggle.querySelectorAll('button')];
+    expect(buttons.find(button => button.textContent?.trim() === 'List')?.getAttribute('aria-pressed')).toBe('true');
+    const graph = buttons.find(button => button.textContent?.trim() === 'Graph')!;
+    await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(graph.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('preserves a List search across workspace switches', async () => {
+    localStorage.setItem(VIEW_MODE_KEY, 'list');
+    await act(async () => root.render(<WorkspaceVisible.Provider value><BrainView /></WorkspaceVisible.Provider>));
+    const search = container.querySelector<HTMLInputElement>('input[placeholder="try a name or project…"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Acme');
+    await act(async () => search.dispatchEvent(new Event('input', { bubbles: true })));
+    await act(async () => root.render(<WorkspaceVisible.Provider value={false}><BrainView /></WorkspaceVisible.Provider>));
+    await act(async () => root.render(<WorkspaceVisible.Provider value><BrainView /></WorkspaceVisible.Provider>));
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="try a name or project…"]')?.value).toBe('Acme');
+    expect(container.querySelector('[aria-label="Brain view"] button[aria-pressed="true"]')?.textContent?.trim()).toBe('List');
+  });
+
+  it('does not fetch Brain data until the visited workspace is visible', async () => {
+    vi.mocked(apiFetch).mockClear();
+    vi.mocked(api.getBrainMemories).mockClear();
+    await act(async () => root.render(<WorkspaceVisible.Provider value={false}><BrainView /></WorkspaceVisible.Provider>));
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(api.getBrainMemories).not.toHaveBeenCalled();
+    await act(async () => root.render(<WorkspaceVisible.Provider value><BrainView /></WorkspaceVisible.Provider>));
+    expect(apiFetch).toHaveBeenCalledWith('/api/brain/graph', expect.anything());
+    expect(api.getBrainMemories).toHaveBeenCalled();
+  });
+
+  it('puts Brain controls before the memory list in keyboard and reading order', async () => {
+    await mount('list');
+    const toggle = container.querySelector('[aria-label="Brain view"]')!;
+    const list = container.querySelector('[data-testid="brain-list-content"]')!;
+    expect(toggle.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('allocates the graph only on demand and pauses/reuses it across List switches', async () => {
+    await mount('list');
+    expect(BrainScene).not.toHaveBeenCalled();
+    const toggle = container.querySelector('[aria-label="Brain view"]')!;
+    const buttons = [...toggle.querySelectorAll('button')];
+    const graph = buttons.find(button => button.textContent?.trim() === 'Graph')!;
+    const list = buttons.find(button => button.textContent?.trim() === 'List')!;
+    await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(BrainScene).toHaveBeenCalledTimes(1);
+    const scene = vi.mocked(BrainScene).mock.results[0].value as { setActive: ReturnType<typeof vi.fn>; setData: ReturnType<typeof vi.fn> };
+    expect(scene.setData).toHaveBeenCalled();
+    await act(async () => list.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(scene.setActive).toHaveBeenLastCalledWith(false);
+    await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(BrainScene).toHaveBeenCalledTimes(1);
+    expect(scene.setActive).toHaveBeenLastCalledWith(true);
   });
 });
 

@@ -79,13 +79,14 @@ export function resolveSearchGraphNode(
   return best?.id ?? null;
 }
 
-export function useBrainSearch(query: string) {
+export function useBrainSearch(query: string, enabled = true) {
   const [results, setResults] = useState<BrainSearchResult[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) { ++seqRef.current; return; }
     const q = query.trim();
     const seq = ++seqRef.current;
     if (!q) {
@@ -117,7 +118,7 @@ export function useBrainSearch(query: string) {
         if (seq === seqRef.current) setLoading(false);
       });
     return () => { if (seq === seqRef.current) seqRef.current += 1; };
-  }, [query]);
+  }, [query, enabled]);
 
   return { results, loading, error };
 }

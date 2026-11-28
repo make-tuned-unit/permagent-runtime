@@ -11,11 +11,12 @@ import './peopleLayout.css';
  * directory, kept as the other mode of this one tab.
  */
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { font, radius, space, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { ViewHeader } from '../common/ViewHeader';
 import { Button } from '../common/Button';
 import { calendarImportLine, type CalendarImportPhase } from './calendarImport';
@@ -45,8 +46,12 @@ function importCalendarOnce(force: boolean): Promise<{ imported: number }> {
   return promise;
 }
 
+/** Reset the mount-level request coalescer between isolated component tests. */
+export function resetCalendarImportForTest() { calendarImportRun = null; }
+
 export function PeopleView() {
   useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   // The network is the entry view. List is a temporary working view, so a
   // previous visit (including the legacy saved List choice) cannot hide it.
   const [mode, setMode] = useState<PeopleMode>('graph');
@@ -65,17 +70,28 @@ export function PeopleView() {
   // and a failure says so instead of being swallowed.
   const [calendar, setCalendar] = useState<CalendarImportPhase>({ phase: 'importing' });
   const [calendarRun, setCalendarRun] = useState(0);
+  const calendarPromise = useRef<{ run: number; promise: Promise<{ imported: number }> } | null>(null);
+  const appliedCalendarRun = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!workspaceVisible) return;
     let cancelled = false;
     setCalendar({ phase: 'importing' });
     (async () => {
       try {
-        const res = await importCalendarOnce(calendarRun > 0);
+        const pending = calendarPromise.current;
+        const promise = pending?.run === calendarRun
+          ? pending.promise
+          : importCalendarOnce(calendarRun > 0);
+        calendarPromise.current = { run: calendarRun, promise };
+        const res = await promise;
         if (cancelled) return;
         const imported = Number(res?.imported) || 0;
         setCalendar({ phase: 'done', imported, at: Date.now() });
-        if (imported > 0) bumpPeople();
+        if (imported > 0 && appliedCalendarRun.current !== calendarRun) {
+          appliedCalendarRun.current = calendarRun;
+          bumpPeople();
+        }
       } catch (e) {
         if (cancelled) return;
         setCalendar({
@@ -85,10 +101,10 @@ export function PeopleView() {
       }
     })();
     return () => { cancelled = true; };
-  }, [bumpPeople, calendarRun]);
+  }, [workspaceVisible, bumpPeople, calendarRun]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!workspaceVisible || !selected) return;
     let cancelled = false;
     (async () => {
       try {
@@ -99,10 +115,10 @@ export function PeopleView() {
       } catch { /* drop — a failed refresh must not loop */ }
     })();
     return () => { cancelled = true; };
-  }, [peopleRev]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [workspaceVisible, peopleRev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!pendingPersonNavigation) return;
+    if (!workspaceVisible || !pendingPersonNavigation) return;
     let cancelled = false;
     (async () => {
       try {
@@ -116,7 +132,7 @@ export function PeopleView() {
       if (!cancelled) setPendingPersonNavigation(null);
     })();
     return () => { cancelled = true; };
-  }, [pendingPersonNavigation, openPersonDetail, setPendingPersonNavigation]);
+  }, [workspaceVisible, pendingPersonNavigation, openPersonDetail, setPendingPersonNavigation]);
 
   const switchMode = (next: PeopleMode) => {
     setMode(next);
@@ -205,7 +221,7 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
       // The segmented strip's own fill (as SegmentedControl): the white-alpha
       // wash it had vanished on silver, leaving a white thumb with no track.
       background: colors.bgDeeper, border: `1px solid ${colors.border}`,
-    }}>
+    }} role="group" aria-label="People view">
       {tabs.map(t => {
         const active = mode === t.key;
         return (
@@ -214,6 +230,7 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
             colors={colors}
             variant="bare"
             size="small"
+            aria-pressed={active}
             onClick={() => onChange(t.key)}
             // The segmented selection model (R1-H2, as segmentedTab()): the
             // chosen segment is the raised thumb with the label in `text`;

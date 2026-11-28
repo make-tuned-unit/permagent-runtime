@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type CSSProperties } from 'react';
 import { concentric, duration, ease, font, radius, space, textSize, alpha, pressScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { Button } from '../common/Button';
@@ -74,6 +75,7 @@ export function brainSliderRight(
 
 export function BrainView() {
   const { colors, glass, reduceTransparency, reduceMotion } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
 
   // The floating control layer's material (D1/D7): header bars, the mode
   // toggle, the time slider and the hover tooltip all share this one glass
@@ -89,6 +91,7 @@ export function BrainView() {
   const chipRadius = concentric(shellRadius, 6);
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<BrainScene | null>(null);
+  const sceneResizeRef = useRef<ResizeObserver | null>(null);
   // Fit-to-visible-rect (QA 2026-09-25): the header, the bottom time-slider
   // bar and an open key panel all overlap the canvas without resizing it —
   // the scene's own framing needs to know how much of the canvas they cover
@@ -120,12 +123,13 @@ export function BrainView() {
   const [viewMode, setViewMode] = useState<ViewMode>(readViewMode);
   const [sceneError, setSceneError] = useState(false);
   const [sceneRevision, setSceneRevision] = useState(0);
+  const [sceneEpoch, setSceneEpoch] = useState(0);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [modeBeforeSearch, setModeBeforeSearch] = useState<ViewMode>(readViewMode);
 
   const { data, loading, error, refresh } = useBrainData();
-  const { results: searchResults, loading: searchLoading, error: searchError } = useBrainSearch(debouncedSearch);
+  const { results: searchResults, loading: searchLoading, error: searchError } = useBrainSearch(debouncedSearch, workspaceVisible);
   const searchMemories = useMemo(
     () => (searchResults ?? []).map(searchResultToGraphMemory),
     [searchResults],
@@ -168,6 +172,7 @@ export function BrainView() {
 
   const [previewLookup, setPreviewLookup] = useState<'loading' | 'unavailable' | null>(null);
   useEffect(() => {
+    if (!workspaceVisible) return;
     if (selected?.kind !== 'memory' || !selected.preview || !selected.data?.key) {
       setPreviewLookup(null);
       return;
@@ -199,7 +204,7 @@ export function BrainView() {
       })
       .catch(() => { if (active) setPreviewLookup('unavailable'); });
     return () => { active = false; controller.abort(); };
-  }, [selected, sceneRevision]);
+  }, [workspaceVisible, selected, sceneRevision]);
 
   // Forget (R5 "explicit forget with undo") from the side panel. Closing the
   // panel IS the immediate feedback (R8) — the toast that follows offers ~8s
@@ -245,7 +250,7 @@ export function BrainView() {
   const chatLauncherSize = useCommandCenter(s => s.chatLauncherSize);
   const clearPendingBrainMemory = useCommandCenter(s => s.clearPendingBrainMemory);
   useEffect(() => {
-    if (!pendingBrainMemory) return;
+    if (!workspaceVisible || !pendingBrainMemory) return;
     const resolution = resolveFocusedMemory(pendingBrainMemory, data?.memories ?? []);
     if (resolution.kind === 'none') {
       // No graph hit and no preview. If the graph hasn't loaded yet, wait — it
@@ -259,7 +264,7 @@ export function BrainView() {
     }
     selectMemory(resolution.memory, resolution.kind === 'preview');
     clearPendingBrainMemory();
-  }, [pendingBrainMemory, data, selectMemory, clearPendingBrainMemory]);
+  }, [workspaceVisible, pendingBrainMemory, data, selectMemory, clearPendingBrainMemory]);
 
   // Project entities link out to their real workspace: resolve the graph
   // entity to a project by name/slug, and offer "Open project" instead of a
@@ -268,7 +273,7 @@ export function BrainView() {
   const [projectMatch, setProjectMatch] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
     setProjectMatch(null);
-    if (selected?.kind !== 'project' || !selected.label) return;
+    if (!workspaceVisible || selected?.kind !== 'project' || !selected.label) return;
     let active = true;
     apiFetch<{ id: string; slug: string; name: string }[]>('/api/projects')
       .then(list => {
@@ -279,7 +284,7 @@ export function BrainView() {
       })
       .catch(() => { /* no affordance when projects can't be resolved */ });
     return () => { active = false; };
-  }, [selected?.id, selected?.kind, selected?.label]);
+  }, [workspaceVisible, selected?.id, selected?.kind, selected?.label]);
 
   const openProjectWorkspace = useCallback(() => {
     if (!projectMatch) return;
@@ -317,22 +322,38 @@ export function BrainView() {
     fontSize: size,
   } as CSSProperties);
 
-  // Initialize scene
-  useEffect(() => {
-    if (!containerRef.current) return;
-    let scene: BrainScene;
+  // The default is List, so do not allocate a WebGL renderer until Graph is
+  // actually requested. Once created, keep it through List switches and pause
+  // its frame loop with setActive; returning to Graph reuses the same scene.
+  const ensureScene = useCallback(() => {
+    if (!containerRef.current || sceneRef.current) return;
     try {
-      scene = new BrainScene(containerRef.current, { onHover, onSelect });
+      const scene = new BrainScene(containerRef.current, { onHover, onSelect });
+      sceneRef.current = scene;
+      const observer = new ResizeObserver(() => scene.resize());
+      observer.observe(containerRef.current);
+      sceneResizeRef.current = observer;
       setSceneError(false);
+      setSceneEpoch(epoch => epoch + 1);
     } catch {
       setSceneError(true);
-      return;
     }
-    sceneRef.current = scene;
-    const obs = new ResizeObserver(() => scene.resize());
-    obs.observe(containerRef.current);
-    return () => { obs.disconnect(); scene.dispose(); sceneRef.current = null; };
-  }, [onHover, onSelect, sceneRevision]);
+  }, [onHover, onSelect]);
+  const disposeScene = useCallback(() => {
+    sceneResizeRef.current?.disconnect();
+    sceneResizeRef.current = null;
+    sceneRef.current?.dispose();
+    sceneRef.current = null;
+  }, []);
+  const sceneRevisionSeen = useRef(sceneRevision);
+  useEffect(() => {
+    if (sceneRevisionSeen.current !== sceneRevision) {
+      disposeScene();
+      sceneRevisionSeen.current = sceneRevision;
+    }
+    if (workspaceVisible && viewMode === 'graph') ensureScene();
+  }, [workspaceVisible, viewMode, sceneRevision, ensureScene, disposeScene]);
+  useEffect(() => () => disposeScene(), [disposeScene]);
 
   /** Overlap (in px) of a chrome element with the canvas's edges, so the
    *  scene can fit the graph into what's actually left over. */
@@ -369,19 +390,19 @@ export function BrainView() {
       if (el) obs.observe(el);
     });
     return () => obs.disconnect();
-  }, [recomputeInsets, viewMode]);
+  }, [recomputeInsets, viewMode, sceneEpoch]);
 
   // Feed data to scene
   useEffect(() => {
     if (sceneRef.current && data) sceneRef.current.setData(data);
-  }, [data, sceneRevision]);
+  }, [data, sceneRevision, sceneEpoch]);
 
   // The panel's selection breaks a label collision in its favour over an
   // unselected same-degree neighbour (QA 2026-09-25: priority hovered >
   // selected > degree).
   useEffect(() => {
     sceneRef.current?.setSelectedId(selected?.id ?? null);
-  }, [selected, sceneRevision]);
+  }, [selected, sceneRevision, sceneEpoch]);
 
   // Perf (QA 2026-09-25): List mode leaves the graph's container `display:
   // none` — a 0×0 canvas the render loop kept rendering into anyway, hundreds
@@ -389,8 +410,8 @@ export function BrainView() {
   // can see. The scene's own gate also catches a 0×0 mid-resize and a
   // backgrounded tab; this just tells it which mode is showing.
   useEffect(() => {
-    sceneRef.current?.setActive(viewMode === 'graph');
-  }, [viewMode, sceneRevision]);
+    sceneRef.current?.setActive(workspaceVisible && viewMode === 'graph');
+  }, [workspaceVisible, viewMode, sceneRevision, sceneEpoch]);
 
   // Search: debounce 300ms, auto-switch to list mode on non-empty query
   useEffect(() => {
@@ -411,7 +432,7 @@ export function BrainView() {
     }, 300);
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search]);
+  }, [search, sceneEpoch]);
 
   // Centre the graph on the top ranked hit once search results land.
   useEffect(() => {
@@ -423,7 +444,7 @@ export function BrainView() {
     if (!top) return;
     const nodeId = resolveSearchGraphNode(top, data?.memories ?? []);
     sceneRef.current?.focusSearchHit(nodeId, top.preview);
-  }, [debouncedSearch, searchResults, data]);
+  }, [debouncedSearch, searchResults, data, sceneEpoch]);
 
   const openSearchResult = useCallback((result: BrainSearchResult) => {
     const mem = searchResultToGraphMemory(result);
@@ -431,10 +452,10 @@ export function BrainView() {
   }, [data, selectMemory]);
 
   // Filters
-  useEffect(() => { sceneRef.current?.setTypeFilter(filters); }, [filters, sceneRevision]);
+  useEffect(() => { sceneRef.current?.setTypeFilter(filters); }, [filters, sceneRevision, sceneEpoch]);
 
   // Time
-  useEffect(() => { sceneRef.current?.setTimeRange([0, timeValue]); }, [timeValue, sceneRevision]);
+  useEffect(() => { sceneRef.current?.setTimeRange([0, timeValue]); }, [timeValue, sceneRevision, sceneEpoch]);
 
   const isEmpty = !loading && data && data.entities.length === 0 && data.memories.length === 0;
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -463,24 +484,6 @@ export function BrainView() {
     <GlassView ref={wrapperRef} style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
       {/* Three.js canvas container — hidden in list mode */}
       <div ref={containerRef} style={{ position: 'absolute', inset: 0, display: viewMode === 'graph' ? 'block' : 'none' }} />
-
-      {/* List view */}
-      {viewMode === 'list' && (
-        <SolidPlane tone="surface" style={{ position: 'absolute', inset: 0, top: Math.max(64, space.xxl + headerHeight), left: space.xxl, right: space.xxl, bottom: Math.max(64, sliderClearance) }}>
-          <BrainList
-            onSelect={onSelect}
-            selectedId={selected?.id ?? null}
-            timeValue={timeValue}
-            searchQuery={debouncedSearch}
-            searchResults={searchMemories}
-            searchLoading={searchLoading}
-            searchError={searchError}
-            entities={data?.entities ?? []}
-            graphMemories={data?.memories ?? []}
-            filters={filters}
-          />
-        </SolidPlane>
-      )}
 
       {sceneError && viewMode === 'graph' && <div role="status" style={{ position: 'absolute', inset: 0,
         display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 11 }}>
@@ -716,13 +719,14 @@ export function BrainView() {
           display: 'flex', alignItems: 'center', gap: space.xxs, padding: `${space.xs}px ${space.sm}px`,
           ...glassMat,
           border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
-        }}>
+        }} role="group" aria-label="Brain view">
           {(['graph', 'list'] as const).map(mode => (
             <Button size="legacy"
               key={mode}
               colors={colors}
               variant="bare"
               type="button"
+              aria-pressed={viewMode === mode}
               onClick={() => {
                 // A deliberate choice, so it is the one that gets remembered —
                 // unlike the search auto-switch below, which is the app
@@ -745,6 +749,25 @@ export function BrainView() {
           ))}
         </div>
       </div>
+
+      {/* List follows the header in document order so keyboard and assistive
+          technology users reach search and view controls before memory rows. */}
+      {viewMode === 'list' && (
+        <SolidPlane tone="surface" style={{ position: 'absolute', inset: 0, top: Math.max(64, space.xxl + headerHeight), left: space.xxl, right: space.xxl, bottom: Math.max(64, sliderClearance) }}>
+          <BrainList
+            onSelect={onSelect}
+            selectedId={selected?.id ?? null}
+            timeValue={timeValue}
+            searchQuery={debouncedSearch}
+            searchResults={searchMemories}
+            searchLoading={searchLoading}
+            searchError={searchError}
+            entities={data?.entities ?? []}
+            graphMemories={data?.memories ?? []}
+            filters={filters}
+          />
+        </SolidPlane>
+      )}
 
       {/* Hover tooltip */}
       {hover && (

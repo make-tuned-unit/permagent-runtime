@@ -51,15 +51,34 @@ const TOOL_COMPONENTS: Record<ToolType, React.ComponentType> = {
   world: WorldPanel,
   terminal: TerminalManager,
   browser: Browser,
-  memory: BrainView,
+  memory: ForegroundTool,
   dashboard: Dashboard,
   build: BuildView,
   grow: GrowView,
   finance: FinanceView,
   automate: AutomateView,
   projects: ProjectsView,
-  people: PeopleView,
+  people: ForegroundPeopleTool,
 };
+
+/** Brain and People perform private-data reads (and People imports calendar
+ *  entries) as soon as they mount. Workspaces stay mounted while hidden to
+ *  preserve interactive sessions, so these two data-heavy surfaces must wait
+ *  for their workspace to become foreground. Their view preferences are
+ *  persisted independently; remounting on return is safe. */
+function ForegroundTool() {
+  const visible = useWorkspaceVisible();
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => { if (visible) setVisited(true); }, [visible]);
+  return visited ? <BrainView /> : null;
+}
+
+function ForegroundPeopleTool() {
+  const visible = useWorkspaceVisible();
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => { if (visible) setVisited(true); }, [visible]);
+  return visited ? <PeopleView /> : null;
+}
 
 function LayoutNodeRenderer({
   node,

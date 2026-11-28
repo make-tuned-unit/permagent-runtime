@@ -8,6 +8,7 @@ vi.mock('./PeopleGraphCanvas', () => ({ PeopleGraph: () => <div data-testid="peo
 
 import { PeopleView } from './PeopleView';
 import { useCommandCenter } from '../../lib/store';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 import type { Person } from '../projects/types';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -59,6 +60,8 @@ describe('PeopleView', () => {
     expect(container.querySelector('[data-testid="view-title"]')?.textContent).toBe('People');
     const labels = [...container.querySelectorAll('button')].map(b => b.textContent);
     expect(labels).toEqual(expect.arrayContaining(['Graph', 'List']));
+    const viewToggle = container.querySelector('[aria-label="People view"]')!;
+    expect(viewToggle.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Graph');
     // Graph is the default — the directory search lives in List mode.
     expect(container.textContent).not.toContain('Search people');
   });
@@ -91,11 +94,25 @@ describe('PeopleView', () => {
     await act(async () => root.render(<PeopleView />));
     expect(container.querySelector('[data-testid="people-network"]')).toBeTruthy();
     const list = [...container.querySelectorAll('button')].find(b => b.textContent === 'List')!;
+    expect(list.getAttribute('aria-pressed')).toBe('false');
     await act(async () => list.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(list.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-testid="people-network"]')).toBeNull();
     expect(container.querySelector('input[placeholder="Search people…"]')).toBeTruthy();
     await act(async () => root.render(null));
     await act(async () => root.render(<PeopleView />));
     expect(container.querySelector('[data-testid="people-network"]')).toBeTruthy();
+  });
+
+  it('preserves the List search while its workspace is in the background', async () => {
+    await act(async () => root.render(<WorkspaceVisible.Provider value><PeopleView /></WorkspaceVisible.Provider>));
+    const list = [...container.querySelectorAll('button')].find(b => b.textContent === 'List')!;
+    await act(async () => list.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    const search = container.querySelector<HTMLInputElement>('input[placeholder="Search people…"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Mira');
+    await act(async () => search.dispatchEvent(new Event('input', { bubbles: true })));
+    await act(async () => root.render(<WorkspaceVisible.Provider value={false}><PeopleView /></WorkspaceVisible.Provider>));
+    await act(async () => root.render(<WorkspaceVisible.Provider value><PeopleView /></WorkspaceVisible.Provider>));
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="Search people…"]')?.value).toBe('Mira');
   });
 });
