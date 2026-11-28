@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { meshRoom, meshRtcSupported } from './meshRoom';
 
 /** Manual, private signaling for one presence-only WebRTC room. */
-export function MeshAgoraControls() {
+export function MeshAgoraControls({ visible = true }: { visible?: boolean }) {
   const room = useSyncExternalStore(meshRoom.subscribe, meshRoom.getSnapshot, meshRoom.getSnapshot);
   const [mode, setMode] = useState<'idle' | 'host' | 'join' | 'answer'>('idle');
   const [offer, setOffer] = useState('');
@@ -16,7 +16,14 @@ export function MeshAgoraControls() {
 
   // The Agora is a room-scoped session. Leaving its stage drops peer presence
   // and closes the data channel; nothing continues in the background.
-  useEffect(() => () => meshRoom.leave(), []);
+  useEffect(() => {
+    if (!visible) {
+      meshRoom.leave();
+      setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage('');
+      return;
+    }
+    return () => meshRoom.leave();
+  }, [visible]);
 
   const copySignal = async (value: string) => {
     try {
@@ -46,7 +53,7 @@ export function MeshAgoraControls() {
       <strong>Meet a friend</strong>
       <span role="status" aria-live="polite">{statusText}</span>
     </header>
-    <p>Presence only. No chat, files, or model access. Works best when both devices are on the same network.</p>
+    <p>Friend presence only. No chat, files, or model access. Works best when both devices are on the same network. Leaving Agora closes the connection.</p>
 
     {!supported && <p role="status">This WebView does not support secure WebRTC room IDs and data channels.</p>}
     {supported && room.phase === 'idle' && mode === 'idle' && <div className="forum-mesh-actions">
@@ -80,7 +87,7 @@ export function MeshAgoraControls() {
     {supported && room.message && room.phase !== 'preparing' && room.phase !== 'idle' && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
     {copyMessage && <p role="status">{copyMessage}</p>}
     {(room.phase !== 'idle') &&
-      <button type="button" onClick={leave}>Leave Agora</button>}
+      <button type="button" onClick={leave}>Disconnect</button>}
     <details>
       <summary>Connection details</summary>
       <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. This flow does not verify identity. Connection is encrypted and direct, with no relay configured, so some networks cannot connect.</p>

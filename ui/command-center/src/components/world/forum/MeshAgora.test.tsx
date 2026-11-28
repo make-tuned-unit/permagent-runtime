@@ -57,25 +57,25 @@ afterEach(() => {
 });
 
 it('says the Mesh is not connected while the shared status is offline', () => {
-  expect(render().textContent).toContain('Mesh: Not Connected');
+  expect(render().textContent).toContain('Inference pool: Not Connected');
 });
 
 it('says the Mesh is connecting while the shared status is connecting', () => {
   status.value = { state: 'connecting' };
-  expect(render().textContent).toContain('Mesh: Connecting');
+  expect(render().textContent).toContain('Inference pool: Connecting');
 });
 
 it('prints the real peer count only when the shared status is connected', () => {
   status.value = { state: 'connected', peerCount: 3 };
   const text = render().textContent ?? '';
-  expect(text).toContain('MESH: CONNECTED · 3 peers');
-  expect(text).not.toContain('NOT CONNECTED');
+  expect(text).toContain('Inference pool: Connected · 3 peers');
+  expect(text).not.toContain('Inference pool: Not Connected');
   expect(host!.querySelector('[data-testid="mesh-plaque"]')?.getAttribute('data-state')).toBe('connected');
 });
 
 it('speaks of a single peer in the singular', () => {
   status.value = { state: 'connected', peerCount: 1 };
-  expect(render().textContent).toContain('MESH: CONNECTED · 1 peer');
+  expect(render().textContent).toContain('Inference pool: Connected · 1 peer');
 });
 
 it('renders a second occupant only while a validated room peer is present', () => {

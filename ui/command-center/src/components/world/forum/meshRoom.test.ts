@@ -39,6 +39,7 @@ class FakePeerConnection extends EventTarget {
   }
   async setRemoteDescription() {}
   close() { this.closed = true; this.connectionState = 'closed'; }
+  disconnect() { this.connectionState = 'disconnected'; this.onconnectionstatechange?.(new Event('connectionstatechange')); }
 }
 
 const rtc = (pc: FakePeerConnection) => new MeshRoomController(() => pc as unknown as RTCPeerConnection, () => 10_000);
@@ -90,6 +91,25 @@ describe('MeshRoomController', () => {
     expect(room.getSnapshot()).toMatchObject({ phase: 'connected', peerPresent: true });
     pc.channel.close();
     expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false });
+  });
+
+  it('clears a proven occupant and requires a fresh room after peer connection disconnects', async () => {
+    const pc = new FakePeerConnection(); const next = new FakePeerConnection();
+    const pcs = [pc, next]; const room = new MeshRoomController(() => pcs.shift() as unknown as RTCPeerConnection, () => 10_000);
+    await room.host(); pc.channel.open();
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId: room.getSnapshot().roomId }));
+    expect(room.getSnapshot().peerPresent).toBe(true);
+    pc.disconnect();
+    expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false, signal: '' });
+    expect(room.getSnapshot().message).toMatch(/new invitation/);
+    expect(pc.closed).toBe(true);
+    expect(pc.channel.closed).toBe(true);
+    const firstRoom = room.getSnapshot().roomId;
+    const nextOffer = JSON.parse(await room.host());
+    expect(nextOffer.roomId).not.toBe(firstRoom);
+    expect(room.getSnapshot().phase).toBe('waiting-answer');
+    room.leave();
+    expect(next.closed).toBe(true);
   });
 
   it('closes the channel on any message outside the minimal presence protocol', async () => {

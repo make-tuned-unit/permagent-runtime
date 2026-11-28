@@ -272,9 +272,22 @@ export class MeshRoomController {
 
   private onConnectionState(pc: RTCPeerConnection) {
     if (pc !== this.pc) return;
-    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-      this.fail(new Error('The direct connection closed. Try a new invitation on the same LAN.'));
+    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      // Treat disconnection as terminal, even though WebRTC can sometimes
+      // recover from its transient `disconnected` state. Presence requires a
+      // new invitation/hello after any break; never leave a stale occupant.
+      this.dropConnection('The direct connection ended. Create a new invitation to reconnect.');
     }
+  }
+
+  private dropConnection(message: string) {
+    const channel = this.channel; const pc = this.pc;
+    const roomId = this.snapshot.roomId;
+    this.clearExpiry(); this.activeExpiresAt = null;
+    this.channel = null; this.pc = null; this.helloSent = false;
+    try { channel?.close(); } catch { /* already closed */ }
+    try { pc?.close(); } catch { /* already closed */ }
+    this.publish({ phase: 'disconnected', peerPresent: false, roomId, signal: '', message });
   }
 
   private setExpiry(roomId: string, expiresAt: number) {

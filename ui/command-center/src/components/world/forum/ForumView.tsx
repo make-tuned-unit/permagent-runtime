@@ -710,7 +710,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         </Button>
       </div>}
 
-      {agoraOpen && <MeshAgoraControls />}
+      {agoraOpen && <MeshAgoraControls visible={active && agoraOpen} />}
       {active && conversation && <OrchestratorConversation name={configuredName || 'Your orchestrator'} onLeave={leaveTable} />}
       {walking && <div className="forum-crosshair" aria-hidden="true">+</div>}
       {walking && interactionPrompt && !meshPrompt && !agoraOpen && <div className="forum-interaction-prompt" role="status">{interactionPrompt}</div>}
@@ -750,7 +750,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       <div className="agent-desk-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: space.xxxl }}>
       {!compact && <><div className="eyebrow">Agent Desk</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
       {onNavigate && district.tool && district.id !== 'commons' && <Button size="legacy" colors={colors} variant="ghost" onClick={()=>onNavigate(district.tool!)} flashSuccess={false}>Open {district.name} ↗</Button>}
-      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Walk through the gate or enter from here. Inside the Agora, you can see your connection status.</p><Button size="legacy" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
+      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Step through the gate to meet a friend in the Agora. The portal plaque shows your inference pool separately.</p><Button size="legacy" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
       {!compact && <div className="note"><b>{configuredName || 'Your agent'}</b><p>Your sovereign orchestrator · leads your team</p><Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>{
         setWalking(false); selectAndFocusAgent('henry', { markUnsaved: true });
       }}>Find {configuredName || 'your orchestrator'}</Button></div>}

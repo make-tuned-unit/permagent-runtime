@@ -2,11 +2,9 @@
 // (WORLD_VIEW_BIBLE.md §3 A5). Bare dark stone, a dormant portal ring, an
 // engraved plaque, dense fog, one cold downlight.
 //
-// HONESTY CONTRACT (bible §6): everything this room says about the Mesh comes
-// from `useMeshStatus()` and nothing else. There are no peers to draw, no
-// traffic to animate and no endpoint behind it. Offline renders a dormant ring
-// and `MESH: NOT CONNECTED`; only a genuinely connected status lights the event
-// horizon and prints a peer count.
+// HONESTY CONTRACT (bible §6): the plaque reports only inference-pool status
+// from `useMeshStatus()`. Private friend presence is a separate session-only
+// room and never claims that the inference pool is connected.
 //
 // It is a scene branch of the forum's single Canvas, not a second Canvas and
 // not a new tool or tab: `ForumView` hides the forum group and mounts this
@@ -25,13 +23,13 @@ import { MESH_GATE, gateLocalToWorld, gateYaw } from './meshPortal';
 import { meshRoom } from './meshRoom';
 export { MeshAgoraControls } from './MeshAgoraControls';
 
-/** The only sentence this room is allowed to say about the Mesh. */
+/** The plaque describes the inference pool, not session-only friend presence. */
 export function meshPlaqueText(status: MeshStatus): string {
   if (status.state === 'connected') {
-    return `MESH: CONNECTED · ${status.peerCount} ${status.peerCount === 1 ? 'peer' : 'peers'}`;
+    return `Inference pool: Connected · ${status.peerCount} ${status.peerCount === 1 ? 'peer' : 'peers'}`;
   }
-  if (status.state === 'connecting') return 'Mesh: Connecting';
-  return 'Mesh: Not Connected';
+  if (status.state === 'connecting') return 'Inference pool: Connecting';
+  return 'Inference pool: Not Connected';
 }
 
 const AGORA_BG = '#080A10';
