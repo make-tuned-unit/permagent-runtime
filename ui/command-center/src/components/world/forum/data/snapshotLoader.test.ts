@@ -40,6 +40,7 @@ describe('request-count discipline', () => {
       maker: 3, 'maker+project': 3,
       council_garden: 2, 'council_garden+project': 3,
       observatory_garden: 0, 'observatory_garden+project': 1,
+      mesh: 0, 'mesh+project': 0,
       conservatory: 3, 'conservatory+project': 3,
     });
   });

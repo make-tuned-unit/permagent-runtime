@@ -77,6 +77,7 @@ export const PLACE_REQUEST_PLAN: Readonly<Record<WorldPlaceId, readonly string[]
   maker: ['/api/agents/git_steward/work?limit=10', '/api/decisions', '/permagent/skills'],
   council_garden: ['/api/agents/forecaster/work?limit=10', '/api/projects/{id}/market (project chosen only)', '/api/council/reports?limit=3'],
   observatory_garden: ['/api/projects/{id}/notes (project chosen only)'],
+  mesh: [],
   conservatory: ['/api/growth-results[?projectId=]', '/api/agents/growth_measurement', '/api/agents/growth_measurement/work?limit=10'],
 };
 
@@ -307,6 +308,8 @@ export function createWorldSnapshotLoader(client: WorldEvidenceClient, options: 
           },
         };
       }
+      // Friends share session presence directly. Visiting the gate reads no private hub records.
+      case 'mesh': return { started: 0, sections: {} };
       case 'observatory_garden': {
         const sky = {
           state: 'ready' as const,
