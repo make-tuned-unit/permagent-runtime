@@ -19,12 +19,12 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -519,12 +519,12 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -1019,12 +1019,12 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -1519,12 +1519,12 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -2019,12 +2019,12 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -2519,12 +2519,12 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -3019,12 +3019,12 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -3519,12 +3519,12 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -4019,12 +4019,12 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -4288,12 +4288,12 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -4557,12 +4557,12 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -4826,12 +4826,12 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -5095,12 +5095,12 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -5364,12 +5364,12 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -5633,12 +5633,12 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"
@@ -5902,12 +5902,12 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
         data-testid="view-title-block"
         style="min-width: 0; flex: 0 1 auto; min-height: calc(26px + 2px + 14px);"
       >
-        <div
+        <h1
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
-        </div>
+        </h1>
       </div>
       <div
         style="flex-shrink: 0;"

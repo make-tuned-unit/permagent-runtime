@@ -138,7 +138,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <div
             class="flex items-center"
@@ -284,7 +284,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -677,7 +677,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <div
             class="flex items-center"
@@ -823,7 +823,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -1610,7 +1610,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <div
             class="flex items-center"
@@ -1756,7 +1756,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -2149,7 +2149,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <div
             class="flex items-center"
@@ -2295,7 +2295,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -3082,7 +3082,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <div
             class="flex items-center"
@@ -3228,7 +3228,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -3621,7 +3621,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
         >
           <div
             class="flex items-center"
@@ -3767,7 +3767,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -4575,7 +4575,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <div
             class="flex items-center"
@@ -4721,7 +4721,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
@@ -5114,7 +5114,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
         </div>
         <div
           class="flex items-center"
-          style="gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
+          style="flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgba(167, 176, 190, 0.35);"
         >
           <div
             class="flex items-center"
@@ -5260,7 +5260,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           </div>
           <div
             class="flex-1 flex items-center"
-            style="background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
+            style="flex: 1 1 260px; min-width: 0; background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 6px; transition: none;"
           >
             <span
               class="pl-2.5 pr-1"
