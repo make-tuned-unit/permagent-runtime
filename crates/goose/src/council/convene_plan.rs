@@ -4,6 +4,15 @@ use crate::{model::ModelConfig, session::CostTier};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Council sends only one text message and a system instruction per call.
+/// Cap their combined UTF-8 length so a frozen multi-round plan can reserve
+/// against a conservative input bound even before later responses exist.
+pub(crate) const MAX_COUNCIL_INPUT_BYTES: usize = 16_000;
+
+pub(crate) fn council_prompt_bound() -> Option<usize> {
+    crate::cost_router::reservation::shared_governor_prompt_bound(Some(MAX_COUNCIL_INPUT_BYTES))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallKind {
@@ -91,12 +100,13 @@ impl ConvenePlan {
                 &member.model,
                 declared_tier,
             );
-            let bound = crate::cost_router::plan_reservation_bound(
+            let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
                 &member.provider,
                 &member.model,
                 tier,
                 &config,
                 attempts,
+                council_prompt_bound(),
             )
             .map_err(|e| format!("council provider call is not priced safely: {e}"))?;
             if let Some(bound) = bound {
@@ -163,5 +173,26 @@ impl ConvenePlan {
     }
     pub fn bound_usd(&self) -> f64 {
         self.bound_usd
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cost_router::reservation::{plan_reservation_bound, plan_reservation_bound_for_prompt};
+
+    #[test]
+    fn bounded_council_text_does_not_reserve_a_full_model_window() {
+        let config = ModelConfig {
+            context_limit: Some(400_000),
+            max_tokens: Some(128_000),
+            ..Default::default()
+        };
+        let ordinary = plan_reservation_bound_for_prompt("openai", "gpt-5.4-mini", CostTier::PaidApi, &config, 2, Some(MAX_COUNCIL_INPUT_BYTES)).unwrap().unwrap();
+        let whole = plan_reservation_bound("openai", "gpt-5.4-mini", CostTier::PaidApi, &config, 2).unwrap().unwrap();
+        assert!(ordinary.input_tokens < whole.input_tokens);
+        assert!(ordinary.amount_usd < whole.amount_usd);
+        assert_eq!(ordinary.output_tokens, whole.output_tokens);
+        assert_eq!(ordinary.max_physical_attempts, whole.max_physical_attempts);
     }
 }

@@ -719,6 +719,11 @@ pub struct RiskGatePayload {
     pub sell_notice: Option<SellNoticePayload>,
 }
 
+/// Where the owner finishes a proposal after approval. Both inbox answer
+/// paths expose the same durable handoff.
+pub const AUTOMATION_DRAFT_APPROVED: &str =
+    "Draft ready in Automate. Review the task and choose a schedule to create the automation.";
+
 /// Payload for `kind='automation_proposal'` — the Initiative layer (#360) noticed
 /// a repeated command and proposes saving it as an automation. Answered
 /// approve/reject; a reject records a recognition bounce so it is never
@@ -737,6 +742,52 @@ pub struct AutomationProposalPayload {
     /// anti-nag flywheel and plain approve/reject never read it.
     #[serde(default)]
     pub draft: Option<String>,
+}
+
+/// Returns editable setup text for a safe, owner-approved proposal. Check the
+/// entire original draft as well as edits so historical credential-bearing
+/// observations cannot enter a new surface.
+pub fn automation_setup_task(
+    payload: &AutomationProposalPayload,
+    title: &str,
+    detail: &str,
+    answer: &str,
+    revision: Option<&str>,
+) -> Option<String> {
+    let sources = [Some(title), Some(detail), Some(payload.normalized_command.as_str()), payload.draft.as_deref(), revision];
+    if sources.into_iter().flatten().chain(payload.exemplars.iter().map(String::as_str))
+        .any(|value| crate::steward::secret_scan::scan_content(value).is_some())
+    {
+        return None;
+    }
+    match answer {
+        "edit" => revision.filter(|task| is_actionable_setup_task(task)).map(str::trim).map(str::to_string),
+        "approve" => payload.draft.as_deref().filter(|task| is_actionable_setup_task(task))
+            .map(str::trim).map(str::to_string)
+            .or_else(|| crate::initiative::emit::setup_task_from_exemplars(&payload.exemplars)),
+        _ => None,
+    }
+}
+
+fn is_actionable_setup_task(task: &str) -> bool {
+    let task = task.trim().to_ascii_lowercase();
+    !task.is_empty() && !task.contains("<arg>")
+        && !["i noticed", "you've run", "would you like", "want me to", "approve this", "save it as a recipe"]
+            .iter().any(|phrase| task.contains(phrase))
+}
+
+pub fn automation_approval_effect(decision: &Decision) -> &'static str {
+    let safe = serde_json::from_value::<AutomationProposalPayload>(decision.payload.clone())
+        .ok()
+        .is_some_and(|payload| automation_setup_task(
+            &payload, &decision.headline, &decision.detail,
+            decision.answer.as_deref().unwrap_or_default(), decision.answer_input.as_deref(),
+        ).is_some());
+    if safe {
+        AUTOMATION_DRAFT_APPROVED
+    } else {
+        "Approval recorded. The proposal could not be prepared as an automation draft."
+    }
 }
 
 /// Payload for `kind='person_merge_proposal'` — the agent's `merge_people`

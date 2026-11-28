@@ -46,17 +46,20 @@ pub fn spawn(state: Arc<AppState>) {
     });
 }
 
-/// The close scan only exists for someone who set the finance scanner up.
-/// Without a configured scanner there is nothing to scan and nothing to judge,
+/// The close scan requires an enabled Picker and a configured finance scanner.
+/// Without both there is nothing to scan and nothing to judge,
 /// and saying so ("no pick tomorrow, set picker_root…") on a profile that never
 /// asked for Finance is noise: no desk announces, no none-pick row is written,
 /// no notification goes out. The check runs before anything else — including the
 /// database — so an unconfigured pass has no side effects at all.
-async fn run_when_configured<F, Fut>(configured: bool, body: F) -> Result<(), String>
+async fn run_when_ready<F, Fut>(enabled: bool, configured: bool, body: F) -> Result<(), String>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
+    if !enabled {
+        return Ok(());
+    }
     if !configured {
         tracing::debug!(
             target: "permagentd::finance",
@@ -94,7 +97,10 @@ fn judged_outcome(pick: &financier_close::DailyPick) -> HealthOutcome {
 }
 
 async fn run_once(state: &Arc<AppState>) -> Result<(), String> {
-    run_when_configured(picker::is_configured(), || run_scan_pass(state)).await
+    run_when_ready(picker::is_enabled(), picker::is_configured(), || {
+        run_scan_pass(state)
+    })
+    .await
 }
 
 async fn run_scan_pass(state: &Arc<AppState>) -> Result<(), String> {
@@ -321,7 +327,7 @@ mod tests {
         let mut bus = permagent::events::subscribe();
         let entered = AtomicBool::new(false);
 
-        let result = run_when_configured(false, || async {
+        let result = run_when_ready(true, false, || async {
             entered.store(true, Ordering::SeqCst);
             announce_scan("working");
             Ok(())
@@ -340,9 +346,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_configured_scanner_runs_the_pass() {
+    async fn a_disabled_picker_skips_the_pass_even_with_a_scanner() {
+        let result = run_when_ready(false, true, || async {
+            panic!("a disabled Picker must not start a scan");
+        })
+        .await;
+        assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn an_enabled_picker_with_a_configured_scanner_runs_the_pass() {
         let entered = AtomicBool::new(false);
-        let result = run_when_configured(true, || async {
+        let result = run_when_ready(true, true, || async {
             entered.store(true, Ordering::SeqCst);
             Ok(())
         })

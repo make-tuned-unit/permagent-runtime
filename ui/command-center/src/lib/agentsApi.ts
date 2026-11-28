@@ -149,7 +149,13 @@ export interface Capability {
   required_secrets: RequiredSecrets;
 }
 
+export type RosterRecentActivity =
+  | { status: 'ok'; by_worker: Record<string, { ts: string; title: string }> }
+  | { status: 'unavailable' };
+
 export interface RosterResponse {
+  /** Absent from older daemons. A successful empty map means no worker activity is attributed. */
+  recent_activity?: RosterRecentActivity;
   workers: BackgroundWorker[];
   dispatch_roster: DispatchPersona[];
   capabilities: Capability[];
@@ -233,8 +239,9 @@ export function fetchRoster(): Promise<RosterResponse> {
   return readWithDeadline(signal => apiFetch<RosterResponse>('/api/agents/roster', { signal }));
 }
 
-export function fetchAgentDetail(id: string): Promise<AgentDetail> {
-  return readWithDeadline(signal => apiFetch<AgentDetail>(`/api/agents/${encodeURIComponent(id)}`, { signal }));
+export function fetchAgentDetail(id: string, kind?: AgentDetail['kind']): Promise<AgentDetail> {
+  const query = kind ? `?kind=${kind}` : '';
+  return readWithDeadline(signal => apiFetch<AgentDetail>(`/api/agents/${encodeURIComponent(id)}${query}`, { signal }));
 }
 
 export function fetchAgentWork(id: string, limit?: number): Promise<WorkReview> {

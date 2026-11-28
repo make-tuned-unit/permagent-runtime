@@ -27,8 +27,12 @@ pub fn spawn(state: Arc<AppState>) {
         // Let boot settle before the first pass.
         tokio::time::sleep(Duration::from_secs(180)).await;
         loop {
-            if let Err(e) = run_once(&state).await {
-                tracing::debug!("watcher insights pass skipped: {e}");
+            if let Err(error) = run_once(&state).await {
+                tracing::debug!("watcher insights pass failed: {error}");
+                permagent::agent_health::record_global(
+                    permagent::agent_health::WATCHER_INSIGHTS_ID,
+                    HealthOutcome::failed_from(&error),
+                );
             }
             tokio::time::sleep(TICK).await;
         }

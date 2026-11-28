@@ -516,7 +516,18 @@ pub fn build_view_with(
     extras: &ViewExtras,
     now: DateTime<Utc>,
 ) -> HealthView {
-    let cadence = expected_cadence(agent_id);
+    build_view_with_cadence(agent_id, row, live, extras, expected_cadence(agent_id), now)
+}
+
+/// Build a view using the actual cadence for a worker with a runtime schedule.
+pub fn build_view_with_cadence(
+    agent_id: &str,
+    row: &HealthRow,
+    live: LiveFacts,
+    extras: &ViewExtras,
+    cadence: Option<(i64, &str)>,
+    now: DateTime<Utc>,
+) -> HealthView {
     let class = row
         .last_error_class
         .as_deref()

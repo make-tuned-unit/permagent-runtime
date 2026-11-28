@@ -119,6 +119,31 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+it('reviews an approved draft and explicitly schedules it once', async () => {
+  const draft = { scheduleId: 'initiative-42', title: 'Review repeated command', task: 'Perform the recurring task represented by this observed command: "wc -l ./fixture-notes.txt". Verify the working directory, arguments, and scope before acting. If any are unclear, report what needs clarification. Summarize the result.' };
+  sourceResponses['/api/decisions/automation-drafts'] = [[draft], []];
+  await act(async () => { root.render(<AutomateView />); });
+  await settle();
+  const review = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('Review and schedule'))!;
+  expect(review).toBeTruthy();
+  expect(vi.mocked(apiFetch).mock.calls.some(([url]) => url === '/schedule/create')).toBe(false);
+  await act(async () => { review.click(); });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('textarea')?.value).toBe(draft.task);
+  expect(dialog.querySelector('input[name="cron"]:checked')).toBeNull();
+  const submit = [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('Create automation'))!;
+  await act(async () => { submit.click(); });
+  await settle();
+  expect(vi.mocked(apiFetch).mock.calls.some(([url]) => url === '/schedule/create')).toBe(false);
+  await act(async () => { dialog.querySelector<HTMLInputElement>('input[name="cron"]')!.click(); });
+  await act(async () => { submit.click(); });
+  await settle();
+  const writes = vi.mocked(apiFetch).mock.calls.filter(([url]) => url === '/schedule/create');
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0][1]?.body))).toMatchObject({ id: draft.scheduleId, recipe: { prompt: draft.task } });
+  expect(container.textContent).not.toContain('Review and schedule');
+});
+
 it('A6: mounts the job-health strip and reads it from /api/job-health', async () => {
   await act(async () => { root.render(<AutomateView />); });
   await settle();

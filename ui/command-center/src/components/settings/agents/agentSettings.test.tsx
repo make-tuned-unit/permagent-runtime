@@ -12,9 +12,10 @@ import { act } from 'react-dom/test-utils';
 const mocked = vi.hoisted(() => ({
   readConfig: vi.fn(async (_k: string) => null as unknown),
   upsertConfig: vi.fn(async () => ({})),
+  setLibrarianSchedule: vi.fn(async (schedule: unknown) => schedule),
   getLibrarianSchedule: vi.fn(async () => null as unknown),
   getOllamaStatus: vi.fn(async () => ({ reachable: false, installed: [], running: [] })),
-  runLibrarianNow: vi.fn(async () => ({})),
+  runLibrarianNow: vi.fn(async () => ({ status: 'started' })),
   getLibrarianStatus: vi.fn(async () => ({ entities_awaiting_context: 0 } as unknown)),
 }));
 
@@ -57,6 +58,16 @@ it('an agent with no extra settings gets no block at all', async () => {
 });
 
 describe("the Guard's sweep settings", () => {
+  it('preserves a custom sweep cadence and distinguishes an unreadable host', async () => {
+    mocked.readConfig.mockImplementation(async key => {
+      if (key === 'strix_sweep_hours') return 36;
+      throw new Error('offline');
+    });
+    await mount('strix');
+    expect((testid('guard-sweep-hours') as HTMLSelectElement).value).toBe('36');
+    expect(container.textContent).toContain('Could not read the scanner host.');
+  });
+
   it('reads and writes the cadence key that used to be written from Models', async () => {
     mocked.readConfig.mockImplementation(async (k: string) => (k === 'strix_sweep_hours' ? 72 : null));
     await mount('strix');
@@ -83,6 +94,18 @@ describe("the Guard's sweep settings", () => {
 });
 
 describe("the Watcher's teaching keys", () => {
+  it('keeps a failed read from overwriting a stored list on focus loss', async () => {
+    mocked.readConfig.mockRejectedValueOnce(new Error('offline'));
+    await mount('watcher');
+    const input = testid('watcher-topics') as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(mocked.upsertConfig).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Could not read this list.');
+  });
+
   it('saves topics as a list, trimmed, on Enter', async () => {
     await mount('watcher');
     const input = testid('watcher-topics') as HTMLInputElement;
@@ -104,6 +127,53 @@ describe("the Watcher's teaching keys", () => {
 });
 
 describe("the Librarian's schedule", () => {
+  it('ignores a schedule poll started before a pending write', async () => {
+    vi.useFakeTimers();
+    try {
+      const schedule = {
+        enabled: true, start_time: '01:50', duration_minutes: 260,
+        model: 'qwen3:8b', run_if_launched_in_window: true, pruning_enabled: false,
+      };
+      mocked.getLibrarianSchedule.mockResolvedValueOnce(schedule);
+      let resolvePoll!: (value: unknown) => void;
+      mocked.getLibrarianSchedule.mockImplementationOnce(() => new Promise(resolve => { resolvePoll = resolve; }));
+      let resolveWrite!: (value: unknown) => void;
+      mocked.setLibrarianSchedule.mockImplementationOnce(() => new Promise(resolve => { resolveWrite = resolve; }));
+      await mount('librarian');
+      await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+      const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Nightly librarian pass"]')!;
+      await act(async () => { toggle.click(); });
+      expect(toggle.disabled).toBe(true);
+      expect(mocked.setLibrarianSchedule).toHaveBeenCalledWith({ ...schedule, enabled: false });
+      await act(async () => { resolveWrite({ ...schedule, enabled: false }); });
+      await act(async () => { resolvePoll(schedule); });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('distinguishes a schedule read failure from loading', async () => {
+    mocked.getLibrarianSchedule.mockRejectedValueOnce(new Error('offline'));
+    await mount('librarian');
+    expect(container.textContent).toContain('Could not read the Librarian schedule.');
+    expect(container.textContent).not.toContain('Reading the schedule…');
+  });
+
+  it('lets the daemon decide routing when Ollama status is unavailable and reports a conflict', async () => {
+    mocked.getLibrarianSchedule.mockImplementation(async () => ({
+      enabled: true, start_time: '01:50', duration_minutes: 260,
+      model: 'qwen3:8b', run_if_launched_in_window: true, pruning_enabled: false,
+    }));
+    mocked.runLibrarianNow.mockResolvedValueOnce({ status: 'already_running' });
+    await mount('librarian');
+    expect(container.textContent).toContain('Model status unavailable');
+    const button = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Run Librarian now'))!;
+    expect(button.disabled).toBe(false);
+    await act(async () => { button.click(); });
+    expect(container.textContent).toContain('The Librarian is already running.');
+  });
+
   it('waits for the schedule rather than drawing an empty one', async () => {
     await mount('librarian');
     expect(container.textContent).toContain('Reading the schedule…');

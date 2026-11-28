@@ -168,7 +168,7 @@ const SWEEP_HOURS_KEY: &str = "strix_sweep_hours";
 /// posture does not change four times a day. Clamped to [1h, 1 week].
 const DEFAULT_SWEEP_HOURS: u64 = 24;
 
-fn sweep_interval() -> Duration {
+pub(crate) fn sweep_interval() -> Duration {
     let hours = permagent::config::Config::global()
         .get_param::<u64>(SWEEP_HOURS_KEY)
         .unwrap_or(DEFAULT_SWEEP_HOURS)

@@ -25,6 +25,7 @@ use permagent::concierge::{
     self, plan_triage, proposal_for, template_reply_body, InboxMessage, TriageProposal,
 };
 use permagent::decision_inbox::escalate::DecisionSink;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +38,7 @@ const STARTUP_DELAY: Duration = Duration::from_secs(240);
 const MIN_GAP_HOURS: i64 = 20;
 /// Max unread messages triaged per pass — a gentle, bounded read.
 const MAX_TRIAGE: usize = 10;
+const MAX_FILED_IDS: usize = 256;
 // The local model used to draft replies. Same family the Reader summarizes with,
 // and it runs on-device (see the local-tier pin in `permagent::concierge`).
 
@@ -60,6 +62,8 @@ pub enum ComposeMode {
 struct Budget {
     /// RFC3339 — a plain string (no chrono serde dependency).
     last_delivered: Option<String>,
+    #[serde(default)]
+    filed_message_ids: VecDeque<String>,
 }
 
 impl Budget {
@@ -75,9 +79,18 @@ impl Budget {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
+    fn remember_filed(&mut self, message_id: String) {
+        self.filed_message_ids.push_back(message_id);
+        if self.filed_message_ids.len() > MAX_FILED_IDS {
+            self.filed_message_ids.pop_front();
+        }
+    }
+
     fn save(&self) {
         if let (Some(p), Ok(s)) = (Self::path(), serde_json::to_string(self)) {
-            let _ = std::fs::write(p, s);
+            if let Err(error) = permagent::config::secure_fs::write_private_file(&p, s.as_bytes()) {
+                tracing::warn!(%error, "Could not persist Concierge triage state");
+            }
         }
     }
 }
@@ -128,6 +141,7 @@ pub fn spawn(_state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(STARTUP_DELAY).await;
         let mut budget = Budget::load();
+        let mut gmail_session = GmailSession::default();
         let mut ticker = tokio::time::interval(TICK);
         loop {
             ticker.tick().await;
@@ -155,28 +169,32 @@ pub fn spawn(_state: Arc<AppState>) {
                 continue;
             }
 
-            // Read-only fetch. No token ⇒ nothing connected ⇒ stay silent.
-            let source = match GmailReader::from_stored_token() {
-                Some(s) => s,
-                None => continue,
-            };
-            let messages = match source.fetch_unread(MAX_TRIAGE).await {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::debug!(target: "permagentd::concierge", "inbox read skipped: {e}");
+            // Reload the stored connection before reading and discard any cached
+            // credential when the user disconnects or reconnects Gmail.
+            let token_json = permagent::config::gmail_oauth::load_token();
+            let messages = match gmail_session.read(token_json, MAX_TRIAGE).await {
+                Ok(None) => continue,
+                Ok(Some(messages)) => messages,
+                Err(error) => {
+                    tracing::debug!(target: "permagentd::concierge", "inbox read skipped: {error}");
                     permagent::agent_health::record_global(
                         CONCIERGE_AGENT_ID,
-                        HealthOutcome::failed_from(&e),
+                        HealthOutcome::failed_from(&error),
                     );
                     continue;
                 }
             };
 
             let sink = permagent::decision_inbox::escalate::global_decision_sink();
-            let counted =
-                triage_once_counted(&messages, sink.as_ref(), ComposeMode::LocalModel).await;
+            let counted = triage_once_counted(
+                &messages,
+                sink.as_ref(),
+                ComposeMode::LocalModel,
+                &mut budget,
+            )
+            .await;
             permagent::agent_health::record_global(CONCIERGE_AGENT_ID, triage_outcome(&counted));
-            if counted.is_some() {
+            if counted.as_ref().is_some_and(|(_, filed)| *filed > 0) {
                 budget.last_delivered = Some(now.to_rfc3339());
                 budget.save();
             }
@@ -195,22 +213,27 @@ pub async fn triage_once(
     sink: &dyn DecisionSink,
     mode: ComposeMode,
 ) -> Option<String> {
-    triage_once_counted(messages, sink, mode)
+    triage_once_counted(messages, sink, mode, &mut Budget::default())
         .await
-        .map(|(digest, _filed)| digest)
+        .and_then(|(digest, filed)| (filed > 0).then_some(digest))
 }
 
 /// [`triage_once`] plus how many draft cards were actually FILED. A digest
 /// that names N drafts while every card write failed is not a delivered
 /// triage, and the health record must be able to tell.
-pub async fn triage_once_counted(
+async fn triage_once_counted(
     messages: &[InboxMessage],
     sink: &dyn DecisionSink,
     mode: ComposeMode,
+    budget: &mut Budget,
 ) -> Option<(String, usize)> {
     let plans = plan_triage(messages);
     let mut proposals: Vec<TriageProposal> = Vec::new();
+    let mut write_failed = false;
     for plan in &plans {
+        if budget.filed_message_ids.contains(&plan.message_id) {
+            continue;
+        }
         let body = if plan.wants_reply {
             match messages.iter().find(|m| m.id == plan.message_id) {
                 Some(m) => compose_reply(m, mode).await,
@@ -220,16 +243,18 @@ pub async fn triage_once_counted(
             String::new()
         };
         if let Some(p) = proposal_for(plan, body) {
-            proposals.push(p);
+            let recorded = concierge::record_proposals(sink, std::slice::from_ref(&p)).await;
+            if recorded.is_empty() {
+                write_failed = true;
+            } else {
+                budget.remember_filed(plan.message_id.clone());
+                proposals.push(p);
+            }
         }
     }
     if proposals.is_empty() {
-        return None;
+        return write_failed.then(|| (String::new(), 0));
     }
-
-    // File the editable draft cards (draft-only — the sink writes an
-    // approve_review row; nothing is sent).
-    let recorded = concierge::record_proposals(sink, &proposals).await;
 
     // Surface the digest through the Notification Router (#66) as a ProactiveNudge.
     let digest = concierge::digest_message(&proposals)?;
@@ -237,7 +262,7 @@ pub async fn triage_once_counted(
         "inbox_triage",
         "inbox",
         &digest,
-        recorded.len() as i64,
+        proposals.len() as i64,
         &Utc::now().to_rfc3339(),
         // No external link: the drafts live in-app, so the notification's
         // `target` navigation is the right destination, not a URL.
@@ -247,10 +272,10 @@ pub async fn triage_once_counted(
     ));
     tracing::info!(
         target: "permagentd::concierge",
-        drafts = recorded.len(),
+        drafts = proposals.len(),
         "emitted inbox-triage digest"
     );
-    Some((digest, recorded.len()))
+    Some((digest, proposals.len()))
 }
 
 /// Compose a reply body for a message. `LocalModel` drafts on the on-device model
@@ -290,64 +315,226 @@ async fn local_draft(msg: &InboxMessage) -> Option<String> {
 
 // ── Read-only Gmail source (best-effort; the whole loop is flag-gated off) ──────
 
-/// A read-only Gmail reader over the bundled `gmail.readonly` OAuth token. Only
-/// GET calls — there is no send/draft path here by construction.
-struct GmailReader {
-    access_token: String,
+const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+const GMAIL_RECONNECT: &str = "gmail returned 401 Unauthorized; reconnect Gmail in Settings";
+
+#[derive(Default)]
+struct GmailSession {
+    stored: Option<String>,
+    reader: Option<GmailReader>,
 }
 
-impl GmailReader {
-    /// Build a reader from the stored Gmail OAuth token, if one is connected.
-    fn from_stored_token() -> Option<Self> {
-        let token_json = permagent::config::gmail_oauth::load_token()?;
-        let access_token = access_token_from_token_json(&token_json)?;
-        Some(Self { access_token })
-    }
-
-    /// Fetch up to `max` unread messages, read-only. Lists unread ids then reads
-    /// each message's metadata (From/Subject headers + snippet). Any failure
-    /// bubbles up so the loop stays silent this tick.
-    async fn fetch_unread(&self, max: usize) -> Result<Vec<InboxMessage>, String> {
+impl GmailSession {
+    async fn read(
+        &mut self,
+        stored: Option<String>,
+        max: usize,
+    ) -> Result<Option<Vec<InboxMessage>>, String> {
+        if stored != self.stored {
+            self.reader = None;
+            self.stored = stored;
+        }
+        let Some(stored) = self.stored.as_deref() else {
+            return Ok(None);
+        };
+        let Some(access_token) = access_token_from_token_json(stored) else {
+            return Err(GMAIL_RECONNECT.into());
+        };
+        let reader = self.reader.get_or_insert_with(|| GmailReader {
+            access_token,
+            reconnect: false,
+        });
         let client = reqwest::Client::builder()
             .user_agent("Permagent/1.0 (concierge)")
             .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?;
+        reader
+            .fetch_with_refresh(&client, GMAIL_API, GOOGLE_TOKEN_ENDPOINT, stored, max)
+            .await
+            .map(Some)
+    }
+}
 
-        let list_url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=is%3Aunread&maxResults={}",
-            max
-        );
-        let list_body = self.get_text(&client, &list_url).await?;
+/// Read-only Gmail calls. OAuth refresh uses the same stored grant as the Gmail
+/// integration and caches its short-lived access token until reconnection.
+struct GmailReader {
+    access_token: String,
+    reconnect: bool,
+}
+
+#[derive(Debug)]
+enum GmailReadError {
+    Http(reqwest::StatusCode),
+    Transport(reqwest::Error),
+}
+
+impl std::fmt::Display for GmailReadError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(status) => write!(out, "gmail api status {status}"),
+            Self::Transport(error) => write!(
+                out,
+                "Gmail request failed: {}",
+                if error.is_timeout() {
+                    "timed out"
+                } else {
+                    "transport error"
+                }
+            ),
+        }
+    }
+}
+
+impl GmailReader {
+    async fn fetch_with_refresh(
+        &mut self,
+        client: &reqwest::Client,
+        api: &str,
+        token_endpoint: &str,
+        stored: &str,
+        max: usize,
+    ) -> Result<Vec<InboxMessage>, String> {
+        use reqwest::StatusCode;
+
+        if self.reconnect {
+            return Err(GMAIL_RECONNECT.into());
+        }
+        match self.fetch_unread(client, api, max).await {
+            Ok(messages) => return Ok(messages),
+            Err(GmailReadError::Http(StatusCode::UNAUTHORIZED)) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+
+        let token = match refresh_access_token(client, token_endpoint, stored).await {
+            Ok(token) => token,
+            Err(RefreshFailure::Reconnect) => {
+                self.reconnect = true;
+                return Err(GMAIL_RECONNECT.into());
+            }
+            Err(RefreshFailure::Temporary(error)) => return Err(error),
+        };
+        self.access_token = token;
+
+        match self.fetch_unread(client, api, max).await {
+            Ok(messages) => Ok(messages),
+            Err(GmailReadError::Http(StatusCode::UNAUTHORIZED)) => {
+                self.reconnect = true;
+                Err(GMAIL_RECONNECT.into())
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn fetch_unread(
+        &self,
+        client: &reqwest::Client,
+        api: &str,
+        max: usize,
+    ) -> Result<Vec<InboxMessage>, GmailReadError> {
+        let list_url = format!("{api}?q=is%3Aunread&maxResults={max}");
+        let list_body = self.get_text(client, &list_url).await?;
         let ids = parse_message_ids(&list_body);
 
         let mut out = Vec::new();
         for (id, thread_id) in ids.into_iter().take(max) {
-            let meta_url = format!(
-                "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}?format=metadata\
-                 &metadataHeaders=From&metadataHeaders=Subject"
-            );
-            if let Ok(body) = self.get_text(&client, &meta_url).await {
-                if let Some(msg) = parse_message_metadata(&id, &thread_id, &body) {
-                    out.push(msg);
-                }
+            let meta_url =
+                format!("{api}/{id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject");
+            let body = match self.get_text(client, &meta_url).await {
+                Ok(body) => body,
+                // The message may disappear between the list and metadata GET.
+                Err(GmailReadError::Http(reqwest::StatusCode::NOT_FOUND)) => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some(msg) = parse_message_metadata(&id, &thread_id, &body) {
+                out.push(msg);
             }
         }
         Ok(out)
     }
 
-    async fn get_text(&self, client: &reqwest::Client, url: &str) -> Result<String, String> {
+    async fn get_text(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+    ) -> Result<String, GmailReadError> {
         let resp = client
             .get(url)
-            .header("Authorization", format!("Bearer {}", self.access_token))
+            .bearer_auth(&self.access_token)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(GmailReadError::Transport)?;
         if !resp.status().is_success() {
-            return Err(format!("gmail api status {}", resp.status()));
+            return Err(GmailReadError::Http(resp.status()));
         }
-        resp.text().await.map_err(|e| e.to_string())
+        resp.text().await.map_err(GmailReadError::Transport)
     }
+}
+
+enum RefreshFailure {
+    Reconnect,
+    Temporary(String),
+}
+
+async fn refresh_access_token(
+    client: &reqwest::Client,
+    endpoint: &str,
+    stored: &str,
+) -> Result<String, RefreshFailure> {
+    #[derive(serde::Deserialize)]
+    struct Grant {
+        refresh_token: String,
+        client_id: String,
+        client_secret: Option<String>,
+    }
+
+    let grant: Grant = serde_json::from_str(stored).map_err(|_| RefreshFailure::Reconnect)?;
+    if grant.refresh_token.is_empty() || grant.client_id.is_empty() {
+        return Err(RefreshFailure::Reconnect);
+    }
+    let mut form = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &grant.refresh_token),
+        ("client_id", &grant.client_id),
+    ];
+    if let Some(secret) = grant
+        .client_secret
+        .as_deref()
+        .filter(|secret| !secret.is_empty())
+    {
+        form.push(("client_secret", secret));
+    }
+    let response = client
+        .post(endpoint)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| RefreshFailure::Temporary("Gmail token refresh request failed".into()))?;
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.map_err(|_| {
+        RefreshFailure::Temporary(format!(
+            "Gmail token refresh returned an unreadable response ({status})"
+        ))
+    })?;
+    if !status.is_success() {
+        return match body["error"].as_str() {
+            Some("invalid_grant" | "invalid_client" | "unauthorized_client") => {
+                Err(RefreshFailure::Reconnect)
+            }
+            _ => Err(RefreshFailure::Temporary(format!(
+                "Gmail token refresh returned {status}"
+            ))),
+        };
+    }
+    body["access_token"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            RefreshFailure::Temporary("Gmail token refresh did not return an access token".into())
+        })
 }
 
 /// Extract the `token` (access token) field from the stored Gmail OAuth token
@@ -448,7 +635,12 @@ mod tests {
             enabled: Some(true),
             paused: false,
         };
-        let view = build_view(CONCIERGE_AGENT_ID, &HealthRow::default(), live, chrono::Utc::now());
+        let view = build_view(
+            CONCIERGE_AGENT_ID,
+            &HealthRow::default(),
+            live,
+            chrono::Utc::now(),
+        );
         assert_eq!(view.state, HealthState::NeverRun);
     }
 
@@ -536,6 +728,125 @@ mod tests {
             .await
             .is_none());
         assert!(sink.recorded().is_empty());
+    }
+
+    #[tokio::test]
+    async fn expired_gmail_access_token_refreshes_once_and_retries_read_only() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/messages"))
+            .and(header("authorization", "Bearer expired"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/oauth"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "fresh"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/messages"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let client = reqwest::Client::new();
+        let mut reader = GmailReader {
+            access_token: "expired".into(),
+            reconnect: false,
+        };
+        let stored = r#"{"token":"expired","refresh_token":"grant","client_id":"client"}"#;
+        for _ in 0..2 {
+            let messages = reader
+                .fetch_with_refresh(
+                    &client,
+                    &format!("{uri}/messages"),
+                    &format!("{uri}/oauth"),
+                    stored,
+                    10,
+                )
+                .await
+                .unwrap();
+            assert!(messages.is_empty());
+        }
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn revoked_gmail_grant_reports_reconnect_without_repeat_requests() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/messages"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/oauth"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "invalid_grant"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let client = reqwest::Client::new();
+        let mut reader = GmailReader {
+            access_token: "expired".into(),
+            reconnect: false,
+        };
+        let stored = r#"{"token":"expired","refresh_token":"revoked","client_id":"client"}"#;
+        for _ in 0..2 {
+            let error = reader
+                .fetch_with_refresh(
+                    &client,
+                    &format!("{uri}/messages"),
+                    &format!("{uri}/oauth"),
+                    stored,
+                    10,
+                )
+                .await;
+            assert!(matches!(error, Err(message) if message == GMAIL_RECONNECT));
+        }
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn concierge_does_not_file_the_same_unread_message_again() {
+        let sink = InMemoryDecisionSink::default();
+        let messages = [unread(
+            "u",
+            "bob@example.com",
+            "Can you confirm?",
+            "is 3pm ok?",
+        )];
+        let mut budget = Budget::default();
+        assert!(
+            triage_once_counted(&messages, &sink, ComposeMode::Template, &mut budget)
+                .await
+                .is_some()
+        );
+        let mut reloaded = serde_json::from_str(&serde_json::to_string(&budget).unwrap()).unwrap();
+        assert!(
+            triage_once_counted(&messages, &sink, ComposeMode::Template, &mut reloaded)
+                .await
+                .is_none()
+        );
+        assert_eq!(sink.recorded().len(), 1);
     }
 
     #[test]

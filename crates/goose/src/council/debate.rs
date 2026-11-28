@@ -1,7 +1,7 @@
 //! Two-round debate plus chair synthesis. Callers inject [`MemberCaller`]
 //! so tests never hit a live provider.
 
-use super::convene_plan::{CallKind, ConveneSlot};
+use super::convene_plan::{council_prompt_bound, CallKind, ConveneSlot, MAX_COUNCIL_INPUT_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -578,6 +578,28 @@ impl MemberCaller for LiveCaller {
     }
 }
 
+/// Preserve the start of the briefing and the concluding instructions or
+/// question while keeping the transport within the frozen input bound.
+fn bounded_council_text<'a>(system: &str, user: &'a str) -> Result<std::borrow::Cow<'a, str>, String> {
+    const OMITTED: &str = "\n\n[Middle of briefing omitted to fit the Council input budget]\n\n";
+    let available = MAX_COUNCIL_INPUT_BYTES.saturating_sub(system.len());
+    if user.len() <= available && system.len() <= MAX_COUNCIL_INPUT_BYTES {
+        return Ok(std::borrow::Cow::Borrowed(user));
+    }
+    let Some(kept) = available.checked_sub(OMITTED.len()) else {
+        return Err("Council system instructions exceed its input budget".to_string());
+    };
+    let mut end = kept * 3 / 4;
+    let mut start = user.len() - (kept - end);
+    while !user.is_char_boundary(end) {
+        end -= 1;
+    }
+    while !user.is_char_boundary(start) {
+        start += 1;
+    }
+    Ok(std::borrow::Cow::Owned(format!("{}{OMITTED}{}", &user[..end], &user[start..])))
+}
+
 impl LiveCaller {
     async fn execute(
         &self,
@@ -605,6 +627,7 @@ impl LiveCaller {
         // Validate durable attribution before constructing the provider. A
         // malformed or stale Council context must not even initialize a
         // provider, since a factory may perform credential or transport work.
+        let user = bounded_council_text(system, user)?;
         let p = self.provider_factory.create(provider, model).await?;
         let invocation_id = slot
             .map(|s| s.planned.invocation_id.clone())
@@ -621,8 +644,13 @@ impl LiveCaller {
         let bound_usd = if let Some(slot) = slot {
             slot.planned.bound_usd
         } else {
-            let bound = crate::cost_router::plan_reservation_bound(
-                provider, model, tier, &config, attempts,
+            let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
+                provider,
+                model,
+                tier,
+                &config,
+                attempts,
+                council_prompt_bound(),
             )
             .map_err(|e| format!("council provider call is not priced safely: {e}"))?;
             if let Some(bound) = bound {
@@ -665,7 +693,7 @@ impl LiveCaller {
         };
         let mut unknown_guard =
             ReservationUnknownGuard::new(Arc::clone(&self.context.manager), reservation_id.clone());
-        let msg = crate::conversation::message::Message::user().with_text(user);
+        let msg = crate::conversation::message::Message::user().with_text(user.as_ref());
         // Use one explicit physical call here. complete_fast can silently
         // issue a second provider request, which cannot share this invocation
         // identity; the next contract revision can add a separate reserved
@@ -1877,6 +1905,18 @@ mod tests {
             .unwrap();
         let v = verdict::parse(&report.markdown).unwrap();
         assert_eq!(v.verdict, verdict::Verdict::Watch);
+    }
+
+    #[test]
+    fn council_transport_respects_the_frozen_utf8_bound() {
+        let system = "System instructions.";
+        let user = format!("Start: {} Final question?", "ü".repeat(MAX_COUNCIL_INPUT_BYTES));
+        let bounded = bounded_council_text(system, &user).unwrap();
+        assert!(system.len() + bounded.len() <= MAX_COUNCIL_INPUT_BYTES);
+        assert!(bounded.starts_with("Start: "));
+        assert!(bounded.ends_with(" Final question?"));
+        assert!(bounded.contains("Middle of briefing omitted"));
+        assert_eq!(bounded_council_text(system, "short").unwrap(), "short");
     }
 
     #[test]

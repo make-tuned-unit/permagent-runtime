@@ -848,6 +848,16 @@ pub struct BatchCheckpoint {
     /// True once the undescribed queue has been fully drained.
     #[serde(default)]
     pub complete: bool,
+    /// Where to continue scanning if consecutive unproductive pages cut a
+    /// run short. This skips nothing permanently: reaching the tail clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scan_after: Option<BatchQueueCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BatchQueueCursor {
+    created_at: String,
+    id: String,
 }
 
 impl BatchCheckpoint {
@@ -931,9 +941,13 @@ pub struct BatchOutcome {
 /// The two Brain operations the batch loop needs, abstracted so the loop is
 /// unit-testable without a live Brain or Ollama.
 #[async_trait]
-pub(crate) trait BatchOps: Send + Sync {
+trait BatchOps: Send + Sync {
     /// Ids of up to `limit` undescribed memories (newest first).
-    async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String>;
+    async fn list_undescribed_page(
+        &self,
+        after: Option<&BatchQueueCursor>,
+        limit: usize,
+    ) -> Result<Vec<BatchQueueCursor>, String>;
     /// Describe one memory. Returns `true` if newly described, `false` if it was
     /// already described (cached — counted as skipped, not progress).
     async fn describe(&self, id: &str) -> Result<bool, String>;
@@ -966,12 +980,23 @@ struct BrainBatchOps<'a> {
 
 #[async_trait]
 impl BatchOps for BrainBatchOps<'_> {
-    async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
-        self.brain
-            .list_undescribed(limit)
-            .await
-            .map(|mems| mems.into_iter().map(|m| m.id).collect())
-            .map_err(|e| format!("Brain error: {}", e))
+    async fn list_undescribed_page(
+        &self,
+        after: Option<&BatchQueueCursor>,
+        limit: usize,
+    ) -> Result<Vec<BatchQueueCursor>, String> {
+        let after = after.cloned();
+        tokio::task::spawn_blocking(move || {
+            let path = crate::config::paths::Paths::brain_dir().join("memory.db");
+            let conn = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            list_undescribed_page_sql(&conn, after.as_ref(), limit)
+        })
+        .await
+        .map_err(|error| format!("Librarian queue read task failed: {error}"))?
+        .map_err(|error| format!("Could not read Librarian queue: {error}"))
     }
 
     async fn describe(&self, id: &str) -> Result<bool, String> {
@@ -1028,6 +1053,41 @@ pub async fn run_batch(
     .await
 }
 
+// Mirror the pinned Spectral list_undescribed filter/order. Its public API
+// only accepts a limit, so use a read-only keyset query for forward progress
+// when a page contains memories that cannot be described.
+fn list_undescribed_page_sql(
+    conn: &rusqlite::Connection,
+    after: Option<&BatchQueueCursor>,
+    limit: usize,
+) -> rusqlite::Result<Vec<BatchQueueCursor>> {
+    let base = "SELECT created_at, id FROM memories WHERE description IS NULL";
+    let order = " ORDER BY created_at DESC, id DESC LIMIT ?1";
+    let limit = limit as i64;
+    let read = |row: &rusqlite::Row<'_>| {
+        Ok(BatchQueueCursor {
+            created_at: row.get(0)?,
+            id: row.get(1)?,
+        })
+    };
+    if let Some(after) = after {
+        let sql = format!("{base} AND (created_at, id) < (?2, ?3){order}");
+        let mut statement = conn.prepare(&sql)?;
+        let rows =
+            statement.query_map(rusqlite::params![limit, after.created_at, after.id], read)?;
+        rows.collect()
+    } else {
+        let sql = format!("{base}{order}");
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map([limit], read)?;
+        rows.collect()
+    }
+}
+
+/// Bound model failures in a single run while advancing past isolated poison
+/// pages. A later scheduled retry can resume farther down the queue.
+const MAX_NO_PROGRESS_PAGES: usize = 3;
+
 /// Core batch loop, generic over [`BatchOps`] and [`CheckpointStore`] so it can
 /// be tested without a live Brain/Ollama. Honors `max_per_run` (stop-after-N),
 /// checkpoints every `checkpoint_interval` successful describes, and records
@@ -1057,6 +1117,10 @@ async fn run_batch_core(
     let mut last_error: Option<String> = None;
     let mut since_checkpoint = 0usize;
     let mut stopped_at_cap = false;
+    let mut cursor = cp.scan_after.clone();
+    let mut can_wrap = cursor.is_some();
+    let mut no_progress_pages = 0;
+    let mut queue_error = None;
 
     'outer: loop {
         if config.max_per_run != 0 && described_this_run >= config.max_per_run {
@@ -1068,18 +1132,38 @@ async fn run_batch_core(
         // ready at 02:00 can be gone by 02:40.
         ops.on_batch_start().await;
 
-        let ids = ops.list_undescribed_ids(config.page_size).await?;
-        if ids.is_empty() {
+        let rows = match ops
+            .list_undescribed_page(cursor.as_ref(), config.page_size)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                queue_error = Some(error);
+                break;
+            }
+        };
+        if rows.is_empty() {
+            cp.scan_after = None;
+            if can_wrap {
+                // The saved cursor was already at the tail. Return to the head
+                // and retry the unresolved rows instead of reporting an idle run.
+                cursor = None;
+                can_wrap = false;
+                continue;
+            }
             break;
         }
-        ops.on_page_started(ids.len());
-        let (described_before_page, failed_before_page) = (described_this_run, failed_this_run);
+        can_wrap = false;
+        ops.on_page_started(rows.len());
+        let described_before_page = described_this_run;
 
-        for id in &ids {
+        for row in &rows {
             if config.max_per_run != 0 && described_this_run >= config.max_per_run {
                 stopped_at_cap = true;
                 break 'outer;
             }
+            cursor = Some(row.clone());
+            let id = &row.id;
             match ops.describe(id).await {
                 Ok(true) => {
                     described_this_run += 1;
@@ -1107,29 +1191,38 @@ async fn run_batch_core(
             }
         }
 
-        if ids.len() < config.page_size {
+        if rows.len() < config.page_size {
+            cp.scan_after = None;
             break;
         }
-        // A whole page in which every describe failed would be listed again
-        // unchanged (the failing memories stay undescribed) and spin forever.
-        // Stop, and let the caller see `failed > 0` rather than a clean pass.
-        if described_this_run == described_before_page && failed_this_run > failed_before_page {
-            break;
+        if described_this_run == described_before_page {
+            no_progress_pages += 1;
+            if no_progress_pages >= MAX_NO_PROGRESS_PAGES {
+                cp.scan_after = cursor.clone();
+                break;
+            }
+        } else {
+            no_progress_pages = 0;
         }
     }
 
-    // Cheap 1-row probe: is anything still undescribed?
-    let more_pending = !ops
-        .list_undescribed_ids(1)
-        .await
-        .unwrap_or_default()
-        .is_empty();
-
+    // Never report a drained queue unless the final read succeeded.
+    let pending = match queue_error {
+        Some(error) => Err(error),
+        None => ops
+            .list_undescribed_page(None, 1)
+            .await
+            .map(|rows| !rows.is_empty()),
+    };
     cp.run_in_progress = false;
-    cp.complete = !more_pending;
+    cp.complete = matches!(pending, Ok(false));
+    if cp.complete {
+        cp.scan_after = None;
+    }
     cp.touch();
     store.save(&cp);
 
+    let more_pending = pending?;
     ops.on_batch_complete();
     tracing::info!(
         described = described_this_run,
@@ -4189,6 +4282,22 @@ CATEGORIES: code, style";
         }
     }
 
+    fn fake_queue_page(
+        ids: &[String],
+        after: Option<&BatchQueueCursor>,
+        limit: usize,
+    ) -> Vec<BatchQueueCursor> {
+        let position = |id: &str| id.trim_start_matches('m').parse::<usize>().unwrap();
+        ids.iter()
+            .filter(|id| after.is_none_or(|row| position(id) > position(&row.id)))
+            .take(limit)
+            .map(|id| BatchQueueCursor {
+                created_at: String::new(),
+                id: id.clone(),
+            })
+            .collect()
+    }
+
     /// Counts the per-page readiness hook so the loop's cadence is assertable
     /// without any I/O.
     struct CountingOps {
@@ -4198,8 +4307,12 @@ CATEGORIES: code, style";
 
     #[async_trait]
     impl BatchOps for CountingOps {
-        async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
-            self.inner.list_undescribed_ids(limit).await
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
+            self.inner.list_undescribed_page(after, limit).await
         }
 
         async fn describe(&self, id: &str) -> Result<bool, String> {
@@ -4220,9 +4333,13 @@ CATEGORIES: code, style";
 
     #[async_trait]
     impl BatchOps for AlwaysFailingOps {
-        async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
             self.pages.fetch_add(1, Ordering::SeqCst);
-            Ok(self.ids.iter().take(limit).cloned().collect())
+            Ok(fake_queue_page(&self.ids, after, limit))
         }
 
         async fn describe(&self, _id: &str) -> Result<bool, String> {
@@ -4230,27 +4347,35 @@ CATEGORIES: code, style";
         }
     }
 
-    /// A FULL page in which every describe fails used to re-list the same ids
-    /// forever (nothing recorded, nothing returned), and a partial page returned
-    /// `Ok(described = 0)` that read as a clean pass. Now the loop stops after
-    /// one unproductive page and says how many failed and why.
+    /// An unavailable model cannot spin indefinitely or leave every later
+    /// memory permanently starved behind poisoned rows.
     #[tokio::test]
-    async fn a_page_where_every_describe_fails_ends_the_run_and_reports_the_failures() {
+    async fn repeated_unproductive_pages_bound_the_run_and_save_the_cursor() {
         let ops = AlwaysFailingOps {
-            ids: (0..4).map(|i| format!("m{i}")).collect(),
+            ids: (0..10).map(|i| format!("m{i}")).collect(),
             pages: AtomicUsize::new(0),
         };
         let config = BatchConfig {
             page_size: 2,
             ..BatchConfig::default()
         };
-        let outcome = run_batch_core(&ops, config, &MemStore::new()).await.unwrap();
+        let store = MemStore::new();
+        let outcome = run_batch_core(&ops, config, &store).await.unwrap();
         assert_eq!(outcome.described, 0);
-        assert_eq!(outcome.failed, 2, "one page of two, then it stops");
+        assert_eq!(outcome.failed, MAX_NO_PROGRESS_PAGES * config.page_size);
         assert_eq!(outcome.last_error.as_deref(), Some("connection refused"));
         assert!(outcome.more_pending);
-        // One page fetch plus the single-row pending probe, not an endless loop.
-        assert_eq!(ops.pages.load(Ordering::SeqCst), 2);
+        assert_eq!(ops.pages.load(Ordering::SeqCst), MAX_NO_PROGRESS_PAGES + 1);
+        assert_eq!(store.snapshot().scan_after.unwrap().id, "m5");
+        let next = run_batch_core(&ops, config, &store).await.unwrap();
+        assert_eq!(
+            next.failed, 4,
+            "the next run resumes beyond the first pages"
+        );
+        assert!(
+            store.snapshot().scan_after.is_none(),
+            "retry the head after reaching the tail"
+        );
 
         // A partial page (fewer ids than the page size) reports the same.
         let partial = AlwaysFailingOps {
@@ -4261,6 +4386,100 @@ CATEGORIES: code, style";
             .await
             .unwrap();
         assert_eq!((outcome.described, outcome.failed), (0, 1));
+    }
+
+    struct PoisonedQueue {
+        inner: FakeOps,
+        fail_probe: bool,
+    }
+
+    #[async_trait]
+    impl BatchOps for PoisonedQueue {
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
+            if self.fail_probe && after.is_none() && limit == 1 {
+                return Err("queue probe unavailable".into());
+            }
+            self.inner.list_undescribed_page(after, limit).await
+        }
+
+        async fn describe(&self, id: &str) -> Result<bool, String> {
+            if matches!(id, "m0" | "m1") {
+                Err("unreadable memory".into())
+            } else {
+                self.inner.describe(id).await
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_first_page_does_not_starve_later_memories() {
+        let ops = PoisonedQueue {
+            inner: FakeOps::with_n(5),
+            fail_probe: false,
+        };
+        let store = MemStore::new();
+        let config = BatchConfig {
+            page_size: 2,
+            ..Default::default()
+        };
+        for expected_describes in [3, 0] {
+            let outcome = run_batch_core(&ops, config, &store).await.unwrap();
+            assert_eq!(outcome.described, expected_describes);
+            assert_eq!(
+                outcome.failed, 2,
+                "failed memories are kept eligible for retry"
+            );
+            assert!(outcome.more_pending);
+            assert!(!store.snapshot().complete);
+        }
+        assert_eq!(ops.inner.remaining(), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_librarian_queue_probe_preserves_progress_without_claiming_completion() {
+        let ops = PoisonedQueue {
+            inner: FakeOps::with_n(3),
+            fail_probe: true,
+        };
+        let store = MemStore::new();
+        let error = run_batch_core(&ops, BatchConfig::default(), &store)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "queue probe unavailable");
+        let checkpoint = store.snapshot();
+        assert_eq!(checkpoint.described_total, 1);
+        assert!(!checkpoint.complete);
+        assert!(!checkpoint.run_in_progress);
+    }
+
+    #[test]
+    fn librarian_queue_keyset_is_stable_across_equal_timestamps_and_removed_rows() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, description TEXT);
+             INSERT INTO memories VALUES ('c', '2026-11-27', NULL), ('b', '2026-11-27', NULL),
+                     ('a', '2026-11-27', NULL), ('z', '2026-11-26', NULL), ('d', '2026-11-28', 'done');",
+        )
+        .unwrap();
+        let first = list_undescribed_page_sql(&conn, None, 2).unwrap();
+        assert_eq!(
+            first.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["c", "b"]
+        );
+        conn.execute(
+            "UPDATE memories SET description = 'done' WHERE id = 'b'",
+            [],
+        )
+        .unwrap();
+        let second = list_undescribed_page_sql(&conn, first.last(), 2).unwrap();
+        assert_eq!(
+            second.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["a", "z"]
+        );
     }
 
     /// The readiness hook runs before EVERY page, not once for the window.
@@ -4294,9 +4513,13 @@ CATEGORIES: code, style";
 
     #[async_trait]
     impl BatchOps for FakeOps {
-        async fn list_undescribed_ids(&self, limit: usize) -> Result<Vec<String>, String> {
+        async fn list_undescribed_page(
+            &self,
+            after: Option<&BatchQueueCursor>,
+            limit: usize,
+        ) -> Result<Vec<BatchQueueCursor>, String> {
             let q = self.undescribed.lock().unwrap();
-            Ok(q.iter().take(limit).cloned().collect())
+            Ok(fake_queue_page(&q, after, limit))
         }
 
         async fn describe(&self, id: &str) -> Result<bool, String> {

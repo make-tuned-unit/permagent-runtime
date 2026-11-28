@@ -70,6 +70,8 @@ pub enum SkipReason {
     Cooldown,
     /// No deterministic pattern crossed threshold.
     NoPattern,
+    /// The candidate contains a recognized credential.
+    CredentialBearingPattern,
 }
 
 /// Outcome of the Tier 0 gate.
@@ -109,6 +111,9 @@ pub fn evaluate(input: &GateInputs, cfg: &GateConfig) -> GateDecision {
 
     // 4. pattern: the only guard that can carry a candidate.
     match &input.pattern {
+        Some(p) if p.contains_credential() => {
+            GateDecision::Skip(SkipReason::CredentialBearingPattern)
+        }
         Some(p) => GateDecision::Proceed(p.clone()),
         None => GateDecision::Skip(SkipReason::NoPattern),
     }
@@ -140,6 +145,19 @@ mod tests {
             last_proposal_at: None,
             pattern: Some(pattern()),
         }
+    }
+
+    #[test]
+    fn a_credential_in_an_exemplar_stops_before_drafting() {
+        let mut inputs = passing_inputs();
+        inputs.pattern.as_mut().unwrap().exemplars = vec![
+            r#"curl -H "Authorization: Bearer AKIAIOSFODNN7EXAMPLE" https://example.invalid"#
+                .into(),
+        ];
+        assert_eq!(
+            evaluate(&inputs, &GateConfig::default()),
+            GateDecision::Skip(SkipReason::CredentialBearingPattern)
+        );
     }
 
     #[test]

@@ -16,6 +16,10 @@ use crate::state::AppState;
 use permagent::recipe::Recipe;
 use permagent::scheduler::{get_default_scheduled_recipes_dir, ScheduledJob};
 
+// Serialize create requests so a retry cannot pass the ID check and overwrite
+// a recipe while another request is registering its schedule.
+static CREATE_SCHEDULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn validate_schedule_id(id: &str) -> Result<(), ErrorResponse> {
     let is_valid = !id.is_empty()
         && id
@@ -217,6 +221,14 @@ async fn create_schedule(
             status: err.status,
         });
     }
+    let _create_guard = CREATE_SCHEDULE_LOCK.lock().await;
+    let scheduler = state.scheduler();
+    if scheduler.list_scheduled_jobs().await.iter().any(|job| job.id == id) {
+        return Err(ErrorResponse {
+            message: format!("Job ID already exists: {id}"),
+            status: StatusCode::CONFLICT,
+        });
+    }
     let scheduled_recipes_dir = get_default_scheduled_recipes_dir().map_err(|e| {
         ErrorResponse::internal(format!("Failed to get scheduled recipes directory: {}", e))
     })?;
@@ -251,7 +263,6 @@ async fn create_schedule(
         ..Default::default()
     };
 
-    let scheduler = state.scheduler();
     scheduler
         .add_scheduled_job(job.clone(), false)
         .await

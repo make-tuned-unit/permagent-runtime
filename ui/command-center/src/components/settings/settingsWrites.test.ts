@@ -105,9 +105,9 @@ const DYNAMIC_WRITERS: readonly DynamicWriter[] = [
   },
   {
     file: 'components/settings/agents/agentSettings.tsx',
-    call: 'api.upsertConfig(key, list)',
+    call: 'api.upsertConfig(configKey, list)',
     keys: ['watcher_topics', 'watcher_muted_subjects'],
-    why: "The Watcher's two teaching fields share one save function; `key` is a union-typed parameter, so the range is exactly these two.",
+    why: "The Watcher's two teaching fields share one save function; `configKey` is a union-typed parameter, so the range is exactly these two.",
   },
   {
     file: 'components/settings/ConfigureProviderModal.tsx',

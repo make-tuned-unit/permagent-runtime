@@ -656,6 +656,62 @@ async fn history_handler(
     Ok(Json(HistoryResponse { items, next_before }))
 }
 
+/// Drafts are projected from owner-approved decisions. The answer itself is
+/// durable; approving it never creates or activates a schedule.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomationDraft {
+    schedule_id: String,
+    title: String,
+    task: String,
+}
+
+async fn approved_automation_drafts(
+    pool: &Pool<Sqlite>,
+    scheduled_ids: &[String],
+) -> Result<Vec<AutomationDraft>, permagent::sqlx::Error> {
+    let scheduled_ids = serde_json::json!(scheduled_ids).to_string();
+    use futures::TryStreamExt;
+    type DraftRow = (String, Option<String>, Option<String>, String, String, Option<String>);
+    let mut rows = permagent::sqlx::query_as::<_, DraftRow>(
+        "SELECT 'initiative-' || id AS schedule_id, headline, detail, payload_json, answer, answer_input
+         FROM decisions
+         WHERE kind = 'automation_proposal' AND status = 'answered'
+           AND acted_by = ? AND answer IN ('approve', 'edit')
+           AND ('initiative-' || id) NOT IN (SELECT value FROM json_each(?))
+         ORDER BY resolved_at DESC, id DESC",
+    )
+    .bind(decisions::ACTOR_JESSE)
+    .bind(scheduled_ids)
+    .fetch(pool);
+    let mut drafts = Vec::new();
+    while let Some((schedule_id, title, detail, payload, answer, revision)) = rows.try_next().await? {
+        let Ok(payload) = serde_json::from_str::<decisions::AutomationProposalPayload>(&payload) else {
+            continue;
+        };
+        let title = title.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "Automation draft".to_string());
+        let detail = detail.as_deref().unwrap_or_default();
+        let Some(task) = decisions::automation_setup_task(&payload, &title, detail, &answer, revision.as_deref()) else {
+            continue;
+        };
+        drafts.push(AutomationDraft { schedule_id, title, task });
+        if drafts.len() == 50 {
+            break;
+        }
+    }
+    Ok(drafts)
+}
+
+async fn automation_drafts_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<AutomationDraft>>, (StatusCode, String)> {
+    let pool = pool_of(&state).await?;
+    let scheduled_ids: Vec<_> = state.scheduler().list_scheduled_jobs().await.into_iter()
+        .map(|job| job.id).collect();
+    approved_automation_drafts(&pool, &scheduled_ids).await.map(Json)
+        .map_err(|error| internal(error.to_string()))
+}
+
 // ── Gated effects ───────────────────────────────────────────────────────────
 
 /// Execute the state change a freshly answered decision authorizes. The
@@ -854,29 +910,10 @@ async fn execute_effect(
                 None,
             ))
         }
-        // Approved automation proposal (with or without edits): recorded now;
-        // building the saved recipe is the orchestrator's job (not yet enabled),
-        // so there is no effect to run yet — parity with today's Triage card,
-        // which is likewise unconsumed until the orchestrator turns on. An
-        // `edit` accepts the user's revised command (in answer_input); the
-        // draft→revision delta is learned via the Learn ingestion in the handler.
-        ("automation_proposal", Some("approve")) | ("automation_proposal", Some("edit")) => {
-            let with_edits = decision.answer.as_deref() == Some("edit");
-            tracing::info!(
-                target: "initiative",
-                decision_id = %decision.id,
-                with_edits,
-                "automation proposal approved on Decision Inbox"
-            );
-            Ok((
-                Some(if with_edits {
-                    "automation proposal approved with edits".to_string()
-                } else {
-                    "automation proposal approved".to_string()
-                }),
-                None,
-            ))
-        }
+        ("automation_proposal", Some("approve" | "edit")) => Ok((
+            Some(decisions::automation_approval_effect(decision).to_string()),
+            None,
+        )),
         // Approved enrichment proposal (#495 slice 4): write each proposed field
         // to the person's graph entity with Enriched provenance + source URL.
         // Manual-provenance fields are never overwritten — Spectral's store
@@ -1360,6 +1397,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/decisions", get(list_decisions_handler))
         .route("/api/decisions/history", get(history_handler))
+        .route("/api/decisions/automation-drafts", get(automation_drafts_handler))
         .route("/api/decisions/{id}/answer", post(answer_decision_handler))
         .route("/api/decisions/{id}/review", get(owner_review_handler))
         .route(
@@ -1394,6 +1432,318 @@ mod tests {
             resolved_at: None,
             staged_answer: None,
         }
+    }
+
+    #[tokio::test]
+    async fn owner_approved_drafts_use_the_final_task_and_leave_after_scheduling() {
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        let mut reviewed = Vec::new();
+        for (answer, edited) in [
+            ("approve", None),
+            ("edit", Some("Summarize without edits")),
+            ("reject", None),
+        ] {
+            let proposal = decisions::create_decision(&pool, decisions::NewDecision {
+                kind: "automation_proposal".to_string(),
+                headline: Some("Summarize my project".to_string()),
+                detail: Some("Original explanation".to_string()),
+                payload: serde_json::json!({
+                    "normalized_command": "summarize project",
+                    "occurrence_count": 3,
+                    "draft": "Write a weekly summary",
+                }),
+                ..Default::default()
+            }).await.unwrap();
+            let schedule_id = format!("initiative-{}", proposal.id);
+            let before = approved_automation_drafts(&pool, &[]).await.unwrap();
+            assert!(!before.iter().any(|draft| draft.schedule_id == schedule_id));
+            let (answered, proof) = decisions::answer_decision(
+                &pool, &proposal.id, &DecisionAnswer {
+                    answer: answer.to_string(),
+                    input_text: edited.map(str::to_string),
+                    ..Default::default()
+                }, decisions::ACTOR_JESSE,
+            ).await.unwrap();
+            if answer == "reject" {
+                continue;
+            }
+            let applied = permagent::decisions_effects::apply_answered_effect_now(&pool, &answered, proof)
+                .await.unwrap();
+            let effect = match applied {
+                AnsweredEffect::Ran(Ok((effect, None))) => effect,
+                AnsweredEffect::NotDurable(proof) => execute_effect(&pool, &answered, proof).await.unwrap().0,
+                _ => panic!("expected an applied approval"),
+            };
+            assert_eq!(effect.as_deref(), Some(decisions::AUTOMATION_DRAFT_APPROVED));
+            reviewed.push((schedule_id, edited.unwrap_or("Write a weekly summary")));
+        }
+        let pattern = permagent::initiative::CommandPattern {
+            normalized: "wc -l <arg>".to_string(),
+            count: 3,
+            exemplars: vec!["wc -l ./fixture-notes.txt".to_string()],
+        };
+        let template = permagent::initiative::draft::template_draft(&pattern);
+        let proposal = permagent::initiative::surface_initiative_proposal(
+            &pool, permagent::projects::PERSONAL_PROJECT_ID, &pattern,
+            &template.title, &template.description, permagent::initiative::InitiativeSurface::Inbox,
+        ).await.unwrap();
+        let permagent::initiative::InitiativeOutcome::DecisionCreated { decision_id } = proposal else {
+            panic!("expected an Inbox proposal");
+        };
+        let (answered, _) = decisions::answer_decision(
+            &pool, &decision_id, &DecisionAnswer { answer: "approve".to_string(), ..Default::default() },
+            decisions::ACTOR_JESSE,
+        ).await.unwrap();
+        assert!(answered.detail.contains("save it as a recipe"));
+        let id = format!("initiative-{decision_id}");
+        let actual = approved_automation_drafts(&pool, &[]).await.unwrap();
+        let task = &actual.iter().find(|draft| draft.schedule_id == id).unwrap().task;
+        assert!(task.contains("wc -l ./fixture-notes.txt"));
+        assert!(!task.contains("<arg>"));
+        assert!(!task.contains("save it as a recipe"));
+        let legacy = decisions::AutomationProposalPayload {
+            normalized_command: pattern.normalized,
+            occurrence_count: 3,
+            exemplars: pattern.exemplars,
+            draft: Some(template.description),
+        };
+        assert_eq!(decisions::automation_setup_task(&legacy, "Legacy draft", "Legacy detail", "approve", None).as_deref(), Some(task.as_str()));
+        // Historical rows can have malformed payloads or raw credential
+        // observations. Neither may hide an unrelated valid draft or be exposed.
+        for (index, payload) in ["{malformed".to_string(), serde_json::json!({
+            "normalized_command": "curl -H Authorization:Bearer:AKIAIOSFODNN7EXAMPLE",
+            "occurrence_count": 3,
+            "draft": "Read my messages",
+        }).to_string()].into_iter().enumerate() {
+            permagent::sqlx::query("INSERT INTO decisions (id, kind, tier, status, headline, detail, payload_json, answer, acted_by, resolved_at) VALUES (?, 'automation_proposal', 2, 'answered', 'Legacy draft', 'Prior detail', ?, 'approve', ?, '2026-11-24T12:00:00Z')")
+                .bind(format!("legacy-{index}"))
+                .bind(payload)
+                .bind(decisions::ACTOR_JESSE)
+                .execute(&pool)
+                .await.unwrap();
+        }
+        let drafts = approved_automation_drafts(&pool, &[]).await.unwrap();
+        assert_eq!(drafts.len(), 3);
+        for (id, task) in &reviewed {
+            assert!(drafts.iter().any(|draft| &draft.schedule_id == id && draft.task == *task));
+        }
+        let drafts = approved_automation_drafts(&pool, &[id, reviewed[0].0.clone()]).await.unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].schedule_id, reviewed[1].0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial_test::serial]
+    async fn roster_and_approval_routes_keep_the_worker_and_schedule_contracts() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{Method, Request};
+        use serde_json::{json, Value};
+        use tower::ServiceExt;
+
+        async fn request(
+            app: &Router,
+            method: Method,
+            uri: &str,
+            body: Option<Value>,
+        ) -> (StatusCode, Value) {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        for worker in state.agent_config.write().await.workers.values_mut() {
+            worker.availability_check = "always".into();
+        }
+        let pool = state.session_manager().pool_clone().await.unwrap();
+        let app = routes(state.clone())
+            .merge(crate::routes::agents_surface::routes(state.clone()))
+            .merge(crate::routes::schedule::routes(state))
+            .layer(Extension(AuthPrincipal::Master));
+
+        let (status, roster) = request(&app, Method::GET, "/api/agents/roster", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let worker_ids: std::collections::HashSet<_> = roster["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|worker| worker["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            worker_ids,
+            permagent::agents::self_knowledge::WORKER_DESCRIPTORS
+                .iter()
+                .map(|worker| worker.id)
+                .collect()
+        );
+        assert_eq!(roster["recent_activity"]["status"], "ok");
+        let scheduler = roster["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["id"] == "scheduler")
+            .unwrap();
+        assert!(scheduler["health_state"].is_string());
+        assert_eq!(
+            request(
+                &app,
+                Method::GET,
+                "/api/agents/unknown-agent?kind=worker",
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        for kind in ["worker", "dispatch_persona"] {
+            let uri = format!("/api/agents/librarian?kind={kind}");
+            let (status, detail) = request(&app, Method::GET, &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{kind}");
+            assert_eq!(detail["kind"], kind);
+        }
+
+        use permagent::initiative::{
+            command_counter::CommandPattern,
+            emit::{InitiativeOutcome, InitiativeSurface},
+            gate::{GateConfig, GateInputs},
+            tick::{run_initiative_tick, TickOutcome},
+        };
+        let command = "echo weekly-summary";
+        let now = chrono::Utc::now();
+        let TickOutcome::Emitted(InitiativeOutcome::DecisionCreated { decision_id }) =
+            run_initiative_tick(
+                &pool,
+                permagent::projects::PERSONAL_PROJECT_ID,
+                &GateInputs {
+                    now,
+                    last_activity_at: Some(now),
+                    prev_tick_activity_at: None,
+                    last_engagement_at: None,
+                    last_proposal_at: None,
+                    pattern: Some(CommandPattern {
+                        normalized: command.into(),
+                        count: 3,
+                        exemplars: vec![command.into()],
+                    }),
+                },
+                &GateConfig::default(),
+                None,
+                InitiativeSurface::Inbox,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("Initiative did not file a decision");
+        };
+        let schedule_id = format!("initiative-{decision_id}");
+        let answer_uri = format!("/api/decisions/{decision_id}/answer");
+        let (status, answered) = request(
+            &app,
+            Method::POST,
+            &answer_uri,
+            Some(json!({"answer": "approve"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answered}");
+        assert_eq!(answered["effect"], decisions::AUTOMATION_DRAFT_APPROVED);
+        assert_eq!(
+            request(
+                &app,
+                Method::POST,
+                &answer_uri,
+                Some(json!({"answer": "approve"}))
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+
+        let drafts_route = "/api/decisions/automation-drafts";
+        let (status, drafts) = request(&app, Method::GET, drafts_route, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let drafts: Vec<_> = drafts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|draft| draft["scheduleId"] == schedule_id.as_str())
+            .collect();
+        assert_eq!(drafts.len(), 1);
+        let task = drafts[0]["task"].as_str().unwrap();
+        assert!(task.contains(command));
+        assert!(!task.contains("I noticed"), "{task}");
+
+        let work_route = "/api/agents/scheduler/work";
+        let (_, before) = request(&app, Method::GET, work_route, None).await;
+        assert_eq!(before["scheduled_jobs"]["status"], "ok");
+        assert!(!before["scheduled_jobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"] == schedule_id.as_str()));
+        let schedule = json!({
+            "id": schedule_id,
+            "recipe": {
+                "version": "1.0.0",
+                "title": drafts[0]["title"],
+                "description": drafts[0]["task"],
+                "prompt": drafts[0]["task"],
+            },
+            "at": chrono::Utc::now() + chrono::Duration::days(1),
+        });
+        let schedule_route = "/schedule/create";
+        for (expected, body) in [
+            (StatusCode::OK, schedule.clone()),
+            (StatusCode::CONFLICT, schedule),
+        ] {
+            let (status, result) = request(&app, Method::POST, schedule_route, Some(body)).await;
+            assert_eq!(status, expected, "{result}");
+        }
+        let (status, work) = request(&app, Method::GET, work_route, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let jobs: Vec<_> = work["scheduled_jobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|job| job["id"] == schedule_id.as_str())
+            .collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["run_count"], 0);
+        let (_, other_work) = request(&app, Method::GET, "/api/agents/librarian/work", None).await;
+        assert_eq!(other_work["scheduled_jobs"]["status"], "ok");
+        assert!(!other_work["scheduled_jobs"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"] == schedule_id.as_str()));
+        let (_, remaining) = request(&app, Method::GET, drafts_route, None).await;
+        assert!(!remaining
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|draft| draft["scheduleId"] == schedule_id.as_str()));
     }
 
     /// `approveStartsReview` is true exactly where the answer route would

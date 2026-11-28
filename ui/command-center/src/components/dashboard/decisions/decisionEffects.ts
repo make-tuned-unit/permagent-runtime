@@ -183,7 +183,7 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
       ];
     }
     case 'automation_proposal': {
-      const actions: Draft[] = [primary('approve', 'Approve', 'Records your approval.', APPROVE, { doneLabel: 'Approved' })];
+      const actions: Draft[] = [primary('approve', 'Approve', 'Makes the draft available for setup in Automate.', APPROVE, { doneLabel: 'Approved' })];
       if (draftText(d)) {
         actions.push(ghost('edit', 'Edit and approve', 'Opens the draft for you to change before approving.', '2', { answer: 'edit' }, {
           field: 'edit', fieldSubmitLabel: 'Approve edited', fieldPlaceholder: 'Your version of the draft', doneLabel: 'Approved with edits',

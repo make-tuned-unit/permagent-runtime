@@ -62,10 +62,23 @@ pub(super) fn run_pruning_pass() -> Result<usize, String> {
         candidates = candidates.len(),
         remaining = report.remaining,
         residual = report.residual,
+        failed = report.failed,
         elapsed_ms = report.elapsed.as_millis() as u64,
         "Pruning pass complete"
     );
 
+    pruning_result(&report)
+}
+
+fn pruning_result(
+    report: &permagent::activity::cleanup::ForgetPassReport,
+) -> Result<usize, String> {
+    if report.failed > 0 || report.residual > 0 {
+        return Err(format!(
+            "{} memory deletions failed and {} pruned memories did not clear verification",
+            report.failed, report.residual
+        ));
+    }
     Ok(report.forgotten.len())
 }
 
@@ -91,7 +104,7 @@ pub(super) fn prune_candidates(conn: &rusqlite::Connection) -> Result<Vec<PruneC
             [],
             |r| r.get::<_, usize>(0),
         )
-        .unwrap_or(0)
+        .map_err(|error| format!("Could not check for memory annotations: {error}"))?
         > 0;
 
     // Find candidates: short content, activity source, never recalled, not consolidated
@@ -114,8 +127,8 @@ pub(super) fn prune_candidates(conn: &rusqlite::Connection) -> Result<Vec<PruneC
             ))
         })
         .map_err(|e| format!("Prune query map failed: {e}"))?
-        .filter_map(|r| r.ok())
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("Could not read pruning candidates: {error}"))?;
 
     let mut candidates = Vec::new();
     for (id, key, content) in rows {
@@ -127,7 +140,7 @@ pub(super) fn prune_candidates(conn: &rusqlite::Connection) -> Result<Vec<PruneC
                     [&id],
                     |r| r.get(0),
                 )
-                .unwrap_or(0);
+                .map_err(|error| format!("Could not verify candidate annotations: {error}"))?;
             if ann_count > 0 {
                 continue;
             }
@@ -142,6 +155,44 @@ pub(super) fn prune_candidates(conn: &rusqlite::Connection) -> Result<Vec<PruneC
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn pruning_reports_delete_failures_separately_from_unreached_candidates() {
+        use permagent::activity::cleanup::ForgetPassReport;
+        let mut report = ForgetPassReport {
+            forgotten: vec!["first".into()],
+            residual: 0,
+            failed: 0,
+            remaining: 4,
+            elapsed: std::time::Duration::ZERO,
+        };
+        assert_eq!(pruning_result(&report), Ok(1));
+        report.failed = 1;
+        assert!(pruning_result(&report)
+            .unwrap_err()
+            .contains("1 memory deletions failed"));
+        report.failed = 0;
+        report.residual = 1;
+        assert!(pruning_result(&report)
+            .unwrap_err()
+            .contains("1 pruned memories did not clear verification"));
+    }
+
+    #[test]
+    fn pruning_refuses_candidates_when_annotation_check_fails() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE memories (id TEXT, key TEXT, content TEXT, source TEXT, last_reinforced_at TEXT);
+             CREATE TABLE consolidation_edges (source_key TEXT);
+             CREATE TABLE memory_annotations (unexpected_column TEXT);
+             INSERT INTO memories VALUES ('1', 'memory', 'tiny', 'permagent.activity', NULL);",
+        )
+        .unwrap();
+        match prune_candidates(&conn) {
+            Err(error) => assert!(error.contains("Could not verify candidate annotations")),
+            Ok(_) => panic!("annotation query failure must prevent pruning"),
+        }
+    }
 
     /// Build a minimal schema mirroring the pinned Spectral store: the
     /// `memories` parent plus the child tables that reference it with

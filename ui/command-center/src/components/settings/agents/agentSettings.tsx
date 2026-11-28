@@ -17,7 +17,7 @@ import { LibrarianAwaiting } from './LibrarianAwaiting';
  * agent's detail pane and nothing has to be threaded through the roster.
  */
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Details, Row, Section, Block, ModelStateBadge } from '../atoms';
 import { Select, TextField } from '../../common/Field';
 import { Button } from '../../common/Button';
@@ -54,8 +54,10 @@ const FIELD_LAYOUT: CSSProperties = { width: '100%', maxWidth: 260 };
  */
 export function GuardSweepSettings() {
   const { colors } = useTheme();
-  const [hours, setHours] = useState(24);
-  const [dockerSsh, setDockerSsh] = useState<string | null>(null);
+  const [hours, setHours] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [dockerSsh, setDockerSsh] = useState<string | null | undefined>(undefined);
+  const [hostError, setHostError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,23 +65,21 @@ export function GuardSweepSettings() {
     api.readConfig('strix_sweep_hours')
       .then(r => {
         const v = Number(r);
-        if (active && Number.isFinite(v) && v > 0) setHours(v);
+        if (active) setHours(r != null && Number.isInteger(v) && v >= 0 ? Math.max(1, Math.min(168, v)) : 24);
       })
-      .catch(() => { /* unset — daemon default (24h) applies */ });
+      .catch(() => { if (active) setError('Could not read the sweep cadence.'); });
     api.readConfig('strix_docker_ssh')
-      .then(r => { if (active && typeof r === 'string' && r.trim()) setDockerSsh(r.trim()); })
-      .catch(() => { /* unset — scans locally */ });
+      .then(r => { if (active) setDockerSsh(typeof r === 'string' ? r.trim() || null : null); })
+      .catch(() => { if (active) setHostError('Could not read the scanner host.'); });
     return () => { active = false; };
   }, []);
 
   const save = (v: number) => {
-    const prev = hours;
-    setHours(v);
+    setSaving(true);
     setError(null);
-    api.upsertConfig('strix_sweep_hours', v).catch(err => {
-      setHours(prev);
+    api.upsertConfig('strix_sweep_hours', v).then(() => setHours(v)).catch(err => {
       setError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`);
-    });
+    }).finally(() => setSaving(false));
   };
 
   return (
@@ -88,7 +88,7 @@ export function GuardSweepSettings() {
       sub="Scans your own projects for security flaws and files a fix plan. Runs on your API credits, so the cadence below is a cost dial."
     >
       {error && (
-        <div style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error}</div>
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error}</div>
       )}
       <Details summary="How this works">
         Born of the Strix pentest engine, the Guard scans ONE active project per sweep (rotating
@@ -100,11 +100,14 @@ export function GuardSweepSettings() {
       </Details>
       <Row label="Sweep every" hint="How often the Guard scans the next project in the rotation. Daily is the cost-effective default.">
         <Select
-          value={hours}
+          value={hours ?? ''}
+          disabled={hours === null || saving}
           data-testid="guard-sweep-hours"
           onChange={e => save(Number(e.target.value))}
           wrapperStyle={{ minWidth: 180 }}
         >
+          {hours === null && <option value="">{error ? 'Unavailable' : 'Loading…'}</option>}
+          {hours !== null && ![12, 24, 72, 168].includes(hours) && <option value={hours}>{hours} hours</option>}
           <option value={12}>12 hours</option>
           <option value={24}>24 hours (recommended)</option>
           <option value={72}>3 days</option>
@@ -113,12 +116,12 @@ export function GuardSweepSettings() {
       </Row>
       <Row
         label="Scanner host"
-        hint={dockerSsh
+        hint={dockerSsh === undefined ? undefined : dockerSsh
           ? 'Docker and strix run on this machine. This Mac rsyncs the project there and pulls .strix back — a forwarded Docker socket is not enough.'
           : 'Unset: scans on this Mac, which needs local Docker and strix. Set strix_docker_ssh in ~/.permagent/config.yaml to scan on another host.'}
       >
         <span style={{ fontSize: textSize.caption, color: colors.text, fontFamily: font.mono }}>
-          {dockerSsh ?? 'this Mac'}
+          {hostError ?? (dockerSsh === undefined ? 'Reading…' : dockerSsh ?? 'this Mac')}
         </span>
       </Row>
     </Section>
@@ -127,40 +130,79 @@ export function GuardSweepSettings() {
 
 // ── The Watcher ─────────────────────────────────────────────────────────────
 
-/** Teachability keys: subjects to follow, subjects never to raise again. */
-export function WatcherTopicSettings() {
+function WatcherTopicsField({ configKey, testId, placeholder }: {
+  configKey: 'watcher_topics' | 'watcher_muted_subjects';
+  testId: string;
+  placeholder: string;
+}) {
   const { colors } = useTheme();
-  const [topics, setTopics] = useState('');
-  const [muted, setMuted] = useState('');
+  const [value, setValue] = useState('');
+  const [persisted, setPersisted] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busy = useRef(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
-    api.readConfig('watcher_topics')
-      .then(r => { if (active && Array.isArray(r)) setTopics((r as string[]).join(', ')); })
-      .catch(() => { /* unset — no topics taught yet */ });
-    api.readConfig('watcher_muted_subjects')
-      .then(r => { if (active && Array.isArray(r)) setMuted((r as string[]).join(', ')); })
-      .catch(() => { /* unset — nothing muted */ });
+    api.readConfig(configKey)
+      .then(raw => {
+        if (!active) return;
+        if (raw != null && (!Array.isArray(raw) || raw.some(item => typeof item !== 'string'))) {
+          throw new Error('Invalid list');
+        }
+        const text = Array.isArray(raw) ? raw.join(', ') : '';
+        setValue(text);
+        setPersisted(text);
+      })
+      .catch(() => { if (active) setError('Could not read this list.'); });
     return () => { active = false; };
-  }, []);
+  }, [configKey]);
 
-  const save = (key: 'watcher_topics' | 'watcher_muted_subjects', raw: string) => {
+  const save = async () => {
+    if (busy.current || persisted === null || value === persisted) return;
+    const list = value.split(',').map(item => item.trim()).filter(Boolean);
+    busy.current = true;
+    setSaving(true);
     setError(null);
-    const list = raw.split(',').map(s => s.trim()).filter(Boolean);
-    api.upsertConfig(key, list).catch(err => {
+    try {
+      await api.upsertConfig(configKey, list);
+      const text = list.join(', ');
+      setPersisted(text);
+      setValue(text);
+    } catch (err) {
       setError(`Couldn't save: ${err instanceof Error ? err.message : String(err)}`);
-    });
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
   };
 
+  return (
+    <div style={FIELD_LAYOUT}>
+      <TextField
+        value={value}
+        aria-label={configKey === 'watcher_topics' ? 'Topics to follow' : 'Muted subjects'}
+        disabled={persisted === null}
+        readOnly={saving}
+        data-testid={testId}
+        onChange={e => setValue(e.target.value)}
+        onBlur={save}
+        onKeyDown={e => { if (e.key === 'Enter') void save(); }}
+        placeholder={placeholder}
+        style={FIELD_LAYOUT}
+      />
+      {error && <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger }}>{error}</div>}
+    </div>
+  );
+}
+
+/** Teachability keys: subjects to follow, subjects never to raise again. */
+export function WatcherTopicSettings() {
   return (
     <Section
       title="Proactive nudges"
       sub="Reaches out at most about once a day with the one thing worth your attention. Teach it here: topics to follow, and subjects to never raise again."
     >
-      {error && (
-        <div style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error}</div>
-      )}
       <Details summary="How this works">
         News grounded in your active projects, or a memory thread that went quiet — at most one
         nudge a day, so it has to be genuinely worth your attention. Separately, it delivers the
@@ -169,26 +211,10 @@ export function WatcherTopicSettings() {
         needed.
       </Details>
       <Row label="Topics to follow" hint="Comma-separated. Treated as relevant by your say-so, alongside subjects inferred from your active projects.">
-        <TextField
-          value={topics}
-          data-testid="watcher-topics"
-          onChange={e => setTopics(e.target.value)}
-          onBlur={() => save('watcher_topics', topics)}
-          onKeyDown={e => { if (e.key === 'Enter') save('watcher_topics', topics); }}
-          placeholder="e.g. local-first software, prediction markets"
-          style={FIELD_LAYOUT}
-        />
+        <WatcherTopicsField configKey="watcher_topics" testId="watcher-topics" placeholder="e.g. local-first software, prediction markets" />
       </Row>
       <Row label="Muted subjects" hint="Comma-separated. The Watcher never nudges about these again.">
-        <TextField
-          value={muted}
-          data-testid="watcher-muted"
-          onChange={e => setMuted(e.target.value)}
-          onBlur={() => save('watcher_muted_subjects', muted)}
-          onKeyDown={e => { if (e.key === 'Enter') save('watcher_muted_subjects', muted); }}
-          placeholder="e.g. crypto prices"
-          style={FIELD_LAYOUT}
-        />
+        <WatcherTopicsField configKey="watcher_muted_subjects" testId="watcher-muted" placeholder="e.g. crypto prices" />
       </Row>
     </Section>
   );
@@ -223,138 +249,183 @@ export function nextRunText(sched: LibSchedule): string {
 }
 
 /** The nightly pass: when it runs, for how long, on which local model. */
-export function LibrarianScheduleSettings() {
+export function LibrarianScheduleSettings({ onScheduleSaved }: { onScheduleSaved?: () => void } = {}) {
   const { colors } = useTheme();
   const [schedule, setSchedule] = useState<LibSchedule | null>(null);
-  const [installed, setInstalled] = useState<string[]>([]);
+  const [installed, setInstalled] = useState<string[] | null>(null);
   const [running, setRunning] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const scheduleWrite = useRef(false);
+  const scheduleGeneration = useRef(0);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [runningNow, setRunningNow] = useState(false);
+  const [runNotice, setRunNotice] = useState<string | null>(null);
+  const [durationDraft, setDurationDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Entities the Librarian described but could not place with confidence — it
-  // needs the user to say who/what one of them is (librarian_entities.rs). No
-  // route exists yet to list or answer them individually (only this count),
-  // so the row can only say how many and point at the Brain view.
+  // Count pending context requests before the user opens the review list.
   const [reviewContext, setReviewContext] = useState(false);
   const [awaitingContext, setAwaitingContext] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
+    let statusGeneration = 0;
     const poll = () => {
-      api.getLibrarianSchedule().then(s => { if (active) setSchedule(s); }).catch(() => {});
+      const statusRequest = ++statusGeneration;
+      const statusCurrent = () => active && statusRequest === statusGeneration;
+      if (!scheduleWrite.current) {
+        const generation = ++scheduleGeneration.current;
+        api.getLibrarianSchedule()
+          .then(s => {
+            if (!active || generation !== scheduleGeneration.current) return;
+            setSchedule(s);
+            setScheduleError(null);
+          })
+          .catch(() => {
+            if (active && generation === scheduleGeneration.current) {
+              setScheduleError('Could not read the Librarian schedule.');
+            }
+          });
+      }
       api.getOllamaStatus()
         .then(s => {
-          if (!active) return;
-          setInstalled(s.installed.map(m => m.name));
-          setRunning(s.running.map(m => m.name));
+          if (!statusCurrent()) return;
+          setInstalled(s.reachable ? s.installed.map(m => m.name) : null);
+          setRunning(s.reachable ? s.running.map(m => m.name) : []);
         })
-        .catch(() => {});
+        .catch(() => { if (statusCurrent()) { setInstalled(null); setRunning([]); } });
       api.getLibrarianStatus()
-        .then(s => { if (active) setAwaitingContext(s.entities_awaiting_context ?? 0); })
-        .catch(() => {});
+        .then(s => { if (statusCurrent()) setAwaitingContext(s.entities_awaiting_context ?? 0); })
+        .catch(() => { if (statusCurrent()) setAwaitingContext(null); });
     };
     poll();
     const id = setInterval(poll, 8000);
     return () => { active = false; clearInterval(id); };
   }, []);
 
-  const modelState = (name: string): 'running' | 'installed' | 'missing' => {
+  const modelState = (name: string): 'running' | 'installed' | 'missing' | null => {
+    if (installed === null) return null;
     if (running.some(m => m === name || m.startsWith(name + ':'))) return 'running';
     if (installed.some(m => m === name || m.startsWith(name + ':'))) return 'installed';
     return 'missing';
   };
 
   const change = async (patch: Partial<LibSchedule>) => {
-    if (!schedule) return;
+    if (!schedule || scheduleWrite.current || scheduleError) return;
+    scheduleWrite.current = true;
+    ++scheduleGeneration.current;
     const prev = schedule;
     const next = { ...schedule, ...patch };
     setSchedule(next);
     setSaving(true);
     setError(null);
     try {
-      await api.setLibrarianSchedule(next);
+      const saved = await api.setLibrarianSchedule(next);
+      setSchedule(saved);
+      onScheduleSaved?.();
     } catch (err) {
       // Revert + surface: a swallowed catch left the panel showing a schedule
       // the daemon never persisted.
       setSchedule(prev);
       setError(`Couldn't save the Librarian schedule: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      scheduleWrite.current = false;
+      setSaving(false);
     }
-    setSaving(false);
   };
 
   const runNow = async () => {
     setRunningNow(true);
+    setRunNotice(null);
     setError(null);
-    let started = true;
     try {
-      await api.runLibrarianNow();
+      const result = await api.runLibrarianNow();
+      if (result.status === 'already_running') {
+        setRunNotice('The Librarian is already running.');
+        return false;
+      }
+      setRunNotice('Librarian run requested.');
+      return true;
     } catch (err) {
-      // Swallowed into `error`, so the Button contract needs the explicit
-      // `false` — a run that never started must not finish with a tick.
-      started = false;
       setError(`Couldn't start the Librarian: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    } finally {
+      setRunningNow(false);
     }
-    setRunningNow(false);
-    api.getOllamaStatus().then(s => setRunning(s.running.map(m => m.name))).catch(() => {});
-    return started;
   };
 
   if (!schedule) {
     return (
       <Section title="Schedule">
-        <div style={{ fontSize: textSize.caption, color: colors.textDim }}>Reading the schedule…</div>
+        <div style={{ fontSize: textSize.caption, color: colors.textDim }}>{scheduleError ?? 'Reading the schedule…'}</div>
       </Section>
     );
   }
 
+  const currentModelState = modelState(schedule.model);
+  const scheduleUnavailable = saving || !!scheduleError;
   return (
     <Section title="Schedule" sub="When the nightly pass runs, how long the model stays warm, and which local model it uses.">
       {error && (
-        <div style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error}</div>
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error}</div>
       )}
+      {scheduleError && <div role="alert" style={{ color: colors.danger }}>{scheduleError} Showing the last known schedule.</div>}
       <Row label="Enabled" hint="Run the Librarian on a daily schedule to describe memories.">
-        <Toggle on={schedule.enabled} onChange={v => change({ enabled: v })} label="Nightly librarian pass" />
+        <Toggle disabled={scheduleUnavailable} on={schedule.enabled} onChange={v => change({ enabled: v })} label="Nightly librarian pass" />
       </Row>
       {schedule.enabled && (
         <>
           <Row label="Start time" hint="Daily start time (24h). The Librarian model will warm-load at this time.">
             <TextField
+              disabled={scheduleUnavailable}
               type="time"
               aria-label="Start time"
               value={schedule.start_time}
-              onChange={e => change({ start_time: e.target.value })}
+              onChange={e => { if (e.target.validity.valid && e.target.value) void change({ start_time: e.target.value }); }}
               style={{ minWidth: 120 }}
             />
           </Row>
           <Row label="Duration" hint="How long to keep the model loaded (minutes).">
             <TextField
+              disabled={scheduleUnavailable}
               type="number"
               aria-label="Duration"
               min={15}
               max={720}
-              value={schedule.duration_minutes}
-              onChange={e => change({ duration_minutes: Math.max(15, Math.min(720, parseInt(e.target.value) || 15)) })}
+              value={durationDraft ?? schedule.duration_minutes}
+              onChange={e => setDurationDraft(e.target.value)}
+              onBlur={() => {
+                if (durationDraft === null) return;
+                setDurationDraft(null);
+                const minutes = Number(durationDraft);
+                if (Number.isInteger(minutes) && minutes >= 15 && minutes <= 720) {
+                  if (minutes !== schedule.duration_minutes) void change({ duration_minutes: minutes });
+                } else {
+                  setError('Duration must be between 15 and 720 minutes.');
+                }
+              }}
+              onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
               style={{ minWidth: 100 }}
             />
             <span style={{ fontSize: textSize.micro, color: colors.textDim, marginLeft: space.sm }}>min</span>
           </Row>
-          <Row label="Model" hint="Ollama model used by the Librarian. Installed models only.">
+          <Row label="Model" hint="Model name used by the Librarian. Choices and status come from this daemon’s Ollama connection. A batch can run on another configured inference host.">
             <span style={{ fontSize: textSize.small, color: colors.text, display: 'flex', alignItems: 'center', gap: space.md }}>
               <Select
                 wrapperStyle={{ minWidth: 160 }}
+                disabled={scheduleUnavailable || installed === null}
                 value={schedule.model}
                 onChange={e => change({ model: e.target.value })}
               >
-                {!installed.includes(schedule.model) && (
-                  <option value={schedule.model}>{schedule.model} (not installed)</option>
+                {!installed?.includes(schedule.model) && (
+                  <option value={schedule.model}>{schedule.model}</option>
                 )}
-                {installed.map(name => <option key={name} value={name}>{name}</option>)}
+                {installed?.map(name => <option key={name} value={name}>{name}</option>)}
               </Select>
-              <ModelStateBadge state={modelState(schedule.model)} />
+              {currentModelState ? <ModelStateBadge state={currentModelState} /> : <span>Model status unavailable</span>}
             </span>
           </Row>
           <Row label="Nightly pruning" hint="Let the Librarian retire stale, low-signal memories during its window.">
-            <Toggle on={schedule.pruning_enabled ?? false} onChange={v => change({ pruning_enabled: v })} />
+            <Toggle disabled={scheduleUnavailable} on={schedule.pruning_enabled ?? false} onChange={v => change({ pruning_enabled: v })} />
           </Row>
           <Row label="Next run" hint={nextRunText(schedule)}>
             <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>{nextRunText(schedule)}</span>
@@ -375,11 +446,11 @@ export function LibrarianScheduleSettings() {
         <Button colors={colors} size="regular" onClick={() => setReviewContext(v => !v)}>{reviewContext ? 'Hide requests' : 'Review requests'}</Button>
       </Row>
       {reviewContext && <LibrarianAwaiting onCount={setAwaitingContext} />}
-      <Row label="Run now" hint="Manually warm-load the model and trigger a Librarian run.">
+      <Row label="Run now" hint="Ask the daemon to start a batch using the configured inference route.">
         <Button size="large"
           colors={colors}
           onClick={runNow}
-          disabled={runningNow || modelState(schedule.model) === 'missing'}
+          disabled={runningNow || scheduleUnavailable}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-fg': runningNow ? colors.textDim : colors.accentText,
@@ -391,9 +462,10 @@ export function LibrarianScheduleSettings() {
             fontFamily: font.body,
           } as CSSProperties}
         >
-          {runningNow ? 'Warming...' : 'Run Librarian now'}
+          {runningNow ? 'Requesting…' : 'Run Librarian now'}
         </Button>
       </Row>
+      {runNotice && <div role="status" style={{ fontSize: textSize.caption, color: colors.textMuted }}>{runNotice}</div>}
       {saving && <div style={{ fontSize: textSize.micro, color: colors.textDim, textAlign: 'right', padding: '4px 0' }}>Saving...</div>}
     </Section>
   );
@@ -457,6 +529,7 @@ function seatedSeats(members: CouncilMembers): CouncilSeat[] {
 export function CouncilSeatSettings() {
   const { colors } = useTheme();
   const [members, setMembers] = useState<CouncilMembers | null>(null);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -468,7 +541,8 @@ export function CouncilSeatSettings() {
   }, []);
 
   const toggle = (provider: string, seated: boolean) => {
-    if (!members) return;
+    if (!members || saving) return;
+    setSaving(true);
     const prev = members;
     const exclude = seated
       ? members.exclude.filter(p => p.toLowerCase() !== provider.toLowerCase())
@@ -485,7 +559,8 @@ export function CouncilSeatSettings() {
       .catch(err => {
         setMembers(prev);
         setError(`Couldn't save seats: ${err instanceof Error ? err.message : String(err)}`);
-      });
+      })
+      .finally(() => setSaving(false));
   };
 
   const seats = members ? seatedSeats(members) : [];
@@ -519,7 +594,7 @@ export function CouncilSeatSettings() {
               fontSize: textSize.small, color: colors.text, cursor: 'pointer',
             }}
           >
-            <input type="checkbox" checked={on} onChange={e => toggle(seat.provider, e.target.checked)} />
+            <input type="checkbox" disabled={saving} checked={on} onChange={e => toggle(seat.provider, e.target.checked)} />
             <span style={{ flex: 1 }}>
               {seat.display_name}
               <span style={{ color: colors.textDim, marginLeft: space.md, fontFamily: font.body, fontSize: textSize.micro }}>
@@ -534,10 +609,10 @@ export function CouncilSeatSettings() {
 }
 
 /** The block for one agent, or nothing when that agent has no extra settings. */
-export function AgentSettingsBlock({ agentId }: { agentId: string }) {
+export function AgentSettingsBlock({ agentId, onScheduleSaved }: { agentId: string; onScheduleSaved?: () => void }) {
   if (agentId === 'strix') return <GuardSweepSettings />;
   if (agentId === 'watcher') return <WatcherTopicSettings />;
-  if (agentId === 'librarian') return <LibrarianScheduleSettings />;
+  if (agentId === 'librarian') return <LibrarianScheduleSettings onScheduleSaved={onScheduleSaved} />;
   if (agentId === 'council') return <CouncilSeatSettings />;
   if (agentId === 'concierge') return <ConciergePrecondition />;
   return null;

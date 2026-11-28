@@ -435,6 +435,8 @@ type DetailTarget =
 // Main AutomateView — single scrollable page with semantic sections
 // ═══════════════════════════════════════════════════════════════════════
 
+type AutomationDraft = { scheduleId: string; title: string; task: string };
+
 export function AutomateView() {
   const workspaceVisible = useWorkspaceVisible();
   const workspaceVisibleRef = useRef(workspaceVisible);
@@ -445,7 +447,9 @@ export function AutomateView() {
   const [sessions, setSessions] = useState<Map<string, SessionInfo[]>>(new Map());
   const [extensions, setExtensions] = useState<ExtensionInfo[]>([]);
   const [extensionsError, setExtensionsError] = useState<string | null>(null);
-  const [showModal, setShowModal] = useState(false);
+  const [editor, setEditor] = useState<{ draft?: AutomationDraft } | null>(null);
+  const [automationDrafts, setAutomationDrafts] = useState<AutomationDraft[]>([]);
+  const [automationDraftsError, setAutomationDraftsError] = useState(false);
   const [completionToast, setCompletionToast] = useState<{ name: string; jobId: string } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [jobsLoading, setJobsLoading] = useState(true);
@@ -475,6 +479,7 @@ export function AutomateView() {
   /** The page's own scroller — SectionNav reads/drives it (A5). */
   const scrollRootRef = useRef<HTMLDivElement>(null);
   const jobsRequestGeneration = useRef(0);
+  const draftRequestGeneration = useRef(0);
   const sessionsRequestGeneration = useRef(0);
   const { colors } = useTheme();
 
@@ -534,6 +539,20 @@ export function AutomateView() {
     } finally {
       if (generation !== jobsRequestGeneration.current) return;
       setJobsLoading(false);
+    }
+  }, []);
+
+  const fetchAutomationDrafts = useCallback(async () => {
+    const generation = ++draftRequestGeneration.current;
+    try {
+      const drafts = await apiFetch<AutomationDraft[]>('/api/decisions/automation-drafts');
+      if (generation !== draftRequestGeneration.current) return;
+      setAutomationDrafts(Array.isArray(drafts) ? drafts : []);
+      setAutomationDraftsError(false);
+    } catch (error) {
+      if (generation !== draftRequestGeneration.current) return;
+      const status = (error as { status?: number }).status;
+      setAutomationDraftsError(status !== 404);
     }
   }, []);
 
@@ -608,17 +627,20 @@ export function AutomateView() {
   useEffect(() => {
     if (!workspaceVisible) {
       ++jobsRequestGeneration.current;
+      ++draftRequestGeneration.current;
       ++sessionsRequestGeneration.current;
       ++healthRequestGeneration.current;
       return;
     }
     fetchJobs();
+    fetchAutomationDrafts();
     fetchAllSessions();
     fetchHealth();
-  }, [workspaceVisible, fetchJobs, fetchAllSessions, fetchHealth]);
+  }, [workspaceVisible, fetchJobs, fetchAutomationDrafts, fetchAllSessions, fetchHealth]);
 
   useEffect(() => () => {
     ++jobsRequestGeneration.current;
+    ++draftRequestGeneration.current;
     ++sessionsRequestGeneration.current;
     ++healthRequestGeneration.current;
     mountedRef.current = false;
@@ -632,14 +654,16 @@ export function AutomateView() {
   const onScheduleEvent = useCallback(() => {
     if (!workspaceVisibleRef.current) return;
     fetchJobs();
+    fetchAutomationDrafts();
     fetchAllSessions();
     fetchHealth();
-  }, [fetchJobs, fetchAllSessions, fetchHealth]);
+  }, [fetchJobs, fetchAutomationDrafts, fetchAllSessions, fetchHealth]);
   useScheduleEvents(onScheduleEvent);
 
   // Backstop only — see `SCHEDULE_LIST_POLL_MS`. Skips entirely while the
   // tab is hidden (`usePollWhenVisible`), and stops on unmount.
   usePollWhenVisible(fetchJobs, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
+  usePollWhenVisible(fetchAutomationDrafts, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
   usePollWhenVisible(fetchAllSessions, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
   usePollWhenVisible(fetchHealth, SCHEDULE_LIST_POLL_MS, workspaceVisible, false);
 
@@ -855,7 +879,8 @@ export function AutomateView() {
   // ── Truly-empty check ──
   // Only "truly empty" once loads have settled with no error — otherwise the
   // invitation would flash over a loading state or hide a failed fetch.
-  const trulyEmpty = jobs.length === 0 && skills.length === 0 && proposals.length === 0
+  const draftsToReview = automationDrafts.filter(draft => !jobs.some(job => job.id === draft.scheduleId));
+  const trulyEmpty = draftsToReview.length === 0 && jobs.length === 0 && skills.length === 0 && proposals.length === 0
     && !skillsLoading && !jobsLoading && !jobsError;
 
 
@@ -902,7 +927,7 @@ export function AutomateView() {
             <Button size="regular"
               colors={colors}
               variant="primary"
-              onClick={() => setShowModal(true)}
+              onClick={() => setEditor({})}
               style={{
                 '--pa-btn-radius': `${radius.md}px`,
                 fontFamily: font.body,
@@ -1018,7 +1043,7 @@ export function AutomateView() {
               <Button
                 colors={colors}
                 variant="primary"
-                onClick={() => setShowModal(true)}
+                onClick={() => setEditor({})}
                 size="large"
                 style={{ fontFamily: font.body }}
               >Schedule a task</Button>
@@ -1106,6 +1131,19 @@ export function AutomateView() {
             "Recipe" is the internal type's name — `RecipeCard`, the
             `kind: 'recipe'` detail tag — and it stays there.) */}
         <div id="automate-view-automations" hidden={area !== 'automations'}>
+        {(draftsToReview.length > 0 || automationDraftsError) && (
+          <Section title="Approved drafts" count={draftsToReview.length} id="automation-drafts">
+            {automationDraftsError && <StateBlock tone="error" title="Couldn't load approved drafts." onRetry={fetchAutomationDrafts} compact />}
+            {draftsToReview.map(draft => (
+              <div key={draft.scheduleId} style={{ padding: space.lg, borderBottom: `1px solid ${colors.border}` }}>
+                <div style={{ fontSize: textSize.small, color: colors.text, marginBottom: space.sm }}>{draft.title}</div>
+                <Button colors={colors} variant="ghost" size="small" onClick={() => setEditor({ draft })}>
+                  Review and schedule
+                </Button>
+              </div>
+            ))}
+          </Section>
+        )}
         {!trulyEmpty && (
           <Section title={AUTOMATION.title} count={filteredJobs.length} id="automations">
             {jobsLoading && jobs.length === 0 ? (
@@ -1279,7 +1317,14 @@ export function AutomateView() {
           actionStates={actionStates} onActionDone={handleActionDone} />
       )}
 
-      {showModal && <NewAutomationModal onClose={() => setShowModal(false)} onCreated={() => { setShowModal(false); fetchJobs(); }} />}
+      {editor && <NewAutomationModal draft={editor.draft} onClose={() => setEditor(null)} onCreated={() => {
+        if (editor.draft) {
+          setAutomationDrafts(drafts => drafts.filter(draft => draft.scheduleId !== editor.draft?.scheduleId));
+          fetchAutomationDrafts();
+        }
+        setEditor(null);
+        fetchJobs();
+      }} />}
     </GlassView>
   );
 }
@@ -2755,18 +2800,19 @@ finding, loading, onAction, onRecheck }: { finding: Finding; loading: boolean; o
 // ═══════════════════════════════════════════════════════════════════════
 
 function NewAutomationModal({
-onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  draft, onClose, onCreated,
+}: { draft?: AutomationDraft; onClose: () => void; onCreated: () => void }) {
   const { colors } = useTheme();
   const fieldId = useId();
   const pushOverlay = useCommandCenter(s => s.pushBrowserOverlay);
   const popOverlay = useCommandCenter(s => s.popBrowserOverlay);
   useEffect(() => { pushOverlay(); return () => { popOverlay(); }; }, [pushOverlay, popOverlay]);
 
-  const [name, setName] = useState('');
-  const [prompt, setPrompt] = useState('');
+  const [name, setName] = useState(draft?.title ?? '');
+  const [prompt, setPrompt] = useState(draft?.task ?? '');
   // 'cron' (recurring) is the default so nothing about the existing flow changes.
   const [kind, setKind] = useState<'cron' | 'once' | 'interval'>('cron');
-  const [selectedPreset, setSelectedPreset] = useState(0);
+  const [selectedPreset, setSelectedPreset] = useState(draft ? -1 : 0);
   const [customCron, setCustomCron] = useState('');
   const [atLocal, setAtLocal] = useState('');
   const [intervalValue, setIntervalValue] = useState('1');
@@ -2774,7 +2820,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [tz, setTz] = useState('');
   const [maxRetries, setMaxRetries] = useState('0');
 
-  const cron = selectedPreset < CRON_PRESETS.length - 1 ? CRON_PRESETS[selectedPreset].cron : customCron;
+  const cron = selectedPreset < 0 ? '' : selectedPreset === CRON_PRESETS.length - 1 ? customCron : CRON_PRESETS[selectedPreset].cron;
   const unitSecs: Record<typeof intervalUnit, number> = { minutes: 60, hours: 3600, days: 86400 };
   const everySeconds = Math.max(0, Math.round(Number(intervalValue) || 0)) * unitSecs[intervalUnit];
 
@@ -2787,7 +2833,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
     if (!name.trim() || !prompt.trim()) throw new Error('a name and a task are both required.');
     const recipe = { version: '1.0.0', title: name.trim(), description: prompt.trim().slice(0, 120), prompt: prompt.trim() };
     const body: Record<string, unknown> = {
-      id: name.trim().replace(/\s+/g, '-').toLowerCase(),
+      id: draft?.scheduleId ?? name.trim().replace(/\s+/g, '-').toLowerCase(),
       recipe,
       max_retries: Math.max(0, Math.round(Number(maxRetries) || 0)),
     };
@@ -2804,7 +2850,13 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
       if (everySeconds < 1) throw new Error('enter an interval of at least a minute.');
       body.every_seconds = everySeconds;
     }
-    await apiFetch<unknown>('/schedule/create', { method: 'POST', body: JSON.stringify(body) });
+    try {
+      await apiFetch<unknown>('/schedule/create', { method: 'POST', body: JSON.stringify(body) });
+    } catch (error) {
+      if (!draft || (error as { status?: number }).status !== 409) throw error;
+      const { jobs } = await apiFetch<{ jobs: ScheduledJob[] }>('/schedule/list');
+      if (!jobs.some(job => job.id === draft.scheduleId)) throw error;
+    }
     onCreated();
   };
 

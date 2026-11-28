@@ -36,10 +36,12 @@ pub struct DraftedProposal {
 /// must suppress re-origination (no token spent). Novel or positively-resolved
 /// observations are not pruned.
 pub async fn is_pruned(pool: &Pool<Sqlite>, normalized: &str) -> bool {
-    match recognition::seen_observation(pool, normalized).await {
-        Some(seen) => seen.was_bounced(),
-        None => false,
+    if recognition::seen_observation(pool, normalized).await.is_some_and(|s| s.was_bounced()) {
+        return true;
     }
+    let key = crate::initiative::command_counter::decline_key(normalized);
+    key != normalized
+        && recognition::seen_observation(pool, &key).await.is_some_and(|s| s.was_bounced())
 }
 
 /// Deterministic zero-token proposal. The guaranteed floor and the fallback when
@@ -155,6 +157,17 @@ mod tests {
             count: 4,
             exemplars: vec!["npm run build".into()],
         }
+    }
+
+    #[tokio::test]
+    async fn declined_display_variants_preserve_different_commands_and_operands() {
+        let pool = test_pool().await;
+        recognition::mark_observation_bounced(&pool, "git status --short").await;
+        assert!(is_pruned(&pool, "git status").await);
+        assert!(is_pruned(&pool, "git status --porcelain").await);
+        assert!(!is_pruned(&pool, "git status -- --short").await);
+        assert!(!is_pruned(&pool, "git status && git pull").await);
+        assert!(!is_pruned(&pool, "git diff --shortstat").await);
     }
 
     #[test]

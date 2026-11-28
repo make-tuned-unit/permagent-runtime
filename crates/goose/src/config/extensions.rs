@@ -77,7 +77,8 @@ fn get_extensions_map_with_config(config: &Config) -> IndexMap<String, Extension
     extensions_map
 }
 
-fn get_extensions_map() -> IndexMap<String, ExtensionEntry> {
+/// Configured extensions keyed by their stored names, read as one snapshot.
+pub fn get_extensions_map() -> IndexMap<String, ExtensionEntry> {
     get_extensions_map_with_config(Config::global())
 }
 

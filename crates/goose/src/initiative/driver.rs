@@ -37,7 +37,7 @@ use crate::events::activity::{ActivityEvent, ActivityEventType};
 use crate::events::{self, PermagentEventType};
 use crate::initiative::command_counter::{CommandCounter, CommandPattern};
 use crate::initiative::emit::{InitiativeOutcome, InitiativeSurface};
-use crate::initiative::gate::{evaluate, GateConfig, GateDecision, GateInputs};
+use crate::initiative::gate::{evaluate, GateConfig, GateDecision, GateInputs, SkipReason};
 use crate::initiative::tick::{run_initiative_tick, TickOutcome};
 use crate::projects::PERSONAL_PROJECT_ID;
 use crate::providers::base::Provider;
@@ -206,6 +206,15 @@ async fn run_driver(pool: Pool<Sqlite>, tick_secs: u64) {
     tracing::info!(target: "initiative", "initiative driver stopped (event bus closed)");
 }
 
+/// A pending proposal still needs this activity delta on the next tick.
+fn consumed_activity(
+    prev: Option<DateTime<Utc>>,
+    latest: Option<DateTime<Utc>>,
+    pending: Option<&CommandPattern>,
+) -> Option<DateTime<Utc>> {
+    latest.filter(|ts| pending.is_none() && Some(*ts) > prev)
+}
+
 /// One enabled session: subscribe to the event bus, observe + tick until the
 /// flag is flipped off (checked on every tick) or the bus closes. Everything
 /// in-memory (receiver, counter, held pattern, live timestamps) lives and dies
@@ -283,6 +292,9 @@ async fn run_enabled_session(
                 };
                 match run_initiative_tick(pool, PERSONAL_PROJECT_ID, &inputs, cfg, provider.as_ref(), surface).await {
                     Ok(TickOutcome::Skipped(reason)) => {
+                        if reason == SkipReason::CredentialBearingPattern {
+                            pending_pattern = None;
+                        }
                         tracing::trace!(target: "initiative", ?reason, "tick skipped at Tier 0");
                     }
                     Ok(TickOutcome::Pruned) => {
@@ -329,15 +341,49 @@ async fn run_enabled_session(
                         .await;
                     }
                 }
-                // Advance the delta cursor to what this tick observed (W2
-                // contract); persist only on change to avoid idle config writes.
-                if prev_tick_activity_at != last_activity_at {
-                    prev_tick_activity_at = last_activity_at;
-                    if let Some(ts) = last_activity_at {
-                        store_cursor(PREV_TICK_ACTIVITY_KEY, ts);
-                    }
+                // Quiet, cooldown, and a transient write failure can all leave
+                // a candidate pending. Keep its delta until it is consumed.
+                if let Some(ts) = consumed_activity(
+                    prev_tick_activity_at, last_activity_at, pending_pattern.as_ref(),
+                ) {
+                    prev_tick_activity_at = Some(ts);
+                    store_cursor(PREV_TICK_ACTIVITY_KEY, ts);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_candidate_keeps_its_delta_until_the_quiet_tick() {
+        let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let pattern = CommandPattern {
+            normalized: "cargo fmt".into(),
+            count: 3,
+            exemplars: vec!["cargo fmt".into()],
+        };
+        let mut inputs = GateInputs {
+            now,
+            last_activity_at: Some(now),
+            prev_tick_activity_at: None,
+            last_engagement_at: Some(now),
+            last_proposal_at: None,
+            pattern: Some(pattern.clone()),
+        };
+        let cfg = GateConfig::default();
+        assert_eq!(
+            evaluate(&inputs, &cfg),
+            GateDecision::Skip(SkipReason::UserEngaged)
+        );
+        assert_eq!(consumed_activity(None, Some(now), Some(&pattern)), None);
+
+        inputs.now += chrono::Duration::seconds(cfg.quiet_secs);
+        assert_eq!(evaluate(&inputs, &cfg), GateDecision::Proceed(pattern));
+        assert_eq!(consumed_activity(None, Some(now), None), Some(now));
+        assert_eq!(consumed_activity(Some(now), None, None), None);
     }
 }

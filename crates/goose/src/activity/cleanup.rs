@@ -116,6 +116,8 @@ pub struct ForgetPassReport {
     pub forgotten: Vec<String>,
     /// Of those, how many failed their post-delete verification probe.
     pub residual: usize,
+    /// Keys whose storage operation failed.
+    pub failed: usize,
     /// Keys the budget did not reach. They stay put for the next pass.
     pub remaining: usize,
     pub elapsed: std::time::Duration,
@@ -162,6 +164,7 @@ pub fn forget_memories(
     let mut report = ForgetPassReport {
         forgotten: Vec::new(),
         residual: 0,
+        failed: 0,
         remaining: keys.len(),
         elapsed: std::time::Duration::ZERO,
     };
@@ -203,6 +206,7 @@ pub fn forget_memories(
                 report.forgotten.push(key.clone());
             }
             Err(e) => {
+                report.failed += 1;
                 warn!(
                     target: "permagent::cleanup",
                     pass,

@@ -220,8 +220,8 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // Echo / the Watcher (#672): gentle, rare proactive nudges from the hub.
     crate::proactive::spawn(app_state.clone());
 
-    // Watcher project insights (2026-07-28): 1-2 grounded observations a day
-    // per project, silently placed on the project Overview card.
+    // Watcher project insights: one grounded observation per UTC day across
+    // the portfolio, placed on the relevant project's Overview card.
     crate::watcher_insights::spawn(app_state.clone());
     // Pull web analytics from each project's own site relay (outbound only —
     // the daemon is never reachable from the internet).

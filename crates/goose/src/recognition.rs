@@ -408,7 +408,8 @@ pub async fn write_back_decision_outcome(pool: &Pool<Sqlite>, goal_id: &str, app
 /// observation. Called when a user declines an automation proposal on the
 /// Decision Inbox. Best-effort — failures are logged, never propagated.
 pub async fn mark_observation_bounced(pool: &Pool<Sqlite>, normalized: &str) {
-    mark_observation_bounced_in_lane(pool, INITIATIVE_LANE, normalized).await
+    let key = crate::initiative::command_counter::decline_key(normalized);
+    mark_observation_bounced_in_lane(pool, INITIATIVE_LANE, &key).await
 }
 
 /// The lane the Initiative layer's declines are recorded under — the original

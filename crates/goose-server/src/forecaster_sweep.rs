@@ -99,18 +99,20 @@ where
 {
     let report = collect_due(pool, fetcher, knobs, now).await;
     let collection = collection_outcome(&report);
-    if report.collected == 0 && report.errors.is_empty() {
+    if report.considered == 0 {
         // Most passes find nothing due. A log line per tick would bury the
         // ones that actually collected something.
         return record_tick(pool, None, collection).await;
     }
-    tracing::info!(
-        target: "permagentd::forecaster",
-        considered = report.considered,
-        collected = report.collected,
-        points = report.points_added,
-        "market collection pass"
-    );
+    if report.collected > 0 {
+        tracing::info!(
+            target: "permagentd::forecaster",
+            considered = report.considered,
+            collected = report.collected,
+            points = report.points_added,
+            "market collection pass"
+        );
+    }
     for error in &report.errors {
         tracing::warn!(target: "permagentd::forecaster", "collection error: {error}");
     }
@@ -328,7 +330,31 @@ pub async fn forecast_due(
     // is ONE batch rather than one round trip per series.
     let mut work: Vec<(permagent::forecaster::Series, Vec<f64>, usize)> = Vec::new();
     for s in series {
-        let points = store::load_points(pool, &s.id).await.unwrap_or_default();
+        // A previous collection may be ready after a restart or a failed forecast.
+        // Only repeat the work when a newer collection has arrived.
+        let current = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM forecaster_forecasts
+             WHERE series_id = ? AND julianday(made_at) >= julianday(?))",
+        )
+        .bind(&s.id)
+        .bind(&s.last_collected_at)
+        .fetch_one(pool)
+        .await;
+        match current {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => {
+                report.errors.push(format!("{}: {error}", s.label));
+                continue;
+            }
+        }
+        let points = match store::load_points(pool, &s.id).await {
+            Ok(points) => points,
+            Err(error) => {
+                report.errors.push(format!("{}: {error}", s.label));
+                continue;
+            }
+        };
         if !matches!(
             store::verdict_for(&s, points.len(), now),
             store::Verdict::Forecastable
@@ -569,6 +595,36 @@ mod tests {
         assert_eq!(ok, Some(HealthOutcome::Produced { artifact: "forecasts" }));
         let rows = health::load_all(&pool).await;
         assert_eq!(rows[FORECASTER_AGENT_ID].last_artifact.as_deref(), Some("forecasts"));
+    }
+
+    #[tokio::test]
+    async fn fresh_unforecast_collection_is_delivered_once_without_refetching() {
+        use permagent::forecaster::remote::RemoteConfig;
+        let pool = pool().await;
+        let knobs = Knobs::default();
+        approved_npm_series(&pool, &knobs).await;
+        let series = store::active_series(&pool).await.unwrap().remove(0);
+        let now = at(2026, 11, 20, 10);
+        let points = (0..200).map(|i| store::Point {
+            ts: (now.date_naive() - chrono::Duration::days(200 - i)).to_string(),
+            value: 10.0 + (i % 7) as f64,
+        }).collect::<Vec<_>>();
+        store::append_points(&pool, &series.id, &points).await.unwrap();
+        store::mark_collected(&pool, &series.id, None, now.to_utc()).await.unwrap();
+        let remote = RemoteConfig { enabled: false, ..Default::default() };
+        let fetcher = FixtureFetcher::new([]);
+        for minute in [1, 2] {
+            let t = now + chrono::Duration::minutes(minute);
+            let result = tick(&pool, &fetcher, &knobs, t, || forecast_due(&pool, &remote, t.to_utc())).await;
+            if minute == 1 {
+                assert_eq!(result, Some(HealthOutcome::Produced { artifact: "forecasts" }));
+            } else {
+                assert_eq!(result, Some(HealthOutcome::NothingDue));
+            }
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM forecaster_forecasts WHERE series_id = ?")
+            .bind(&series.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

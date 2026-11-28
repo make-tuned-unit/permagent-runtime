@@ -3,9 +3,8 @@
 //!
 //! It mirrors the initiative driver ([`crate::initiative::driver`]): a plain
 //! Rust interval loop (NOT a scheduler recipe — that would spend agent tokens
-//! per run), a cheap LOCAL distiller with graceful degrade, and an in-memory
-//! per-project signature cache so an unchanged decision set is not re-distilled
-//! every pass (cold start re-accumulates; idempotent keys make that harmless).
+//! per run), a cheap LOCAL distiller with graceful degrade, and durable per-project
+//! checkpoints so an unchanged decision set is not re-distilled after a restart.
 //! Like the Librarian it runs in the background, non-blocking, and never
 //! crashes the daemon: every failure is logged and swallowed.
 //!
@@ -109,12 +108,6 @@ pub fn spawn(pool: Pool<Sqlite>) {
 async fn run_worker(pool: Pool<Sqlite>, tick_secs: u64) {
     let mut interval = tokio::time::interval(Duration::from_secs(tick_secs));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Per-project signature of the last-synthesized decision set: skip a project
-    // whose decisions are unchanged since the previous pass. In-memory only — a
-    // cold start re-accumulates and re-distills once (idempotent keys make that
-    // a no-op write).
-    let mut last_sig: HashMap<String, u64> = HashMap::new();
-
     loop {
         interval.tick().await;
         // Re-read the flag every tick: off ⇒ byte-for-byte inert.
@@ -126,8 +119,9 @@ async fn run_worker(pool: Pool<Sqlite>, tick_secs: u64) {
             tracing::debug!(target: "playbook", "no Brain available — skipping synthesis pass");
             continue;
         };
-        if let Err(e) = run_pass(&pool, &brain, &mut last_sig).await {
+        if let Err(e) = run_pass(&pool, &brain).await {
             tracing::warn!(target: "playbook", "synthesis pass failed: {e}");
+            crate::agent_health::record(&pool, super::PLAYBOOK_FEATURE_ID, HealthOutcome::Failed { class: classify_error(&e.to_string()) }).await;
         }
     }
 }
@@ -138,7 +132,6 @@ async fn run_worker(pool: Pool<Sqlite>, tick_secs: u64) {
 async fn run_pass(
     pool: &Pool<Sqlite>,
     brain: &SafeBrain,
-    last_sig: &mut HashMap<String, u64>,
 ) -> anyhow::Result<()> {
     let history = crate::decisions::decision_history(pool, DECISION_SCAN_LIMIT, None)
         .await
@@ -152,11 +145,13 @@ async fn run_pass(
 
     // Any project with enough decisions AND fresh signal is a candidate; only
     // pay for a distiller if at least one candidate exists.
-    let has_candidate = groups.iter().any(|(key, decisions)| {
-        decisions.len() >= MIN_DECISIONS_FOR_SYNTHESIS
-            && last_sig.get(key) != Some(&project_signature(decisions))
-    });
-    if !has_candidate {
+    let checkpoints = load_checkpoints(pool).await?;
+    let candidates: Vec<_> = groups.into_iter().filter_map(|(key, decisions)| {
+        let sig = project_signature(&decisions);
+        (decisions.len() >= MIN_DECISIONS_FOR_SYNTHESIS && checkpoints.get(&key) != Some(&sig))
+            .then_some((key, decisions, sig))
+    }).collect();
+    if candidates.is_empty() {
         crate::agent_health::record(pool, super::PLAYBOOK_FEATURE_ID, HealthOutcome::NothingDue)
             .await;
         return Ok(());
@@ -184,14 +179,7 @@ async fn run_pass(
     let mut failed: Option<ErrorClass> = None;
     let mut stored_total = 0usize;
 
-    for (project_key, decisions) in groups {
-        if decisions.len() < MIN_DECISIONS_FOR_SYNTHESIS {
-            continue;
-        }
-        let sig = project_signature(&decisions);
-        if last_sig.get(&project_key) == Some(&sig) {
-            continue; // unchanged since last pass
-        }
+    for (project_key, decisions, sig) in candidates {
         let slug = resolve_slug(pool, &project_key).await;
         match synthesize_project(brain, &provider, &slug, &decisions, sig).await {
             Ok(n) => {
@@ -204,7 +192,7 @@ async fn run_pass(
                 stored_total += n;
                 // Only mark clean once the pass for this project completed, so a
                 // failed pass retries next tick.
-                last_sig.insert(project_key, sig);
+                save_checkpoint(pool, &project_key, sig).await?;
             }
             Err(e) => {
                 tracing::warn!(target: "playbook", project = %slug, "synthesis failed: {e}");
@@ -218,6 +206,22 @@ async fn run_pass(
         pass_outcome(failed, stored_total),
     )
     .await;
+    Ok(())
+}
+
+async fn load_checkpoints(pool: &Pool<Sqlite>) -> Result<HashMap<String, u64>, sqlx::Error> {
+    // Owned by the opt-in worker. Older databases acquire it on first use.
+    sqlx::query("CREATE TABLE IF NOT EXISTS playbook_checkpoints (project_key TEXT PRIMARY KEY, signature INTEGER NOT NULL)")
+        .execute(pool).await?;
+    let rows = sqlx::query_as::<_, (String, i64)>("SELECT project_key, signature FROM playbook_checkpoints")
+        .fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|(key, bits)| (key, bits as u64)).collect())
+}
+
+async fn save_checkpoint(pool: &Pool<Sqlite>, project_key: &str, signature: u64) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO playbook_checkpoints(project_key, signature) VALUES(?, ?)
+                 ON CONFLICT(project_key) DO UPDATE SET signature = excluded.signature")
+        .bind(project_key).bind(signature as i64).execute(pool).await?;
     Ok(())
 }
 
@@ -263,7 +267,7 @@ async fn synthesize_project(
         false,
     )
     .await?;
-    let hints = parse_hints(&response.as_concat_text(), &refs);
+    let hints = parse_hints(&response.as_concat_text(), &refs)?;
 
     // Every hint this pass stores shares one episode (R45): they were distilled
     // together, from one decision set, in one call — the signature makes that id
@@ -279,10 +283,8 @@ async fn synthesize_project(
             provenance: &h.provenance,
             episode_id: &episode_id,
         };
-        match super::ingest_playbook_hint(brain, &entry).await {
-            Ok(_) => stored += 1,
-            Err(e) => tracing::warn!(target: "playbook", "failed to store hint: {e}"),
-        }
+        super::ingest_playbook_hint(brain, &entry).await?;
+        stored += 1;
     }
     Ok(stored)
 }
@@ -388,18 +390,10 @@ struct ParsedHint {
     provenance: Vec<String>,
 }
 
-/// Parse the distiller's output into grounded hints. Resilient: tolerates
-/// markdown fences / surrounding prose (takes the outermost `[ … ]`), silently
-/// yields nothing on unparseable output, drops empty/over-long hints, and — the
-/// grounding invariant — drops any hint whose `from` cites no real item (a hint
-/// with no provenance is ungrounded and must never be stored).
-fn parse_hints(model_output: &str, refs: &[Ref]) -> Vec<ParsedHint> {
-    let Some(json) = extract_json_array(model_output) else {
-        return Vec::new();
-    };
-    let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&json) else {
-        return Vec::new();
-    };
+/// An empty array is a clean result. A malformed answer must be retried.
+fn parse_hints(model_output: &str, refs: &[Ref]) -> anyhow::Result<Vec<ParsedHint>> {
+    let json = extract_json_array(model_output).ok_or_else(|| anyhow::anyhow!("no hint array in model output"))?;
+    let items = serde_json::from_str::<Vec<serde_json::Value>>(&json)?;
 
     let mut out = Vec::new();
     for item in &items {
@@ -423,8 +417,8 @@ fn parse_hints(model_output: &str, refs: &[Ref]) -> Vec<ParsedHint> {
                 }
             }
         }
-        // Grounding requirement: no valid provenance ⇒ drop.
-        if provenance.is_empty() {
+        // A preference must recur across at least two distinct decisions.
+        if provenance.len() < 2 {
             continue;
         }
         out.push(ParsedHint {
@@ -432,7 +426,7 @@ fn parse_hints(model_output: &str, refs: &[Ref]) -> Vec<ParsedHint> {
             provenance,
         });
     }
-    out
+    Ok(out)
 }
 
 /// Extract the outermost JSON array substring, tolerating fences and prose.
@@ -722,7 +716,7 @@ mod tests {
     #[test]
     fn parse_hints_maps_refs_to_provenance() {
         let out = r#"[{"hint":"The user prefers Postgres","from":[1,3]}]"#;
-        let hints = parse_hints(out, &refs3());
+        let hints = parse_hints(out, &refs3()).unwrap();
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].hint, "The user prefers Postgres");
         assert_eq!(
@@ -733,11 +727,11 @@ mod tests {
 
     #[test]
     fn parse_hints_tolerates_fences_and_prose() {
-        let out = "Sure! Here you go:\n```json\n[{\"hint\":\"The user ships small\",\"from\":[2]}]\n```\nHope that helps.";
-        let hints = parse_hints(out, &refs3());
+        let out = "Sure! Here you go:\n```json\n[{\"hint\":\"The user ships small\",\"from\":[2,3]}]\n```\nHope that helps.";
+        let hints = parse_hints(out, &refs3()).unwrap();
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].hint, "The user ships small");
-        assert_eq!(hints[0].provenance, vec!["decision d2".to_string()]);
+        assert_eq!(hints[0].provenance, vec!["decision d2".to_string(), "decision d3".to_string()]);
     }
 
     #[test]
@@ -746,26 +740,42 @@ mod tests {
         let out = r#"[
             {"hint":"ungrounded claim"},
             {"hint":"cites nothing real","from":[99]},
+            {"hint":"only one decision","from":[1,1]},
             {"hint":"","from":[1]},
             {"hint":"The user prefers explicit config","from":[1,2]}
         ]"#;
-        let hints = parse_hints(out, &refs3());
+        let hints = parse_hints(out, &refs3()).unwrap();
         assert_eq!(hints.len(), 1, "only the grounded, non-empty hint survives");
         assert_eq!(hints[0].hint, "The user prefers explicit config");
     }
 
     #[test]
     fn parse_hints_empty_on_garbage_or_empty_array() {
-        assert!(parse_hints("not json at all", &refs3()).is_empty());
-        assert!(parse_hints("[]", &refs3()).is_empty());
-        assert!(parse_hints("", &refs3()).is_empty());
+        assert!(parse_hints("not json at all", &refs3()).is_err());
+        assert!(parse_hints("[]", &refs3()).unwrap().is_empty());
+        assert!(parse_hints("", &refs3()).is_err());
     }
 
     #[test]
     fn parse_hints_drops_overlong_hint() {
         let long = "x".repeat(MAX_HINT_CHARS + 1);
         let out = format!(r#"[{{"hint":"{long}","from":[1]}}]"#);
-        assert!(parse_hints(&out, &refs3()).is_empty());
+        assert!(parse_hints(&out, &refs3()).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn completed_project_signatures_survive_reopening_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("playbook.db")).create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options.clone()).await.unwrap();
+        assert!(load_checkpoints(&pool).await.unwrap().is_empty());
+        save_checkpoint(&pool, "p1", u64::MAX).await.unwrap();
+        pool.close().await;
+        let reopened = sqlx::SqlitePool::connect_with(options).await.unwrap();
+        assert_eq!(load_checkpoints(&reopened).await.unwrap().get("p1"), Some(&u64::MAX));
+        save_checkpoint(&reopened, "p1", 18).await.unwrap();
+        assert_eq!(load_checkpoints(&reopened).await.unwrap().get("p1"), Some(&18));
     }
 
     // ── signature ──

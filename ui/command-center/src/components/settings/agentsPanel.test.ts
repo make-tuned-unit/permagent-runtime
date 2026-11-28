@@ -390,7 +390,7 @@ describe('healthStatusLine', () => {
     expect(healthStatusLine({ health_state: 'failing', last_attempt_at: ago(3 * DAY) }, NOW)?.text).toBe('Not working since 3 days ago');
     expect(healthStatusLine({ health_state: 'failing', last_success_at: ago(9 * DAY), last_attempt_at: ago(3 * DAY) }, NOW)?.text).toBe('Stopped 3 days ago');
     expect(healthStatusLine({ health_state: 'paused', consecutive_failures: 1 }, NOW)?.text).toBe('Paused after 1 failure');
-    expect(healthStatusLine({ health_state: 'healthy' }, NOW)?.text).toBe('Running — no result yet');
+    expect(healthStatusLine({ health_state: 'healthy' }, NOW)?.text).toBe('Checked — no result yet');
     expect(healthStatusLine({ health_state: 'late' }, NOW)?.text).toBe('Late — has not worked on its schedule');
   });
 

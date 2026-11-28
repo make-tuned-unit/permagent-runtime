@@ -354,7 +354,7 @@ export function healthStatusLine(h: AgentHealthFields, now: number): HealthLine 
       const when = agoLabel(h.last_success_at, now);
       // An agent whose "success" is something it OFFERED must not claim it worked.
       const verb = h.last_artifact === 'feature hint offered' ? 'Last offered a hint' : 'Last worked';
-      return { state, tone: 'ok', text: when ? `${verb} ${when}` : 'Running — no result yet' };
+      return { state, tone: 'ok', text: when ? `${verb} ${when}` : 'Checked — no result yet' };
     }
     case 'late': {
       const when = agoLabel(h.last_success_at, now);

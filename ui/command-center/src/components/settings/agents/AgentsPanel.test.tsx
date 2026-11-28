@@ -233,6 +233,26 @@ function knob(t: HTMLButtonElement): string {
 }
 
 describe('AgentsPanel', () => {
+  it.each([false, true])('opens each Guard role even when ids collide (legacy daemon %s)', async legacy => {
+    const worker = ROSTER.workers.find(row => row.id === 'strix')!;
+    const persona = { ...ROSTER.dispatch_roster[0], key: 'strix', display_name: 'Guard dispatch' };
+    apiFetchMock.mockImplementation(async (endpoint: string) => {
+      if (endpoint === '/api/agents/roster') return { ...ROSTER, dispatch_roster: [persona] } as never;
+      if (endpoint.includes('/work')) return EMPTY_WORK as never;
+      if (endpoint === '/api/agents/strix?kind=worker' && !legacy) return { kind: 'worker', ...worker } as never;
+      if (endpoint.startsWith('/api/agents/strix?kind=')) return { kind: 'dispatch_persona', ...persona } as never;
+      throw new Error(`unexpected fetch ${endpoint}`);
+    });
+    await mount();
+    await open('worker-row-strix');
+    expect(container.textContent).toContain('Runs on its own');
+    const back = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('Back to agents'));
+    await act(async () => { back!.click(); });
+    await open('persona-row-strix');
+    expect(container.textContent).toContain('Takes on goals');
+    expect(container.querySelector('h1')?.textContent).toBe('Guard dispatch');
+  });
+
   it('renders workers with no dispatch / run now control', async () => {
     mockRosterAndDetail();
     await mount();
@@ -768,6 +788,39 @@ describe('AgentsPanel', () => {
       // so the real assertion is that the disclosure element EXISTS to hold
       // it, not that the text is absent before opening.
       expect(details?.hasAttribute('open')).toBe(false);
+    });
+
+    it('uses batched activity without fetching work until a worker opens', async () => {
+      const ts = new Date().toISOString();
+      apiFetchMock.mockImplementation(async (endpoint: string) => {
+        if (endpoint === '/api/agents/roster') {
+          return {
+            ...ROSTER,
+            recent_activity: { status: 'ok', by_worker: { scheduler: { ts, title: 'Ran the digest recipe' } } },
+          } as never;
+        }
+        if (endpoint === '/api/agents/scheduler') return detailFor('scheduler') as never;
+        if (endpoint === '/api/agents/scheduler/work') return EMPTY_WORK as never;
+        throw new Error(`unexpected fetch ${endpoint}`);
+      });
+      await mount();
+
+      expect(container.querySelector('[data-testid="worker-row-scheduler-activity"]')?.textContent)
+        .toContain('Ran the digest automation');
+      expect(container.querySelector('[data-testid="worker-row-strix-activity"]')?.textContent)
+        .toContain('No activity attributed');
+      expect(apiFetchMock.mock.calls.map(c => c[0])).toEqual(['/api/agents/roster']);
+
+      await open('worker-row-scheduler');
+      expect(apiFetchMock.mock.calls.map(c => c[0])).toContain('/api/agents/scheduler/work');
+    });
+
+    it('reports a batched read failure without falling back to per-worker requests', async () => {
+      apiFetchMock.mockResolvedValue({ ...ROSTER, recent_activity: { status: 'unavailable' } } as never);
+      await mount();
+      expect(container.querySelector('[data-testid="worker-row-scheduler-activity"]')?.textContent)
+        .toMatch(/couldn.t be read/i);
+      expect(apiFetchMock.mock.calls.map(c => c[0])).toEqual(['/api/agents/roster']);
     });
 
     it('shows real last activity on the roster row, de-jargoning the retired "recipe" the daemon still writes', async () => {

@@ -175,7 +175,7 @@ function SecretsEditor({
 }: {
   agentId: string;
   secrets: Secrets;
-  onRefresh: () => Promise<void>;
+  onRefresh: () => Promise<unknown>;
 }) {
   const { colors } = useTheme();
   const [busy, setBusy] = useState(false);
@@ -557,7 +557,7 @@ function AgentEnableRow({
   gate: AgentGate;
   agentName: string;
   /** Resolves once the daemon has been re-read, so the guess can be dropped. */
-  onFlipped: () => Promise<void>;
+  onFlipped: () => Promise<AgentGate | null>;
 }) {
   // The optimistic value is an OVERLAY with a lifetime, not a copy of the gate:
   // an earlier version mirrored `gate.enabled` into state and re-seeded it from
@@ -574,7 +574,8 @@ function AgentEnableRow({
     // A throw is the failure signal — the switch reverts and says so.
     await api.upsertConfig(gate.config_key, v);
     try {
-      await onFlipped();
+      const updated = await onFlipped();
+      if (updated?.enabled !== v) setError("Saved, but the daemon did not confirm the requested state.");
     } catch (err) {
       // The write LANDED; only the read-back failed. Saying "Couldn't save"
       // here would be the same lie in the other direction, so the switch drops
@@ -587,7 +588,7 @@ function AgentEnableRow({
     <div data-testid="agent-gate">
       <Section
         title="Enabled"
-        sub="One key, written here and under Settings → Features — flipping it in either place is the same flag, and the daemon picks it up at its next tick."
+        sub="The daemon picks up this change at its next check."
       >
         <Row label={`Enable ${agentName}`} hint={gateRowHint(gate)}>
           <Toggle on={gate.enabled} error={error} onChange={save} label={`Enable ${agentName}`} />
@@ -599,6 +600,7 @@ function AgentEnableRow({
 
 function AgentDetailPane({
   detail,
+  readDetail,
   capabilities,
   onBack,
   onPersonaUpdated,
@@ -606,6 +608,7 @@ function AgentDetailPane({
   onRosterStale,
 }: {
   detail: AgentDetail;
+  readDetail: () => Promise<AgentDetail>;
   capabilities: Capability[];
   onBack: () => void;
   onPersonaUpdated: (p: DispatchPersona) => void;
@@ -622,9 +625,10 @@ function AgentDetailPane({
   // "off (strix_enabled=false)" into its live state after the switch is flipped,
   // and the earlier version dropped that refresh on the floor.
   const reload = useCallback(async () => {
-    const next = await fetchAgentDetail(id);
+    const next = await readDetail();
     onDetailReloaded(next);
-  }, [id, onDetailReloaded]);
+    return next;
+  }, [readDetail, onDetailReloaded]);
 
   // The roster is fetched once, on mount, and its on/off chips are a snapshot of
   // the flags AT THAT MOMENT. Flipping a switch here and pressing Back therefore
@@ -632,8 +636,11 @@ function AgentDetailPane({
   // the same "which of these is telling the truth?" confusion this whole change
   // exists to remove, only now with two of our own surfaces disagreeing.
   const reloadAfterFlip = useCallback(async () => {
-    await reload();
-    onRosterStale();
+    try {
+      return readAgentGate(await reload());
+    } finally {
+      onRosterStale();
+    }
   }, [reload, onRosterStale]);
 
   useEffect(() => {
@@ -685,7 +692,7 @@ function AgentDetailPane({
         <span>{detail.kind === 'worker' ? 'Runs on its own' : 'Takes on goals'}</span>
         {detail.kind === 'dispatch_persona' && <span>{`engine: ${engineLabel(detail.engine)}`}</span>}
         {detail.kind === 'worker'
-          ? <LiveStatusPill id={id} live={detail.live_state} gate={gate} />
+          ? !healthNeedsAttention(detail) && <LiveStatusPill id={id} live={detail.live_state} gate={gate} />
           : headerAvailability && <StatusText text={headerAvailability.text} tone={headerAvailability.tone} />}
         {detail.kind === 'dispatch_persona' && (
           <span>cost: {detail.cost_tier}</span>
@@ -712,7 +719,7 @@ function AgentDetailPane({
       {/* This agent's own settings, which used to sit under Models because
           they each name a model (J8/C7). Models keeps "which brain answers
           which job"; how an agent behaves belongs to the agent. */}
-      <AgentSettingsBlock agentId={id} />
+      <AgentSettingsBlock agentId={id} onScheduleSaved={() => { void reloadAfterFlip().catch(() => {}); }} />
 
       <Section title="World">
         <WorldLink agentId={id} />
@@ -780,6 +787,22 @@ export type RecentActivityState =
   | { status: 'none' }
   | { status: 'unavailable' };
 
+function rosterActivityForWorker(
+  activity: RosterResponse['recent_activity'],
+  id: string,
+): RecentActivityState | undefined {
+  if (activity === undefined) return undefined;
+  if (activity?.status !== 'ok' || !activity.by_worker) return { status: 'unavailable' };
+  if (!Object.prototype.hasOwnProperty.call(activity.by_worker, id)) return { status: 'none' };
+  const item = activity.by_worker[id];
+  if (typeof item?.ts !== 'string' || typeof item.title !== 'string') return { status: 'unavailable' };
+  return { status: 'ok', ts: item.ts, title: item.title };
+}
+
+function detailId(detail: AgentDetail) {
+  return detail.kind === 'worker' ? detail.id : detail.key;
+}
+
 export function AgentsPanel({ goto }: PanelProps) {
   const { colors } = useTheme();
   const [roster, setRoster] = useState<RosterResponse | null>(null);
@@ -790,40 +813,36 @@ export function AgentsPanel({ goto }: PanelProps) {
   const [query, setQuery] = useState('');
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase());
   const [error, setError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string; kind: AgentDetail['kind'] } | null>(null);
+  const selectedId = selection?.id;
+  const selectedKind = selection?.kind;
+  const ambiguous = !!selectedId && !!roster?.workers.some(w => w.id === selectedId)
+    && roster.dispatch_roster.some(p => p.key === selectedId);
   const [detail, setDetail] = useState<AgentDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<{ id: string; kind: AgentDetail['kind']; message: string } | null>(null);
   const [unknownFocus, setUnknownFocus] = useState<string | null>(null);
   // A notice can link to a pipeline (Briefings, Transcription...), which has a
   // row on this page but no detail page: scroll to it and mark it.
   const [focusedPipeline, setFocusedPipeline] = useState<string | null>(null);
-  // Keyed by worker id. `undefined` = not yet loaded (roster rows render with
-  // no activity line rather than a permanent "loading" — the request is
-  // cheap and near-instant, and a skeleton here would outlive the fetch on
-  // most daemons).
+  // Only older daemons need a separate request for each row.
   const [recentActivity, setRecentActivity] = useState<Record<string, RecentActivityState>>({});
 
   const pendingAgentFocus = useCommandCenter(s => s.pendingAgentFocus);
   const clearPendingAgentFocus = useCommandCenter(s => s.clearPendingAgentFocus);
 
-  // One cheap, capped read per worker — brief ST1: every roster row needs its
-  // last activity, not just the one the user happens to click into. Each
-  // worker's read fails independently (Promise.allSettled), so one dead
-  // worker cannot blank the other twelve rows.
-  const loadRecentActivity = useCallback((workers: BackgroundWorker[]) => {
+  const loadLegacyRecentActivity = useCallback((workers: BackgroundWorker[], generation: number) => {
     void Promise.allSettled(workers.map(w => fetchAgentWork(w.id, 1))).then(results => {
-      setRecentActivity(prev => {
-        const next = { ...prev };
-        results.forEach((r, i) => {
-          const id = workers[i].id;
-          if (r.status !== 'fulfilled') { next[id] = { status: 'unavailable' }; return; }
-          const activity = r.value.activity;
-          if (activity.status === 'unavailable') { next[id] = { status: 'unavailable' }; return; }
-          const item = activity.items[0];
-          next[id] = item ? { status: 'ok', ts: item.ts, title: deJargonDaemonText(item.title) } : { status: 'none' };
-        });
-        return next;
+      if (generation !== rosterGeneration.current) return;
+      const next: Record<string, RecentActivityState> = {};
+      results.forEach((r, i) => {
+        const id = workers[i].id;
+        if (r.status !== 'fulfilled') { next[id] = { status: 'unavailable' }; return; }
+        const activity = r.value.activity;
+        if (activity.status === 'unavailable') { next[id] = { status: 'unavailable' }; return; }
+        const item = activity.items[0];
+        next[id] = item ? { status: 'ok', ts: item.ts, title: item.title } : { status: 'none' };
       });
+      setRecentActivity(next);
     });
   }, []);
 
@@ -838,19 +857,21 @@ export function AgentsPanel({ goto }: PanelProps) {
         const workers = Array.isArray(r?.workers) ? r.workers : [];
         setRoster({
           workers,
+          recent_activity: r?.recent_activity,
           dispatch_roster: Array.isArray(r?.dispatch_roster) ? r.dispatch_roster : [],
           capabilities: Array.isArray(r?.capabilities) ? r.capabilities : [],
           pipelines: Array.isArray(r?.pipelines) ? r.pipelines : [],
         });
         setNow(Date.now());
         setError(null);
-        loadRecentActivity(workers);
+        setRecentActivity({});
+        if (r?.recent_activity === undefined) loadLegacyRecentActivity(workers, generation);
       })
       .catch(err => {
         if (generation === rosterGeneration.current) setError(`Could not load the agents roster — ${err instanceof Error ? err.message : 'the daemon did not answer'}.`);
         return false;
       });
-  }, [loadRecentActivity]);
+  }, [loadLegacyRecentActivity]);
 
   useEffect(() => { loadRoster(); return () => { ++rosterGeneration.current; }; }, [loadRoster]);
 
@@ -861,7 +882,7 @@ export function AgentsPanel({ goto }: PanelProps) {
     clearPendingAgentFocus();
     if ((roster.pipelines ?? []).some(p => p.id === id)) {
       setUnknownFocus(null);
-      setSelectedId(null);
+      setSelection(null);
       setDetail(null);
       setFocusedPipeline(id);
       requestAnimationFrame(() => {
@@ -875,32 +896,46 @@ export function AgentsPanel({ goto }: PanelProps) {
       roster.dispatch_roster.some(p => p.key === id);
     if (!known) {
       setUnknownFocus(id);
-      setSelectedId(null);
+      setSelection(null);
       setDetail(null);
       return;
     }
     setUnknownFocus(null);
     setFocusedPipeline(null);
-    setSelectedId(id);
+    setSelection({ id, kind: roster.workers.some(w => w.id === id) ? 'worker' : 'dispatch_persona' });
   }, [pendingAgentFocus, roster, clearPendingAgentFocus]);
 
+  const readDetail = useCallback(async () => {
+    if (!selectedId || !selectedKind) throw new Error('Select an agent first.');
+    const result = await fetchAgentDetail(selectedId, ambiguous ? selectedKind : undefined);
+    if (detailId(result) === selectedId && result.kind === selectedKind) return result;
+    // Older daemons ignore the kind query and prefer the dispatch persona.
+    // Their roster still contains the complete background worker profile.
+    if (ambiguous && selectedKind === 'worker') {
+      const fresh = await fetchRoster();
+      const worker = fresh.workers.find(row => row.id === selectedId);
+      if (worker) return { ...worker, kind: 'worker' as const };
+    }
+    throw new Error('The daemon returned a different agent profile. Please try again.');
+  }, [selectedId, selectedKind, ambiguous]);
+
   useEffect(() => {
-    if (!selectedId) {
+    if (!selectedId || !selectedKind) {
       setDetail(null);
       setDetailError(null);
       return;
     }
     let cancelled = false;
-    fetchAgentDetail(selectedId)
+    readDetail()
       .then(d => { if (!cancelled) { setDetail(d); setDetailError(null); } })
       .catch(err => {
         if (!cancelled) {
           setDetail(null);
-          setDetailError(err instanceof Error ? err.message : `No agent named ${selectedId}`);
+          setDetailError({ id: selectedId, kind: selectedKind, message: err instanceof Error ? err.message : `No agent named ${selectedId}` });
         }
       });
     return () => { cancelled = true; };
-  }, [selectedId]);
+  }, [selectedId, selectedKind, readDetail]);
 
   if (error && !roster) {
     return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} size="regular" onClick={loadRoster}>Retry</Button></div>;
@@ -909,20 +944,25 @@ export function AgentsPanel({ goto }: PanelProps) {
     return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading agents…</div>;
   }
 
-  if (selectedId && detail) {
+  if (selectedId && detail && detailId(detail) === selectedId && detail.kind === selectedKind) {
+    const updateDetail = (next: AgentDetail) => {
+      setDetail(current => current && detailId(current) === selectedId && current.kind === selectedKind ? next : current);
+    };
     return (
       <AgentDetailPane
+        key={`${selectedKind}/${selectedId}`}
         detail={detail}
+        readDetail={readDetail}
         capabilities={roster.capabilities}
-        onBack={() => { setSelectedId(null); setDetail(null); setDetailError(null); }}
-        onPersonaUpdated={p => setDetail({ kind: 'dispatch_persona', ...p })}
-        onDetailReloaded={d => setDetail(d)}
+        onBack={() => { setSelection(null); setDetail(null); setDetailError(null); }}
+        onPersonaUpdated={p => { updateDetail({ kind: 'dispatch_persona', ...p }); void loadRoster(); }}
+        onDetailReloaded={updateDetail}
         onRosterStale={loadRoster}
       />
     );
   }
 
-  if (selectedId && detailError) {
+  if (selectedId && detailError?.id === selectedId && detailError.kind === selectedKind) {
     return (
       <div>
         <Button size="legacy"
@@ -930,7 +970,7 @@ export function AgentsPanel({ goto }: PanelProps) {
           variant="bare"
           type="button"
           className="hover:underline"
-          onClick={() => { setSelectedId(null); setDetailError(null); }}
+          onClick={() => { setSelection(null); setDetailError(null); }}
           style={{
             '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
@@ -942,14 +982,27 @@ export function AgentsPanel({ goto }: PanelProps) {
           ← Back to agents
         </Button>
         <div style={{ fontSize: textSize.small, color: colors.danger }}>
-          Could not load agent {selectedId}. {detailError}
+          Could not load agent {selectedId}. {detailError.message}
         </div>
       </div>
     );
   }
 
+  if (selectedId) {
+    return <div>
+      <Button colors={colors} size="regular" onClick={() => setSelection(null)}>← Back to agents</Button>
+      <div role="status" style={{ color: colors.textDim, fontSize: textSize.small }}>Loading agent…</div>
+    </div>;
+  }
+
   return (
     <div>
+      {error && (
+        <div role="status" style={{ color: colors.warning, fontSize: textSize.caption }}>
+          {error} Showing the last known roster.
+          <Button colors={colors} size="regular" onClick={loadRoster}>Retry</Button>
+        </div>
+      )}
       <H1 sub="Agents that work on their own, agents that take on your goals, and what they're all allowed to use. A switched-off agent still shows up here — its switch is on this page.">
         Agents
       </H1>
@@ -979,8 +1032,8 @@ export function AgentsPanel({ goto }: PanelProps) {
             <WorkerRow
               key={worker.id}
               worker={worker}
-              activity={recentActivity[worker.id]}
-              onOpen={() => setSelectedId(worker.id)}
+              activity={rosterActivityForWorker(roster.recent_activity, worker.id) ?? recentActivity[worker.id]}
+              onOpen={() => setSelection({ id: worker.id, kind: 'worker' })}
               now={now}
             />
           ))}
@@ -1009,7 +1062,7 @@ export function AgentsPanel({ goto }: PanelProps) {
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           {roster.dispatch_roster.filter(persona => matches(`${persona.display_name} ${persona.role}`)).map(persona => (
-            <PersonaRow key={persona.key} persona={persona} onOpen={() => setSelectedId(persona.key)} />
+            <PersonaRow key={persona.key} persona={persona} onOpen={() => setSelection({ id: persona.key, kind: 'dispatch_persona' })} />
           ))}
           {roster.dispatch_roster.length === 0 && (
             <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No dispatch personas configured.</div>
@@ -1117,7 +1170,7 @@ function RecentActivityLine({ activity }: { activity: RecentActivityState | unde
   }
   return (
     <span style={{ color: colors.textDim }}>
-      Last activity {timeAgo(activity.ts) || activity.ts} — {activity.title}
+      Last activity {timeAgo(activity.ts) || activity.ts} — {deJargonDaemonText(activity.title)}
     </span>
   );
 }
@@ -1149,10 +1202,13 @@ function HealthLine({ id, health, now }: { id: string; health: AgentHealthFields
  *  list shows, plus the facts behind it. The daily notice opens THIS page. */
 function AgentHealthBlock({ id, health }: { id: string; health: AgentHealthFields }) {
   const { colors } = useTheme();
-  const [now] = useState(() => Date.now());
+  const now = Date.now();
   if (!health.health_state) return null;
   const facts: string[] = [];
-  if (health.last_success_at) facts.push(`Last worked ${timeAgo(health.last_success_at) || health.last_success_at}`);
+  if (health.last_success_at && health.health_state !== 'healthy') {
+    const label = health.last_artifact === 'feature hint offered' ? 'Last offered a hint' : 'Last worked';
+    facts.push(`${label} ${timeAgo(health.last_success_at) || health.last_success_at}`);
+  }
   if (health.failing_since && health.health_state === 'failing') {
     facts.push(`Failing since ${timeAgo(health.failing_since) || health.failing_since}`);
   }

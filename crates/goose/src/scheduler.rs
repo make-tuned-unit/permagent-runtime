@@ -2775,6 +2775,12 @@ impl Scheduler {
                             sched_id
                         )));
                     }
+                    if job.paused && job.pause_episode.is_some() {
+                        return Err(SchedulerError::AnyhowError(anyhow!(
+                            "Job '{}' is auto-paused and requires an authenticated episode answer",
+                            sched_id
+                        )));
+                    }
                     if job.currently_running || (catch_up && job.paused) {
                         return Err(SchedulerError::AnyhowError(anyhow!(
                             "Job '{}' is already running",
@@ -7565,7 +7571,9 @@ mod fire_claim_tests {
             .1
             .source
             .clear();
+        scheduler.pause_schedule(&job.id).await.unwrap();
         scheduler.run_now(&job.id).await.unwrap();
+        assert!(scheduler.jobs.lock().await[&job.id].1.paused);
         assert_eq!(
             scheduler
                 .jobs
@@ -7577,6 +7585,7 @@ mod fire_claim_tests {
                 .consecutive_failures,
             0
         );
+        scheduler.unpause_schedule(&job.id).await.unwrap();
         scheduler
             .jobs
             .lock()
@@ -7586,7 +7595,10 @@ mod fire_claim_tests {
             .1
             .source = job.source.clone();
         let episode = s2n_fail_three(&scheduler, &job).await;
-        assert!(scheduler.run_now(&job.id).await.is_err());
+        let before = scheduler.jobs.lock().await[&job.id].1.run_count;
+        let error = scheduler.run_now(&job.id).await.unwrap_err();
+        assert!(error.to_string().contains("auto-paused"), "{error}");
+        assert_eq!(scheduler.jobs.lock().await[&job.id].1.run_count, before);
         assert_eq!(
             scheduler
                 .jobs

@@ -20,12 +20,12 @@ use permagent::agents::self_knowledge::{
     self, worker_live_state_for, FeatureDescriptor, FeatureFlags, StateSource, WORKER_DESCRIPTORS,
 };
 use permagent::config::agent_identity::{self, WorkerPersona};
-use permagent::config::extensions::name_to_key;
+use permagent::config::extensions::{get_extensions_map, name_to_key};
 use permagent::agent_health::{
     self, HealthRow, HealthView, LiveFacts, MEETING_WRITEUPS_ID, PIPELINES,
 };
 use permagent::config::worker_probe;
-use permagent::config::{extension_is_grantable, get_all_extensions, is_extension_enabled, Config};
+use permagent::config::{extension_is_grantable, Config};
 use permagent::{activity_journal, cards, decisions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -138,7 +138,7 @@ fn worker_summary_table(id: &str) -> Option<&'static str> {
             "Keeps your repos tidy — commit messages, PR descriptions, stale branches."
         }
         "initiative" => "Notices commands you repeat and offers to automate them.",
-        "watcher" => "Surfaces the one thing worth your attention, at most once a day.",
+        "watcher" => "Posts grounded project insights and sends occasional reminders about unfinished work.",
         "onboarding_coach" => "Suggests a feature you haven't tried yet, gently and rarely.",
         "growth_measurement" => "Measures whether a shipped growth change actually helped.",
         "concierge" => "Triages your email inbox and drafts replies for you to approve.",
@@ -269,8 +269,62 @@ struct Capability {
 }
 
 #[derive(Serialize)]
+struct RecentWorkerActivityItem {
+    ts: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum RecentWorkerActivity {
+    Ok {
+        /// Missing actors have no attributed rows in a successful read.
+        by_worker: HashMap<String, RecentWorkerActivityItem>,
+    },
+    Unavailable,
+}
+
+// Match the full work review order, including the id tie-breaker for events
+// with the same millisecond timestamp. No card joins or other work sections.
+const RECENT_WORKER_ACTIVITY_SQL: &str = "
+    WITH ranked AS (
+        SELECT actor, ts, title,
+               ROW_NUMBER() OVER (PARTITION BY actor ORDER BY ts DESC, id DESC) AS rank
+        FROM activity_journal
+        WHERE actor IN (SELECT value FROM json_each(?))
+    )
+    SELECT actor, ts, title FROM ranked WHERE rank = 1";
+
+async fn recent_worker_activity(
+    pool: &sqlx::SqlitePool,
+    workers: &[BackgroundWorker],
+) -> RecentWorkerActivity {
+    let actors = json!(workers
+        .iter()
+        .map(|worker| worker.id.as_str())
+        .collect::<Vec<_>>());
+    match sqlx::query_as::<_, (String, String, String)>(RECENT_WORKER_ACTIVITY_SQL)
+        .bind(actors.to_string())
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => RecentWorkerActivity::Ok {
+            by_worker: rows
+                .into_iter()
+                .map(|(id, ts, title)| (id, RecentWorkerActivityItem { ts, title }))
+                .collect(),
+        },
+        Err(error) => {
+            tracing::debug!(%error, "Could not read roster activity");
+            RecentWorkerActivity::Unavailable
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct RosterResponse {
     workers: Vec<BackgroundWorker>,
+    recent_activity: RecentWorkerActivity,
     dispatch_roster: Vec<DispatchPersona>,
     capabilities: Vec<Capability>,
     /// Pipelines that fail the same way an agent does but are not roster
@@ -568,13 +622,14 @@ fn configured_required_secrets(
 }
 
 fn capabilities() -> Vec<Capability> {
+    let configured = get_extensions_map();
     let mut by_key: HashMap<String, Capability> = PLATFORM_EXTENSIONS
         .values()
         .filter(|def| !def.hidden)
         .map(|def| {
             let key = name_to_key(def.name);
             Capability {
-                enabled: is_extension_enabled(&key),
+                enabled: configured.get(&key).is_some_and(|entry| entry.enabled),
                 key,
                 display_name: def.display_name.to_string(),
                 description: def.description.to_string(),
@@ -585,7 +640,7 @@ fn capabilities() -> Vec<Capability> {
         })
         .map(|capability| (capability.key.clone(), capability))
         .collect();
-    for entry in get_all_extensions() {
+    for entry in configured.into_values() {
         let configured_key = entry.config.key();
         let declares_secret_metadata = matches!(
             entry.config,
@@ -628,6 +683,7 @@ struct HealthInputs {
     forecaster_active_series: usize,
     scheduler: agent_health::SchedulerRollup,
     librarian_enabled: bool,
+    strix_sweep_hours: i64,
     pre: Preconditions,
     council_last_success: Option<String>,
     strix_last_success: Option<String>,
@@ -664,7 +720,7 @@ fn enable_switches(
             Some((d.id, if d.id == "concierge" { switch && pre.gmail_connected } else { switch }))
         })
         .collect();
-    out.push(("financier", pre.picker_configured));
+    out.push(("financier", pre.picker_enabled && pre.picker_configured));
     out.push(("forecaster", forecaster_active_series > 0));
     out
 }
@@ -676,6 +732,7 @@ fn enable_switches(
 pub(crate) struct Preconditions {
     pub gmail_connected: bool,
     pub picker_configured: bool,
+    pub picker_enabled: bool,
     pub sovereign_mode: bool,
 }
 
@@ -684,6 +741,7 @@ impl Preconditions {
         Self {
             gmail_connected: permagent::config::gmail_oauth::load_token().is_some(),
             picker_configured: permagent::picker::is_configured(),
+            picker_enabled: permagent::picker::is_enabled(),
             sovereign_mode: permagent::sovereignty::global_sovereign_mode(),
         }
     }
@@ -705,6 +763,7 @@ async fn health_inputs(
 ) -> HealthInputs {
     let scheduler = agent_health::scheduler_rollup(jobs);
     let librarian_enabled = super::librarian::schedule_enabled();
+    let strix_sweep_hours = (crate::strix::sweep_interval().as_secs() / 3600) as i64;
     let Ok(pool) = state.session_manager().pool_clone().await else {
         return HealthInputs {
             rows: HashMap::new(),
@@ -713,6 +772,7 @@ async fn health_inputs(
             forecaster_active_series: 0,
             scheduler,
             librarian_enabled,
+            strix_sweep_hours,
             pre,
             council_last_success: None,
             strix_last_success: None,
@@ -785,6 +845,7 @@ async fn health_inputs(
         forecaster_active_series,
         scheduler,
         librarian_enabled,
+        strix_sweep_hours,
         pre,
         council_last_success,
         strix_last_success,
@@ -890,6 +951,9 @@ fn health_for(
             if !inputs.pre.picker_configured {
                 live.enabled = Some(false);
                 off_reason = Some("not set up");
+            } else if !inputs.pre.picker_enabled {
+                live.enabled = Some(false);
+                off_reason = Some("Picker is off");
             }
         }
         MEETING_WRITEUPS_ID => {
@@ -901,20 +965,32 @@ fn health_for(
         }
         _ => {}
     }
-    agent_health::build_view_with(
-        id,
-        &row,
-        live,
-        &agent_health::ViewExtras {
-            // Lateness runs from the later of tracking start and the moment the
-            // switch was turned on.
-            tracking_started: inputs
-                .tracking_started
-                .max(inputs.enabled_at.get(id).copied()),
-            off_reason,
-        },
-        now,
-    )
+    let extras = agent_health::ViewExtras {
+        // Lateness runs from the later of tracking start and the moment the
+        // switch was turned on.
+        tracking_started: inputs
+            .tracking_started
+            .max(inputs.enabled_at.get(id).copied()),
+        off_reason,
+    };
+    if id == permagent::strix::STRIX_FEATURE_ID {
+        let hours = inputs.strix_sweep_hours;
+        let label = match hours {
+            1 => "hourly".to_string(),
+            24 => "daily".to_string(),
+            168 => "weekly".to_string(),
+            _ => format!("every {hours} hours"),
+        };
+        return agent_health::build_view_with_cadence(
+            id,
+            &row,
+            live,
+            &extras,
+            Some((hours * 3600, &label)),
+            now,
+        );
+    }
+    agent_health::build_view_with(id, &row, live, &extras, now)
 }
 
 fn attach_health(
@@ -977,8 +1053,13 @@ async fn roster(State(state): State<Arc<AppState>>) -> Json<RosterResponse> {
     let now = chrono::Utc::now();
     let mut workers = background_workers(Some(jobs.len()), flags);
     attach_health(&mut workers, &inputs, flags, now);
+    let recent_activity = match state.session_manager().pool_clone().await {
+        Ok(pool) => recent_worker_activity(&pool, &workers).await,
+        Err(_) => RecentWorkerActivity::Unavailable,
+    };
     Json(RosterResponse {
         workers,
+        recent_activity,
         dispatch_roster: dispatch_roster(&state, flags).await,
         capabilities: capabilities(),
         pipelines: pipelines_health(&inputs, flags, now),
@@ -1001,11 +1082,29 @@ async fn ack_health_notice(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum DetailKind {
+    Worker,
+    DispatchPersona,
+}
+
+#[derive(Deserialize)]
+struct DetailQuery {
+    kind: Option<DetailKind>,
+}
+
 async fn detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(query): Query<DetailQuery>,
 ) -> ApiResult<AgentDetail> {
-    if let Some(worker) = state.agent_config.read().await.workers.get(&id).cloned() {
+    let persona = if query.kind == Some(DetailKind::Worker) {
+        None
+    } else {
+        state.agent_config.read().await.workers.get(&id).cloned()
+    };
+    if let Some(worker) = persona {
         let key = id.clone();
         let check = worker.availability_check.clone();
         let availability =
@@ -1026,9 +1125,9 @@ async fn detail(
             FeatureFlags::from_live_config(),
         ))));
     }
-    let jobs = state.scheduler().list_scheduled_jobs().await;
-    let flags = FeatureFlags::from_live_config();
-    if let Some(d) = worker_descriptor(&id) {
+    if let Some(d) = worker_descriptor(&id).filter(|_| query.kind != Some(DetailKind::DispatchPersona)) {
+        let jobs = state.scheduler().list_scheduled_jobs().await;
+        let flags = FeatureFlags::from_live_config();
         let mut worker = background_worker(d, Some(jobs.len()), flags);
         let inputs = health_inputs(&state, &jobs, Preconditions::live(), flags).await;
         worker.health = Some(health_for(&worker.id, &inputs, flags, chrono::Utc::now()));
@@ -1121,6 +1220,12 @@ struct WorkReview {
     goals: ListSection<GoalItem>,
     spend: ListSection<SpendItem>,
     scheduled_jobs: ListSection<ScheduledJobItem>,
+}
+
+/// The Scheduler executes the whole schedule. Other agent pages list only
+/// jobs assigned to that agent's persona.
+fn reviews_scheduled_job(agent_id: &str, worker_persona: Option<&str>) -> bool {
+    agent_id == "scheduler" || worker_persona == Some(agent_id)
 }
 
 /// Activity is an exact actor match. Goal moves now carry a real actor — the
@@ -1229,16 +1334,12 @@ async fn work(
                     }
                 }
             };
-            let goal_ids: Vec<String> = goals_read
-                .as_ref()
-                .map(|v| v.iter().map(|g| g.id.clone()).collect())
-                .unwrap_or_default();
             let spend = if goals_read.is_err() {
                 ListSection::Unavailable {
                     reason: "goals could not be read, so spend attribution could not be resolved"
                         .into(),
                 }
-            } else if goal_ids.is_empty() {
+            } else if goals_read.as_ref().is_ok_and(|rows| rows.is_empty()) {
                 ListSection::Ok {
                     items: vec![SpendItem {
                         cost_usd: 0.0,
@@ -1250,14 +1351,21 @@ async fn work(
                     truncated: false,
                 }
             } else {
-                let placeholders = vec!["?"; goal_ids.len()].join(",");
-                let sql = format!("SELECT COALESCE(SUM(cost_usd), 0.0) AS total, COUNT(*) AS calls, COALESCE(SUM(CASE WHEN is_estimated = 1 THEN 1 ELSE 0 END), 0) AS estimated FROM cost_ledger WHERE goal_id IN ({placeholders})");
-                // `sql` interpolates only "?" placeholders (count = goal_ids.len()).
-                let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-                for goal_id in &goal_ids {
-                    q = q.bind(goal_id);
-                }
-                match q.fetch_one(&pool).await {
+                // The visible goals are paginated. Spend covers every matching goal.
+                let totals = sqlx::query(
+                    "SELECT COALESCE(SUM(l.cost_usd), 0.0) AS total, COUNT(*) AS calls,
+                            COALESCE(SUM(CASE WHEN l.is_estimated = 1 THEN 1 ELSE 0 END), 0) AS estimated
+                     FROM cost_ledger l WHERE l.goal_id IN (
+                         SELECT c.id FROM cards c JOIN board_columns bc ON c.column_id = bc.id
+                         WHERE c.card_type = 'goal' AND c.archived_at IS NULL
+                           AND (c.assigned_to = ? OR json_extract(c.metadata_json, '$.worker_key') = ?)
+                     )",
+                )
+                .bind(&id)
+                .bind(&id)
+                .fetch_one(&pool)
+                .await;
+                match totals {
                     Ok(row) => ListSection::Ok {
                         items: vec![SpendItem {
                             cost_usd: row.get("total"),
@@ -1283,7 +1391,7 @@ async fn work(
         .list_scheduled_jobs()
         .await
         .into_iter()
-        .filter(|job| job.worker_persona.as_deref() == Some(&id))
+        .filter(|job| reviews_scheduled_job(&id, job.worker_persona.as_deref()))
         .map(|job| ScheduledJobItem {
             id: job.id,
             cron: job.cron,
@@ -1500,6 +1608,15 @@ mod tests {
     use super::*;
     use permagent::agent_health::HealthState;
 
+    #[test]
+    fn scheduler_reviews_all_jobs_and_personas_review_only_assigned_jobs() {
+        assert!(reviews_scheduled_job("scheduler", None));
+        assert!(reviews_scheduled_job("scheduler", Some("researcher")));
+        assert!(reviews_scheduled_job("researcher", Some("researcher")));
+        assert!(!reviews_scheduled_job("researcher", Some("writer")));
+        assert!(!reviews_scheduled_job("researcher", None));
+    }
+
     /// Every worker gets a plain-language summary short enough to be a roster
     /// row's ONE line — not the agent-facing `what_it_does` paragraph. Ruling
     /// 2026-09-25's 1440px review of the real daemon: the roster was still
@@ -1593,9 +1710,11 @@ mod tests {
             tracking_started: Some(now - chrono::Duration::days(1)),
             enabled_at: HashMap::new(),
             forecaster_active_series: 2,
+            strix_sweep_hours: 24,
             pre: Preconditions {
                 gmail_connected: true,
                 picker_configured: true,
+                picker_enabled: true,
                 sovereign_mode: false,
             },
             strix_streak: 0,
@@ -1676,6 +1795,14 @@ mod tests {
         let with_series = enable_switches(flags, false, pre, 1);
         assert_eq!(agent_health::sync_enabled(&pool, &with_series).await, 1);
         assert!(agent_health::enabled_since(&pool).await.contains_key("forecaster"));
+
+        pre.picker_configured = true;
+        assert!(enable_switches(flags, false, pre, 1).contains(&("financier", false)));
+        pre.picker_enabled = true;
+        let with_picker = enable_switches(flags, false, pre, 1);
+        assert!(with_picker.contains(&("financier", true)));
+        assert_eq!(agent_health::sync_enabled(&pool, &with_picker).await, 1);
+        assert!(agent_health::enabled_since(&pool).await.contains_key("financier"));
     }
 
     #[test]
@@ -1719,12 +1846,29 @@ mod tests {
     }
 
     #[test]
+    fn guard_health_uses_the_configured_sweep_cadence() {
+        let mut inputs = health_fixture();
+        inputs.strix_last_success = Some((health_now() - chrono::Duration::days(3)).to_rfc3339());
+        inputs.strix_streak = 0;
+        let flags = all_on();
+        let daily = health_for("strix", &inputs, flags, health_now());
+        assert_eq!(daily.state, HealthState::Late);
+
+        inputs.strix_sweep_hours = 168;
+        let weekly = health_for("strix", &inputs, flags, health_now());
+        assert_eq!(weekly.state, HealthState::Healthy);
+        assert_eq!(weekly.expected_cadence.as_deref(), Some("weekly"));
+        assert_eq!(weekly.expected_cadence_secs, Some(7 * 86400));
+    }
+
+    #[test]
     fn preconditions_and_sovereign_mode_read_off_with_a_reason_not_late() {
         let mut inputs = health_fixture();
         let flags = all_on();
         inputs.pre = Preconditions {
             gmail_connected: false,
             picker_configured: false,
+            picker_enabled: false,
             sovereign_mode: true,
         };
         let concierge = health_for("concierge", &inputs, flags, health_now());
@@ -1733,6 +1877,10 @@ mod tests {
         let financier = health_for("financier", &inputs, flags, health_now());
         assert_eq!(financier.state, HealthState::Disabled);
         assert_eq!(financier.off_reason.as_deref(), Some("not set up"));
+        inputs.pre.picker_configured = true;
+        let financier = health_for("financier", &inputs, flags, health_now());
+        assert_eq!(financier.state, HealthState::Disabled);
+        assert_eq!(financier.off_reason.as_deref(), Some("Picker is off"));
         // The Guard under sovereign mode was seeded 10 days ago: blocked, not late.
         let strix = health_for("strix", &inputs, flags, health_now());
         assert_eq!(strix.state, HealthState::Disabled);
@@ -2056,6 +2204,54 @@ mod tests {
         assert!(truncated);
     }
 
+    #[tokio::test]
+    async fn roster_activity_reads_latest_attribution_in_one_batch() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let workers = background_workers(Some(0), FeatureFlags::default());
+        assert!(matches!(
+            recent_worker_activity(&pool, &workers).await,
+            RecentWorkerActivity::Unavailable
+        ));
+
+        sqlx::query("CREATE TABLE activity_journal (id TEXT PRIMARY KEY, actor TEXT NOT NULL, ts TEXT NOT NULL, title TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO activity_journal (id, actor, ts, title) VALUES
+            ('9', 'scheduler', '2026-11-26T00:00:00.000Z', 'Older'),
+            ('1', 'scheduler', '2026-11-27T00:00:00.000Z', 'First on timestamp'),
+            ('2', 'scheduler', '2026-11-27T00:00:00.000Z', 'Second on timestamp'),
+            ('3', 'watcher', '2026-11-27T00:00:00.000Z', 'Watcher event'),
+            ('4', 'system', '2026-11-28T00:00:00.000Z', 'Unattributed')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let activity = serde_json::to_value(recent_worker_activity(&pool, &workers).await).unwrap();
+        assert_eq!(
+            activity,
+            json!({
+                "status": "ok",
+                "by_worker": {
+                    "scheduler": {
+                        "ts": "2026-11-27T00:00:00.000Z",
+                        "title": "Second on timestamp",
+                    },
+                    "watcher": {
+                        "ts": "2026-11-27T00:00:00.000Z",
+                        "title": "Watcher event",
+                    },
+                },
+            })
+        );
+    }
+
     #[test]
     fn secret_response_never_serializes_value() {
         let distinctive = "NEVER_LEAK_8d97d55c";
@@ -2066,6 +2262,7 @@ mod tests {
         let shaped_secrets = secret_names_from_map("researcher", seeded);
         let roster = RosterResponse {
             workers: background_workers(Some(0), FeatureFlags::default()),
+            recent_activity: RecentWorkerActivity::Unavailable,
             dispatch_roster: vec![DispatchPersona {
                 key: "researcher".into(),
                 display_name: "Researcher".into(),

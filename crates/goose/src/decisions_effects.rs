@@ -1872,10 +1872,9 @@ pub fn answer_effects_for_goal(
                     ("reject", "Records your refusal. Nothing is changed.".into()),
                 ]
             }
-            // D9: the approve arm only acknowledges; no automation is created.
             "automation_proposal" => vec![
-                ("approve", "Records your approval.".into()),
-                ("edit", "Records your approval with your edits.".into()),
+                ("approve", "Makes the draft available for setup in Automate.".into()),
+                ("edit", "Makes your edited draft available for setup in Automate.".into()),
                 (
                     "reject",
                     if str_of(payload, "normalized_command").is_empty() {
@@ -3332,11 +3331,7 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             already_applied("automation proposal declined; will not re-pitch")
         }
         ("automation_proposal", Some("approve" | "edit")) => {
-            already_applied(if decision.answer.as_deref() == Some("edit") {
-                "automation proposal approved with edits"
-            } else {
-                "automation proposal approved"
-            })
+            already_applied(decisions::automation_approval_effect(decision))
         }
         ("enrichment_proposal", Some("approve")) => {
             let payload: decisions::EnrichmentProposalPayload =

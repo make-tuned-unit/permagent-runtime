@@ -34,6 +34,8 @@ pub const STEWARD_SCAN_ENABLED_KEY: &str = "steward_scan_enabled";
 /// When this project was last swept (ISO-8601), for the one-per-sweep
 /// rotation: the least-recently-scanned active project goes next.
 const LAST_SCAN_KEY: &str = "steward_last_scan";
+const DIRTY_PRIMARY_FLAG: &str = "primary working tree has uncommitted changes";
+const CI_FAILURE_PREFIX: &str = "failing CI: ";
 /// How often the loop wakes to check the flag and whether a sweep is due.
 const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Sweep cadence config key, in hours.
@@ -246,53 +248,17 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
 
     // ── Alert-only: detections WITHOUT an effect arm. A briefing + a
     //    repo-health card — NEVER a decision (no fake approve buttons). ──
-    let failing_ci = failing_ci_runs(&root).await;
-    let mut flags: Vec<String> = Vec::new();
-    if health.dirty_primary {
-        flags.push("primary working tree has uncommitted changes".to_string());
-    }
-    if let Some(runs) = &failing_ci {
-        for r in runs {
-            flags.push(format!("failing CI: {r}"));
-        }
-    }
-    if !flags.is_empty() {
-        let summary = flags.join("; ");
-        permagent::briefings::file_briefing(
-            &pool,
-            permagent::briefings::NewBriefing {
-                from_agent: "steward".to_string(),
-                kind: "repo_health_alert".to_string(),
-                severity: permagent::briefings::Severity::Attention,
-                summary: format!("{}: {}", project.name, summary),
-                detail: Some(format!(
-                    "Repo: {}\nAlert-only findings (nothing was changed, nothing is proposed):\n- {}",
-                    health.repo_path,
-                    flags.join("\n- ")
-                )),
-                ref_kind: None,
-                ref_id: None,
-            },
-        )
-        .await;
-        if let Err(e) = steward::surface_repo_health_report(
-            &pool,
-            steward::RepoHealthReport {
-                repo_path: health.repo_path.clone(),
-                summary,
-                stale_merged_branches: Vec::new(),
-                orphaned_worktrees: Vec::new(),
-                health_flags: flags,
-                project_id: Some(project.id.clone()),
-            },
-        )
-        .await
-        {
-            tracing::warn!(
-                target: "permagentd::steward",
-                "repo-health card failed to save: {e}"
-            );
-        }
+    let alert_result = surface_changed_repo_alert(
+        &pool,
+        project,
+        &health.repo_path,
+        health.dirty_primary,
+        failing_ci_runs(&root).await,
+    )
+    .await;
+    if alert_result.is_err() {
+        announce("available");
+        return alert_result;
     }
 
     tracing::info!(
@@ -313,6 +279,157 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
     .await;
     announce("available");
     Ok(())
+}
+
+/// Compute the observed alert state. An unreadable CI check preserves the
+/// last known CI facts. A successful clean check clears the episode so a
+/// recurrence can be announced.
+fn observed_flags(dirty: bool, ci: Option<&[String]>, previous: &[String]) -> Vec<String> {
+    let mut flags: Vec<String> = match ci {
+        Some(runs) => runs
+            .iter()
+            .map(|run| format!("{CI_FAILURE_PREFIX}{run}"))
+            .collect(),
+        None => previous
+            .iter()
+            .filter(|flag| flag.starts_with(CI_FAILURE_PREFIX))
+            .cloned()
+            .collect(),
+    };
+    if dirty {
+        flags.push(DIRTY_PRIMARY_FLAG.to_string());
+    }
+    flags.sort();
+    flags.dedup();
+    flags
+}
+
+async fn surface_changed_repo_alert(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    repo_path: &str,
+    dirty: bool,
+    ci: Option<Vec<String>>,
+) -> Result<(), String> {
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(metadata_json, '$.steward_alert') FROM projects WHERE id = ?",
+    )
+    .bind(&project.id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?
+    .flatten();
+    let stored = stored
+        .as_deref()
+        .map(serde_json::from_str::<RepoAlertState>)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(state) = &stored {
+        ensure_repo_alert_briefing(pool, project, state).await?;
+    }
+    // Seed upgrades from the latest existing repo card, so the first new
+    // sweep does not re-announce the same findings after updating.
+    let stored = stored.filter(|state| state.repo_path == repo_path);
+    let previous = if let Some(state) = &stored {
+        state.flags.clone()
+    } else {
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT json_extract(metadata_json, '$.health_flags') FROM cards
+             WHERE project_id = ? AND json_extract(metadata_json, '$.steward_report') = 1
+               AND json_extract(metadata_json, '$.repo_path') = ?
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )
+        .bind(&project.id)
+        .bind(repo_path)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
+        existing
+            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .unwrap_or_default()
+    };
+    let flags = observed_flags(dirty, ci.as_deref(), &previous);
+    if stored.is_some() && flags == previous {
+        return Ok(());
+    }
+    let card_id = if flags.iter().any(|flag| !previous.contains(flag)) {
+        Some(
+            steward::surface_repo_health_report(
+                pool,
+                steward::RepoHealthReport {
+                    repo_path: repo_path.to_string(),
+                    summary: flags.join("; "),
+                    stale_merged_branches: Vec::new(),
+                    orphaned_worktrees: Vec::new(),
+                    health_flags: flags.clone(),
+                    project_id: Some(project.id.clone()),
+                },
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let state = RepoAlertState {
+        repo_path: repo_path.to_string(),
+        flags,
+        card_id,
+    };
+    // A persisted card id makes the missing briefing independently retryable
+    // after failure or restart. Retrying checks even acknowledged briefings.
+    let encoded = serde_json::to_string(&state).map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE projects SET metadata_json = json_set(metadata_json, '$.steward_alert', json(?)) WHERE id = ?")
+        .bind(encoded).bind(&project.id).execute(pool).await
+        .map_err(|e| e.to_string())?;
+    ensure_repo_alert_briefing(pool, project, &state).await
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RepoAlertState {
+    repo_path: String,
+    flags: Vec<String>,
+    card_id: Option<String>,
+}
+
+async fn ensure_repo_alert_briefing(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    state: &RepoAlertState,
+) -> Result<(), String> {
+    let Some(card_id) = &state.card_id else {
+        return Ok(());
+    };
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_briefings WHERE from_agent = 'steward'
+          AND kind = 'repo_health_alert' AND ref_kind = 'card' AND ref_id = ?)",
+    )
+    .bind(card_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if exists {
+        return Ok(());
+    }
+    permagent::briefings::file_briefing(
+        pool,
+        permagent::briefings::NewBriefing {
+            from_agent: "steward".to_string(),
+            kind: "repo_health_alert".to_string(),
+            severity: permagent::briefings::Severity::Attention,
+            summary: format!("{}: {}", project.name, state.flags.join("; ")),
+            detail: Some(format!(
+                "Repo: {}\n- {}",
+                state.repo_path,
+                state.flags.join("\n- ")
+            )),
+            ref_kind: Some("card".to_string()),
+            ref_id: Some(card_id.clone()),
+        },
+    )
+    .await
+    .map(|_| ())
+    .ok_or_else(|| "failed to file the Steward repo alert briefing".to_string())
 }
 
 /// Recent failing CI runs via `gh run list --limit 3`. `None` when gh is
@@ -399,4 +516,82 @@ async fn stamp_last_scan(pool: &Pool<Sqlite>, project: &Project) -> Result<(), S
     )
     .await
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn repeated_observations_and_recovered_briefings_reuse_the_report() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        let project = projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: "Steward test repo".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let report_count = || {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cards WHERE project_id = ?")
+                .bind(&project.id)
+                .fetch_one(&pool)
+        };
+        let briefing_count = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM agent_briefings WHERE kind = 'repo_health_alert'",
+            )
+            .fetch_one(&pool)
+        };
+        let repo = "/fixture/repo";
+        surface_changed_repo_alert(&pool, &project, repo, true, Some(vec![]))
+            .await
+            .unwrap();
+        surface_changed_repo_alert(&pool, &project, repo, true, Some(vec![]))
+            .await
+            .unwrap();
+        assert_eq!(report_count().await.unwrap(), 1);
+        assert_eq!(briefing_count().await.unwrap(), 1);
+
+        // Simulate restarting after the checkpoint landed without its briefing.
+        sqlx::query("DELETE FROM agent_briefings WHERE kind = 'repo_health_alert'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        surface_changed_repo_alert(&pool, &project, repo, true, Some(vec![]))
+            .await
+            .unwrap();
+        assert_eq!(report_count().await.unwrap(), 1);
+        assert_eq!(briefing_count().await.unwrap(), 1);
+
+        surface_changed_repo_alert(&pool, &project, repo, false, Some(vec![]))
+            .await
+            .unwrap();
+        surface_changed_repo_alert(&pool, &project, repo, true, Some(vec![]))
+            .await
+            .unwrap();
+        assert_eq!(report_count().await.unwrap(), 2);
+        assert_eq!(briefing_count().await.unwrap(), 2);
+    }
+
+    #[test]
+    fn unchanged_ci_and_dirty_flags_do_not_form_a_new_alert() {
+        let failed = vec!["checks on main".to_string(), "checks on main".to_string()];
+        let first = observed_flags(true, Some(&failed), &[]);
+        assert_eq!(first.len(), 2);
+        assert_eq!(observed_flags(true, Some(&failed), &first), first);
+        assert_eq!(observed_flags(true, None, &first), first);
+        let cleared = observed_flags(false, Some(&[]), &first);
+        assert!(cleared.is_empty());
+        assert_eq!(observed_flags(true, Some(&failed), &cleared), first);
+    }
 }
