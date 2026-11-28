@@ -29,6 +29,7 @@ import { cardAttrs } from '../common/Card';
 import { Segmented } from '../common/SegmentedControl';
 import { ProjectTable } from './ProjectTable';
 import { statusTone } from './projectStatus';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -69,6 +70,7 @@ function emitProjectSelected(project: Project, sessionId: string | null = null) 
 
 export function ProjectsView() {
   const { colors } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
   const [projects, setProjects] = useState<Project[]>([]);
   // The selection is shared with Grow and Build now (J7), and remembered
   // across launches by the store rather than by this view.
@@ -109,6 +111,10 @@ export function ProjectsView() {
   const retry = useCallback(() => { setLoading(true); loadProjects(); }, [loadProjects]);
 
   useEffect(() => {
+    if (!workspaceVisible) {
+      ++requestGeneration.current;
+      return;
+    }
     loadProjects();
     // Poll for new projects every 5s + refetch on window focus
     const interval = setInterval(loadProjects, 5000);
@@ -119,12 +125,12 @@ export function ProjectsView() {
       window.removeEventListener('focus', onFocus);
       ++requestGeneration.current;
     };
-  }, [loadProjects]);
+  }, [loadProjects, workspaceVisible]);
 
   // Event-driven refetch (#629): fires only on a real remote mutation.
   useEffect(() => {
-    if (projectsRev > 0) loadProjects();
-  }, [projectsRev, loadProjects]);
+    if (workspaceVisible && projectsRev > 0) loadProjects();
+  }, [projectsRev, loadProjects, workspaceVisible]);
 
   // The restore is the store's (it reads the remembered id at creation); this
   // only drops a remembered id the list no longer contains, so a deleted
@@ -147,7 +153,7 @@ export function ProjectsView() {
   // navigation self-heals against a lagging cache without ever looping forever.
   const refreshedForPendingRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!pendingProjectNavigation || loading || projects.length === 0) return;
+    if (!workspaceVisible || !pendingProjectNavigation || loading || projects.length === 0) return;
     const target = projects.find(p => p.id === pendingProjectNavigation);
     if (target) {
       setActiveProjectId(target.id);
@@ -169,7 +175,7 @@ export function ProjectsView() {
     // can never resolve (and rather than re-loading on every future poll).
     refreshedForPendingRef.current = null;
     setPendingProjectNavigation(null);
-  }, [pendingProjectNavigation, loading, projects, setPendingProjectNavigation, loadProjects]);
+  }, [workspaceVisible, pendingProjectNavigation, loading, projects, setPendingProjectNavigation, loadProjects]);
 
   const openProject = useCallback((id: string) => {
     setActiveProjectId(id);
@@ -177,6 +183,18 @@ export function ProjectsView() {
     const project = projects.find(p => p.id === id);
     if (project) emitProjectSelected(project);
   }, [projects, setActiveProjectId]);
+
+  const createProject = useCallback(async (name: string) => {
+    const created = await apiFetch<unknown>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    if (!isProject(created)) throw new Error('The project was created, but the response was incomplete. Retry to refresh the project list.');
+    setProjects(current => [created, ...current.filter(project => project.id !== created.id)]);
+    setError(false);
+    setActiveProjectId(created.id);
+    void loadProjects();
+  }, [loadProjects, setActiveProjectId]);
 
   const backToAll = useCallback(() => {
     setActiveProjectId(null);
@@ -236,7 +254,7 @@ export function ProjectsView() {
   }
 
   return (
-    <AllProjectsView projects={projects} onOpenProject={openProject} onStatusChange={handleStatusChange} />
+    <AllProjectsView projects={projects} onOpenProject={openProject} onStatusChange={handleStatusChange} onCreateProject={createProject} />
   );
 }
 
@@ -259,10 +277,11 @@ const SECONDARY_STATUSES = [
 ];
 
 function AllProjectsView({
-projects, onOpenProject, onStatusChange }: {
+projects, onOpenProject, onStatusChange, onCreateProject }: {
   projects: Project[];
   onOpenProject: (id: string) => void;
   onStatusChange: (id: string, status: string) => Promise<void>;
+  onCreateProject: (name: string) => Promise<void>;
 }) {
   const { colors } = useTheme();
   useTheme();
@@ -278,6 +297,11 @@ projects, onOpenProject, onStatusChange }: {
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'archived'>('all');
   const matches = (p: Project) => `${p.name} ${p.description} ${(p.tags ?? []).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase());
 
@@ -325,6 +349,24 @@ projects, onOpenProject, onStatusChange }: {
     setLayout(next);
     try { localStorage.setItem('pa.projects.layout', next); } catch { /* per-viewer convenience only */ }
   };
+  const submitProject = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = newProjectName.trim();
+    if (!name || creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      await onCreateProject(name);
+      setNewProjectName('');
+      setCreateOpen(false);
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : String(error));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  };
   const tableRows = projects.filter(p => (statusFilter === 'all' || p.status === statusFilter) && matches(p)).sort(byRecency);
   const signals = useProjectSignals((layout === 'table' ? tableRows : active).map(p => p.id));
 
@@ -338,6 +380,9 @@ projects, onOpenProject, onStatusChange }: {
         title="Projects"
         subtitle={`${filteredCount} of ${projects.length} projects`}
         actions={<div className="project-collection-controls">
+          <Button colors={colors} size="regular" type="button" onClick={() => { setCreateOpen(value => !value); setCreateError(null); }}>
+            New project
+          </Button>
           <Segmented kind="value" size="small" label="Projects layout" value={layout} onChange={pickLayout}
             items={[{ key: 'cards', label: 'Cards' }, { key: 'table', label: 'Table' }]} />
           <SearchField aria-label="Search projects" placeholder="Search projects" value={query}
@@ -352,6 +397,31 @@ projects, onOpenProject, onStatusChange }: {
           </label>
         </div>}
       />
+
+      {createOpen && (
+        <form onSubmit={submitProject} aria-label="Create project" style={{
+          display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.md,
+          margin: `${space.md}px ${pageInset.x}px 0`, padding: space.lg,
+          border: `1px solid ${colors.border}`, borderRadius: radius.md, background: colors.surface,
+        }}>
+          <TextField
+            aria-label="Project name"
+            autoFocus
+            value={newProjectName}
+            onChange={event => { setNewProjectName(event.target.value); setCreateError(null); }}
+            placeholder="Project name"
+            disabled={creating}
+            style={{ flex: '1 1 240px' }}
+          />
+          <Button colors={colors} size="regular" type="submit" disabled={creating || !newProjectName.trim()} pending={creating}>
+            Create project
+          </Button>
+          <Button colors={colors} size="regular" type="button" variant="bare" disabled={creating} onClick={() => { setCreateOpen(false); setCreateError(null); }}>
+            Cancel
+          </Button>
+          {createError && <div role="alert" style={{ flexBasis: '100%', color: colors.danger, fontSize: textSize.micro }}>{createError}</div>}
+        </form>
+      )}
 
       <div className="project-collection-scroll" style={{ flex: 1, overflowY: 'auto', padding: `${space.lg}px ${pageInset.x}px` }}>
         {layout === 'table' && (
@@ -392,6 +462,13 @@ projects, onOpenProject, onStatusChange }: {
                   ? 'Create one, or drag a project out of the Paused or Archived shelves below to reactivate it.'
                   : 'Create your first project to start organizing goals, people, and documents.'}
               />
+              {!query.trim() && !hasShelved && (
+                <div style={{ display: 'flex', justifyContent: 'center', marginTop: -space.md }}>
+                  <Button colors={colors} size="regular" type="button" onClick={() => { setCreateOpen(true); setCreateError(null); }}>
+                    Create project
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>

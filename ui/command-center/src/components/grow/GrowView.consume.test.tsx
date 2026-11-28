@@ -21,7 +21,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
 vi.mock('../../lib/api', () => ({
-  api: {},
+  api: { setActiveWorkspace: vi.fn(() => Promise.resolve()) },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
   extractSystemNotice: vi.fn(() => null),
@@ -206,5 +206,23 @@ describe('Grow project request ordering', () => {
     await settleSwap();
     expect(panel().getAttribute('aria-busy')).toBe('false');
     expect(panel().style.opacity).toBe('1');
+  });
+
+  it('links back to Projects when there are no tracked projects', async () => {
+    apiFetchMock.mockImplementation(((url: string) =>
+      url === '/api/projects' ? Promise.resolve([]) : Promise.resolve([])) as typeof apiFetch);
+    useCommandCenter.setState({
+      workspaces: [
+        { id: 'ws-grow-empty', name: 'Grow', icon: 'trending-up', sortOrder: 0, isDefault: true, layoutJson: { type: 'panel', tool: 'grow', config: {} } },
+        { id: 'ws-projects-empty', name: 'Projects', icon: 'folder', sortOrder: 1, isDefault: false, layoutJson: { type: 'panel', tool: 'projects', config: {} } },
+      ],
+      activeWorkspaceId: 'ws-grow-empty',
+      currentProjectId: null,
+    });
+    await renderGrow();
+    const openProjects = Array.from(container.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Open Projects');
+    expect(openProjects).toBeTruthy();
+    await act(async () => { openProjects!.click(); });
+    expect(useCommandCenter.getState().activeWorkspaceId).toBe('ws-projects-empty');
   });
 });

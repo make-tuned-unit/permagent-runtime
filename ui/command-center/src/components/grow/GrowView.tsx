@@ -475,8 +475,11 @@ export function GrowView() {
           )}
         </div>
       ) : projects.length === 0 ? (
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.textDim, fontSize: textSize.small }}>
-          Create a project in the Projects tab, then grow it here.
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg, color: colors.textDim, fontSize: textSize.small }}>
+          <span>Create a project in the Projects tab, then grow it here.</span>
+          <Button colors={colors} size="regular" type="button" onClick={() => navigateToTool('projects')}>
+            Open Projects
+          </Button>
         </div>
       ) : (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.textDim, fontSize: textSize.small, textAlign: 'center', padding: `0 ${space.huge}px`, lineHeight: 1.6 }}>

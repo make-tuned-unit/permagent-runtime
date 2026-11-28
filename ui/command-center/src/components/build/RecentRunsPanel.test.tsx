@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../../lib/api', () => ({ api: { getHarnessRunHistory: vi.fn() } }));
 import { api } from '../../lib/api';
 import { RecentRunsPanel } from './RecentRunsPanel';
+import { WorkspaceVisible } from '../../lib/workspaceVisibility';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;
@@ -44,6 +45,33 @@ it('previews three of 100 runs and keeps all history/evidence inside a bounded s
   act(() => button('Show fewer').click());
   expect(transcripts()).toHaveLength(3);
   expect(vi.mocked(api.getHarnessRunHistory)).toHaveBeenCalledTimes(1);
+});
+
+it('does not poll while hidden and ignores a response that settles after leaving Build', async () => {
+  let finishOld!: (runs: never[]) => void;
+  const oldRead = new Promise<never[]>(resolve => { finishOld = resolve; });
+  const oldRun = {
+    runId: 'stale-run', sessionId: 'stale-session', status: 'succeeded',
+    project: 'Fixture', promptTitle: 'Stale hidden response', promptDigest: '',
+    elapsedMs: 1200, spendUsd: 0, startedAt: '2026-10-07T12:00:00Z', evidence: '',
+  };
+  const freshRun = { ...oldRun, runId: 'fresh-run', sessionId: 'fresh-session', promptTitle: 'Fresh visible response' };
+  vi.mocked(api.getHarnessRunHistory)
+    .mockReset()
+    .mockImplementationOnce(() => oldRead as never)
+    .mockResolvedValueOnce([freshRun] as never);
+
+  await act(async () => root.render(<WorkspaceVisible.Provider value={false}><RecentRunsPanel /></WorkspaceVisible.Provider>));
+  expect(api.getHarnessRunHistory).not.toHaveBeenCalled();
+  await act(async () => root.render(<WorkspaceVisible.Provider value><RecentRunsPanel /></WorkspaceVisible.Provider>));
+  expect(api.getHarnessRunHistory).toHaveBeenCalledOnce();
+  await act(async () => root.render(<WorkspaceVisible.Provider value={false}><RecentRunsPanel /></WorkspaceVisible.Provider>));
+  await act(async () => finishOld([oldRun] as never));
+  expect(host.textContent).not.toContain('Stale hidden response');
+  await act(async () => root.render(<WorkspaceVisible.Provider value><RecentRunsPanel /></WorkspaceVisible.Provider>));
+  await vi.waitFor(() => expect(host.textContent).toContain('Fresh visible response'));
+  expect(host.textContent).not.toContain('Stale hidden response');
+  expect(api.getHarnessRunHistory).toHaveBeenCalledTimes(2);
 });
 
 it('folds to a one-line header with the count, is keyboard-operable, and remembers it across a reload', async () => {

@@ -14,7 +14,7 @@
  * refresh; `AsOf` says how fresh the list is.
  */
 
-import { useEffect, useId, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import { api, type HarnessRunView } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
@@ -26,6 +26,7 @@ import { SolidPlane } from '../common/SolidPlane';
 import { Chip, type ChipTone } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
 import { Expand } from '../common/Expand';
+import { useWorkspaceVisible } from '../../lib/workspaceVisibility';
 
 const POLL_MS = 15_000;
 const PREVIEW_RUNS = 3;
@@ -100,6 +101,10 @@ export function runTitle(run: Pick<HarnessRunView, 'promptTitle' | 'promptDigest
 
 export function RecentRunsPanel() {
   const { colors } = useTheme();
+  const workspaceVisible = useWorkspaceVisible();
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
+  const requestGeneration = useRef(0);
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
   const [state, setState] = useState<
@@ -117,17 +122,34 @@ export function RecentRunsPanel() {
   const listId = useId();
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const load = () => {
+  const load = useCallback(() => {
+    if (!workspaceVisibleRef.current) return;
+    const generation = ++requestGeneration.current;
     api.getHarnessRunHistory()
-      .then(runs => setState({ kind: 'ready', runs, fetchedAt: Date.now() }))
-      .catch(() => setState(prev => (prev.kind === 'ready' ? prev : { kind: 'error' })));
-  };
+      .then(runs => {
+        if (workspaceVisibleRef.current && generation === requestGeneration.current) {
+          setState({ kind: 'ready', runs, fetchedAt: Date.now() });
+        }
+      })
+      .catch(() => {
+        if (workspaceVisibleRef.current && generation === requestGeneration.current) {
+          setState(prev => (prev.kind === 'ready' ? prev : { kind: 'error' }));
+        }
+      });
+  }, []);
 
   useEffect(() => {
+    if (!workspaceVisible) {
+      ++requestGeneration.current;
+      return;
+    }
     load();
     const timer = window.setInterval(load, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, []);
+    return () => {
+      window.clearInterval(timer);
+      ++requestGeneration.current;
+    };
+  }, [load, workspaceVisible]);
 
   const openTranscript = (sessionId: string) => {
     switchToSession(sessionId).catch(err => console.error('[build] open session failed:', err));
