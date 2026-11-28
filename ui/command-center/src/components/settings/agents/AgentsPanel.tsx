@@ -604,6 +604,7 @@ function AgentDetailPane({
   capabilities,
   onBack,
   onPersonaUpdated,
+  openBackgroundWorker,
   onDetailReloaded,
   onRosterStale,
 }: {
@@ -612,6 +613,7 @@ function AgentDetailPane({
   capabilities: Capability[];
   onBack: () => void;
   onPersonaUpdated: (p: DispatchPersona) => void;
+  openBackgroundWorker?: () => void;
   onDetailReloaded: (d: AgentDetail) => void;
   /** Re-read the list behind this page — its chips are a snapshot of a flag. */
   onRosterStale: () => void;
@@ -689,7 +691,8 @@ function AgentDetailPane({
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px', marginBottom: space.xxxl, fontSize: textSize.caption, color: colors.textMuted }}>
-        <span>{detail.kind === 'worker' ? 'Runs on its own' : 'Takes on goals'}</span>
+        {detail.kind === 'worker' && <span>Runs on its own</span>}
+        {detail.kind === 'dispatch_persona' && detail.engine !== 'pending' && <span>Takes on goals</span>}
         {detail.kind === 'dispatch_persona' && <span>{`engine: ${engineLabel(detail.engine)}`}</span>}
         {detail.kind === 'worker'
           ? !healthNeedsAttention(detail) && <LiveStatusPill id={id} live={detail.live_state} gate={gate} />
@@ -698,6 +701,10 @@ function AgentDetailPane({
           <span>cost: {detail.cost_tier}</span>
         )}
       </div>
+
+      {openBackgroundWorker && <Button colors={colors} size="regular" onClick={openBackgroundWorker}>
+        Open background agent
+      </Button>}
 
       {detail.kind === 'worker' && <AgentHealthBlock id={id} health={detail} />}
 
@@ -945,6 +952,10 @@ export function AgentsPanel({ goto }: PanelProps) {
   }
 
   if (selectedId && detail && detailId(detail) === selectedId && detail.kind === selectedKind) {
+    // The scheduled Steward and its dispatch profile use different IDs.
+    const backgroundId = selectedId === 'steward' ? 'git_steward' : selectedId;
+    const hasBackgroundWorker = detail.kind === 'dispatch_persona' && detail.engine === 'pending'
+      && roster.workers.some(worker => worker.id === backgroundId);
     const updateDetail = (next: AgentDetail) => {
       setDetail(current => current && detailId(current) === selectedId && current.kind === selectedKind ? next : current);
     };
@@ -953,6 +964,7 @@ export function AgentsPanel({ goto }: PanelProps) {
         key={`${selectedKind}/${selectedId}`}
         detail={detail}
         readDetail={readDetail}
+        openBackgroundWorker={hasBackgroundWorker ? () => setSelection({ id: backgroundId, kind: 'worker' }) : undefined}
         capabilities={roster.capabilities}
         onBack={() => { setSelection(null); setDetail(null); setDetailError(null); }}
         onPersonaUpdated={p => { updateDetail({ kind: 'dispatch_persona', ...p }); void loadRoster(); }}
@@ -1057,8 +1069,8 @@ export function AgentsPanel({ goto }: PanelProps) {
       )}
 
       <Section
-        title="Agents that take on goals"
-        sub="You (or the app) hand these a goal to work on. Shows what's running it, whether it's ready, and what it costs."
+        title="Goal assignment profiles"
+        sub="Check which profiles can accept a goal, which engine they use, and what it costs."
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           {roster.dispatch_roster.filter(persona => matches(`${persona.display_name} ${persona.role}`)).map(persona => (

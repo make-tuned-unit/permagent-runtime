@@ -253,6 +253,26 @@ describe('AgentsPanel', () => {
     expect(container.querySelector('h1')?.textContent).toBe('Guard dispatch');
   });
 
+  it('opens the corresponding background worker from a pending dispatch profile', async () => {
+    const worker = { ...ROSTER.workers[0], id: 'git_steward', display_name: 'Git Steward' };
+    const persona = ROSTER.dispatch_roster.find(row => row.key === 'steward')!;
+    apiFetchMock.mockImplementation(async (endpoint: string) => {
+      if (endpoint === '/api/agents/roster') return { ...ROSTER, workers: [worker] } as never;
+      if (endpoint.includes('/work')) return EMPTY_WORK as never;
+      if (endpoint === '/api/agents/steward') return { kind: 'dispatch_persona', ...persona } as never;
+      if (endpoint === '/api/agents/git_steward') return { kind: 'worker', ...worker } as never;
+      throw new Error('Unexpected endpoint ' + endpoint);
+    });
+    await mount();
+    await open('persona-row-steward');
+    const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'Open background agent');
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    await flush();
+    expect(container.querySelector('h1')?.textContent).toBe('Git Steward');
+    expect(container.textContent).toContain('Runs on its own');
+  });
+
   it('renders workers with no dispatch / run now control', async () => {
     mockRosterAndDetail();
     await mount();
@@ -677,6 +697,7 @@ describe('AgentsPanel', () => {
     await open('persona-row-steward');
 
     const note = container.querySelector('[data-testid="grants-not-enforced"]');
+    expect(container.textContent).not.toContain('Takes on goals');
     expect(note?.textContent ?? '').toMatch(/no runnable engine/i);
     expect((note?.textContent ?? '').toLowerCase()).not.toContain('cli process');
   });
@@ -887,7 +908,7 @@ describe('AgentsPanel', () => {
       await mount();
       const text = container.textContent ?? '';
       expect(text).toContain('Background agents');
-      expect(text).toContain('Agents that take on goals');
+      expect(text).toContain('Goal assignment profiles');
       expect(text).toContain('What your agents can use');
       expect(text).not.toContain('Dispatch roster');
       expect(text).not.toMatch(/Platform extensions — not agents/);
