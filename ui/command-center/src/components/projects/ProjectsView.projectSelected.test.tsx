@@ -176,7 +176,7 @@ describe('project_selected — session id (or its explicit absence)', () => {
     let finish!: (value: unknown) => void;
     apiFetchMock.mockImplementation((async (url, options) => {
       if (url === '/api/projects' && options?.method === 'POST') {
-        return new Promise(resolve => { finish = resolve; });
+        return new Promise<unknown>(resolve => { finish = resolve; });
       }
       return url === '/api/projects' ? [project('old', 'old', 'Old')] : [];
     }) as typeof apiFetch);
