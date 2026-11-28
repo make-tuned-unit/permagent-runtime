@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { concentric, duration, ease, font, radius, space, textSize, z, transition, pressScale, pageInset } from '../../styles/tokens';
 import { Button, sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
@@ -86,7 +86,18 @@ export function ProjectsView() {
   const projectsRev = useCommandCenter(s => s.projectsRev);
   const requestGeneration = useRef(0);
 
+  const foreground = useRef(workspaceVisible);
+  const navigationRevision = useRef(0);
+  useLayoutEffect(() => {
+    foreground.current = workspaceVisible;
+    navigationRevision.current++;
+    return () => { foreground.current = false; };
+  }, [workspaceVisible, activeProjectId, pendingProjectNavigation]);
+
   const loadProjects = useCallback(async () => {
+    if (!foreground.current) return;
+    const selectedAtStart = useCommandCenter.getState().currentProjectId;
+    const navigationAtStart = navigationRevision.current;
     const generation = ++requestGeneration.current;
     try {
       const data = await apiFetch<unknown>('/api/projects');
@@ -96,6 +107,13 @@ export function ProjectsView() {
       }
       setProjects(data);
       setError(false);
+      // A cached list can predate a project selected in another workspace.
+      // Validate the selection only against a fresh, foreground response.
+      if (foreground.current && data.length > 0 && selectedAtStart && navigationRevision.current === navigationAtStart
+        && useCommandCenter.getState().currentProjectId === selectedAtStart
+        && !data.some(project => project.id === selectedAtStart)) {
+        setActiveProjectId(null);
+      }
     } catch {
       if (generation !== requestGeneration.current) return;
       // Surface the failure instead of leaving a blank surface. Transient poll
@@ -106,7 +124,7 @@ export function ProjectsView() {
       if (generation !== requestGeneration.current) return;
       setLoading(false);
     }
-  }, []);
+  }, [setActiveProjectId]);
 
   const retry = useCallback(() => { setLoading(true); loadProjects(); }, [loadProjects]);
 
@@ -131,14 +149,6 @@ export function ProjectsView() {
   useEffect(() => {
     if (workspaceVisible && projectsRev > 0) loadProjects();
   }, [projectsRev, loadProjects, workspaceVisible]);
-
-  // The restore is the store's (it reads the remembered id at creation); this
-  // only drops a remembered id the list no longer contains, so a deleted
-  // project cannot leave every surface pointed at nothing.
-  useEffect(() => {
-    if (loading || projects.length === 0 || !activeProjectId) return;
-    if (!projects.some(p => p.id === activeProjectId)) setActiveProjectId(null);
-  }, [loading, projects, activeProjectId, setActiveProjectId]);
 
   // Agent/voice navigation: open a specific project when pendingProjectNavigation
   // is set. The id is resolved daemon-side against the LIVE project list
@@ -185,6 +195,8 @@ export function ProjectsView() {
   }, [projects, setActiveProjectId]);
 
   const createProject = useCallback(async (name: string) => {
+    const navigationAtStart = navigationRevision.current;
+    const selectionAtStart = useCommandCenter.getState().currentProjectId;
     const created = await apiFetch<unknown>('/api/projects', {
       method: 'POST',
       body: JSON.stringify({ name: name.trim() }),
@@ -192,8 +204,11 @@ export function ProjectsView() {
     if (!isProject(created)) throw new Error('The project was created, but the response was incomplete. Retry to refresh the project list.');
     setProjects(current => [created, ...current.filter(project => project.id !== created.id)]);
     setError(false);
-    setActiveProjectId(created.id);
-    void loadProjects();
+    if (foreground.current && navigationAtStart === navigationRevision.current
+      && useCommandCenter.getState().currentProjectId === selectionAtStart) {
+      setActiveProjectId(created.id);
+      void loadProjects();
+    }
   }, [loadProjects, setActiveProjectId]);
 
   const backToAll = useCallback(() => {

@@ -179,8 +179,8 @@ it('does not let an older opt-in config read undo a completed user toggle', asyn
 });
 
 it('does not start a mutation refresh when the workspace hides during the write', async () => {
-  let finishWrite!: (value: unknown) => void;
-  upsertConfig.mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve; }));
+  let finishWrite!: () => void;
+  upsertConfig.mockImplementationOnce(() => new Promise(resolve => { finishWrite = () => resolve({}); }));
   await act(async () => { root.render(<WorkspaceVisible.Provider value={true}><FinanceView /></WorkspaceVisible.Provider>); });
   await flush();
   await act(async () => { (container.querySelector('[data-testid="finance-enable-picker"]') as HTMLButtonElement).click(); });
@@ -189,7 +189,7 @@ it('does not start a mutation refresh when the workspace hides during the write'
   expect(upsertConfig).toHaveBeenCalledTimes(1);
 
   await act(async () => { root.render(<WorkspaceVisible.Provider value={false}><FinanceView /></WorkspaceVisible.Provider>); });
-  await act(async () => { finishWrite({}); await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => { finishWrite(); await Promise.resolve(); await Promise.resolve(); });
   expect(apiFetch).toHaveBeenCalledTimes(1);
 });
 

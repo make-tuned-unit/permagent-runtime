@@ -171,6 +171,32 @@ describe('project_selected — session id (or its explicit absence)', () => {
     expect(useCommandCenter.getState().currentProjectId).toBe('garden-new');
   });
 
+  it('leaves a newer shared project selected when creation finishes offscreen', async () => {
+    const created = project('created', 'created', 'Created');
+    let finish!: (value: unknown) => void;
+    apiFetchMock.mockImplementation((async (url, options) => {
+      if (url === '/api/projects' && options?.method === 'POST') {
+        return new Promise(resolve => { finish = resolve; });
+      }
+      return url === '/api/projects' ? [project('old', 'old', 'Old')] : [];
+    }) as typeof apiFetch);
+    const show = (visible: boolean) => act(async () => {
+      root.render(<WorkspaceVisible.Provider value={visible}><ProjectsView /></WorkspaceVisible.Provider>);
+    });
+    await show(true);
+    await act(async () => { Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === 'New project')!.click(); });
+    const name = container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')!;
+    await act(async () => setInputValue(name, 'Created'));
+    await act(async () => { container.querySelector<HTMLFormElement>('form[aria-label="Create project"]')!.requestSubmit(); });
+    await show(false);
+    await act(async () => useCommandCenter.getState().setCurrentProject('other-device-project'));
+    expect(useCommandCenter.getState().currentProjectId).toBe('other-device-project');
+    const callsBefore = apiFetchMock.mock.calls.filter(([url]) => url === '/api/projects').length;
+    await act(async () => finish(created));
+    expect(useCommandCenter.getState().currentProjectId).toBe('other-device-project');
+    expect(apiFetchMock.mock.calls.filter(([url]) => url === '/api/projects')).toHaveLength(callsBefore);
+  });
+
   it('opens a project in the browser without attempting the native activity signal', async () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     await renderView();
