@@ -936,3 +936,10 @@
   .habitat-view-tools .forum-play .pa-btn,.habitat-view-tools .forum-appearance-control > .pa-btn { width:100%; }
   .forum-shell[data-habitat=true] .forum-lane-left { top:calc(var(--forum-space-huge) * 4 + var(--forum-space-xl)); }
 }
+
+@container forum-stage (max-width:520px) {
+  .habitat-view-tools .forum-agora-return > .pa-btn { width:100%; }
+  .forum-shell[data-habitat=true] .forum-world:has(.habitat-view-tools .forum-play) .forum-lane-left {
+    top:calc(var(--forum-space-huge) * 5 + var(--forum-space-xl));
+  }
+}

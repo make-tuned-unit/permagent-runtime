@@ -12,6 +12,9 @@ import {
 import { terraceSurfaceGeometry } from './habitatTerrace';
 import { GARDEN_PLACES, PLANT_BASE_Y, type GardenDecorPlacement } from './gardenLayout';
 
+import { GARDEN_GATE } from './meshPortal';
+import { DISTRICTS } from './districts';
+
 export type Point3 = [number, number, number];
 /** Human-scale arrival: clear of every station/body and solid, with the host,
  * table, and water route sharing the eye-level frame. Default World entry when
@@ -80,6 +83,7 @@ export const HABITAT_PLACES = [
   {...GARDEN_PLACES[2],name:'Maker workshop',subtitle:'See the work take shape',position:[9,3.4,-17] as Point3,agent:'steward'},
   {...GARDEN_PLACES[3],name:'Observatory',subtitle:'A wider view',position:[2,3.4,-23] as Point3,agent:'forecaster'},
   {...GARDEN_PLACES[3],id:OBSERVATORY_GARDEN_PLACE.id,name:OBSERVATORY_GARDEN_PLACE.name,subtitle:OBSERVATORY_GARDEN_PLACE.subtitle,description:OBSERVATORY_GARDEN_PLACE.description,position:OBSERVATORY_GARDEN_PLACE.position,agent:'forecaster'},
+  {...DISTRICTS.find(place=>place.id==='mesh')!, name:'Agora gate', subtitle:'Meet a friend', description:'Cross the bronze threshold by the water garden to enter the Agora.', position:[GARDEN_GATE.x,0,GARDEN_GATE.z] as Point3},
   {...GARDEN_PLACES[2],id:'conservatory',name:'Conservatory',subtitle:'Cultivate & measure',position:[10,0,-7] as Point3,agent:'growth_measurement'},
 ];
 export type HabitatSolid = {name:string;at:Point3;size:Point3;water?:boolean};
@@ -91,6 +95,10 @@ export const STATION_DESKS:GardenDecorPlacement[]=HABITAT_STATIONS.filter(s=>s.i
   asset:'desk',position:[s.position[0],s.position[1],s.position[2]-.90],scale:1,heading:0,
 }));
 export const HABITAT_SOLIDS: HabitatSolid[] = [
+  ...[-1,1].map(side => ({
+    name: 'Agora gate footing', at: [GARDEN_GATE.x + side * GARDEN_GATE.postX, 1.25, GARDEN_GATE.z] as Point3,
+    size: [GARDEN_GATE.postWidth, 2.5, GARDEN_GATE.postDepth] as Point3,
+  })),
   ...OBSERVATORY_BENCHES.map(({x,z})=>({name:'observatory bench',at:[x,OBSERVATORY_WING_HEIGHT+.45,z] as Point3,size:[3.4,.9,.75] as Point3})),
   {name:'commons table',at:[-3,.495,3],size:[2.7,.99,2.7]},
   {name:'water garden',at:[4,.05,-2],size:[3.8,.1,6]},

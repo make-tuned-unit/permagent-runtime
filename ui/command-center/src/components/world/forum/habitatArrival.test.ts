@@ -1,3 +1,4 @@
+import { GARDEN_GATE } from './meshPortal';
 import { expect, it } from 'vitest';
 import { HABITAT_ARRIVAL, HABITAT_ARRIVAL_REVERSE, HABITAT_OVERVIEW, HABITAT_SOLIDS, HABITAT_START, HABITAT_STATIONS, ORCHESTRATOR_TABLE_SEAT, stationFor, type HabitatSolid } from './habitatLayout';
 
@@ -70,4 +71,14 @@ it('keeps the reverse arrival framed by planted rear depth', () => {
   const points = rearPlanting.map(point => project(point, HABITAT_ARRIVAL_REVERSE, 1.6));
   expect(points.every(point => point.depth > 0 && Math.abs(point.x) < 1 && Math.abs(point.y) < 1)).toBe(true);
   expect(HABITAT_ARRIVAL_REVERSE.target[2]).toBeGreaterThan(HABITAT_START[2]);
+});
+
+
+it.each([.65, 1, 1.6])('frames the Agora opening and crown from the standard arrival at aspect %s', aspect => {
+  for (const point of [[GARDEN_GATE.x,1.6,GARDEN_GATE.z], [GARDEN_GATE.x,5.42,GARDEN_GATE.z]]) {
+    const clip=project(point,HABITAT_ARRIVAL,aspect);
+    expect(clip.depth).toBeGreaterThan(0);
+    expect(Math.abs(clip.x)).toBeLessThan(.9);
+    expect(Math.abs(clip.y)).toBeLessThan(.9);
+  }
 });

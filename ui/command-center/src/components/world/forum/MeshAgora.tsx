@@ -12,8 +12,9 @@
 // not a new tool or tab: `ForumView` hides the forum group and mounts this
 // instead, so the GLB is never loaded twice.
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+import { registerAgoraCollision } from './walkCollision';
 import { Html, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { ENV } from '../shared/palette';
@@ -170,8 +171,12 @@ function PortalRing({ connected }: { connected: boolean }) {
 }
 
 function Chamber() {
+  const collision = useRef<THREE.Group>(null);
+  useLayoutEffect(() => {
+    if (collision.current) return registerAgoraCollision(collision.current);
+  }, []);
   return (
-    <group>
+    <group ref={collision}>
       {/* Floor: the court on the forum side plus the eight metres of walk-through
           and the exedra floor beyond the ring. */}
       <mesh position={[0, -0.1, 2]} material={stoneMat} receiveShadow={false}>

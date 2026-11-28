@@ -9,6 +9,17 @@ const refreshColliders=()=>{combinedColliders=[...colliders,...actorColliders];}
 /** Dynamic avatar bodies are owned by their renderer and updated at its frame boundary. */
 export function registerForumActorCollisions(meshes:Mesh[]){actorColliders=meshes;refreshColliders();return()=>{if(actorColliders===meshes){actorColliders=[];refreshColliders();}};}
 export const getForumStaticColliders=()=>colliders;
+let agoraColliders: Mesh[] = [];
+export const getAgoraColliders = () => agoraColliders;
+/** A handful of already-rendered room meshes. The hidden garden/campus BVH
+ * stays live for return; walking inside never samples that hidden terrain. */
+export function registerAgoraCollision(chamber: Object3D) {
+  chamber.updateWorldMatrix(true, true);
+  const surfaces: Mesh[] = [];
+  chamber.traverse(object => { if (object instanceof Mesh) surfaces.push(object); });
+  agoraColliders = surfaces;
+  return () => { if (agoraColliders === surfaces) agoraColliders = []; };
+}
 /** CPU-only meshes share authored geometry; they add no draw calls. */
 export function registerForumCollision(scene: Object3D) {
   const steps=prepareForumCollision(scene);let next=steps.next();while(!next.done)next=steps.next();return next.value;

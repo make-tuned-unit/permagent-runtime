@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { PerspectiveCamera, Vector3 } from 'three';
-import { MESH_GATE, gateLocalToWorld } from './meshPortal';
+import { MESH_GATE, GARDEN_GATE, gateLocalToWorld } from './meshPortal';
 
 const scene = vi.hoisted(() => ({ frame: null as ((state: unknown, dt: number) => void) | null }));
 const three = vi.hoisted(() => ({ camera: null as unknown, canvas: null as unknown }));
@@ -14,6 +14,7 @@ vi.mock('@react-three/fiber', () => ({
 // The gate logic is what is under test, not the collision solver: this walks the
 // step that was asked for, the way open floor would.
 vi.mock('./walkCollision', () => ({
+  getAgoraColliders: () => [],
   attemptWalk: (feet: Vector3, dx: number, dz: number) => { feet.x += dx; feet.z += dz; return true; },
 }));
 import { ForumWalk } from './ForumWalk';
@@ -84,4 +85,13 @@ it('leaves the Agora on Escape instead of leaving walk mode', () => {
   press('Escape');
   expect(onExitMesh).toHaveBeenCalledTimes(1);
   expect(onExit).not.toHaveBeenCalled();
+});
+
+
+it('enters the Agora from the garden aperture and offers E at the threshold', () => {
+  const onEnterMesh=vi.fn(),onMeshPrompt=vi.fn();
+  act(()=>root.render(<ForumWalk start={[GARDEN_GATE.x,0,GARDEN_GATE.z+1.1]} gardenGate onExit={vi.fn()} onInspect={vi.fn()} onEnterMesh={onEnterMesh} onMeshPrompt={onMeshPrompt}/>));
+  frames(1); expect(onMeshPrompt).toHaveBeenLastCalledWith(true);
+  press('KeyE'); expect(onEnterMesh).toHaveBeenCalledTimes(1);
+  press('KeyW'); frames(12); expect(onEnterMesh).toHaveBeenCalledTimes(2);
 });

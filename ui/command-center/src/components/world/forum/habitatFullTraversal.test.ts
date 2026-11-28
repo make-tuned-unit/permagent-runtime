@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Mesh, Vector3 } from 'three';
 import { OBSERVATORY_BRIDGE, OBSERVATORY_PLINTH, OBSERVATORY_WING_HEIGHT } from './habitatObservatoryWing';
 import { HABITAT_DECOR, HABITAT_START, HABITAT_STATIONS, decorSolidSize, habitatCollisionSource, habitatElevation, habitatWalkable, type Point3 } from './habitatLayout';
+import { GARDEN_GATE, gardenGateApproach } from './meshPortal';
 import { findHabitatPath } from './habitatMotion';
 import { attemptWalk, registerForumCollision } from './walkCollision';
 
@@ -41,6 +42,7 @@ describe('complete compact habitat traversal', () => {
       expect(access.every(Boolean), `every solid decor has a walkable approach; missing ${HABITAT_DECOR.filter(p => ['bench', 'planter', 'canopy'].includes(p.asset)).map((p, i) => access[i] ? null : `${p.asset}@${p.position.join(',')}`).filter(Boolean).join(' | ')}`).toBe(true);
       const destinations: Point3[] = [
         ...HABITAT_STATIONS.map(station => station.position),
+        gardenGateApproach(), [GARDEN_GATE.x,0,GARDEN_GATE.z-.6],
         [4, OBSERVATORY_WING_HEIGHT, OBSERVATORY_BRIDGE.z1 - .7],
         [4, OBSERVATORY_WING_HEIGHT, OBSERVATORY_BRIDGE.z0 + .7],
         [OBSERVATORY_PLINTH.x + 3.4, OBSERVATORY_WING_HEIGHT, OBSERVATORY_PLINTH.z],
@@ -52,4 +54,18 @@ describe('complete compact habitat traversal', () => {
       }
     } finally { release(); disposeSource(source); }
   }, 120000);
+});
+
+it('walks from arrival through the Agora threshold on the real terrace colliders', () => {
+  const source=habitatCollisionSource(),release=registerForumCollision(source);
+  try {
+    const approach=gardenGateApproach();
+    walkRoute(HABITAT_START,approach);
+    const feet=new Vector3(...approach);
+    while(feet.z > GARDEN_GATE.z-.5) expect(attemptWalk(feet,0,-.1)).toBe(true);
+    expect(feet.y).toBeCloseTo(0,1);
+    const post=new Vector3(GARDEN_GATE.x+GARDEN_GATE.postX,0,GARDEN_GATE.z+1.6);
+    for(let i=0;i<20;i++)attemptWalk(post,0,-.1);
+    expect(post.z).toBeGreaterThan(GARDEN_GATE.z+GARDEN_GATE.postDepth/2);
+  } finally {release();disposeSource(source);}
 });

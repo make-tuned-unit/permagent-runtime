@@ -119,3 +119,24 @@ export function gateLocalToWorld(local: [number, number, number]): [number, numb
     MESH_GATE.center[2] - local[0] * s + local[2] * c,
   ];
 }
+
+/** The garden threshold stands on the level west bank of the water garden.
+ * Local +Z faces the arriving walker. The posts and crossing share one survey. */
+export const GARDEN_GATE = {
+  x: -.9, z: -5.7, postX: 2.02, postWidth: .82, postDepth: .86,
+  openingHalfWidth: 1.5, openingHeight: 3.5,
+};
+export function gardenGateApproach(): [number, number, number] {
+  return [GARDEN_GATE.x, 0, GARDEN_GATE.z + 3];
+}
+export function nearGardenGate(p: Point3) {
+  return Math.abs(p.x - GARDEN_GATE.x) < GARDEN_GATE.openingHalfWidth
+    && Math.abs(p.z - GARDEN_GATE.z) <= 2 && Math.abs(p.y) < .65;
+}
+export function crossedGardenGate(previous: Point3, next: Point3) {
+  if (previous.z <= GARDEN_GATE.z || next.z > GARDEN_GATE.z) return false;
+  const t = (previous.z - GARDEN_GATE.z) / (previous.z - next.z);
+  const x = previous.x + (next.x - previous.x) * t;
+  const y = previous.y + (next.y - previous.y) * t;
+  return Math.abs(x - GARDEN_GATE.x) < GARDEN_GATE.openingHalfWidth && y >= -.1 && y < .65;
+}

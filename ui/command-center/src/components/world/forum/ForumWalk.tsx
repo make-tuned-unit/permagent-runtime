@@ -1,16 +1,18 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Euler, PerspectiveCamera, Vector3 } from 'three';
-import { attemptWalk } from './walkCollision';
+import { attemptWalk, getAgoraColliders } from './walkCollision';
 import { ROSTER, getAgentPosition } from '../agents';
 import { HABITAT_PLACES } from './habitatLayout';
-import { crossedGatePlane, inExedra } from './meshPortal';
+import { crossedGardenGate, crossedGatePlane, inExedra, nearGardenGate } from './meshPortal';
 import { getForumMotion } from './ForumInhabitants';
 import { FORUM_WALK_FOV } from './vistaCamera';
 
-export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, onMeshPrompt, onInteractionPrompt, inMesh = false, onEvidence, active = true }: {
+export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, onMeshPrompt, onInteractionPrompt, inMesh = false, gardenGate = false, heading = 0, onEvidence, active = true }: {
   /** Suspend input and motion without losing this mounted walk's feet/look. */
   active?: boolean;
+  gardenGate?: boolean;
+  heading?: number;
   onEvidence?: () => void;
   onInteractionPrompt?: (prompt: string | null) => void;
   start:[number,number,number];
@@ -47,9 +49,9 @@ export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, o
     // Walking keeps its established first-person lens independently of the
     // arrival, overview and conversation camera contracts.
     if (camera instanceof PerspectiveCamera && camera.fov !== FORUM_WALK_FOV) { camera.fov = FORUM_WALK_FOV; camera.updateProjectionMatrix(); }
-    camera.position.set(start[0],start[1]+1.7,start[2]);camera.lookAt(start[0],start[1]+1.7,start[2]-10);
+    camera.position.set(start[0],start[1]+1.7,start[2]);camera.lookAt(start[0]-Math.sin(heading),start[1]+1.7,start[2]-Math.cos(heading));
     angles.current.setFromQuaternion(camera.quaternion,'YXZ');
-  },[camera,start]);
+  },[camera,start,heading]);
   useEffect(()=>{
     if (!active) { keys.current.clear(); drag.current = false; releasing.current = false; return; }
     const enterMesh = () => { releasing.current = true; document.exitPointerLock?.(); onEnterMesh?.(); };
@@ -76,10 +78,11 @@ export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, o
       if (e.code==='Escape') { e.preventDefault(); if (inMesh) onExitMesh?.(); else onExit(); }
       if (e.code==='KeyE' && !e.repeat) {
         const archive=HABITAT_PLACES.find(place=>place.id==='gallery');
-        if(onEvidence && archive && Math.hypot(feet.current.x-archive.position[0],feet.current.z-archive.position[2])<2.8){releasing.current=true;document.exitPointerLock?.();onEvidence();return;}
+        if(!inMesh && onEvidence && archive && Math.hypot(feet.current.x-archive.position[0],feet.current.z-archive.position[2])<2.8){releasing.current=true;document.exitPointerLock?.();onEvidence();return;}
         // Standing in the exedra (round the side of the ring rather than
         // through it): E is the way in, same key as meeting an agent.
         if (nearGate.current && !inMesh && onEnterMesh) { enterMesh(); return; }
+        if (inMesh) return;
         let nearest: string|null=null, distance=3;
         for (const agent of ROSTER) {
           const p=getForumMotion(agent.id) ?? getAgentPosition(agent.id); if(!p)continue;
@@ -136,12 +139,15 @@ export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, o
       const dx=(-Math.sin(yaw)*forward+Math.cos(yaw)*right)*speed*dt/n;
       const dz=(-Math.cos(yaw)*forward-Math.sin(yaw)*right)*speed*dt/n;
       // Axis fallback permits sliding along a wall without clipping through it.
-      if(!attemptWalk(feet.current,dx,dz)) { attemptWalk(feet.current,dx,0);attemptWalk(feet.current,0,dz); }
+      const surfaces = inMesh ? getAgoraColliders() : undefined;
+      if(!attemptWalk(feet.current,dx,dz,surfaces)) { attemptWalk(feet.current,dx,0,surfaces);attemptWalk(feet.current,0,dz,surfaces); }
       camera.position.set(feet.current.x,feet.current.y+1.7,feet.current.z);
     }
     // The MESH gate is checked every frame, from the step actually taken, so a
     // fast step cannot tunnel through the ring plane.
-    const crossing = crossedGatePlane(previous.current, feet.current);
+    const crossing = gardenGate && !inMesh
+      ? (crossedGardenGate(previous.current, feet.current) ? 'outward' : null)
+      : crossedGatePlane(previous.current, feet.current);
     previous.current.copy(feet.current);
     if (crossing==='outward' && !inMesh && onEnterMesh) { releasing.current=true; document.exitPointerLock?.(); onEnterMesh(); }
     else if (crossing==='inward' && inMesh && onExitMesh) { onExitMesh(); }
@@ -154,7 +160,7 @@ export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, o
       if(nearest) prompt=`E · Meet ${nearest}`;
     }
     if(prompt!==lastPrompt.current){lastPrompt.current=prompt;onInteractionPrompt?.(prompt);}
-    const near = !inMesh && inExedra(feet.current);
+    const near = !inMesh && (gardenGate ? nearGardenGate(feet.current) : inExedra(feet.current));
     if (near !== nearGate.current) { nearGate.current = near; onMeshPrompt?.(near); }
   });
   return null;

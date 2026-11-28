@@ -16,6 +16,7 @@ import { HabitatNavigation } from './HabitatScene';
 import { ForumLightingPreparation } from './ForumLightingPreparation';
 import { ForumEnvironment } from './ForumEnvironment';
 import { ForumStageReady } from './ForumStageStatus';
+import { gardenGateApproach } from './meshPortal';
 import { HABITAT_ARRIVAL } from './habitatLayout';
 import { ForumWalk } from './ForumWalk';
 import { setTheme } from '../../../styles/tokens';
@@ -60,6 +61,16 @@ it('keeps the same walk mounted with input suspended across workspace leave and 
   expect(walk().props.active).toBe(true); expect(walk().props.start).toBe(start);
   expect(button('Walk the world')).toBeUndefined();
   expect(button('Overview').getAttribute('aria-pressed')).toBe('false');
+});
+it('enters the Agora directly from the garden and returns on the garden side of the gate', async () => {
+  await render(); click('Enter Agora');
+  const back=button('Return to the Forum');
+  expect(back).toBeTruthy();
+  expect(button('Walk the world')).toBeUndefined();
+  act(()=>back.click()); click('Walk the world');
+  const walk=sceneChildren(gpu.props!).find((child:any)=>child?.type===ForumWalk);
+  expect(walk.props.start).toEqual(gardenGateApproach());
+  expect(walk.props.gardenGate).toBe(true);
 });
 it('exposes the desktop pet pin in the default World header without starting voice', async () => {
   await render();
