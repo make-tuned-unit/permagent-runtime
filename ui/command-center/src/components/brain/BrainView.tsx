@@ -413,7 +413,9 @@ export function BrainView() {
     sceneRef.current?.setActive(workspaceVisible && viewMode === 'graph');
   }, [workspaceVisible, viewMode, sceneRevision, sceneEpoch]);
 
-  // Search: debounce 300ms, auto-switch to list mode on non-empty query
+  // Search drives the list/results and the temporary list-mode switch. Keep
+  // this query effect independent of scene creation so a late Graph mount
+  // cannot replay the switch and override a deliberate Graph selection.
   useEffect(() => {
     const t = setTimeout(() => {
       const q = search.trim();
@@ -427,12 +429,16 @@ export function BrainView() {
         // Query cleared — restore previous mode
         setViewMode(modeBeforeSearch);
       }
-      // Also update graph-side dimming
-      sceneRef.current?.setSearch(search);
     }, 300);
     return () => clearTimeout(t);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, sceneEpoch]);
+  }, [search]);
+
+  // Synchronize a newly-created scene with the settled query without rerunning
+  // the query-driven view-mode transition.
+  useEffect(() => {
+    sceneRef.current?.setSearch(debouncedSearch);
+  }, [debouncedSearch, sceneEpoch]);
 
   // Centre the graph on the top ranked hit once search results land.
   useEffect(() => {

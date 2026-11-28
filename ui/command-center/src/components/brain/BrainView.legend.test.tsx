@@ -215,6 +215,23 @@ describe('Brain graph key', () => {
     expect(BrainScene).toHaveBeenCalledTimes(1);
     expect(scene.setActive).toHaveBeenLastCalledWith(true);
   });
+
+  it('keeps an explicit Graph choice after creating the scene for a settled List search', async () => {
+    vi.mocked(api.searchBrain).mockResolvedValueOnce({
+      results: [], total: 0, query: 'Acme', offset: 0, limit: 50,
+      fts_count: 0, spectral_count: 0, dedup_count: 0,
+    });
+    await mount('list');
+    const input = container.querySelector<HTMLInputElement>('input[placeholder="try a name or project…"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Acme');
+    await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    const toggle = container.querySelector('[aria-label="Brain view"]')!;
+    const graph = [...toggle.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Graph')!;
+    await act(async () => graph.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(graph.getAttribute('aria-pressed')).toBe('true');
+  });
 });
 
 
