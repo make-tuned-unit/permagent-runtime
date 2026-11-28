@@ -1,6 +1,6 @@
 import { measureForumStartup } from './forumStartup';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
-import { Mesh, Object3D, Raycaster, Vector3, Matrix3 } from 'three';
+import { Mesh, Object3D, Scene, Raycaster, Vector3, Matrix3 } from 'three';
 
 let colliders: Mesh[] = [];
 let actorColliders: Mesh[] = [];
@@ -9,16 +9,20 @@ const refreshColliders=()=>{combinedColliders=[...colliders,...actorColliders];}
 /** Dynamic avatar bodies are owned by their renderer and updated at its frame boundary. */
 export function registerForumActorCollisions(meshes:Mesh[]){actorColliders=meshes;refreshColliders();return()=>{if(actorColliders===meshes){actorColliders=[];refreshColliders();}};}
 export const getForumStaticColliders=()=>colliders;
-let agoraColliders: Mesh[] = [];
-export const getAgoraColliders = () => agoraColliders;
+// Each Canvas has a separate room, even when two windows use the same gate pose.
+const agoraFloors = new WeakMap<Scene, Mesh[]>();
+const emptyFloor: Mesh[] = [];
+export const getAgoraColliders = (scene: Scene) => agoraFloors.get(scene) ?? emptyFloor;
 /** A handful of already-rendered room meshes. The hidden garden/campus BVH
  * stays live for return; walking inside never samples that hidden terrain. */
-export function registerAgoraCollision(chamber: Object3D) {
+export function registerAgoraCollision(scene: Scene, chamber: Object3D) {
   chamber.updateWorldMatrix(true, true);
   const surfaces: Mesh[] = [];
   chamber.traverse(object => { if (object instanceof Mesh) surfaces.push(object); });
-  agoraColliders = surfaces;
-  return () => { if (agoraColliders === surfaces) agoraColliders = []; };
+  agoraFloors.set(scene, surfaces);
+  return () => {
+    if (agoraFloors.get(scene) === surfaces) agoraFloors.delete(scene);
+  };
 }
 /** CPU-only meshes share authored geometry; they add no draw calls. */
 export function registerForumCollision(scene: Object3D) {

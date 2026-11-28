@@ -2,19 +2,19 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
-import { PerspectiveCamera, Vector3 } from 'three';
+import { PerspectiveCamera, Scene, Vector3 } from 'three';
 import { MESH_GATE, GARDEN_GATE, gateLocalToWorld } from './meshPortal';
 
 const scene = vi.hoisted(() => ({ frame: null as ((state: unknown, dt: number) => void) | null }));
-const three = vi.hoisted(() => ({ camera: null as unknown, canvas: null as unknown }));
+const three = vi.hoisted(() => ({ camera: null as unknown, canvas: null as unknown, scene: null as unknown, getAgoraColliders: vi.fn(() => []) }));
 vi.mock('@react-three/fiber', () => ({
-  useThree: () => ({ camera: three.camera, gl: { domElement: three.canvas } }),
+  useThree: () => ({ camera: three.camera, scene: three.scene, gl: { domElement: three.canvas } }),
   useFrame: (cb: (state: unknown, dt: number) => void) => { scene.frame = cb; },
 }));
 // The gate logic is what is under test, not the collision solver: this walks the
 // step that was asked for, the way open floor would.
 vi.mock('./walkCollision', () => ({
-  getAgoraColliders: () => [],
+  getAgoraColliders: three.getAgoraColliders,
   attemptWalk: (feet: Vector3, dx: number, dz: number) => { feet.x += dx; feet.z += dz; return true; },
 }));
 import { ForumWalk } from './ForumWalk';
@@ -29,6 +29,7 @@ beforeEach(() => {
   host.append(canvas);
   three.canvas = canvas;
   three.camera = new PerspectiveCamera();
+  three.scene = new Scene(); three.getAgoraColliders.mockClear();
   root = createRoot(host.appendChild(document.createElement('div')));
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); scene.frame = null; });
@@ -55,6 +56,7 @@ it('opens the Agora when the walker steps through the ring, and closes it walkin
   press('KeyS');
   frames(40);
   expect(onExitMesh).toHaveBeenCalledTimes(1);
+  expect(three.getAgoraColliders).toHaveBeenCalledWith(three.scene);
   expect(onEnterMesh).toHaveBeenCalledTimes(1);
 });
 

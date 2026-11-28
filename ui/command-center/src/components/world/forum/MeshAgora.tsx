@@ -173,10 +173,11 @@ function PortalRing({ connected }: { connected: boolean }) {
 }
 
 function Chamber() {
+  const scene = useThree(state => state.scene);
   const collision = useRef<THREE.Group>(null);
   useLayoutEffect(() => {
-    if (collision.current) return registerAgoraCollision(collision.current);
-  }, []);
+    if (collision.current) return registerAgoraCollision(scene, collision.current);
+  }, [scene]);
   return (
     <group ref={collision}>
       {/* Floor: the court on the forum side plus the eight metres of walk-through

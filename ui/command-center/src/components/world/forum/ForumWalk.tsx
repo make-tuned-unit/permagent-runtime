@@ -26,7 +26,7 @@ export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, o
   onMeshPrompt?:(near:boolean)=>void;
   inMesh?:boolean;
 }) {
-  const { camera, gl } = useThree();
+  const { camera, gl, scene } = useThree();
   const feet = useRef(new Vector3(...start));
   const previous = useRef(new Vector3(...start));
   const nearGate = useRef(false);
@@ -139,7 +139,7 @@ export function ForumWalk({ onInspect, onExit, start, onEnterMesh, onExitMesh, o
       const dx=(-Math.sin(yaw)*forward+Math.cos(yaw)*right)*speed*dt/n;
       const dz=(-Math.cos(yaw)*forward-Math.sin(yaw)*right)*speed*dt/n;
       // Axis fallback permits sliding along a wall without clipping through it.
-      const surfaces = inMesh ? getAgoraColliders() : undefined;
+      const surfaces = inMesh ? getAgoraColliders(scene) : undefined;
       if(!attemptWalk(feet.current,dx,dz,surfaces)) { attemptWalk(feet.current,dx,0,surfaces);attemptWalk(feet.current,0,dz,surfaces); }
       camera.position.set(feet.current.x,feet.current.y+1.7,feet.current.z);
     }
