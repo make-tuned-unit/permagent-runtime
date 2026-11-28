@@ -762,7 +762,9 @@ pub fn automation_setup_task(
     }
     match answer {
         "edit" => revision.filter(|task| is_actionable_setup_task(task)).map(str::trim).map(str::to_string),
-        "approve" => payload.draft.as_deref().filter(|task| is_actionable_setup_task(task))
+        // The original producer stored its model explanation in both fields.
+        "approve" => payload.draft.as_deref()
+            .filter(|task| task.trim() != detail.trim() && is_actionable_setup_task(task))
             .map(str::trim).map(str::to_string)
             .or_else(|| crate::initiative::emit::setup_task_from_exemplars(&payload.exemplars)),
         _ => None,

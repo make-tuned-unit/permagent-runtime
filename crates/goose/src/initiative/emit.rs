@@ -97,13 +97,9 @@ pub async fn surface_initiative_proposal(
                         "normalized_command": pattern.normalized,
                         "occurrence_count": pattern.count,
                         "exemplars": pattern.exemplars,
-                        // The editable draft surfaced to the user (mirrors
-                        // `detail`). Approve-with-edits diffs the user's
-                        // revision against this to learn a correction
-                        // (edit-as-training, decision_inbox::learn). This is the
-                        // one producer wired to exercise the edit path
-                        // end-to-end; other decision kinds carry no draft yet.
-                        "draft": draft_description,
+                        // The explanation stays in detail. Both the Inbox editor
+                        // and the Automate handoff use the same observed task.
+                        "draft": setup_task_from_exemplars(&pattern.exemplars),
                     }),
                     ..Default::default()
                 },

@@ -1515,6 +1515,10 @@ mod tests {
             draft: Some(template.description),
         };
         assert_eq!(decisions::automation_setup_task(&legacy, "Legacy draft", "Legacy detail", "approve", None).as_deref(), Some(task.as_str()));
+        let mirrored = "This check recurred three times.";
+        let mut old = legacy;
+        old.draft = Some(mirrored.into());
+        assert_eq!(decisions::automation_setup_task(&old, "Past proposal", mirrored, "approve", None).as_deref(), Some(task.as_str()));
         // Historical rows can have malformed payloads or raw credential
         // observations. Neither may hide an unrelated valid draft or be exposed.
         for (index, payload) in ["{malformed".to_string(), serde_json::json!({
