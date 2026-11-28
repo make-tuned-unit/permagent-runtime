@@ -228,8 +228,28 @@ function Steles() {
 /** A real occupant marker appears only after the peer proves room membership. */
 function FriendPresence({ room }: { room: MeshRoomController }) {
   const snapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
-  if (!snapshot.peerPresent) return null;
+  if (!snapshot.peerPresent || snapshot.location !== 'agora' || snapshot.peerLocation !== 'agora') return null;
   return <group position={[3.2, 0, MESH_GATE.exedra.offset + 2.2]}>
+    <mesh position={[0, 0.82, 0]} castShadow>
+      <capsuleGeometry args={[0.32, 0.72, 4, 8]} />
+      <meshStandardMaterial color="#8298B7" roughness={0.72} emissive="#25354B" emissiveIntensity={0.35} />
+    </mesh>
+    <mesh position={[0, 1.62, 0]} castShadow>
+      <sphereGeometry args={[0.25, 12, 10]} />
+      <meshStandardMaterial color="#C2C9D5" roughness={0.64} />
+    </mesh>
+    <Html position={[0, 2.05, 0]} center distanceFactor={18} zIndexRange={[8, 0]}>
+      <span className="forum-mesh-friend-label">Friend</span>
+    </Html>
+  </group>;
+}
+
+/** The same room-scoped occupant appears in the Forum only when both choose it. */
+export function ForumPeerPresence({ room, compact }: { room: MeshRoomController; compact: boolean }) {
+  const snapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
+  if (!snapshot.peerPresent || snapshot.location !== 'forum' || snapshot.peerLocation !== 'forum') return null;
+  const position: [number, number, number] = compact ? [4, 0, 8.6] : [1.4, 0, 14];
+  return <group position={position}>
     <mesh position={[0, 0.82, 0]} castShadow>
       <capsuleGeometry args={[0.32, 0.72, 4, 8]} />
       <meshStandardMaterial color="#8298B7" roughness={0.72} emissive="#25354B" emissiveIntensity={0.35} />

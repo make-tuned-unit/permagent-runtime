@@ -18,7 +18,7 @@ import { HeroGardenDecor, HeroGardenAgents } from './HeroGardenKit';
 import { FloatPinButton } from '../../voice/FloatPinButton';
 import { HabitatLearning } from './HabitatLearning';
 import { applyForumSurfaceMaterials } from './ForumSurfaceMaterials';
-import { Suspense, useEffect, useMemo, useState, useCallback, useRef, type CSSProperties, type RefObject } from 'react';
+import { Suspense, useEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { AgXToneMapping } from 'three';
 import { useGLTF } from '@react-three/drei';
@@ -55,7 +55,7 @@ import { FORUM_AGENT_PROFILES } from './agentProfiles';
 import { ForumWalk } from './ForumWalk';
 import { FORUM_ASSET_REVISION } from './assetRevision';
 import { registerForumCollision } from './walkCollision';
-import { MeshAgora, MeshAgoraControls } from './MeshAgora';
+import { ForumPeerPresence, MeshAgora, MeshAgoraControls } from './MeshAgora';
 import { MeshRoomController } from './meshRoom';
 import { ForumPostProcessing } from './ForumPostProcessing';
 import { useCommandCenter } from '../../../lib/store';
@@ -262,7 +262,7 @@ export function forumRightLaneBottom(
   return Math.max(72, Math.ceil(launcher.height) + 2 * CHAT_LAUNCHER_MARGIN);
 }
 
-export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgent }: { visible?: boolean; onNavigate?: (tool: ToolType) => void; onOpenGoal?: (projectId:string,id:string)=>void; onManageAgent?: (id:string)=>void }) {
+export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgent, roomFactory }: { visible?: boolean; onNavigate?: (tool: ToolType) => void; onOpenGoal?: (projectId:string,id:string)=>void; onManageAgent?: (id:string)=>void; roomFactory?: () => MeshRoomController }) {
   const { colors, theme } = useTheme();
   const material = useGlass('glassHi');
   const systemAppearance = useSystemAppearance();
@@ -404,7 +404,10 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   // one Canvas, not a tool or a tab, and everything it claims about the Mesh
   // comes from `shared/meshStatus.ts`.
   const [agoraOpen, setAgoraOpen] = useState(false);
-  const [agoraRoom, setAgoraRoom] = useState(() => new MeshRoomController());
+  const [agoraRoom, setAgoraRoom] = useState(() => roomFactory?.() ?? new MeshRoomController());
+  const roomSnapshot = useSyncExternalStore(agoraRoom.subscribe, agoraRoom.getSnapshot, agoraRoom.getSnapshot);
+  const roomConnected = roomSnapshot.phase === 'connected' && roomSnapshot.peerPresent;
+  const showRoomControls = agoraOpen || roomSnapshot.phase !== 'idle';
   const [meshPrompt, setMeshPrompt] = useState(false);
   // Set when the walker is put down somewhere the selected district does not
   // imply — today only on the way back out of the Agora.
@@ -414,9 +417,22 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const enterMesh = useCallback(()=>{
     setMeshPrompt(false); setInteractionPrompt(null); setFlying(false); setConversation(false);
     setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
-    setAgoraRoom(new MeshRoomController());
+    if (agoraRoom.getSnapshot().phase === 'connected' && agoraRoom.getSnapshot().peerPresent) agoraRoom.setLocation('agora');
+    else setAgoraRoom(new MeshRoomController());
     setAgoraOpen(true);
-  },[]);
+  },[agoraRoom]);
+  const enterForumWithFriend = useCallback(()=>{
+    agoraRoom.setLocation('forum');
+    setMeshPrompt(false); setAgoraOpen(false); setDistrictId('mesh');
+    setWalking(false); setFlying(false); setConversation(false); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
+    setWalkStartOverride(null); setWalkFrom(compact ? gardenGateApproach() : gateApproachPoint());
+  },[agoraRoom,compact]);
+  const returnToAgora = useCallback(()=>{
+    agoraRoom.setLocation('agora');
+    setMeshPrompt(false); setInteractionPrompt(null); setFlying(false); setConversation(false);
+    setWalkStartOverride(null); setDirecting(null); setFollow(null); setFocusAgent(null); setOverview(false);
+    setAgoraOpen(true);
+  },[agoraRoom]);
   const leaveMesh = useCallback(()=>{
     agoraRoom.leave();
     setMeshPrompt(false); setAgoraOpen(false); setDistrictId('mesh');
@@ -424,14 +440,22 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     // the walker back down on the spur in front of the ring.
     setWalkStartOverride(null); setWalkFrom(compact ? gardenGateApproach() : gateApproachPoint());
   },[agoraRoom,compact]);
+  // A navigation exit changes this user's place while keeping a proven room
+  // alive. Pending/unpaired invitations are discarded because they cannot
+  // represent a shared presence yet. Explicit Disconnect remains in controls.
+  const exitAgoraToForum = useCallback(()=>{
+    const snapshot = agoraRoom.getSnapshot();
+    if (snapshot.phase === 'connected' && snapshot.peerPresent) enterForumWithFriend();
+    else leaveMesh();
+  },[agoraRoom,enterForumWithFriend,leaveMesh]);
   // Escape leaves the Agora. While walking, ForumWalk owns Escape and calls the
   // same handler; this listener covers the overview (non-walking) case.
   useEffect(()=>{
     if (!active || !agoraOpen || walking) return;
-    const key=(e:KeyboardEvent)=>{ if(e.code==='Escape'){ e.preventDefault(); leaveMesh(); } };
+    const key=(e:KeyboardEvent)=>{ if(e.code==='Escape'){ e.preventDefault(); exitAgoraToForum(); } };
     window.addEventListener('keydown',key);
     return ()=>window.removeEventListener('keydown',key);
-  },[active,agoraOpen,walking,leaveMesh]);
+  },[active,agoraOpen,walking,exitAgoraToForum]);
   // The user's selected Agora remains part of this mounted session. Its Escape
   // listener above, like the walk controller, only owns input while active.
   const style = { '--forum-bg': colors.bg, '--forum-panel': colors.surface, '--forum-inset': colors.inputBg,
@@ -449,6 +473,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     // Selecting the gate a second time walks through it. This is the path for
     // anyone who never enters walk mode; the gate is not walk-only.
     if (id === 'mesh' && districtId === 'mesh' && !agoraOpen) { enterMesh(); return; }
+    if (agoraOpen) exitAgoraToForum();
     setWalking(false); setFollow(null); setDirecting(null); setFocusAgent(null); setOverview(false); const next = places.find(d=>d.id===id)!; setDistrictId(id); setSelected(next.agent); setTab(compact && id === 'gallery' ? 'evidence' : 'meet'); setSaved(false);
     setAgoraOpen(false); setWalkFrom(null);
   }
@@ -533,12 +558,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     // until it is visible, then use the same select/focus path as an in-world
     // click. A missing character is not a consumed navigation request.
     if (!onPanel || !pendingWorldAgent || !ROSTER.some(a => a.id === pendingWorldAgent)) return;
+    if (agoraOpen) exitAgoraToForum();
     setAgoraOpen(false);
     setConversation(false);
     setDeskOpen(true);
     selectAndFocusAgent(pendingWorldAgent, { markUnsaved: true });
     clearPendingWorldAgent();
-  }, [onPanel, pendingWorldAgent, selectAndFocusAgent, clearPendingWorldAgent]);
+  }, [onPanel, pendingWorldAgent, selectAndFocusAgent, clearPendingWorldAgent, agoraOpen, exitAgoraToForum]);
   const toggleDesk = useCallback(() => {
     const next = !deskOpen;
     // Hand focus back before hiding the header's focused close button.
@@ -616,6 +642,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
             the GLB is never fetched twice and its collision BVH — which the
             walker is still standing on out at the gate — is never rebuilt. */}
         {startupStage >= 2 && <group visible={!agoraOpen}>
+          {!agoraOpen && <ForumPeerPresence room={agoraRoom} compact={compact} />}
           {!agoraOpen && <AgoraThreshold compact={compact} night={appearance==='night'} onEnter={enterMesh}/>}
           {compact && <GardenEscarpment night={appearance==='night'}/>}
           {compact ? <><HabitatScene onReady={habitatPrepared} directing={directing} onDirected={(_,ok)=>{if(ok)setDirecting(null);}} />{startupStage >= 3 && kitReady && <GardenAssetBoundary onFailure={kitFailure}><Suspense fallback={null}><HeroGardenDecor /></Suspense></GardenAssetBoundary>}</> : <VaultBoundary fallback={<Fallback />}><Suspense fallback={<Fallback />}><ForumAsset /></Suspense></VaultBoundary>}
@@ -637,7 +664,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
               }}
             /></Suspense>
           : walking
-          ? <ForumWalk active={active} start={agoraOpen ? AGORA_WALK_START : walkStartOverride ?? walkStart} gardenGate={compact} heading={agoraOpen || (!compact && district.id==='mesh') ? Math.PI/4 : 0} onExit={exitWalk} onInspect={inspectAgent} inMesh={agoraOpen} onEnterMesh={enterMesh} onExitMesh={leaveMesh} onMeshPrompt={setMeshPrompt} onInteractionPrompt={setInteractionPrompt} onEvidence={compact ? ()=>{setInteractionPrompt(null);setWalking(false);setDeskOpen(true);setTab('evidence');} : undefined} />
+          ? <ForumWalk active={active} start={agoraOpen ? AGORA_WALK_START : walkStartOverride ?? walkStart} gardenGate={compact} heading={agoraOpen || (!compact && district.id==='mesh') ? Math.PI/4 : 0} onExit={exitWalk} onInspect={inspectAgent} inMesh={agoraOpen} onEnterMesh={enterMesh} onExitMesh={exitAgoraToForum} onMeshPrompt={setMeshPrompt} onInteractionPrompt={setInteractionPrompt} onEvidence={compact ? ()=>{setInteractionPrompt(null);setWalking(false);setDeskOpen(true);setTab('evidence');} : undefined} />
           : !agoraOpen && (compact ? <HabitatNavigation conversation={conversation} district={district} focusAgent={focusAgent} overview={overview} overviewRevision={overviewRevision} follow={follow} /> : <ForumNavigation district={district} focusAgent={focusAgent} />)}
         {startupStage >= 4 && <ForumPostProcessing appearance={appearance} gentle={compact} />}
         </Suspense>
@@ -714,7 +741,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         </Button>
       </div>}
 
-      {agoraOpen && <MeshAgoraControls room={agoraRoom} visible={active && agoraOpen} />}
+      {showRoomControls && <MeshAgoraControls room={agoraRoom} visible={active && showRoomControls} onEnterForum={enterForumWithFriend} onReturnToAgora={returnToAgora} />}
       {active && conversation && <OrchestratorConversation name={configuredName || 'Your orchestrator'} onLeave={leaveTable} />}
       {walking && <div className="forum-crosshair" aria-hidden="true">+</div>}
       {walking && interactionPrompt && !meshPrompt && !agoraOpen && <div className="forum-interaction-prompt" role="status">{interactionPrompt}</div>}
@@ -724,12 +751,12 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           covering half of "Walk the world". The lane's bottom clears whatever
           the pill currently measures (null while it is hidden). */}
       <div className={`forum-lane forum-lane-right ${compact ? 'habitat-view-tools' : agoraOpen ? 'forum-agora-tools' : ''}`} role={compact ? 'group' : undefined} aria-label={compact ? 'Explore World' : undefined} style={compact || agoraOpen ? undefined : { bottom: forumRightLaneBottom(chatLauncherSize) }}>
-      {!conversation && <div className="forum-agora-return"><Button size="regular" colors={colors} variant={agoraOpen ? 'primary' : 'ghost'} flashSuccess={false} onClick={agoraOpen ? leaveMesh : enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter Agora'}</Button></div>}
+      {!conversation && <div className="forum-agora-return"><Button size="regular" colors={colors} variant={agoraOpen ? 'primary' : 'ghost'} flashSuccess={false} onClick={agoraOpen ? (roomConnected ? enterForumWithFriend : leaveMesh) : (roomConnected ? returnToAgora : enterMesh)}>{agoraOpen ? (roomConnected ? 'Enter the Forum' : 'Return to the Forum') : (roomConnected ? 'Return to Agora' : 'Enter Agora')}</Button></div>}
       {compact && !agoraOpen && <Button size="legacy" colors={colors} variant={overview && !walking ? 'ghostOn' : 'bare'} flashSuccess={false} aria-pressed={overview && !walking} onClick={showOverview}>Overview</Button>}
       <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending} failed={Boolean(light.error)}
         status={light.error ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : light.pending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
         onRetry={() => { clearForumLightingPreparation(requestedAppearance); light.retry(); }}
-        onLayout={()=>{setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFocusAgent(null);setOverview(false);setCompact(v=>!v);}} />
+        onLayout={()=>{if(agoraOpen)exitAgoraToForum();setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFocusAgent(null);setOverview(false);setCompact(v=>!v);}} />
       {!compact && !agoraOpen && <div className="forum-fly"><Button size="legacy" colors={colors} variant={flying?'ghostOn':'ghost'} flashSuccess={false} style={SCENE_BUTTON} onClick={()=>{
         if (flying) { setFlying(false); return; }
         setWalking(false);
@@ -754,7 +781,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       <div className="agent-desk-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: space.xxxl }}>
       {!compact && <><div className="eyebrow">Agent Desk</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
       {onNavigate && district.tool && district.id !== 'commons' && <Button size="legacy" colors={colors} variant="ghost" onClick={()=>onNavigate(district.tool!)} flashSuccess={false}>Open {district.name} ↗</Button>}
-      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Step through the gate to meet a friend in the Agora. The portal plaque shows your inference pool separately.</p><Button size="regular" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
+      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Step through the gate to meet a friend in the Agora. The portal plaque shows your inference pool separately.</p><Button size="regular" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?exitAgoraToForum:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
       {!compact && <div className="note"><b>{configuredName || 'Your agent'}</b><p>Your sovereign orchestrator · leads your team</p><Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>{
         setWalking(false); selectAndFocusAgent('henry', { markUnsaved: true });
       }}>Find {configuredName || 'your orchestrator'}</Button></div>}

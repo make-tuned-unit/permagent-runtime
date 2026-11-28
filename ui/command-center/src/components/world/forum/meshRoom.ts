@@ -9,12 +9,16 @@ export const MESH_SIGNAL_MAX_CHARS = 64_000;
 const MESH_CHANNEL = 'permagent-mesh-presence-v1';
 const MAX_CANDIDATES = 64;
 const HELLO = (roomId: string) => JSON.stringify({ v: 1, type: 'hello', roomId });
+const LOCATION = (location: MeshRoomLocation) => JSON.stringify({ v: 1, type: 'location', location });
 
 export type MeshRoomPhase = 'idle' | 'preparing' | 'waiting-answer' | 'connecting' | 'connected' | 'disconnected' | 'error';
+export type MeshRoomLocation = 'agora' | 'forum';
 export interface MeshRoomSnapshot {
   phase: MeshRoomPhase;
   peerPresent: boolean;
   roomId: string | null;
+  location: MeshRoomLocation;
+  peerLocation: MeshRoomLocation | null;
   signal: string;
   message: string;
 }
@@ -28,7 +32,7 @@ type MeshSignal = {
   description: SignalDescription;
 };
 
-const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, signal: '', message: '' };
+const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '' };
 
 function randomRoomId(): string {
   if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
@@ -114,7 +118,8 @@ function actionableError(error: unknown): string {
 
 /**
  * One local, in-memory room controller. `createDataChannel` / `ondatachannel`
- * permit one remote occupant; messages accept only the versioned hello packet.
+ * permit one remote occupant; the data channel accepts only versioned hello
+ * and bounded Agora/Forum location packets.
  */
 export class MeshRoomController {
   private snapshot: MeshRoomSnapshot = IDLE;
@@ -133,6 +138,15 @@ export class MeshRoomController {
   getSnapshot = (): MeshRoomSnapshot => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(next: MeshRoomSnapshot) { this.snapshot = next; this.listeners.forEach(listener => listener()); }
+
+  /** Share only the small, fixed set of room places; callers cannot send poses or URLs. */
+  setLocation(location: MeshRoomLocation) {
+    if (location !== 'agora' && location !== 'forum') throw new Error('Only Agora and Forum locations can be shared.');
+    if (location === this.snapshot.location) return;
+    this.publish({ ...this.snapshot, location });
+    const channel = this.channel;
+    if (channel?.readyState === 'open' && this.helloSent) this.sendLocation(channel, location);
+  }
 
   async host(): Promise<string> {
     if (this.pc) throw new Error('A Mesh room is already active in this window. Leave it before creating another.');
@@ -159,7 +173,7 @@ export class MeshRoomController {
       this.activeExpiresAt = createdAt + MESH_SIGNAL_TTL_MS;
       const signal = signalText(roomId, { type: 'offer', sdp }, createdAt, this.activeExpiresAt);
       this.setExpiry(roomId, this.activeExpiresAt);
-      this.publish({ phase: 'waiting-answer', peerPresent: false, roomId, signal, message: 'Share this one-time offer privately. It expires in five minutes.' });
+      this.publish({ ...IDLE, phase: 'waiting-answer', peerPresent: false, roomId, signal, message: 'Share this one-time offer privately. It expires in five minutes.' });
       return signal;
     } catch (error) {
       if (!ownedPc || this.pc === ownedPc) this.fail(error);
@@ -192,7 +206,7 @@ export class MeshRoomController {
       const signal = signalText(offer.roomId, { type: 'answer', sdp }, this.now(), offer.expiresAt);
       this.activeExpiresAt = offer.expiresAt;
       this.setExpiry(offer.roomId, offer.expiresAt);
-      this.publish({ phase: 'connecting', peerPresent: false, roomId: offer.roomId, signal, message: 'Share this answer privately with the host. It expires in five minutes.' });
+      this.publish({ ...IDLE, phase: 'connecting', peerPresent: false, roomId: offer.roomId, signal, message: 'Share this answer privately with the host. It expires in five minutes.' });
       return signal;
     } catch (error) {
       if (!ownedPc || this.pc === ownedPc) this.fail(error);
@@ -216,7 +230,7 @@ export class MeshRoomController {
       if (this.pc !== pc || this.snapshot.roomId !== roomId) throw new Error('This Agora session was closed. Create a fresh invitation.');
       const current = this.getSnapshot();
       if (!current.peerPresent && current.phase !== 'connected') {
-        this.publish({ ...current, phase: 'connecting', message: 'Answer accepted. Waiting for the friend to join…' });
+        this.publish({ ...current, phase: 'connecting', signal: '', message: 'Answer accepted. Waiting for the friend to join…' });
       }
     } catch (error) {
       if (this.pc === pc && this.snapshot.roomId === roomId) {
@@ -247,23 +261,30 @@ export class MeshRoomController {
       let packet: unknown;
       try { packet = JSON.parse(event.data); } catch { channel.close(); return; }
       if (!packet || typeof packet !== 'object') { channel.close(); return; }
-      const hello = packet as { v?: unknown; type?: unknown; roomId?: unknown };
+      const message = packet as { v?: unknown; type?: unknown; roomId?: unknown; location?: unknown };
       const keys = Object.keys(packet as Record<string, unknown>).sort().join(',');
-      if (keys !== 'roomId,type,v' || hello.v !== 1 || hello.type !== 'hello' || hello.roomId !== roomId) {
-        channel.close(); return;
+      if (keys === 'roomId,type,v' && message.v === 1 && message.type === 'hello' && message.roomId === roomId) {
+        this.clearExpiry();
+        this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, roomId, signal: '', message: 'Friend is present in this Agora.' });
+        return;
       }
-      this.clearExpiry();
-      this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, roomId, message: 'Friend is present in this Agora.' });
+      if (keys === 'location,type,v' && message.v === 1 && message.type === 'location' &&
+          (message.location === 'agora' || message.location === 'forum') && this.snapshot.peerPresent) {
+        this.publish({ ...this.snapshot, phase: 'connected', peerLocation: message.location, message: `Friend is in the ${message.location === 'forum' ? 'Forum' : 'Agora'}.` });
+        return;
+      }
+      channel.close();
     };
     channel.onclose = () => {
       if (this.channel !== channel) return;
       this.clearExpiry();
+      this.activeExpiresAt = null;
       this.channel = null;
       const oldPc = this.pc;
       this.pc = null;
       this.helloSent = false;
       try { oldPc?.close(); } catch { /* already closed */ }
-      this.publish({ phase: 'disconnected', peerPresent: false, roomId, signal: '', message: 'The friend left or the direct connection closed.' });
+      this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', message: 'The friend left or the direct connection closed.' });
     };
     channel.onerror = () => {
       if (this.channel !== channel) return;
@@ -284,8 +305,21 @@ export class MeshRoomController {
     this.helloSent = true;
     try {
       channel.send(HELLO(roomId));
+      this.sendLocation(channel, this.snapshot.location);
     } catch {
       if (this.channel === channel) this.fail(new Error('Could not confirm friend presence. Create a fresh invitation.'));
+    }
+  }
+
+  private sendLocation(channel: RTCDataChannel, location: MeshRoomLocation) {
+    if (this.channel !== channel || channel.readyState !== 'open') return;
+    try {
+      channel.send(LOCATION(location));
+    } catch {
+      if (this.channel === channel) {
+        if (this.snapshot.peerPresent) this.dropConnection('Connection ended. Create a new invitation if you want to reconnect.');
+        else this.fail(new Error('Could not share your room location. Create a fresh invitation.'));
+      }
     }
   }
 
@@ -306,7 +340,7 @@ export class MeshRoomController {
     this.channel = null; this.pc = null; this.helloSent = false;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
-    this.publish({ phase: 'disconnected', peerPresent: false, roomId, signal: '', message });
+    this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', message });
   }
 
   private setExpiry(roomId: string, expiresAt: number) {

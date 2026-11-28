@@ -77,14 +77,17 @@ describe('MeshRoomController', () => {
     const guest = rtc(guestPc);
     const answer = await guest.join(offer);
     expect(JSON.parse(answer).description.type).toBe('answer');
-    expect(guestPc.channel.sent).toHaveLength(1);
+    expect(guestPc.channel.sent).toHaveLength(2);
     expect(JSON.parse(guestPc.channel.sent[0])).toMatchObject({
       v: 1, type: 'hello', roomId: guest.getSnapshot().roomId,
+    });
+    expect(JSON.parse(guestPc.channel.sent[1])).toMatchObject({
+      v: 1, type: 'location', location: 'agora',
     });
     // Some runtimes may follow the event with onopen; the same hello must not
     // be duplicated.
     guestPc.channel.onopen?.();
-    expect(guestPc.channel.sent).toHaveLength(1);
+    expect(guestPc.channel.sent.filter(packet => JSON.parse(packet).type === 'hello')).toHaveLength(1);
     host.leave(); guest.leave();
   });
 
@@ -197,6 +200,36 @@ describe('MeshRoomController', () => {
     otherRoom.leave();
   });
 
+  it('connects, shares local Forum entry, lets the friend join locally, and clears both sides on disconnect', async () => {
+    const hostPc = new FakePeerConnection();
+    const guestPc = new FakePeerConnection(candidateSdp, true);
+    const host = rtc(hostPc); const guest = rtc(guestPc);
+    const offer = await host.host();
+    const answer = await guest.join(offer);
+    await host.acceptAnswer(answer);
+    hostPc.channel.open();
+
+    // Exchange only the bounded hello/location protocol on the fake channels.
+    for (const packet of guestPc.channel.sent) hostPc.channel.receive(packet);
+    for (const packet of hostPc.channel.sent) guestPc.channel.receive(packet);
+    expect(host.getSnapshot()).toMatchObject({ peerPresent: true, location: 'agora', peerLocation: 'agora', signal: '' });
+    expect(guest.getSnapshot()).toMatchObject({ peerPresent: true, location: 'agora', peerLocation: 'agora', signal: '' });
+
+    host.setLocation('forum');
+    guestPc.channel.receive(hostPc.channel.sent[hostPc.channel.sent.length - 1]);
+    expect(host.getSnapshot()).toMatchObject({ location: 'forum', peerLocation: 'agora' });
+    expect(guest.getSnapshot()).toMatchObject({ location: 'agora', peerLocation: 'forum' });
+
+    guest.setLocation('forum');
+    hostPc.channel.receive(guestPc.channel.sent[guestPc.channel.sent.length - 1]);
+    expect(host.getSnapshot()).toMatchObject({ location: 'forum', peerLocation: 'forum' });
+    expect(guest.getSnapshot()).toMatchObject({ location: 'forum', peerLocation: 'forum' });
+
+    host.leave(); guestPc.channel.close();
+    expect(host.getSnapshot().peerPresent).toBe(false);
+    expect(guest.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false, peerLocation: null });
+  });
+
   it('closes the channel on any message outside the minimal presence protocol', async () => {
     const pc = new FakePeerConnection(); const room = rtc(pc);
     await room.host(); pc.channel.open();
@@ -204,5 +237,15 @@ describe('MeshRoomController', () => {
     expect(pc.channel.closed).toBe(true);
     expect(room.getSnapshot().peerPresent).toBe(false);
     room.leave();
+  });
+
+  it('accepts only the agora/forum location enum from a connected peer', async () => {
+    const pc = new FakePeerConnection(); const room = rtc(pc);
+    await room.host(); pc.channel.open();
+    const roomId = room.getSnapshot().roomId;
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'hello', roomId }));
+    pc.channel.receive(JSON.stringify({ v: 1, type: 'location', location: 'home' }));
+    expect(pc.channel.closed).toBe(true);
+    expect(room.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false, peerLocation: null });
   });
 });

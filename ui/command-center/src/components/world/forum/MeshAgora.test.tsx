@@ -24,7 +24,7 @@ vi.mock('@react-three/drei', async () => {
 // renderer here, so the chevrons and steles are stubbed out.
 vi.mock('../shared/instancing', () => ({ InstancedProp: () => null }));
 vi.mock('./walkCollision', () => ({ registerAgoraCollision: () => () => {} }));
-import { MeshAgora } from './MeshAgora';
+import { ForumPeerPresence, MeshAgora } from './MeshAgora';
 import { MeshRoomController } from './meshRoom';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -82,7 +82,7 @@ it('speaks of a single peer in the singular', () => {
 
 it('renders a second occupant only while a validated room peer is present', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', signal: '', message: 'Friend is present in this Agora.',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.',
   });
   expect(render().textContent).toContain('Friend');
 });
@@ -90,11 +90,20 @@ it('renders a second occupant only while a validated room peer is present', () =
 it('keeps one mounted Agora occupant visible when a second Agora is cleared', () => {
   const first = new MeshRoomController(); const second = new MeshRoomController();
   vi.spyOn(first, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'first-room', signal: '', message: 'Friend is present in this Agora.',
+    phase: 'connected', peerPresent: true, roomId: 'first-room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.',
   });
   const view = render([first, second]);
   expect(view.textContent?.match(/Friend/g)).toHaveLength(1);
   act(() => second.leave());
   expect(view.textContent?.match(/Friend/g)).toHaveLength(1);
   expect(first.getSnapshot().peerPresent).toBe(true);
+});
+
+it('renders the Forum friend figure only when both friends selected Forum', () => {
+  vi.spyOn(room, 'getSnapshot').mockReturnValue({
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'forum', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.',
+  });
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  act(() => root!.render(<ForumPeerPresence room={room} compact />));
+  expect(host.textContent).toContain('Friend');
 });

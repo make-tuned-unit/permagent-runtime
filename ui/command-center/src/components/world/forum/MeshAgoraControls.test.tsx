@@ -10,10 +10,10 @@ let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 let room = new MeshRoomController();
 
-function mount(visible: boolean) {
+function mount(visible: boolean, controller = room, callbacks: { onEnterForum?: () => void; onReturnToAgora?: () => void } = {}) {
   host = document.createElement('div'); document.body.append(host);
   root = createRoot(host);
-  act(() => root!.render(<MeshAgoraControls room={room} visible={visible} />));
+  act(() => root!.render(<MeshAgoraControls room={controller} visible={visible} {...callbacks} />));
   return host;
 }
 
@@ -33,11 +33,11 @@ it('closes the session as soon as the host hides the Agora controls', () => {
 
 it('uses Disconnect for the session action and explains that forum return is separate', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', signal: '', message: 'Friend is present in this Agora.',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.',
   });
   const view = mount(true);
-  expect(view.textContent).toContain('Leaving Agora closes the connection.');
-  expect(view.querySelector('button')?.textContent).toBe('Disconnect');
+  expect(view.textContent).toContain('Choose where to meet');
+  expect([...view.querySelectorAll('button')].some(button => button.textContent === 'Disconnect')).toBe(true);
 });
 
 it('associates unique labels with fields in two simultaneously mounted controls', () => {
@@ -58,4 +58,18 @@ it('associates unique labels with fields in two simultaneously mounted controls'
   for (const field of fields) {
     expect([...host.querySelectorAll('label')].find(label => label.htmlFor === field.id)).toBeTruthy();
   }
+});
+
+it('shows an explicit local Join action for a friend in the Forum', () => {
+  vi.spyOn(room, 'getSnapshot').mockReturnValue({
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.',
+  });
+  const setLocation = vi.spyOn(room, 'setLocation');
+  const onEnterForum = vi.fn();
+  const view = mount(true, room, { onEnterForum });
+  const action = [...view.querySelectorAll('button')].find(button => button.textContent === 'Join friend in the Forum');
+  expect(action).toBeTruthy();
+  act(() => action!.click());
+  expect(setLocation).toHaveBeenCalledWith('forum');
+  expect(onEnterForum).toHaveBeenCalledTimes(1);
 });

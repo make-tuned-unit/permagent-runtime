@@ -5,7 +5,12 @@ import { useTheme } from '../../../styles/useTheme';
 import { meshRtcSupported, type MeshRoomController } from './meshRoom';
 
 /** Manual, private signaling for one presence-only WebRTC room. */
-export function MeshAgoraControls({ room: controller, visible = true }: { room: MeshRoomController; visible?: boolean }) {
+export function MeshAgoraControls({ room: controller, visible = true, onEnterForum, onReturnToAgora }: {
+  room: MeshRoomController;
+  visible?: boolean;
+  onEnterForum?: () => void;
+  onReturnToAgora?: () => void;
+}) {
   const room = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const { colors } = useTheme();
   const id = useId();
@@ -18,13 +23,16 @@ export function MeshAgoraControls({ room: controller, visible = true }: { room: 
   const [answer, setAnswer] = useState('');
   const [copyMessage, setCopyMessage] = useState('');
   const supported = meshRtcSupported();
-  const statusText = room.peerPresent ? 'Friend is here' : ({
+  const statusText = room.peerPresent ? room.peerLocation ? `Friend is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'}` : 'Friend is connected' : ({
     idle: 'No one connected', preparing: 'Preparing invite…', 'waiting-answer': 'Waiting for their answer',
     connecting: 'Connecting…', connected: 'Friend is here', disconnected: 'Connection ended', error: 'Could not connect',
   } as const)[room.phase];
 
-  // The Agora is a room-scoped session. Leaving its stage drops peer presence
-  // and closes the data channel; nothing continues in the background.
+  // The room can continue across an explicit local Agora ↔ Forum move, but it
+  // is torn down when the World is hidden or this view unmounts.
+  useEffect(() => {
+    setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage('');
+  }, [controller]);
   useEffect(() => {
     if (!visible) {
       controller.leave();
@@ -49,11 +57,11 @@ export function MeshAgoraControls({ room: controller, visible = true }: { room: 
   };
   const join = async () => {
     setCopyMessage('');
-    try { await controller.join(offer); setMode('answer'); } catch { /* state carries the actionable reason */ }
+    try { await controller.join(offer); setOffer(''); setMode('answer'); } catch { /* state carries the actionable reason */ }
   };
   const applyAnswer = async () => {
     setCopyMessage('');
-    try { await controller.acceptAnswer(answer); } catch { /* keep the current offer available */ }
+    try { await controller.acceptAnswer(answer); setAnswer(''); } catch { /* keep the current offer available */ }
   };
   const leave = () => { controller.leave(); setMode('idle'); setOffer(''); setAnswer(''); setCopyMessage(''); };
 
@@ -62,7 +70,7 @@ export function MeshAgoraControls({ room: controller, visible = true }: { room: 
       <strong>Meet a friend</strong>
       <span role="status" aria-live="polite">{statusText}</span>
     </header>
-    <p>Friend presence only. No chat, files, or model access. Works best when both devices are on the same network. Leaving Agora closes the connection.</p>
+    <p>Friend presence only. No chat, files, or model access. Choose where to meet; you move only yourself. Disconnect or leaving the World ends the session.</p>
 
     {!supported && <p role="status">This WebView does not support secure WebRTC room IDs and data channels.</p>}
     {supported && room.phase === 'idle' && mode === 'idle' && <div className="forum-mesh-actions">
@@ -88,6 +96,10 @@ export function MeshAgoraControls({ room: controller, visible = true }: { room: 
       <TextArea id={answerCodeId} label="One-time answer for the host" className="forum-mesh-code" readOnly value={room.signal} rows={4} spellCheck={false} onFocus={event => event.currentTarget.select()} />
       <Button size="small" colors={colors} flashSuccess={false} onClick={() => void copySignal(room.signal)}>Copy answer</Button>
     </div>}
+    {room.peerPresent && room.location === 'agora' && <Button size="regular" colors={colors} variant="primary" flashSuccess={false} onClick={() => { controller.setLocation('forum'); onEnterForum?.(); }}>
+      {room.peerLocation === 'forum' ? 'Join friend in the Forum' : 'Enter the Forum'}
+    </Button>}
+    {room.peerPresent && room.location === 'forum' && <Button size="regular" colors={colors} flashSuccess={false} onClick={() => { controller.setLocation('agora'); onReturnToAgora?.(); }}>Return to Agora</Button>}
     {supported && room.phase === 'preparing' && <p role="status">{room.message}</p>}
     {supported && room.message && room.phase !== 'preparing' && room.phase !== 'idle' && <p role={room.phase === 'error' ? 'alert' : 'status'}>{room.message}</p>}
     {copyMessage && <p role="status">{copyMessage}</p>}

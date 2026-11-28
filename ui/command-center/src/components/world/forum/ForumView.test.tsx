@@ -16,11 +16,20 @@ vi.mock('./ForumAgents', () => ({ ForumAgents: () => null }));
 vi.mock('../agents/goalActivity', () => ({ useActiveGoals: () => ({ goals: [], loaded: false }) }));
 import { PCFShadowMap, PCFSoftShadowMap } from 'three';
 import { ForumView } from './ForumView';
+import { ForumWalk } from './ForumWalk';
+import { MeshRoomController } from './meshRoom';
 let root: Root, host: HTMLDivElement;
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(async () => { localStorage.clear(); localStorage.setItem('permagent.forum.desk', 'open'); window.history.replaceState({}, '', '/?campus=1'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); act(() => root.render(<ForumView />)); await settleStartup(); });
 afterEach(() => { window.history.replaceState({}, '', '/'); act(() => root.unmount()); host.remove(); canvas.props = null; canvas.portraitProps.length = 0; vi.restoreAllMocks(); });
 function click(label: string) { const b = [...host.querySelectorAll('button')].find(b => b.textContent?.includes(label)); expect(b).toBeTruthy(); act(() => b!.click()); }
+function findElement(node: unknown, type: unknown): React.ReactElement | undefined {
+  if (Array.isArray(node)) { for (const child of node) { const found = findElement(child, type); if (found) return found; } return; }
+  if (!node || typeof node !== 'object' || !('props' in node)) return;
+  const element = node as React.ReactElement;
+  if (element.type === type) return element;
+  return findElement(element.props.children, type);
+}
 it('turns a lesson into an editable draft without claiming dispatch', () => {
   expect(host.textContent).toContain('Job feed unavailable');
   click('How agents work'); click('Use this question');
@@ -85,6 +94,56 @@ it('opens the Agora from the panel affordance and closes it again', () => {
   expect(place()).toBe('Mesh Agora');
   click('Return to the Forum');
   expect(place()).not.toBe('Mesh Agora');
+});
+
+describe('connected Agora navigation updates only local place and preserves the room', () => {
+  let setLocation: ReturnType<typeof vi.fn>;
+  let snapshot: any;
+  beforeEach(async () => {
+    setLocation = vi.fn();
+    snapshot = { phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.' };
+    const listeners = new Set<() => void>();
+    const room = {
+      getSnapshot: () => snapshot,
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      setLocation: (location: 'agora' | 'forum') => { setLocation(location); snapshot = { ...snapshot, location }; listeners.forEach(listener => listener()); },
+      leave: vi.fn(),
+    } as unknown as MeshRoomController;
+    act(() => { root.unmount(); root = createRoot(host); root.render(<ForumView roomFactory={() => room} />); });
+    await settleStartup();
+  });
+
+  function enterAgora() { click('Mesh gate'); click('Mesh gate'); expect(host.textContent).toContain('Mesh Agora'); }
+
+  it('publishes Forum when the appearance layout switch leaves Agora', () => {
+    enterAgora();
+    click('Compact garden');
+    expect(setLocation).toHaveBeenCalledWith('forum');
+    expect(host.textContent).not.toContain('Mesh Agora');
+  });
+
+  it('publishes Forum when walking back through the gate', () => {
+    click('Mesh gate'); click('Walk the world');
+    let walk = findElement(canvas.props?.children, ForumWalk);
+    expect(walk).toBeTruthy();
+    act(() => (walk!.props as { onEnterMesh: () => void }).onEnterMesh());
+    walk = findElement(canvas.props?.children, ForumWalk);
+    expect((walk!.props as { inMesh: boolean }).inMesh).toBe(true);
+    act(() => (walk!.props as { onExitMesh: () => void }).onExitMesh());
+    expect(setLocation).toHaveBeenCalledWith('forum');
+    expect(host.querySelector('.forum-location > span')?.textContent).not.toBe('Mesh Agora');
+  });
+
+  it('publishes Forum on Escape and re-enters Agora through the normal reset path', () => {
+    enterAgora();
+    act(() => window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' })));
+    expect(setLocation).toHaveBeenCalledWith('forum');
+    expect(host.querySelector('.forum-location > span')?.textContent).not.toBe('Mesh Agora');
+    click('Fly the skiff');
+    click('Return to Agora');
+    expect(setLocation).toHaveBeenLastCalledWith('agora');
+    expect(findElement(canvas.props?.children, ForumWalk)).toBeUndefined();
+  });
 });
 
 it('identifies the user-named sovereign and finds it after selecting a specialist', () => {
