@@ -148,8 +148,8 @@ fn window_start<Tz: chrono::TimeZone>(
     timezone: &Tz,
 ) -> Option<chrono::DateTime<Tz>> {
     // Run once at the first occurrence of an ambiguous local time.
-    date.and_time(parse_schedule_time(schedule)?)
-        .and_local_timezone(timezone)
+    timezone
+        .from_local_datetime(&date.and_time(parse_schedule_time(schedule)?))
         .earliest()
 }
 
