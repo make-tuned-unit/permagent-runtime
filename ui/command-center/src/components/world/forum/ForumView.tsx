@@ -576,7 +576,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         setBrief('Using our conversation and existing goals, identify a missing capability that would help. Build and test it with the existing tools, preserve the established permissions, and save a reusable skill with evidence of what it can do.');
         setCriteria('Demonstrate the capability on a representative task; record tests, limitations and the registered skill.');
       }}/>;
-  return <ForumActivity.Provider value={active}><main ref={shellRef} className="forum-shell" style={style} data-narrow={narrowShell} data-habitat={compact} data-conversation={conversation} data-appearance={appearance} data-desk={deskOpen ? 'open' : 'closed'}>
+  return <ForumActivity.Provider value={active}><main ref={shellRef} className="forum-shell" style={style} data-narrow={narrowShell} data-habitat={compact} data-conversation={conversation} data-appearance={appearance} data-desk={deskOpen && !agoraOpen ? 'open' : 'closed'}>
     <section
       ref={worldRef}
       className="forum-world"
@@ -696,7 +696,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         onConversation={sitWithOrchestrator} onInspect={()=>{setDeskOpen(true);setTab('meet');}} onBrief={()=>{setDeskOpen(true);setKind('Job');setTab('task');}} />}
       </div>
       {meshPrompt && walking && !agoraOpen && <div className="forum-gate-prompt" role="status">E · Enter Agora</div>}
-      {!compact && <div className="forum-desk-toggle">
+      {!compact && !agoraOpen && <div className="forum-desk-toggle">
         <Button size="legacy"
           colors={colors}
           variant="ghost"
@@ -719,7 +719,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       {/* The floating chat pill owns this corner too; QA 2026-09-20 caught it
           covering half of "Walk the world". The lane's bottom clears whatever
           the pill currently measures (null while it is hidden). */}
-      <div className={`forum-lane forum-lane-right ${compact ? 'habitat-view-tools' : ''}`} role={compact ? 'group' : undefined} aria-label={compact ? 'Explore World' : undefined} style={compact ? undefined : { bottom: forumRightLaneBottom(chatLauncherSize) }}>
+      <div className={`forum-lane forum-lane-right ${compact ? 'habitat-view-tools' : agoraOpen ? 'forum-agora-tools' : ''}`} role={compact ? 'group' : undefined} aria-label={compact ? 'Explore World' : undefined} style={compact || agoraOpen ? undefined : { bottom: forumRightLaneBottom(chatLauncherSize) }}>
       {!conversation && <div className="forum-agora-return"><Button size="legacy" colors={colors} variant={agoraOpen ? 'primary' : 'ghost'} flashSuccess={false} onClick={agoraOpen ? leaveMesh : enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter Agora'}</Button></div>}
       {compact && !agoraOpen && <Button size="legacy" colors={colors} variant={overview && !walking ? 'ghostOn' : 'bare'} flashSuccess={false} aria-pressed={overview && !walking} onClick={showOverview}>Overview</Button>}
       <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending} failed={Boolean(light.error)}
@@ -745,7 +745,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       {compact && !agoraOpen && <Button size="legacy" ref={deskToggleRef} colors={colors} variant={deskOpen ? 'ghostOn' : 'bare'} flashSuccess={false} aria-expanded={deskOpen} aria-controls="forum-agent-desk" onClick={toggleDesk}>Agent desk</Button>}
       </div>
     </section>
-    <aside className="forum-panel" id="forum-agent-desk" aria-label="Agent learning and task desk" aria-hidden={!deskOpen} style={{ display: deskOpen ? 'flex' : 'none', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
+    <aside className="forum-panel" id="forum-agent-desk" aria-label="Agent learning and task desk" aria-hidden={!deskOpen || agoraOpen} style={{ display: deskOpen && !agoraOpen ? 'flex' : 'none', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
       <div className="agent-desk-header" style={{ position: 'sticky', top: 0, flexShrink: 0, margin: 0, padding: space.xxxl, background: colors.surface, borderBottom: `1px solid ${colors.border}` }}><h2>Agent desk</h2><Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} aria-label="Close agent desk" onClick={toggleDesk}>Close</Button></div>
       <div className="agent-desk-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: space.xxxl }}>
       {!compact && <><div className="eyebrow">Agent Desk</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}

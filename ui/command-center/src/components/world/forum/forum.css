@@ -983,3 +983,13 @@
     top:calc(var(--forum-space-huge) * 5 + var(--forum-space-xl));
   }
 }
+
+.forum-shell .forum-agora-tools {
+  top:var(--forum-space-xl);
+  right:var(--forum-space-xl);
+  bottom:auto;
+  flex-direction:row;
+  gap:var(--forum-space-xl);
+  align-items:center;
+}
+.forum-shell[data-habitat=false] .forum-agora-tools .forum-appearance-panel { top:100%; bottom:auto; }
