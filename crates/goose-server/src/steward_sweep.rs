@@ -319,7 +319,7 @@ async fn surface_changed_repo_alert(
     .await
     .map_err(|e| e.to_string())?
     .flatten();
-    let stored = stored
+    let mut stored = stored
         .as_deref()
         .map(serde_json::from_str::<RepoAlertState>)
         .transpose()
@@ -327,16 +327,42 @@ async fn surface_changed_repo_alert(
     if let Some(state) = &stored {
         ensure_repo_alert_briefing(pool, project, state).await?;
     }
+    // The creation marker is written in the same insert as the card. It
+    // identifies the preceding observation, including a clean observation,
+    // so interruption recovery cannot merge two occurrences of the same flag.
+    let preceding = alert_checkpoint(stored.as_ref());
+    if let Some((card_id, alert_repo, flags)) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT id, json_extract(metadata_json, '$.repo_path'), json_extract(metadata_json, '$.health_flags')
+         FROM cards WHERE project_id = ? AND json_extract(metadata_json, '$.steward_alert_after') = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(&project.id)
+    .bind(preceding)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        let state = RepoAlertState {
+            repo_path: alert_repo,
+            flags: serde_json::from_str(&flags).map_err(|error| error.to_string())?,
+            checkpoint: Some(card_id.clone()),
+            card_id: Some(card_id),
+        };
+        save_repo_alert_state(pool, project, &state).await?;
+        ensure_repo_alert_briefing(pool, project, &state).await?;
+        stored = Some(state);
+    }
     // Seed upgrades from the latest existing repo card, so the first new
     // sweep does not re-announce the same findings after updating.
-    let stored = stored.filter(|state| state.repo_path == repo_path);
-    let previous = if let Some(state) = &stored {
+    let current = stored.as_ref().filter(|state| state.repo_path == repo_path);
+    let previous = if let Some(state) = current {
         state.flags.clone()
     } else {
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT json_extract(metadata_json, '$.health_flags') FROM cards
              WHERE project_id = ? AND json_extract(metadata_json, '$.steward_report') = 1
                AND json_extract(metadata_json, '$.repo_path') = ?
+               AND json_type(metadata_json, '$.steward_alert_after') IS NULL
              ORDER BY created_at DESC, id DESC LIMIT 1",
         )
         .bind(&project.id)
@@ -350,21 +376,17 @@ async fn surface_changed_repo_alert(
             .unwrap_or_default()
     };
     let flags = observed_flags(dirty, ci.as_deref(), &previous);
-    if stored.is_some() && flags == previous {
+    if current.is_some() && flags == previous {
         return Ok(());
     }
     let card_id = if flags.iter().any(|flag| !previous.contains(flag)) {
         Some(
-            steward::surface_repo_health_report(
+            create_repo_alert_card(
                 pool,
-                steward::RepoHealthReport {
-                    repo_path: repo_path.to_string(),
-                    summary: flags.join("; "),
-                    stale_merged_branches: Vec::new(),
-                    orphaned_worktrees: Vec::new(),
-                    health_flags: flags.clone(),
-                    project_id: Some(project.id.clone()),
-                },
+                project,
+                repo_path,
+                &flags,
+                alert_checkpoint(stored.as_ref()),
             )
             .await?,
         )
@@ -374,14 +396,14 @@ async fn surface_changed_repo_alert(
     let state = RepoAlertState {
         repo_path: repo_path.to_string(),
         flags,
+        checkpoint: Some(
+            card_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
+        ),
         card_id,
     };
-    // A persisted card id makes the missing briefing independently retryable
-    // after failure or restart. Retrying checks even acknowledged briefings.
-    let encoded = serde_json::to_string(&state).map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE projects SET metadata_json = json_set(metadata_json, '$.steward_alert', json(?)) WHERE id = ?")
-        .bind(encoded).bind(&project.id).execute(pool).await
-        .map_err(|e| e.to_string())?;
+    save_repo_alert_state(pool, project, &state).await?;
     ensure_repo_alert_briefing(pool, project, &state).await
 }
 
@@ -390,6 +412,64 @@ struct RepoAlertState {
     repo_path: String,
     flags: Vec<String>,
     card_id: Option<String>,
+    #[serde(default)]
+    checkpoint: Option<String>,
+}
+
+fn alert_checkpoint(state: Option<&RepoAlertState>) -> &str {
+    match state {
+        Some(state) => state
+            .checkpoint
+            .as_deref()
+            .or(state.card_id.as_deref())
+            .unwrap_or("legacy"),
+        None => "initial",
+    }
+}
+
+async fn create_repo_alert_card(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    repo_path: &str,
+    flags: &[String],
+    preceding: &str,
+) -> Result<String, String> {
+    let summary = flags.join("; ");
+    let card = permagent::cards::create_card(pool, permagent::cards::CreateCard {
+        project_id: project.id.clone(),
+        title: format!("Steward: repo-health report — {summary}"),
+        description: Some(format!(
+            "The Git Steward swept the repository. This report is informational.\n\n**Repo:** {repo_path}\n\n**Repo health:**\n- {}",
+            flags.join("\n- ")
+        )),
+        card_type: Some("standard".to_string()),
+        column_id: None,
+        created_by: Some("henry".to_string()),
+        metadata_json: Some(serde_json::json!({
+            "steward_report": true,
+            "created_by_agent": "steward",
+            "repo_path": repo_path,
+            "summary": summary,
+            "stale_merged_branches": [],
+            "orphaned_worktrees": [],
+            "health_flags": flags,
+            "needs_human_attention": false,
+            "steward_alert_after": preceding,
+        })),
+    }).await?;
+    Ok(card.id)
+}
+
+async fn save_repo_alert_state(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    state: &RepoAlertState,
+) -> Result<(), String> {
+    let encoded = serde_json::to_string(state).map_err(|error| error.to_string())?;
+    sqlx::query("UPDATE projects SET metadata_json = json_set(metadata_json, '$.steward_alert', json(?)) WHERE id = ?")
+        .bind(encoded).bind(&project.id).execute(pool).await
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 async fn ensure_repo_alert_briefing(
@@ -553,6 +633,12 @@ mod tests {
             .fetch_one(&pool)
         };
         let repo = "/fixture/repo";
+        let flags = vec![DIRTY_PRIMARY_FLAG.to_string()];
+        // The report insert committed before the first project checkpoint.
+        let first_card = create_repo_alert_card(&pool, &project, repo, &flags, "initial")
+            .await
+            .unwrap();
+        assert_eq!(briefing_count().await.unwrap(), 0);
         surface_changed_repo_alert(&pool, &project, repo, true, Some(vec![]))
             .await
             .unwrap();
@@ -561,6 +647,13 @@ mod tests {
             .unwrap();
         assert_eq!(report_count().await.unwrap(), 1);
         assert_eq!(briefing_count().await.unwrap(), 1);
+        let first_ref: String = sqlx::query_scalar(
+            "SELECT ref_id FROM agent_briefings WHERE kind = 'repo_health_alert'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(first_ref, first_card);
 
         // Simulate restarting after the checkpoint landed without its briefing.
         sqlx::query("DELETE FROM agent_briefings WHERE kind = 'repo_health_alert'")
@@ -576,11 +669,26 @@ mod tests {
         surface_changed_repo_alert(&pool, &project, repo, false, Some(vec![]))
             .await
             .unwrap();
+        let clean_checkpoint: String = sqlx::query_scalar(
+            "SELECT json_extract(metadata_json, '$.steward_alert.checkpoint') FROM projects WHERE id = ?",
+        ).bind(&project.id).fetch_one(&pool).await.unwrap();
+        let recurrent_card =
+            create_repo_alert_card(&pool, &project, repo, &flags, &clean_checkpoint)
+                .await
+                .unwrap();
+        assert_ne!(recurrent_card, first_card);
         surface_changed_repo_alert(&pool, &project, repo, true, Some(vec![]))
             .await
             .unwrap();
         assert_eq!(report_count().await.unwrap(), 2);
         assert_eq!(briefing_count().await.unwrap(), 2);
+        let new_ref: String =
+            sqlx::query_scalar("SELECT ref_id FROM agent_briefings WHERE ref_id = ?")
+                .bind(&recurrent_card)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(new_ref, recurrent_card);
     }
 
     #[test]
