@@ -309,6 +309,7 @@ export function MeetingPage({ meetingId, onBack, initialTitle }: { meetingId: st
   const header = (
     <ViewHeader
       title="Meeting notes"
+      titleAs={ready || (load.kind === 'loading' && initialTitle) ? 'div' : 'h1'}
       leading={(
         <Button colors={colors} variant="bare" size="regular" flashSuccess={false} onClick={() => leave(onBack)}
           style={{ '--pa-btn-fg': colors.textMuted, gap: space.xs } as CSSProperties}>

@@ -52,6 +52,8 @@ export interface ViewHeaderProps {
    *  a title that swaps out makes the one view that can't tell you that.
    *  Truncates rather than wrapping the bar to two rows. */
   title: ReactNode;
+  /** Use a label when the page body supplies its own primary heading. */
+  titleAs?: 'h1' | 'div';
   /** Supporting line: a count, a status, a hint. Omit when there is nothing
    *  honest to say — an empty line is worse than none. */
   subtitle?: ReactNode;
@@ -81,7 +83,7 @@ export interface ViewHeaderProps {
   hardEdge?: boolean;
 }
 
-export function ViewHeader({ title, subtitle, leading, afterTitle, actions, tabs, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
+export function ViewHeader({ title, titleAs: Title = 'h1', subtitle, leading, afterTitle, actions, tabs, surface: surfaceProp, hardEdge }: ViewHeaderProps) {
   const { colors, theme } = useTheme();
   const surface = surfaceProp ?? (hardEdge ? colors.bg : undefined);
   // "There is no liquid glass anywhere": the one bar every view wears was
@@ -164,7 +166,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, tabs
           minHeight: `calc(${type.title.lineHeight} + ${space.xxs}px + ${type.micro.lineHeight})`,
         }}
       >
-        <h1
+        <Title
           data-testid="view-title"
           style={{
             ...type.title,
@@ -176,7 +178,7 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, tabs
           }}
         >
           {title}
-        </h1>
+        </Title>
         {subtitle !== undefined && subtitle !== null && (
           // One line only: it truncates rather than wrapping the header taller.
           <div
