@@ -469,10 +469,11 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     '--forum-mono': font.mono, '--forum-display': font.display, '--forum-body': font.body,
     '--forum-radius': `${radius.sm}px`, '--forum-space-xl': `${space.xl}px`, '--forum-space-xxl': `${space.xxl}px`, '--forum-space-xxxl': `${space.xxxl}px`, '--forum-space-huge': `${space.huge}px`, '--forum-idle': STATE.idle, '--forum-bronze': ENV.bronze,
   } as CSSProperties;
-  function selectDistrict(id: string) {
-    // Selecting the gate a second time walks through it. This is the path for
-    // anyone who never enters walk mode; the gate is not walk-only.
-    if (id === 'mesh' && districtId === 'mesh' && !agoraOpen) { enterMesh(); return; }
+  function selectDistrict(id: string, explicitHumanSelection = true) {
+    // A deliberate second rail click enters the gate without walk mode.
+    // Programmatic navigation only selects the requested place; repeating an
+    // agent request must never enroll the user in a private peer room.
+    if (explicitHumanSelection && id === 'mesh' && districtId === 'mesh' && !agoraOpen) { enterMesh(); return; }
     if (agoraOpen) exitAgoraToForum();
     setWalking(false); setFollow(null); setDirecting(null); setFocusAgent(null); setOverview(false); const next = places.find(d=>d.id===id)!; setDistrictId(id); setSelected(next.agent); setTab(compact && id === 'gallery' ? 'evidence' : 'meet'); setSaved(false);
     setAgoraOpen(false); setWalkFrom(null);
@@ -487,10 +488,10 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
     if (!requestedPlace || !onPanel) return;
     // This contract names the compact habitat, even when returning from campus.
     if (!compact) { setCompact(true); return; }
-    if (HABITAT_PLACES.some(place => place.id === requestedPlace.placeId)) {
+    if (requestedPlace.placeId === 'mesh' || HABITAT_PLACES.some(place => place.id === requestedPlace.placeId)) {
       setFlying(false);
       setConversation(false);
-      selectDistrict(requestedPlace.placeId);
+      selectDistrict(requestedPlace.placeId, false);
     }
     consumeNavigationRequest('worldPlace', requestedPlace);
   }, [requestedPlace, onPanel, compact]);

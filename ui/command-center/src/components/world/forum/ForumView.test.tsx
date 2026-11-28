@@ -18,6 +18,7 @@ import { PCFShadowMap, PCFSoftShadowMap } from 'three';
 import { ForumView } from './ForumView';
 import { ForumWalk } from './ForumWalk';
 import { MeshRoomController } from './meshRoom';
+import { useAppNavigationRequests } from '../../../lib/appNavigationRequests';
 let root: Root, host: HTMLDivElement;
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(async () => { localStorage.clear(); localStorage.setItem('permagent.forum.desk', 'open'); window.history.replaceState({}, '', '/?campus=1'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); act(() => root.render(<ForumView />)); await settleStartup(); });
@@ -143,6 +144,17 @@ describe('connected Agora navigation updates only local place and preserves the 
     click('Return to Agora');
     expect(setLocation).toHaveBeenLastCalledWith('agora');
     expect(findElement(canvas.props?.children, ForumWalk)).toBeUndefined();
+  });
+
+  it('keeps repeated agent navigation to the gate out of the private Agora', async () => {
+    snapshot = { ...snapshot, location: 'forum' };
+    await act(async () => { useAppNavigationRequests.setState({ worldPlace: { placeId: 'mesh' } as never }); await Promise.resolve(); });
+    expect(host.querySelector('.forum-location > span')?.textContent).toBe('Agora gate');
+    expect(host.querySelector('.forum-location > span')?.textContent).not.toBe('Mesh Agora');
+    await act(async () => { useAppNavigationRequests.setState({ worldPlace: { placeId: 'mesh' } as never }); await Promise.resolve(); });
+    expect(host.querySelector('.forum-location > span')?.textContent).toBe('Agora gate');
+    expect(setLocation).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Return to Agora');
   });
 });
 
