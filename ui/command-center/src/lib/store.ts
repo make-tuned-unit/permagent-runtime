@@ -510,6 +510,10 @@ interface CommandCenterStore {
   discussSeedDecisionId: string | null;
   /** Resolves `false` when no conversation was started, so nothing ticks. */
   discussDecision: (decisionId: string, headline: string) => Promise<boolean>;
+  /** Start a fresh chat session and make it the current one (no message is sent).
+   *  Returns the new session id, or null when it could not be created or the
+   *  user chose another session while it was being created. */
+  startFreshChatSession: (notice: string) => Promise<string | null>;
 
   /**
    * What "Discuss with {agent}" just did, said out loud on the surface it
@@ -2488,6 +2492,33 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       set({ discussSeedDecisionId: null });
     }
     return true;
+  },
+
+  startFreshChatSession: async (notice: string) => {
+    const previousSessionId = get().chatSessionId;
+    const selectionEpoch = _chatSessionSelectionEpoch;
+    let sessionId: string;
+    try {
+      sessionId = (await api.createSession()).id;
+    } catch (err) {
+      set({
+        discussNotice: {
+          tone: 'error',
+          text: `Couldn't start a new conversation — ${err instanceof Error ? err.message : 'the daemon did not answer'}.`,
+        },
+      });
+      return null;
+    }
+    if (selectionEpoch !== _chatSessionSelectionEpoch || get().chatSessionId !== previousSessionId) return null;
+    if (previousSessionId && previousSessionId !== sessionId) {
+      set({ discussNotice: { tone: 'info', text: notice } });
+    }
+    ++_chatSessionSelectionEpoch;
+    get().disconnectSession();
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null, attachmentStatus: null });
+    try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
+    await get().connectSession(sessionId);
+    return sessionId;
   },
 
   discussNotice: null,

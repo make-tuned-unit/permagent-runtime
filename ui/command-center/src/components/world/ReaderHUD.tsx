@@ -54,8 +54,9 @@ export function ReaderHUD({ visible, onClose }: ReaderHUDProps) {
 
       <Section title="How to Feed It" trimColor={COLORS.neonAmber}>
         <span style={{ fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
-          Drag a file onto the window. The Reader extracts its text locally and hands
-          the digest to the Brain — nothing leaves the machine.
+          Drop or choose a file in the Reader box in Agent Desk, attach it in Chat, or
+          add it under Project Documents. The Reader extracts its text on this Mac and
+          saves it to the Brain.
         </span>
       </Section>
     </HudShell>

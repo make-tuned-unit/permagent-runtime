@@ -893,10 +893,10 @@
 .agent-desk-header .pa-btn { min-width:30px; min-height:30px; font-size:var(--pa-text-title, 22px); color:var(--forum-muted); }
 .agent-desk-chooser-label { display:block; margin:0 0 6px; font-size:var(--pa-text-micro, 11px); color:var(--forum-muted); }
 .forum-shell[data-habitat=true] #forum-agent { padding:9px 10px; font-size:var(--pa-text-caption, 12px); }
-.forum-shell[data-habitat=true] .forum-tabs { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:3px; margin:18px 0; padding:3px; border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); }
+.forum-shell[data-habitat=true] .forum-tabs { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:2px; margin:18px 0; padding:3px; border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); }
 /* The tab sits 3px inside an 8px strip: concentric, 8 − 3 = 5 (was the
    literal 5). */
-.forum-shell[data-habitat=true] .forum-tabs .pa-btn { min-width:0; padding:8px 3px; border:0; border-radius:calc(var(--pa-radius-md, 8px) - 3px); font-size:var(--pa-text-micro, 11px); line-height:16px; }
+.forum-shell[data-habitat=true] .forum-tabs .pa-btn { min-width:0; padding:8px 1px; white-space:nowrap; border:0; border-radius:calc(var(--pa-radius-md, 8px) - 3px); font-size:var(--pa-text-micro, 11px); line-height:16px; }
 /* R3-N2: the chosen tab is the app's selection thumb. It was --forum-panel
    (surface) on the --forum-inset (inputBg) strip — the same colour on the
    dark themes, so the choice showed only as a faint shadow. */
@@ -990,3 +990,28 @@
   align-items:center;
 }
 .forum-shell[data-habitat=false] .forum-agora-tools .forum-appearance-panel { top:100%; bottom:auto; }
+
+/* The Reader workbench: one box, one list, one action. Colours come from the
+   forum's own tokens; the only motion is the shared 150 ms receipt fade. */
+.reader-desk h3 { margin:0 0 8px; }
+.reader-desk h4 { margin:20px 0 8px; font-size:var(--pa-text-caption, 12px); font-weight:500; }
+.reader-desk p { font-size:var(--pa-text-caption, 12px); line-height:1.6; margin:0 0 12px; }
+.reader-desk-box { display:flex; flex-direction:column; gap:4px; align-items:center; text-align:center; padding:22px 14px; border:1px dashed var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); color:var(--forum-text); cursor:pointer; font-size:var(--pa-text-caption, 12px); }
+.reader-desk-box span { color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); }
+.reader-desk-box:focus-visible { outline:2px solid var(--forum-accent); outline-offset:2px; }
+.reader-desk-box[data-dragging] { border-color:var(--forum-accent); border-style:solid; }
+.reader-desk-box[aria-disabled=true] { cursor:default; color:var(--forum-muted); }
+.reader-desk-error { color:var(--forum-text); border-left:2px solid var(--forum-accent); padding-left:10px; }
+.reader-desk-result, .reader-desk-ask { margin-top:12px; padding:13px 14px; border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-bg); }
+.reader-desk-result ul { margin:8px 0; padding-left:18px; font-size:var(--pa-text-caption, 12px); line-height:1.6; }
+.reader-desk-result code { overflow-wrap:anywhere; font-size:var(--pa-text-micro, 11px); }
+.reader-desk-summary, .reader-desk-preview { color:var(--forum-muted); overflow-wrap:anywhere; }
+.reader-desk-note { color:var(--forum-muted); }
+.reader-desk-list { list-style:none; margin:0; padding:0; }
+.reader-desk-list button { display:flex; width:100%; height:auto; min-height:34px; overflow:hidden; justify-content:space-between; gap:12px; align-items:center; text-align:left; padding:9px 10px; border:0; border-bottom:1px solid var(--forum-border); background:transparent; color:var(--forum-text); font:inherit; font-size:var(--pa-text-caption, 12px); cursor:pointer; }
+.reader-desk-list button[aria-pressed=true] { background:var(--forum-inset); }
+.reader-desk-list button span { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.reader-desk-list button small { flex-shrink:0; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); }
+.reader-desk-ask textarea { width:100%; min-height:112px; }
+
+.forum-shell .note-line { margin:8px 0; font-size:var(--pa-text-micro, 11px); line-height:1.5; color:var(--forum-muted); }

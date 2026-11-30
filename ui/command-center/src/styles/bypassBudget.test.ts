@@ -162,7 +162,8 @@ const BUDGET = {
     'components/projects': 2,
     'components/settings': 5,
     'components/wizard': 4,
-    'components/world': 14,
+    // +1: the Reader desk's file picker (ReaderDeskPanel) — Field has no file-input primitive.
+    'components/world': 15,
   } as Record<string, number>,
   legacyButton: {
     'ChatApp.tsx': 3,
