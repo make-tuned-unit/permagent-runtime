@@ -19,7 +19,7 @@ import {
   getThemedColors, setTheme, getTheme, type ThemeId,
 } from './tokens';
 
-const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
+const THEMES: ThemeId[] = ['graphite', 'dark', 'aurora', 'silver'];
 
 describe('glass tokens', () => {
   it('is the dark theme, verbatim', () => {

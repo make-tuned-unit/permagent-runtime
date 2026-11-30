@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, shouldFloat, observesWorldForVoiceSession, getFloatMode, setFloatMode, subscribeFloatMode, placeFloatWindow,
+  createFloatLoop, createFloatWindowController, createFloatPositionTracker, FLOAT_FPS, FLOAT_LABEL, FLOAT_WINDOW, floatAnimating, floatFrameDue, floatRing, floatVoiceView, shouldFloat, observesWorldForVoiceSession, getFloatMode, setFloatMode, subscribeFloatMode, placeFloatWindow,
 } from './floatHenry';
 
 const base = { enabled: true, voiceLive: true, phase: 'world_seated' as const, windowHidden: false };
@@ -346,5 +346,23 @@ describe('live float preference synchronization', () => {
     expect(settingsSelection).toBe('voice-only');
     unsubscribe();
     vi.unstubAllGlobals();
+  });
+});
+
+describe('floatVoiceView', () => {
+  it('keeps the fault visible while voice is live and errored, and the button still ends voice', () => {
+    const v = floatVoiceView(true, 'error', 'Mic lost');
+    expect(v.ring).toBe('error');
+    expect(v.title).toBe('Mic lost');
+    expect(v.label).toBe('End voice (Mic lost)');
+  });
+  it('ignores a stale fault while a live session is healthy', () => {
+    const v = floatVoiceView(true, 'ready', 'old');
+    expect(v).toEqual({ ring: 'listening', title: undefined, label: 'End voice. Henry is listening' });
+  });
+  it('shows a stored fault on the idle start button', () => {
+    const v = floatVoiceView(false, null, 'No mic');
+    expect(v.ring).toBe('error');
+    expect(v.label).toBe('Start voice with Henry (No mic)');
   });
 });

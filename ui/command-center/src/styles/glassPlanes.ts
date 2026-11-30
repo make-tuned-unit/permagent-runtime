@@ -29,7 +29,7 @@
  *   LIFT        the hover lift of an interactive card
  */
 
-export type PlaneThemeId = 'dark' | 'aurora' | 'silver';
+export type PlaneThemeId = 'graphite' | 'dark' | 'aurora' | 'silver';
 export type Rgb = readonly [number, number, number];
 /** `glass` normal; `contrast` Increase Contrast; `opaque` Reduce Transparency. */
 export type PlaneState = 'glass' | 'contrast' | 'opaque';
@@ -49,10 +49,12 @@ const rgba = (c: Rgb, a: number) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
  *  the native material. */
 export interface CanvasSpec { base: string; top: string; fade: number; edge: string }
 export const CANVAS: Record<PlaneThemeId, CanvasSpec> = {
-  dark: { base: '#0B1220', top: '#101A2E', fade: 240,
-    edge: '0 0 0 0.5px rgba(255,255,255,0.10), 0 4px 18px rgba(0,0,0,0.30)' },
-  aurora: { base: '#0E0A1E', top: '#171036', fade: 240,
+  graphite: { base: '#16171A', top: '#1F2025', fade: 240,
     edge: '0 0 0 0.5px rgba(255,255,255,0.10), 0 4px 18px rgba(0,0,0,0.32)' },
+  dark: { base: '#081221', top: '#0E2138', fade: 240,
+    edge: '0 0 0 0.5px rgba(255,255,255,0.10), 0 4px 18px rgba(0,0,0,0.30)' },
+  aurora: { base: '#110924', top: '#211145', fade: 240,
+    edge: '0 0 0 0.5px rgba(255,255,255,0.12), 0 4px 18px rgba(0,0,0,0.34)' },
   silver: { base: '#F8FAFC', top: '#FFFFFF', fade: 240,
     edge: '0 0 0 0.5px rgba(30,37,48,0.12), 0 4px 18px rgba(30,37,48,0.12)' },
 };
@@ -71,21 +73,27 @@ export const BLOB_END = 0.7;
 export interface FieldSpec { base: string; blobs: readonly Blob[]; grain: { rgb: Rgb; alpha: number } }
 
 /**
- * ONE hue family: cyan into teal into navy (never a rainbow). A light source
- * top-left (the brightest, cyan blob), a teal answer mid-right, and a navy
- * floor. Dark and aurora share the hues; aurora keeps its own violet-black base.
- * Silver is the matching cool single-hue tint.
+ * Distinct atmospheric fields per theme:
+ * - `graphite` (System dark): neutral Apple charcoal/graphite with zero colour cast.
+ * - `dark` (Permagent dark): deep midnight-ocean navy lit by electric cyan-teal.
+ * - `aurora`: cosmic violet-indigo lit by northern-lights magenta/violet and aurora cyan.
+ * - `silver`: cool daylight pearl tint.
  */
 export const FIELD: Record<PlaneThemeId, FieldSpec> = {
-  dark: { base: '#0B1220', grain: { rgb: [255, 255, 255], alpha: 0.04 }, blobs: [
-    { rgb: [0, 200, 235], alpha: 0.26, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
-    { rgb: [0, 140, 170], alpha: 0.20, x: 0.90, y: 0.40, rx: 0.50, ry: 0.48 },
-    { rgb: [18, 52, 120], alpha: 0.30, x: 0.60, y: 1.0, rx: 0.65, ry: 0.55 },
+  graphite: { base: '#16171A', grain: { rgb: [255, 255, 255], alpha: 0.03 }, blobs: [
+    { rgb: [162, 166, 174], alpha: 0.10, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
+    { rgb: [122, 126, 134], alpha: 0.08, x: 0.90, y: 0.40, rx: 0.50, ry: 0.48 },
+    { rgb: [72, 75, 82], alpha: 0.14, x: 0.60, y: 1.0, rx: 0.65, ry: 0.55 },
   ] },
-  aurora: { base: '#0E0A1E', grain: { rgb: [255, 255, 255], alpha: 0.04 }, blobs: [
-    { rgb: [0, 200, 235], alpha: 0.24, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
-    { rgb: [0, 140, 170], alpha: 0.18, x: 0.90, y: 0.40, rx: 0.50, ry: 0.48 },
-    { rgb: [18, 52, 120], alpha: 0.32, x: 0.60, y: 1.0, rx: 0.65, ry: 0.55 },
+  dark: { base: '#081221', grain: { rgb: [255, 255, 255], alpha: 0.04 }, blobs: [
+    { rgb: [0, 213, 255], alpha: 0.30, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
+    { rgb: [0, 145, 195], alpha: 0.24, x: 0.90, y: 0.40, rx: 0.50, ry: 0.48 },
+    { rgb: [12, 54, 132], alpha: 0.36, x: 0.60, y: 1.0, rx: 0.65, ry: 0.55 },
+  ] },
+  aurora: { base: '#110924', grain: { rgb: [255, 255, 255], alpha: 0.04 }, blobs: [
+    { rgb: [176, 72, 230], alpha: 0.32, x: 0.14, y: 0.05, rx: 0.62, ry: 0.55 },
+    { rgb: [0, 198, 225], alpha: 0.22, x: 0.88, y: 0.38, rx: 0.50, ry: 0.48 },
+    { rgb: [108, 40, 185], alpha: 0.36, x: 0.58, y: 0.98, rx: 0.66, ry: 0.56 },
   ] },
   silver: { base: '#F3F6FA', grain: { rgb: [30, 37, 48], alpha: 0.04 }, blobs: [
     { rgb: [0, 170, 220], alpha: 0.30, x: 0.12, y: 0.04, rx: 0.62, ry: 0.55 },
@@ -94,16 +102,15 @@ export const FIELD: Record<PlaneThemeId, FieldSpec> = {
 };
 
 /**
- * The same tint as a single colour + alpha, for the day the canvas sits OVER
- * native window glass (the owner's own wallpaper showing through Liquid
- * Glass): the field's blobs then ride on this wash instead of an opaque base.
- * The static field above stays the fallback layer wherever native glass is
- * unavailable; its worst case is what the contrast tests pin. NOT used yet:
- * `index.css` carries the (inert) rule keyed on `data-native-glass`.
+ * Tint wash for the translucent canvas over native window vibrancy. Strong
+ * enough (< 0.60) that each theme holds its unmistakable identity regardless of
+ * the desktop wallpaper behind the window, while still letting native vibrancy
+ * breathe through.
  */
 export const CANVAS_TINT: Record<PlaneThemeId, { rgb: Rgb; alpha: number }> = {
-  dark: { rgb: [6, 56, 78], alpha: 0.38 },
-  aurora: { rgb: [14, 40, 80], alpha: 0.38 },
+  graphite: { rgb: [22, 23, 26], alpha: 0.56 },
+  dark: { rgb: [4, 34, 62], alpha: 0.58 },
+  aurora: { rgb: [32, 12, 62], alpha: 0.58 },
   silver: { rgb: [150, 200, 235], alpha: 0.30 },
 };
 /** The tint alone: what a translucent canvas wears over native glass. */
@@ -168,15 +175,35 @@ export interface PlaneSpec {
   /** Rim light, outer shadow, contact shadow. */
   rim: readonly string[]; rimContrast: readonly string[];
 }
-// Lighter panes of the SAME tint (a teal-navy lift of the field), thinner and
-// brighter rim, a quieter sheen. `opaque` stays the theme's flat surface.
+// Lighter panes of each theme's own tint: neutral charcoal for System dark,
+// deep ocean-teal for Permagent dark, plum-violet for Aurora, white for Silver.
+const graphitePlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
+  base: '#2D2F36', alpha,
+  sheens: [
+    { angle: 180, rgb: [255, 255, 255], alpha: 0.10, stop: 36 },
+    { angle: 135, rgb: [255, 255, 255], alpha: 0.03, stop: 55 },
+  ],
+  opaque: '#222327', hairline: 'inset 0 0 0 1px rgba(255,255,255,0.08)',
+  rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.24)', 'inset 0 1px 0 rgba(255,255,255,0.30)', ...outer],
+  rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.50)', '0 1px 2px rgba(0,0,0,0.30)'],
+});
 const darkPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
-  base: '#1C3444', alpha,
+  base: '#163147', alpha,
   sheens: [
     { angle: 180, rgb: [255, 255, 255], alpha: 0.12, stop: 36 },
     { angle: 135, rgb: [255, 255, 255], alpha: 0.04, stop: 55 },
   ],
   opaque: '#1E2433', hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)',
+  rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.24)', 'inset 0 1px 0 rgba(255,255,255,0.30)', ...outer],
+  rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.50)', '0 1px 2px rgba(0,0,0,0.30)'],
+});
+const auroraPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
+  base: '#2F1D4D', alpha,
+  sheens: [
+    { angle: 180, rgb: [232, 205, 255], alpha: 0.13, stop: 36 },
+    { angle: 135, rgb: [192, 132, 252], alpha: 0.05, stop: 55 },
+  ],
+  opaque: '#24183B', hairline: 'inset 0 0 0 1px rgba(216,180,254,0.10)',
   rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.24)', 'inset 0 1px 0 rgba(255,255,255,0.30)', ...outer],
   rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.50)', '0 1px 2px rgba(0,0,0,0.30)'],
 });
@@ -193,13 +220,15 @@ const silverPlane = (alpha: number, outer: readonly string[]): PlaneSpec => ({
 export const PLANES: Record<PlaneTier, Record<PlaneThemeId, PlaneSpec>> = {
   // Outer shadow then the contact shadow (the opaque state keeps the contact shadow only).
   card: {
+    graphite: graphitePlane(0.42, ['0 10px 30px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.30)']),
     dark: darkPlane(0.42, ['0 10px 30px rgba(0,0,0,0.28)', '0 1px 2px rgba(0,0,0,0.30)']),
-    aurora: darkPlane(0.42, ['0 10px 30px rgba(0,0,0,0.32)', '0 1px 2px rgba(0,0,0,0.32)']),
+    aurora: auroraPlane(0.42, ['0 10px 30px rgba(0,0,0,0.32)', '0 1px 2px rgba(0,0,0,0.32)']),
     silver: silverPlane(0.46, ['0 10px 30px rgba(30,37,48,0.12)', '0 1px 2px rgba(30,37,48,0.10)']),
   },
   slab: {
+    graphite: graphitePlane(0.45, ['0 10px 30px rgba(0,0,0,0.28)', '0 1px 2px rgba(0,0,0,0.28)']),
     dark: darkPlane(0.45, ['0 10px 30px rgba(0,0,0,0.26)', '0 1px 2px rgba(0,0,0,0.28)']),
-    aurora: darkPlane(0.45, ['0 10px 30px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.30)']),
+    aurora: auroraPlane(0.45, ['0 10px 30px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.30)']),
     silver: silverPlane(0.50, ['0 10px 30px rgba(30,37,48,0.10)', '0 1px 2px rgba(30,37,48,0.08)']),
   },
 };
@@ -238,10 +267,12 @@ export function planeShadow(tier: PlaneTier, t: PlaneThemeId, state: PlaneState)
  *  edge as the planes, with the control's shorter shadow. The fill is the
  *  existing `control` glass tier (`THEME_GLASS`), untouched. */
 export const CONTROL_RIM: Record<PlaneThemeId, { rim: readonly string[]; rimContrast: readonly string[]; hairline: string }> = {
+  graphite: { rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.16)', 'inset 0 1px 0 rgba(255,255,255,0.20)', '0 6px 18px rgba(0,0,0,0.28)', '0 1px 2px rgba(0,0,0,0.30)'],
+    rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.60)'], hairline: 'inset 0 0 0 1px rgba(255,255,255,0.08)' },
   dark: { rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.16)', 'inset 0 1px 0 rgba(255,255,255,0.20)', '0 6px 18px rgba(0,0,0,0.26)', '0 1px 2px rgba(0,0,0,0.30)'],
     rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.60)'], hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)' },
-  aurora: { rim: ['inset 0 0 0 0.5px rgba(255,255,255,0.16)', 'inset 0 1px 0 rgba(255,255,255,0.20)', '0 6px 18px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.32)'],
-    rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.60)'], hairline: 'inset 0 0 0 1px rgba(255,255,255,0.07)' },
+  aurora: { rim: ['inset 0 0 0 0.5px rgba(233,213,255,0.20)', 'inset 0 1px 0 rgba(255,255,255,0.22)', '0 6px 18px rgba(0,0,0,0.30)', '0 1px 2px rgba(0,0,0,0.32)'],
+    rimContrast: ['inset 0 0 0 1px rgba(255,255,255,0.60)'], hairline: 'inset 0 0 0 1px rgba(216,180,254,0.10)' },
   silver: { rim: ['inset 0 0 0 0.5px rgba(30,37,48,0.10)', 'inset 0 1px 0 rgba(255,255,255,0.95)', '0 6px 18px rgba(30,37,48,0.10)', '0 1px 2px rgba(30,37,48,0.10)'],
     rimContrast: ['inset 0 0 0 1px rgba(30,37,48,0.55)'], hairline: 'inset 0 0 0 1px rgba(167,176,190,0.35)' },
 };
@@ -263,8 +294,9 @@ export function controlRim(t: PlaneThemeId, state: PlaneState): string {
  * as a global swap, so reading planes keep their tuned colours.
  */
 export const GLASS_INK: Record<PlaneThemeId, { muted: string; dim: string; accent: string }> = {
-  dark: { muted: '#D3D8E0', dim: '#C9CFD8', accent: '#E6EAF0' },
-  aurora: { muted: '#D3D8E0', dim: '#C9CFD8', accent: '#E6EAF0' },
+  graphite: { muted: '#D5D7DC', dim: '#CACDD4', accent: '#EAECEF' },
+  dark: { muted: '#D6DCE4', dim: '#CCD4DE', accent: '#E8EEF5' },
+  aurora: { muted: '#DDD5EC', dim: '#D1C7E4', accent: '#EFEAF8' },
   silver: { muted: '#4B5563', dim: '#566172', accent: '#1E2530' },
 };
 
@@ -305,8 +337,9 @@ export const SIGNAL = {
 export const SIGNAL_OPTICS: Record<PlaneThemeId, {
   strip: Rgb; stripAlpha: number; stripAlphaContrast: number; edge: Rgb; edgeAlpha: number; light: Rgb; lightAlpha: number;
 }> = {
+  graphite: { strip: [255, 255, 255], stripAlpha: 0.58, stripAlphaContrast: 0.95, edge: [255, 255, 255], edgeAlpha: 0.28, light: [255, 255, 255], lightAlpha: 0.07 },
   dark: { strip: [255, 255, 255], stripAlpha: 0.62, stripAlphaContrast: 0.95, edge: [255, 255, 255], edgeAlpha: 0.30, light: [255, 255, 255], lightAlpha: 0.075 },
-  aurora: { strip: [255, 255, 255], stripAlpha: 0.62, stripAlphaContrast: 0.95, edge: [255, 255, 255], edgeAlpha: 0.30, light: [255, 255, 255], lightAlpha: 0.08 },
+  aurora: { strip: [240, 225, 255], stripAlpha: 0.65, stripAlphaContrast: 0.95, edge: [233, 213, 255], edgeAlpha: 0.32, light: [233, 213, 255], lightAlpha: 0.085 },
   silver: { strip: [255, 255, 255], stripAlpha: 0.95, stripAlphaContrast: 1, edge: [30, 37, 48], edgeAlpha: 0.20, light: [255, 255, 255], lightAlpha: 0.7 },
 };
 /** A band, centred, over a transparent strip: one static gradient that is moved, never re-painted. */

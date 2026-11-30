@@ -74,7 +74,7 @@ describe('tokens', () => {
 
 describe('optics', () => {
   it('Reduce Transparency has no strip, edge or light; Increase Contrast has a stronger strip and no light', () => {
-    for (const t of ['dark', 'aurora', 'silver'] as const) {
+    for (const t of ['graphite', 'dark', 'aurora', 'silver'] as const) {
       expect(signalStripCss(t, 'opaque')).toBe('none');
       expect(signalEdgeCss(t, 'opaque')).toBe('none');
       expect(cursorLightCss(t, 'opaque')).toBe('none');
@@ -90,7 +90,7 @@ describe('optics', () => {
     };
     const hex = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
     const ratio = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-    for (const t of ['dark', 'aurora', 'silver'] as const) {
+    for (const t of ['graphite', 'dark', 'aurora', 'silver'] as const) {
       const bg = hex(CANVAS[t].top);
       const o = SIGNAL_OPTICS[t];
       const lit = bg.map((v, i) => v * (1 - o.lightAlpha) + o.light[i] * o.lightAlpha);

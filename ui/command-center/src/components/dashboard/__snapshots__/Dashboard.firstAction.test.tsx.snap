@@ -44,7 +44,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -201,7 +201,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               The Watcher
             </strong>
             <span
-              style="font-size: 12px; color: rgb(211, 216, 224);"
+              style="font-size: 12px; color: rgb(214, 220, 228);"
             >
               Daily insight
             </span>
@@ -213,7 +213,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             The launch checklist changed today.
           </p>
           <div
-            style="font-size: 12px; color: rgb(211, 216, 224);"
+            style="font-size: 12px; color: rgb(214, 220, 228);"
           >
             Launch · Nov 24, 2026
           </div>
@@ -243,17 +243,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -285,17 +285,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -321,17 +321,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -363,17 +363,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -399,17 +399,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -431,14 +431,14 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
                 Learn Next
               </span>
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 0/8 explored
               </span>
@@ -449,14 +449,14 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(230, 234, 240);"
+                style="font-weight: 700; color: rgb(232, 238, 245);"
               >
                 Brain
               </span>
                yet —
                
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 Recall your memories
                 .
@@ -469,7 +469,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E8EEF5; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E8EEF5; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -483,7 +483,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -544,7 +544,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -701,7 +701,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               The Watcher
             </strong>
             <span
-              style="font-size: 12px; color: rgb(211, 216, 224);"
+              style="font-size: 12px; color: rgb(214, 220, 228);"
             >
               Daily insight
             </span>
@@ -713,7 +713,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             The launch checklist changed today.
           </p>
           <div
-            style="font-size: 12px; color: rgb(211, 216, 224);"
+            style="font-size: 12px; color: rgb(214, 220, 228);"
           >
             Launch · Nov 24, 2026
           </div>
@@ -743,17 +743,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -785,17 +785,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -821,17 +821,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -863,17 +863,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -899,17 +899,17 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -931,14 +931,14 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
                 Learn Next
               </span>
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 0/8 explored
               </span>
@@ -949,14 +949,14 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(230, 234, 240);"
+                style="font-weight: 700; color: rgb(232, 238, 245);"
               >
                 Brain
               </span>
                yet —
                
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 Recall your memories
                 .
@@ -969,7 +969,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E8EEF5; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E8EEF5; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -983,7 +983,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -2044,7 +2044,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -2201,7 +2201,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               The Watcher
             </strong>
             <span
-              style="font-size: 12px; color: rgb(211, 216, 224);"
+              style="font-size: 12px; color: rgb(214, 220, 228);"
             >
               Daily insight
             </span>
@@ -2213,7 +2213,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             The launch checklist changed today.
           </p>
           <div
-            style="font-size: 12px; color: rgb(211, 216, 224);"
+            style="font-size: 12px; color: rgb(214, 220, 228);"
           >
             Launch · Nov 24, 2026
           </div>
@@ -2243,17 +2243,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -2285,17 +2285,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -2321,17 +2321,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -2363,17 +2363,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -2399,17 +2399,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -2431,14 +2431,14 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
                 Learn Next
               </span>
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 0/8 explored
               </span>
@@ -2449,14 +2449,14 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(230, 234, 240);"
+                style="font-weight: 700; color: rgb(232, 238, 245);"
               >
                 Brain
               </span>
                yet —
                
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 Recall your memories
                 .
@@ -2469,7 +2469,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E8EEF5; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E8EEF5; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -2483,7 +2483,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -2544,7 +2544,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -2701,7 +2701,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               The Watcher
             </strong>
             <span
-              style="font-size: 12px; color: rgb(211, 216, 224);"
+              style="font-size: 12px; color: rgb(214, 220, 228);"
             >
               Daily insight
             </span>
@@ -2713,7 +2713,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             The launch checklist changed today.
           </p>
           <div
-            style="font-size: 12px; color: rgb(211, 216, 224);"
+            style="font-size: 12px; color: rgb(214, 220, 228);"
           >
             Launch · Nov 24, 2026
           </div>
@@ -2743,17 +2743,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -2785,17 +2785,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -2821,17 +2821,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -2863,17 +2863,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -2899,17 +2899,17 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 20px 24px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.07); background: rgb(30, 36, 51); font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;"
             >
               <div
-                style="font-size: 12px; font-weight: 600; color: rgb(211, 216, 224);"
+                style="font-size: 12px; font-weight: 600; color: rgb(214, 220, 228);"
               >
                 Card no longer available
               </div>
               <div
-                style="font-size: 11px; color: rgb(201, 207, 216); max-width: 280px; line-height: 1.5;"
+                style="font-size: 11px; color: rgb(204, 212, 222); max-width: 280px; line-height: 1.5;"
               >
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(211, 216, 224); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(214, 220, 228); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -2931,14 +2931,14 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
                 Learn Next
               </span>
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 0/8 explored
               </span>
@@ -2949,14 +2949,14 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               You haven't tried
                
               <span
-                style="font-weight: 700; color: rgb(230, 234, 240);"
+                style="font-weight: 700; color: rgb(232, 238, 245);"
               >
                 Brain
               </span>
                yet —
                
               <span
-                style="color: rgb(211, 216, 224);"
+                style="color: rgb(214, 220, 228);"
               >
                 Recall your memories
                 .
@@ -2969,7 +2969,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
             <button
               class="pa-btn pa-btn--ghost"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E6EAF0; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E6EAF0; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #E8EEF5; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0 14px; height: 28px; font-size: 13px; --pa-btn-fg-hover: #E8EEF5; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; white-space: nowrap;"
               type="button"
             >
               <span
@@ -2983,7 +2983,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -4044,7 +4044,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -4231,7 +4231,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
@@ -4252,7 +4252,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -4313,7 +4313,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -4500,7 +4500,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
@@ -4521,7 +4521,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -5120,7 +5120,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -5307,7 +5307,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
@@ -5328,7 +5328,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span
@@ -5389,7 +5389,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
             aria-label="More actions"
             class="pa-btn pa-btn--ghost"
             data-size="legacy"
-            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D3D8E0; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
+            style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #D6DCE4; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 28px; height: 28px;"
             type="button"
           >
             <span
@@ -5576,7 +5576,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
             style="flex: 1 1 0%; min-width: 0;"
           >
             <div
-              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(201, 207, 216); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
+              style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(204, 212, 222); margin-bottom: 4px; display: flex; gap: 10px; align-items: center;"
             >
               <span>
                 ✦ 
@@ -5597,7 +5597,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
               class="pa-btn pa-btn--bare"
               data-icon-size="large"
               data-size="large"
-              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #C9CFD8; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
+              style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #CCD4DE; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; height: 28px; font-size: 12px; --pa-btn-fg-hover: #FFFFFF; width: 28px; flex: 0 0 auto; --pa-btn-weight: 400;"
               type="button"
             >
               <span

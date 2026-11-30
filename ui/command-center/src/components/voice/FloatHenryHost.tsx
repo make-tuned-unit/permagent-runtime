@@ -132,10 +132,15 @@ export function FloatHenryHost() {
       if (consumeFloatPin()) { setFloatMode('pinned'); setMode('pinned'); window.dispatchEvent(new Event('permagent-float-setting')); }
       if (consumeFloatUnpin()) { setFloatMode('voice-only'); setMode('voice-only'); window.dispatchEvent(new Event('permagent-float-setting')); }
       if (!consumeFloatChat()) return;
-      // Bring Permagent forward to the conversation. The presence phase is left
-      // to World: it alone dispatches `returned`, so nothing sticks mid-return.
+      // Bring Permagent forward to text chat. A FAULTED voice orb is exited
+      // first so the composer is not trapped behind it; a healthy live call is
+      // left running (the orb is then the surface; click it to end the call).
+      // The presence phase is left to
+      // World: it alone dispatches `returned`, so nothing sticks mid-return.
+      const store = useCommandCenter.getState();
+      if (store.voiceConversation?.state === 'error') store.voiceConversation.exit();
       void bringMainForward().catch(() => { /* non-tauri */ });
-      useCommandCenter.getState().openChatDock();
+      store.openChatDock();
     }, 300);
     return () => clearInterval(id);
   }, []);

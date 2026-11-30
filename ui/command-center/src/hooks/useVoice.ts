@@ -711,6 +711,81 @@ export function recordEngineUp(handsFree: boolean): void {
   } catch { /* the snapshot's `schema` still identifies the bundle */ }
 }
 
+export const NO_VOICE_MIC_MESSAGE = 'No microphone found. Connect a microphone or headphones and try again.';
+
+export const MIC_UNUSABLE_MESSAGE = 'The microphone could not be opened with any supported settings. Pick a different input in System Settings > Sound and try again.';
+
+export function isOverconstrainedMicError(err: unknown): boolean {
+  const name = (err as { name?: string } | null)?.name ?? '';
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError' || /invalid constraint|overconstrained/i.test(message);
+}
+
+/**
+ * Acquire a microphone stream with progressive fallback for WebKit/CoreAudio.
+ *
+ * macOS WKWebView throws `OverconstrainedError: Invalid constraint` both when a
+ * hardware input rejects `sampleRate: 16000` / `channelCount: 1` (e.g. fixed
+ * 48 kHz devices; `AudioContext({ sampleRate })` already resamples in WebAudio)
+ * AND when no audio input device is connected at all (e.g. a Mac mini with
+ * speakers/monitor output only). Try the ideal VAD constraints first so capable
+ * inputs stay unchanged, then relax step by step. Only after every candidate
+ * failed is `enumerateDevices` consulted, to word the final error: it can be
+ * empty before permission is granted, so it never gates the attempts.
+ */
+export async function acquireVoiceMicStream(
+  mediaDevices: Pick<MediaDevices, 'getUserMedia'> & Partial<Pick<MediaDevices, 'enumerateDevices'>>,
+  sampleRate: number,
+): Promise<MediaStream> {
+  const candidates: MediaStreamConstraints[] = [
+    {
+      audio: {
+        sampleRate,
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+      },
+    },
+    {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false,
+      },
+    },
+    {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+      },
+    },
+    { audio: true },
+  ];
+
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      return await mediaDevices.getUserMedia(candidates[i]!);
+    } catch (err) {
+      lastErr = err;
+      if (!isOverconstrainedMicError(err)) throw err;
+    }
+  }
+  if (isOverconstrainedMicError(lastErr)) {
+    // Every candidate failed. Only now ask which kind of failure it was:
+    // enumerateDevices can be empty BEFORE permission is granted, so it must
+    // never short-circuit the attempts above — it just words the final error.
+    let hasInput = false;
+    try {
+      const devices = await mediaDevices.enumerateDevices?.();
+      hasInput = Array.isArray(devices) && devices.some(d => d.kind === 'audioinput');
+    } catch { /* unknown: treat as no input */ }
+    throw Object.assign(new Error(hasInput ? MIC_UNUSABLE_MESSAGE : NO_VOICE_MIC_MESSAGE), { name: hasInput ? 'OverconstrainedError' : 'NotFoundError' });
+  }
+  throw lastErr;
+}
+
 export interface VoiceEvent {
   type: 'transcript' | 'reply_text' | 'reply_audio' | 'error' | 'state_change';
   text?: string;
@@ -820,6 +895,12 @@ export function useVoice(options: UseVoiceOptions = {}) {
   // Invalidates an activation when End, a newer Start, or unmount wins while
   // getUserMedia / socket setup is still pending.
   const activationAttemptRef = useRef(0);
+  // The activation currently awaiting mic/socket, so setHandsFree can join it
+  // instead of starting VAD on a not-yet-acquired stream.
+  const inflightActivationRef = useRef<Promise<void> | null>(null);
+  // Bumped on every setHandsFree call and on deactivate: a hands-free request
+  // that was superseded while its activation was pending must go quiet.
+  const handsFreeAttemptRef = useRef(0);
   const connectingRef = useRef(false);
   /// Last `error` frame the daemon sent on THIS socket. The server states the
   /// real diagnosis (e.g. "Voice providers not available — models not loaded")
@@ -1653,21 +1734,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
    * watched exactly like the first one.
    */
   const acquireMicStream = useCallback(async (): Promise<MediaStream> => {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        sampleRate,
-        channelCount: 1,
-        echoCancellation: true,
-        // Browser-level noise suppression — attenuates broadband
-        // non-speech (keyboard clatter, fans) before the VAD ever sees it.
-        noiseSuppression: true,
-        // AGC is deliberately OFF. It renormalizes toward a target level,
-        // so during silence it AMPLIFIES the noise floor — pushing room
-        // tone and key clicks up over our fixed RMS thresholds. It works
-        // directly against a fixed-threshold VAD.
-        autoGainControl: false,
-      },
-    });
+    const stream = await acquireVoiceMicStream(navigator.mediaDevices, sampleRate);
     // Track listeners: nothing used to notice the device going away or the OS
     // muting it (the "stuck on Listening" report). Each handler only records
     // what happened; the watchdog tick owns every rebuild decision, so a
@@ -1693,7 +1760,7 @@ export function useVoice(options: UseVoiceOptions = {}) {
   }, [sampleRate]);
 
   /** Activate voice: acquire mic + connect socket. */
-  const activate = useCallback(async () => {
+  const activateInner = useCallback(async () => {
     const attempt = ++activationAttemptRef.current;
     activeRef.current = true;
     const stillOwnsActivation = () => activeRef.current && activationAttemptRef.current === attempt;
@@ -1717,10 +1784,13 @@ export function useVoice(options: UseVoiceOptions = {}) {
         // A stale permission denial/failure must not write error or idle state
         // over a newer activation that owns the hook now.
         if (!stillOwnsActivation()) return;
+        const name = (err as { name?: string } | null)?.name ?? '';
         const message = err instanceof Error ? err.message : 'Microphone access failed';
-        if (message.includes('Permission') || message.includes('NotAllowed')) {
+        if (name === 'NotAllowedError' || name === 'SecurityError' || message.includes('Permission') || message.includes('NotAllowed')) {
           setError('Mic permission denied. Grant access in System Settings > Privacy > Microphone.');
-        } else if (message.includes('NotFound') || message.includes('DevicesNotFound')) {
+        } else if (message === NO_VOICE_MIC_MESSAGE) {
+          setError(NO_VOICE_MIC_MESSAGE);
+        } else if (name === 'NotFoundError' || message.includes('NotFound') || message.includes('DevicesNotFound')) {
           setError('No microphone found.');
         } else {
           setError(message);
@@ -1740,11 +1810,20 @@ export function useVoice(options: UseVoiceOptions = {}) {
     }
   }, [acquireMicStream, ensureReady, setStateAndEmit]);
 
+  const activate = useCallback((): Promise<void> => {
+    const p = activateInner();
+    inflightActivationRef.current = p;
+    const clear = () => { if (inflightActivationRef.current === p) inflightActivationRef.current = null; };
+    p.then(clear, clear);
+    return p;
+  }, [activateInner]);
+
   /** Deactivate voice: release mic + disconnect socket. */
-  const deactivate = useCallback(() => {
+  const deactivate = useCallback((opts?: { keepError?: boolean }) => {
     // Ending voice cancels a navigation still waiting out the float-off.
     navTimerRef.current.cancel();
     activationAttemptRef.current++;
+    handsFreeAttemptRef.current++;
     activeRef.current = false;
     // Supersede a token wait or ready wait so a later Start can own a fresh
     // socket without an old connection callback changing its state.
@@ -1794,7 +1873,10 @@ export function useVoice(options: UseVoiceOptions = {}) {
     wakeVoicedEpisodesRef.current = 0;
     // The mic watchdog's bookkeeping belongs to this activation only, and its
     // fault text must not outlive it on the mic button.
-    if (micFaultSurfacedRef.current) setError(null);
+    // Ending voice also ends ANY fault it carried (a server/connection error
+    // would otherwise sit as a stale ring on the idle pinned float). A failed
+    // ACTIVATION never reaches here, so its reason stays visible.
+    if (!opts?.keepError) setError(null);
     micRebuildAttemptsRef.current = 0;
     micFaultSurfacedRef.current = false;
     micReacquirePendingRef.current = false;
@@ -2333,10 +2415,27 @@ export function useVoice(options: UseVoiceOptions = {}) {
   /** Enter/exit hands-free. Entering activates voice (mic + socket) if needed. */
   const setHandsFree = useCallback(async (on: boolean) => {
     const handsFreeWasOn = handsFreeRef.current;
+    const attempt = ++handsFreeAttemptRef.current;
     handsFreeRef.current = on;
     setHandsFreeState(on);
     if (on) {
-      if (!activeRef.current) await activate();
+      // Join a push-to-talk activation already in flight rather than opening a
+      // second getUserMedia; only start our own when nothing is pending.
+      const inflight = inflightActivationRef.current;
+      // (A pending activation that deactivate() already superseded is not
+      // joinable: it will discard its stream, so start a fresh one.)
+      if (inflight && activeRef.current) await inflight.catch(() => {});
+      else if (!activeRef.current) await activate();
+      // Superseded (cancelled, or a newer request took over): stay silent.
+      if (handsFreeAttemptRef.current !== attempt) return;
+      if (!activeRef.current || !mediaStreamRef.current) {
+        // Initial mic activation failed (e.g. no microphone connected or
+        // permission denied). Clear hands-free so Chat is not trapped behind a
+        // faulted VoiceOrb overlay and later Start clicks are not ignored.
+        handsFreeRef.current = false;
+        setHandsFreeState(false);
+        return;
+      }
       startVadMonitor();
       const ctx = vadCtxRef.current;
       recordVoiceVerdictEvent(

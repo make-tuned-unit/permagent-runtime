@@ -31,7 +31,7 @@ describe('Increase Contrast', () => {
     expect(getIncreaseContrast()).toBe(true);
   });
 
-  it.each(['dark', 'silver'] as ThemeId[])('raises secondary text, hairlines and the ring in %s', theme => {
+  it.each(['graphite', 'dark', 'aurora', 'silver'] as ThemeId[])('raises secondary text, hairlines and the ring in %s', theme => {
     setTheme(theme);
     const base = getThemedColors();
     setNativeIncreaseContrast(true);

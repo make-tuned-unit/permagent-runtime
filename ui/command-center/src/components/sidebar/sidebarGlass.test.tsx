@@ -66,7 +66,7 @@ function rail(): HTMLElement {
 
 describe('the sidebar rail wears glassHi', () => {
   it('paints the glassHi translucent fill and rim, per theme', () => {
-    for (const theme of ['dark', 'silver'] as const) {
+    for (const theme of ['graphite', 'dark', 'aurora', 'silver'] as const) {
       setTheme(theme);
       const el = rail();
       const token = THEME_GLASS[theme].glassHi;
@@ -116,7 +116,7 @@ describe('the rail and the header share one seam', () => {
     return el!;
   }
 
-  for (const theme of ['dark', 'aurora', 'silver'] as const) {
+  for (const theme of ['graphite', 'dark', 'aurora', 'silver'] as const) {
     it(`draws the hairline on the rail's right edge only (${theme})`, () => {
       setTheme(theme);
       const shadow = rail().style.boxShadow;

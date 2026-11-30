@@ -19,7 +19,8 @@ const { storeState } = vi.hoisted(() => ({
   storeState: {
     chatDockOpen: true,
     chatWindowOpen: false,
-    voiceConversation: null as { exit: () => void } | null,
+    worldConversationActive: false,
+    voiceConversation: null as { exit: () => void; state?: string } | null,
     closeChatDock: vi.fn(),
   },
 }));
@@ -413,5 +414,34 @@ describe('a resized dock reaches the native webview', () => {
     expect(panel().style.width).toBe(`${CHAT_DOCK_WIDTH}px`);
     const app = src('App.tsx');
     expect(app).toMatch(/<main[\s\S]{0,400}<\/main>\s*\n\s*<ChatLauncher \/>\s*\n\s*<ChatDock \/>/);
+  });
+});
+
+describe('closing the dock with voice running while another chat surface is open', () => {
+  const closeButton = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  afterEach(() => { storeState.voiceConversation = null; storeState.chatWindowOpen = false; });
+
+  it('ends a FAULTED voice session (label says so) even though the chat window is open', () => {
+    const exit = vi.fn();
+    storeState.chatWindowOpen = true;
+    storeState.voiceConversation = { state: 'error', exit };
+    root = createRoot(container);
+    act(() => root.render(<ChatDock />));
+    const btn = closeButton('Close chat and end voice');
+    expect(btn, 'label must announce that voice ends').toBeTruthy();
+    act(() => btn!.click());
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a HEALTHY session running when the chat window is the other surface', () => {
+    const exit = vi.fn();
+    storeState.chatWindowOpen = true;
+    storeState.voiceConversation = { state: 'ready', exit };
+    root = createRoot(container);
+    act(() => root.render(<ChatDock />));
+    const btn = closeButton('Close chat');
+    expect(btn).toBeTruthy();
+    act(() => btn!.click());
+    expect(exit).not.toHaveBeenCalled();
   });
 });

@@ -13,7 +13,7 @@ import { useTheme } from '../../styles/useTheme';
 import { cardAttrs, cardSurface } from '../common/Card';
 import { DeltaChip } from '../common/DeltaChip';
 import type { DeltaChipProps } from '../common/DeltaChip';
-import { drawTransition, sparkPaths, useDrawIn } from '../common/sparkline';
+import { drawTransition, sparkPaths, useDrawIn, useDrawSettled, useSparkWidth } from '../common/sparkline';
 import { ChangedValue } from '../common/ChangedValue';
 
 /** A sparkline over real values. The line draws in once per id per session
@@ -24,16 +24,18 @@ export function HeroSparkline({
 }: { values: number[]; color: string; label: string; height?: number; testId?: string; id?: string }) {
   const gid = useId();
   const { reduceMotion } = useTheme();
-  const W = 240;
-  const H = 40;
-  const paths = sparkPaths(values, W, H, 2);
+  const ready = values.length >= 2;
+  const { ref, width } = useSparkWidth<SVGSVGElement>(240, ready);
+  const H = height;
+  const paths = sparkPaths(values, width, H, 2);
   const on = useDrawIn(id, paths !== null);
+  const settled = useDrawSettled(on, reduceMotion);
   if (!paths) return null;
   return (
     <svg
+      ref={ref}
       data-testid={testId}
-      viewBox={`0 0 ${W} ${H}`}
-      preserveAspectRatio="none"
+      viewBox={`0 0 ${width} ${H}`}
       width="100%"
       height={height}
       role="img"
@@ -48,17 +50,16 @@ export function HeroSparkline({
       </defs>
       <polygon points={paths.area} fill={`url(#${gid})`} opacity={on ? 1 : 0} style={{ transition: drawTransition(reduceMotion, 'opacity') }} />
       <polyline
-        pathLength={1}
-        strokeDasharray={1}
-        strokeDashoffset={on ? 0 : 1}
+        pathLength={settled ? undefined : 1}
+        strokeDasharray={settled ? undefined : 1}
+        strokeDashoffset={settled ? undefined : (on ? 0 : 1)}
         points={paths.line}
         fill="none"
         stroke={color}
         strokeWidth={1.75}
         strokeLinejoin="round"
         strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-        style={{ transition: drawTransition(reduceMotion) }}
+        style={{ transition: settled ? undefined : drawTransition(reduceMotion) }}
       />
     </svg>
   );

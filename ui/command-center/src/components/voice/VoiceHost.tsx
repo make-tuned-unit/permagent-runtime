@@ -148,7 +148,9 @@ export function VoiceHost() {
       // must never stop B or clear B's in-progress flag.
       if (!desiredHandsFree.current) {
         void setHandsFree(false);
-        deactivate();
+        // Late cleanup of a cancelled start: release the mic, but keep any error
+        // a NEWER activation (e.g. a failed push-to-talk) has since raised.
+        deactivate({ keepError: true });
       }
     };
     void setHandsFree(true).then(settle, settle);
@@ -246,6 +248,12 @@ export function VoiceHost() {
       getPlaybackAnalyser: getAnalyser,
       getMicAnalyser,
       exit: () => {
+        // Same cleanup as cancelPendingStart: an exit during a pending start
+        // must not let the settle callback or a queued start resurrect it.
+        pendingStart.current = false;
+        startInProgress.current = false;
+        desiredHandsFree.current = false;
+        voiceIntentGeneration.current++;
         void setHandsFree(false);
         deactivate();
       },

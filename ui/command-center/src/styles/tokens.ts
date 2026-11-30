@@ -845,7 +845,7 @@ export const tokens = { color, font, type, textSize, tabularNums, ease, duration
 export type DesignTokens = typeof tokens;
 
 // ── Theme gradients + colors ────────────────────────────────────────
-export type ThemeId = 'dark' | 'aurora' | 'silver';
+export type ThemeId = 'graphite' | 'dark' | 'aurora' | 'silver';
 
 /** Per-theme color overrides. Components use useTheme().colors for theme-aware colors. */
 export interface ThemeColors {
@@ -1097,9 +1097,38 @@ const DARK_COLORS: ThemeColors = {
   // competing, short of the flat blackout that loses all sense of place.
   veil: 'rgba(7,11,20,0.62)',
 };
+const GRAPHITE_COLORS: ThemeColors = {
+  ...DARK_COLORS,
+  bg: '#16171A',
+  bgDeeper: '#101113',
+  surface: '#222327',
+  surfaceHi: '#2B2C31',
+  border: 'rgba(255,255,255,0.08)',
+  inputBg: '#222327',
+  textMuted: '#B6B9C0',
+  textDim: '#92969E',
+  textMutedOnGlass: '#B6B9C0',
+  selectionThumb: '#34363D',
+  selectionInactive: '#3D3F47',
+  veil: 'rgba(16,17,19,0.64)',
+};
 const AURORA_COLORS: ThemeColors = {
   ...DARK_COLORS,
+  bg: '#110924',
+  bgDeeper: '#0A0516',
+  surface: '#24183B',
+  surfaceHi: '#2E204A',
+  border: 'rgba(216,180,254,0.10)',
+  borderHi: 'rgba(168,85,204,0.34)',
+  inputBg: '#24183B',
+  userBubble: 'rgba(168,85,204,0.24)',
+  textMuted: '#BCB4CC',
+  textDim: '#9A90B0',
+  textMutedOnGlass: '#BCB4CC',
+  selectionThumb: '#3A285C',
+  selectionInactive: '#42335E',
   ribbonGradient: 'linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #A855CC 100%)',
+  veil: 'rgba(10,5,22,0.64)',
 };
 const SILVER_COLORS: ThemeColors = {
   // Surfaces — Pearl White base, white glass cards
@@ -1243,8 +1272,8 @@ function _rgba(hex: string, alpha: number): string {
  * Derived, not hand-written, for one reason: glass must read as the same
  * material family as the flat surfaces beside it. If a theme ever retunes
  * `surface`, its glass follows in the same commit instead of drifting a shade
- * off and needing to be noticed. (Aurora currently shares dark's surface, so
- * it currently shares dark's glass — and will stop the moment it stops.)
+ * off and needing to be noticed. (Each theme has its own surface, so each
+ * gets its own glass.)
  *
  * `light` inverts the rim polarity rather than the whole recipe: the specular
  * highlight stays on TOP in both — light comes from above in both themes —
@@ -1285,7 +1314,7 @@ function _ambient(light: boolean, tier: 'control' | 'bar' | 'panel'): string[] {
  *
  * Derived, not hand-written: glass must read as the same material family as
  * the flat surfaces beside it, so a theme that retunes `surface` takes its
- * glass with it. (Aurora shares dark's surface, so it shares dark's glass.)
+ * glass with it. (Every theme has its own surface, hence its own glass.)
  * `opaque` — the Reduce Transparency fill — is the flat surface for every tier:
  * under that setting the distinction between tiers was a distinction in
  * translucency, and it goes.
@@ -1326,6 +1355,7 @@ function _glass(surface: string, light: boolean, ic = false): ThemeGlass {
  * saturation boost that makes the result read as glass rather than as fog.
  */
 export const THEME_GLASS: Record<ThemeId, ThemeGlass> = {
+  graphite: _glass(GRAPHITE_COLORS.surface, false),
   dark: _glass(DARK_COLORS.surface, false),
   aurora: _glass(AURORA_COLORS.surface, false),
   silver: _glass(SILVER_COLORS.surface, true),
@@ -1333,6 +1363,7 @@ export const THEME_GLASS: Record<ThemeId, ThemeGlass> = {
 
 /** The glass tiers under Increase Contrast, derived the same way. */
 export const THEME_GLASS_IC: Record<ThemeId, ThemeGlass> = {
+  graphite: _glass(GRAPHITE_COLORS.surface, false, true),
   dark: _glass(DARK_COLORS.surface, false, true),
   aurora: _glass(AURORA_COLORS.surface, false, true),
   silver: _glass(SILVER_COLORS.surface, true, true),
@@ -1397,11 +1428,12 @@ export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi' | 
  * GPU re-measurement that gates the transparent window itself.
  */
 export const RAIL_FILL_OVER_VIBRANCY: Record<ThemeId, string> = {
-  // 0.5 -> 0.62 (facelift phase 1): over a bright wallpaper the rail's labels
-  // lost contrast. A thicker tint only raises the frozen M4 floor; the rail
-  // still shows the material through 38% of itself.
+  // 0.5 -> 0.62+ (facelift phase 1): over a bright wallpaper the rail's labels
+  // lost contrast. Each dark palette tints its own surface so System (neutral
+  // graphite), Permagent dark (deep navy) and Aurora (deep plum) read clearly.
+  graphite: _rgba(GRAPHITE_COLORS.surface, 0.64),
   dark: _rgba(DARK_COLORS.surface, 0.62),
-  aurora: _rgba(AURORA_COLORS.surface, 0.62),
+  aurora: _rgba(AURORA_COLORS.surface, 0.66),
   silver: _rgba(SILVER_COLORS.surface, 0.62),
 };
 
@@ -1412,24 +1444,34 @@ export interface ThemeGradients {
 }
 
 export const THEME_GRADIENTS: Record<ThemeId, ThemeGradients> = {
+  graphite: {
+    workspace: 'radial-gradient(120% 80% at 50% 0%, #23252B 0%, #16171A 55%, #101113 100%)',
+    card: 'linear-gradient(180deg, rgba(43,44,49,0.7), rgba(22,23,26,0.7))',
+    shell: '#16171A',
+    sidebar: 'rgba(16,17,19,0.68)',
+    navRail: 'rgba(16,17,19,0.48)',
+    dropdown: 'rgba(22,23,26,0.98)',
+    dropdownSolid: '#16171A',
+    label: 'System dark',
+  },
   dark: {
-    workspace: 'radial-gradient(120% 80% at 50% 0%, #142035 0%, #0B1220 50%, #050810 100%)',
-    card: 'linear-gradient(180deg, rgba(20,28,48,0.7), rgba(11,18,32,0.7))',
-    shell: '#0B1220',
+    workspace: 'radial-gradient(120% 80% at 50% 0%, #102A45 0%, #081221 50%, #040912 100%)',
+    card: 'linear-gradient(180deg, rgba(16,42,69,0.7), rgba(8,18,33,0.7))',
+    shell: '#081221',
     sidebar: 'rgba(7,11,20,0.6)',
     navRail: 'rgba(7,11,20,0.4)',
-    dropdown: 'rgba(11,18,32,0.98)',
-    dropdownSolid: '#0B1220',
+    dropdown: 'rgba(8,18,33,0.98)',
+    dropdownSolid: '#081221',
     label: 'Permagent dark',
   },
   aurora: {
-    workspace: 'radial-gradient(120% 80% at 50% 0%, #1a1040 0%, #0B1220 40%, #2d1050 100%)',
-    card: 'linear-gradient(180deg, rgba(45,16,80,0.5), rgba(11,18,32,0.7))',
-    shell: '#0e0a1e',
-    sidebar: 'rgba(14,10,30,0.7)',
-    navRail: 'rgba(14,10,30,0.5)',
-    dropdown: 'rgba(14,10,30,0.98)',
-    dropdownSolid: '#0e0a1e',
+    workspace: 'radial-gradient(120% 80% at 50% 0%, #26134D 0%, #110924 45%, #34135E 100%)',
+    card: 'linear-gradient(180deg, rgba(52,19,94,0.55), rgba(17,9,36,0.75))',
+    shell: '#110924',
+    sidebar: 'rgba(17,9,36,0.72)',
+    navRail: 'rgba(17,9,36,0.52)',
+    dropdown: 'rgba(17,9,36,0.98)',
+    dropdownSolid: '#110924',
     label: 'Aurora',
   },
   silver: {
@@ -1445,6 +1487,7 @@ export const THEME_GRADIENTS: Record<ThemeId, ThemeGradients> = {
 };
 
 const THEME_COLORS: Record<ThemeId, ThemeColors> = {
+  graphite: GRAPHITE_COLORS,
   dark: DARK_COLORS,
   aurora: AURORA_COLORS,
   silver: SILVER_COLORS,
@@ -1472,6 +1515,7 @@ function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
   };
 }
 const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
+  graphite: _increaseContrast(GRAPHITE_COLORS, false),
   dark: _increaseContrast(DARK_COLORS, false),
   aurora: _increaseContrast(AURORA_COLORS, false),
   silver: _increaseContrast(SILVER_COLORS, true),
@@ -1532,18 +1576,18 @@ function _set(key: string, value: string) {
   _notify();
 }
 
-// Theme. The stored PREFERENCE may be 'system' (light-awareness, à la
-// ChatGPT/Claude): follow the OS — silver during light hours, dark when the
-// device is dark, live-switching when the OS does. The resolved _activeTheme
-// is always a concrete ThemeId so every consumer keeps working.
+// Theme. The stored PREFERENCE may be 'system' (follow the OS — neutral silver
+// during light hours, neutral macOS graphite when the device is dark, distinct
+// from Permagent dark's deep navy-cyan and Aurora's violet-indigo).
+export type UserThemePref = 'dark' | 'aurora' | 'silver' | 'system';
 export type ThemePref = ThemeId | 'system';
 
-const THEME_PREFS: readonly ThemePref[] = ['dark', 'aurora', 'silver', 'system'];
+const THEME_PREFS: readonly UserThemePref[] = ['dark', 'aurora', 'silver', 'system'];
 
 /** Keep old or manually-edited preferences from producing an undefined token set. */
-export function normalizeThemePref(value: string | null): ThemePref {
+export function normalizeThemePref(value: string | null): UserThemePref {
   if (value === 'slate') return 'silver';
-  return THEME_PREFS.includes(value as ThemePref) ? value as ThemePref : 'dark';
+  return THEME_PREFS.includes(value as UserThemePref) ? value as UserThemePref : 'dark';
 }
 
 function _prefersDark(): boolean {
@@ -1553,7 +1597,7 @@ function _prefersDark(): boolean {
 }
 
 function _resolve(pref: ThemePref): ThemeId {
-  if (pref === 'system') return _prefersDark() ? 'dark' : 'silver';
+  if (pref === 'system') return _prefersDark() ? 'graphite' : 'silver';
   return pref;
 }
 
@@ -1570,7 +1614,11 @@ export function getThemeGradient() { return THEME_GRADIENTS[_activeTheme]; }
 export function setTheme(pref: ThemePref) {
   _themePref = pref;
   _activeTheme = _resolve(pref);
+  // 'graphite' is a RESOLVED theme (system-dark), not a preference a person
+  // can store: persisting it would reload as 'dark'. Apply it in memory only.
+  if (pref === 'graphite') { _notify(); return; }
   _set('permagent-theme', pref);
+  _announceAppearanceChange('theme');
 }
 
 // Live OS-theme switching: when the preference is 'system', re-resolve and
@@ -1699,9 +1747,9 @@ function _syncCssVars() {
   // under Increase Contrast (semanticContrast.test).
   root.setProperty('--pa-selection-inactive-muted', c.textMutedOnGlass);
   root.setProperty('--pa-accent-text', c.accentText);
-  // Scrollbar colors per theme (aligned with tokens.ts dark bg/surface)
-  const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : '#1E2433';
-  const scrollThumbHover = _activeTheme === 'silver' ? '#A0A8B4' : '#262D3F';
+  // Scrollbar colors per theme (dark themes follow their own surface tokens)
+  const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : c.surface;
+  const scrollThumbHover = _activeTheme === 'silver' ? '#A0A8B4' : c.surfaceHi;
   root.setProperty('--scrollbar-thumb', scrollThumb);
   root.setProperty('--scrollbar-thumb-hover', scrollThumbHover);
   // Sync color-scheme + body background so macOS native title bar matches theme
@@ -1761,20 +1809,92 @@ function _syncCssVars() {
   }
 }
 
-// Cross-window theme sync: listen for localStorage changes from other windows
-// (e.g., chat window picks up theme change made in main window's Settings)
+// Cross-window appearance sync (e.g. the chat window picks up a theme change
+// made in the main window's Settings). The `storage` event alone is not
+// enough: macOS WKWebView does not reliably deliver it between Tauri webviews
+// (see voiceHandoff.ts, chatWindow.ts). So a user-initiated change also emits
+// a Tauri event, and every window re-reads localStorage on that event and,
+// as a fallback, on focus / visibility. The float window never takes focus,
+// so the Tauri event is the path that reaches it.
+const APPEARANCE_EVENT = 'permagent-appearance-changed';
+
+let _tauriEvents: Promise<typeof import('@tauri-apps/api/event')> | null = null;
+function _loadTauriEvents() {
+  return (_tauriEvents ??= import('@tauri-apps/api/event'));
+}
+
+// Tauri's emit reaches every window INCLUDING the sender, so each event names
+// its source and a window ignores its own. An event carries only the key that
+// changed: a window must never push a stale value for a key it did not touch.
+const _appearanceSource = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+interface AppearancePayload { source: string; theme?: UserThemePref; textScale?: number }
+
+/**
+ * Tell the other windows a preference was written. The payload carries the
+ * values themselves: the event can beat localStorage propagation between
+ * WebContent processes, so receivers must not depend on re-reading storage.
+ * Never called from a listener (no echo loop).
+ */
+function _announceAppearanceChange(changed: 'theme' | 'textScale') {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+  const payload: AppearancePayload = changed === 'theme'
+    ? { source: _appearanceSource, theme: _themePref as UserThemePref }
+    : { source: _appearanceSource, textScale: _textScale };
+  void _loadTauriEvents()
+    .then(({ emit }) => emit(APPEARANCE_EVENT, payload))
+    .catch(() => undefined);
+}
+
+/**
+ * Apply received/read preferences; notify only if something changed. A theme
+ * change lands on one frame (motion rule 7), exactly like the OS flip.
+ */
+function _applyAppearance(theme?: UserThemePref, scale?: number) {
+  const themeChanged = theme !== undefined && theme !== _themePref;
+  const scaleChanged = scale !== undefined && scale !== _textScale;
+  if (!themeChanged && !scaleChanged) return;
+  const apply = () => {
+    if (themeChanged) { _themePref = theme!; _activeTheme = _resolve(_themePref); }
+    if (scaleChanged) _textScale = scale!;
+    _notify();
+  };
+  if (themeChanged) switchThemeInstantly(apply); else apply();
+}
+
+/** Re-read the persisted prefs (focus / visibility fallback). */
+function _reloadAppearanceFromStorage() {
+  _applyAppearance(
+    normalizeThemePref(_get('permagent-theme', 'dark')),
+    clampTextScale(parseFloat(_get('permagent-text-scale', '1'))),
+  );
+}
+
+/** A Tauri event payload, validated: anything malformed is ignored. */
+function _receiveAppearance(payload: unknown) {
+  const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  if (p.source === _appearanceSource) return; // our own echo
+  const theme = typeof p.theme === 'string' && THEME_PREFS.includes(p.theme as UserThemePref)
+    ? p.theme as UserThemePref : undefined;
+  const scale = typeof p.textScale === 'number' && Number.isFinite(p.textScale) ? clampTextScale(p.textScale) : undefined;
+  _applyAppearance(theme, scale);
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === 'permagent-theme') {
-      _themePref = normalizeThemePref(e.newValue);
-      _activeTheme = _resolve(_themePref);
-      _notify();
-    }
-    if (e.key === 'permagent-text-scale') {
-      _textScale = clampTextScale(parseFloat(e.newValue ?? '1'));
-      _notify();
-    }
+    if (e.key === 'permagent-theme') _applyAppearance(normalizeThemePref(e.newValue));
+    if (e.key === 'permagent-text-scale') _applyAppearance(undefined, clampTextScale(parseFloat(e.newValue ?? '1')));
   });
+  window.addEventListener('focus', _reloadAppearanceFromStorage);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'hidden') _reloadAppearanceFromStorage();
+    });
+  }
+  if ('__TAURI_INTERNALS__' in window) {
+    void _loadTauriEvents()
+      .then(({ listen }) => listen(APPEARANCE_EVENT, (event) => _receiveAppearance((event as { payload?: unknown }).payload)))
+      .catch(() => undefined);
+  }
 }
 
 // Möbius glow (0-100)
@@ -1802,6 +1922,7 @@ export function getTextScale(): number { return _textScale; }
 export function setTextScale(v: number) {
   _textScale = clampTextScale(v);
   _set('permagent-text-scale', String(_textScale));
+  _announceAppearanceChange('textScale');
 }
 /** One step along TEXT_SCALES (⌘+ / ⌘−), from wherever the scale is now. */
 export function stepTextScale(direction: 1 | -1): number {

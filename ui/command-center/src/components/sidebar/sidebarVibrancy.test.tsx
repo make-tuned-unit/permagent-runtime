@@ -78,7 +78,7 @@ function rail(): HTMLElement {
 describe('the rail over a transparent window', () => {
   it('thins to the vibrancy tint so the native material is not buried', () => {
     windowFlag.opaque = false;
-    for (const theme of ['dark', 'aurora', 'silver'] as const) {
+    for (const theme of ['graphite', 'dark', 'aurora', 'silver'] as const) {
       setTheme(theme);
       const el = rail();
       expect(el.style.background, theme).toBe(normalised(RAIL_FILL_OVER_VIBRANCY[theme]));

@@ -280,3 +280,21 @@ export function floatRing(state: string | null): 'listening' | 'thinking' | 'spe
   if (state === 'playing') return 'speaking';
   return 'idle';
 }
+
+/**
+ * What the voice button shows. A fault stays visible while voice is live (the
+ * button then still ENDS voice): idle shows a stored fault, a live session
+ * shows it only while the engine itself is in 'error'.
+ */
+export function floatVoiceView(
+  voiceActive: boolean,
+  state: string | null,
+  voiceError: string | null,
+): { ring: ReturnType<typeof floatRing> | 'error'; title: string | undefined; label: string } {
+  const fault = voiceError && (!voiceActive || state === 'error') ? voiceError : null;
+  const ring = fault ? 'error' : floatRing(state);
+  const label = voiceActive
+    ? fault ? `End voice (${fault})` : `End voice. Henry is ${ring}`
+    : fault ? `Start voice with Henry (${fault})` : 'Start voice with Henry';
+  return { ring, title: fault ?? undefined, label };
+}

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { CAPTION_INKS, RAIL_FILL_OVER_VIBRANCY, type as typeRamp, getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
 
-const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
+const THEMES: ThemeId[] = ['graphite', 'dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
 const SOLID_SURFACES = ['bg', 'surface', 'surfaceHi'] as const;
 const INITIAL_THEME_PREF = getThemePref();
@@ -729,7 +729,7 @@ describe('10px metadata text (C2.2)', () => {
  * both (it is textMuted; textDim did not have the margin).
  */
 describe('the sidebar rail labels on their real surface (M4)', () => {
-  const MATERIAL: Record<ThemeId, string> = { dark: '#3C3C3C', aurora: '#3C3C3C', silver: '#CFCFCF' };
+  const MATERIAL: Record<ThemeId, string> = { graphite: '#3C3C3C', dark: '#3C3C3C', aurora: '#3C3C3C', silver: '#CFCFCF' };
   it.each(THEMES)('keeps textMuted at AA on the rail fill over the sidebar material in %s', theme => {
     setTheme(theme);
     const c = getThemedColors();

@@ -153,3 +153,16 @@ export function consumeFloatReady(token: string): boolean {
     return true;
   } catch { return false; }
 }
+
+/** Read any active microphone fault relayed by VoiceHost (`permagent-voice-verdict`)
+ *  without importing the full voice engine into the lightweight float bundle. */
+export function readFloatVoiceError(): string | null {
+  try {
+    const raw = localStorage.getItem('permagent-voice-verdict');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { error?: unknown };
+    return typeof parsed.error === 'string' && parsed.error ? parsed.error : null;
+  } catch {
+    return null;
+  }
+}

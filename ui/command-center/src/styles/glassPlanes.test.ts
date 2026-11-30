@@ -32,7 +32,7 @@ import {
   setNativeIncreaseContrast, setNativeReduceTransparency, setTheme, type ThemeId,
 } from './tokens';
 
-const THEMES: PlaneThemeId[] = ['dark', 'aurora', 'silver'];
+const THEMES: PlaneThemeId[] = ['graphite', 'dark', 'aurora', 'silver'];
 const TIERS: PlaneTier[] = ['card', 'slab'];
 // jsdom's import.meta.url is not a file URL; vitest runs with the repo's src/ as cwd or one level up.
 const SRC = [join(process.cwd(), 'src'), process.cwd()].find(d => existsSync(join(d, 'index.css')))!;
@@ -106,29 +106,58 @@ describe('text floor over the sampled field worst case', () => {
     expect(getIncreaseContrast()).toBe(true);
     expect(getOnGlassColors()).toBe(getThemedColors());
   });
-  it('the fill alpha stays translucent enough to show the field (dark <= .45, silver <= .50)', () => {
+  it('the fill alpha stays translucent enough to show the field (dark palettes <= .45, silver <= .50)', () => {
     for (const tier of TIERS) {
-      for (const t of ['dark', 'aurora'] as const) { expect(PLANES[tier][t].alpha).toBeGreaterThanOrEqual(0.4); expect(PLANES[tier][t].alpha).toBeLessThanOrEqual(0.45); }
+      for (const t of ['graphite', 'dark', 'aurora'] as const) { expect(PLANES[tier][t].alpha).toBeGreaterThanOrEqual(0.4); expect(PLANES[tier][t].alpha).toBeLessThanOrEqual(0.45); }
       expect(PLANES[tier].silver.alpha).toBeGreaterThanOrEqual(0.45);
       expect(PLANES[tier].silver.alpha).toBeLessThanOrEqual(0.5);
     }
   });
-  it('dark planes are lighter panes of the field\'s own tint, never white veils', () => {
+  it('graphite, dark and aurora planes and fields are visually distinct palettes, never duplicates', () => {
     const hue = ([r, g, b]: Rgb) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mx === mn) return -1; const d = mx - mn;
       const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return ((h * 60) + 360) % 360; };
-    for (const tier of TIERS) for (const t of ['dark', 'aurora'] as const) {
-      const base = hex(PLANES[tier][t].base);
-      expect(hue(base), `${tier}/${t} hue`).toBeGreaterThan(185);
-      expect(hue(base)).toBeLessThan(215);
-      expect(lum(base)).toBeGreaterThan(lum(hex(FIELD[t].base))); // lighter than the field
+    const chroma = ([r, g, b]: Rgb) => Math.max(r, g, b) - Math.min(r, g, b);
+    for (const tier of TIERS) {
+      const gBase = hex(PLANES[tier].graphite.base);
+      const dBase = hex(PLANES[tier].dark.base);
+      const aBase = hex(PLANES[tier].aurora.base);
+      // Graphite (System dark) is neutral low-chroma charcoal.
+      expect(chroma(gBase)).toBeLessThanOrEqual(14);
+      // Permagent dark is deep ocean cyan-navy (185..220 deg).
+      expect(hue(dBase)).toBeGreaterThan(185);
+      expect(hue(dBase)).toBeLessThan(215);
+      // Aurora is cosmic plum-violet (255..305 deg).
+      expect(hue(aBase)).toBeGreaterThan(255);
+      expect(hue(aBase)).toBeLessThan(305);
+      for (const t of ['graphite', 'dark', 'aurora'] as const) {
+        expect(lum(hex(PLANES[tier][t].base))).toBeGreaterThan(lum(hex(FIELD[t].base)));
+      }
     }
+    // Canvas tints over native vibrancy are distinct too.
+    expect(CANVAS_TINT.graphite.rgb).not.toEqual(CANVAS_TINT.dark.rgb);
+    expect(CANVAS_TINT.aurora.rgb).not.toEqual(CANVAS_TINT.dark.rgb);
+    expect(CANVAS_TINT.aurora.rgb).not.toEqual(CANVAS_TINT.graphite.rgb);
+    // Aurora's primary blob carries real violet-magenta, while Permagent dark stays cyan-navy.
+    expect(hue(FIELD.aurora.blobs[0].rgb)).toBeGreaterThan(265);
+    expect(hue(FIELD.aurora.blobs[0].rgb)).toBeLessThan(315);
   });
-  it('the whole field is ONE hue family (cyan to teal to navy), never a rainbow', () => {
+  it('each theme\'s field blobs stay inside that theme\'s hue bands (dark/silver one cyan-navy band; aurora two: violet plus one cyan counter-glow)', () => {
     const hue = ([r, g, b]: Rgb) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const d = mx - mn;
       const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return ((h * 60) + 360) % 360; };
+    const chroma = ([r, g, b]: Rgb) => Math.max(r, g, b) - Math.min(r, g, b);
+    // Cyan-to-navy: the original one-family band, kept for dark and silver.
+    const cyanNavy: Array<[number, number]> = [[180, 235]];
+    // Aurora really spans two families: violet-plum washes plus one cyan
+    // counter-glow (its 0,198,225 blob, ~187 deg) — both are encoded.
+    const bands: Partial<Record<PlaneThemeId, Array<[number, number]>>> = {
+      dark: cyanNavy,
+      silver: cyanNavy,
+      aurora: [[255, 305], [180, 235]],
+    };
     for (const t of THEMES) for (const b of FIELD[t].blobs) {
-      expect(hue(b.rgb), `${t} blob ${b.rgb}`).toBeGreaterThanOrEqual(180);
-      expect(hue(b.rgb)).toBeLessThanOrEqual(235);
+      if (t === 'graphite') { expect(chroma(b.rgb), `graphite blob ${b.rgb} is neutral`).toBeLessThanOrEqual(14); continue; }
+      const h = hue(b.rgb);
+      expect(bands[t]!.some(([lo, hi]) => h >= lo && h <= hi), `${t} blob ${b.rgb} hue ${Math.round(h)}`).toBe(true);
     }
   });
   it('opaque fills are each theme\'s own flat surface', () => {
@@ -204,7 +233,7 @@ describe('the look\'s numbers', () => {
     }
   });
   it('the rim, outer shadow and contact shadow are all present', () => {
-    for (const tier of TIERS) for (const t of ['dark', 'aurora'] as const) {
+    for (const tier of TIERS) for (const t of ['graphite', 'dark', 'aurora'] as const) {
       const sh = planeShadow(tier, t, 'glass');
       expect(sh).toContain('inset 0 0 0 0.5px rgba(255,255,255,0.24)');
       expect(sh).toMatch(/0 10px 30px rgba\(0,0,0,/);
@@ -291,7 +320,7 @@ describe('the states of the look', () => {
   it('the CSS variables follow the accessibility attributes', () => {
     setTheme('dark');
     const root = document.documentElement;
-    expect(root.style.getPropertyValue('--glass-card')).toContain('rgba(28,52,68,0.42)');
+    expect(root.style.getPropertyValue('--glass-card')).toContain('rgba(22,49,71,0.42)');
     expect(root.style.getPropertyValue('--field')).toContain('feTurbulence');
     expect(root.style.getPropertyValue('--glass-control-rim')).toContain('0 6px 18px');
     setNativeReduceTransparency(true);

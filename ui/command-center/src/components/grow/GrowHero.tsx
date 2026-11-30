@@ -15,34 +15,40 @@ import { font, hero, radius, shape, space, textSize } from '../../styles/tokens'
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AnimatedNumber } from '../common/AnimatedNumber';
-import { drawTransition, sparkPaths, sparkPoints, useDrawIn } from '../common/sparkline';
+import { drawTransition, sparkPaths, sparkPoints, useDrawIn, useDrawSettled, useSparkWidth } from '../common/sparkline';
 
 const W = 240;
 const H = 64;
 
 /** Points of a series inside the sparkline box. Exported for the tests. */
-export function heroSparkPoints(series: readonly number[]): { x: number; y: number }[] {
-  return sparkPoints(series, W, H);
+export function heroSparkPoints(series: readonly number[], width = W): { x: number; y: number }[] {
+  return sparkPoints(series, width, H);
 }
 
 function Spark({ id, series, colors, label }: { id: string; series: readonly number[]; colors: ThemeColors; label: string }) {
   const { reduceMotion } = useTheme();
-  const paths = sparkPaths(series, W, H);
+  const ready = series.length >= 2;
+  const { ref, width } = useSparkWidth<SVGSVGElement>(W, ready);
+  const paths = sparkPaths(series, width, H);
   const on = useDrawIn(id, paths !== null);
+  const settled = useDrawSettled(on, reduceMotion);
   if (!paths) return null;
   const { line, area, end } = paths;
   return (
     <svg
+      ref={ref}
       data-testid="grow-hero-spark"
-      viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" width="100%" height={64}
+      viewBox={`0 0 ${width} ${H}`} width="100%" height={H}
       role="img" aria-label={label} style={{ display: 'block', overflow: 'visible' }}
     >
       <polygon points={area} fill={colors.text} opacity={on ? 0.07 : 0} style={{ transition: drawTransition(reduceMotion, 'opacity') }} />
       <polyline
         points={line} fill="none" stroke={colors.text} strokeOpacity={0.9} strokeWidth={2}
-        strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"
-        pathLength={1} strokeDasharray={1} strokeDashoffset={on ? 0 : 1}
-        style={{ transition: drawTransition(reduceMotion) }}
+        strokeLinejoin="round" strokeLinecap="round"
+        pathLength={settled ? undefined : 1}
+        strokeDasharray={settled ? undefined : 1}
+        strokeDashoffset={settled ? undefined : (on ? 0 : 1)}
+        style={{ transition: settled ? undefined : drawTransition(reduceMotion) }}
       />
       <circle cx={end.x} cy={end.y} r={3} fill={colors.text} opacity={on ? 1 : 0} />
     </svg>

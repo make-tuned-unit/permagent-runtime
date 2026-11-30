@@ -149,6 +149,8 @@ describe('VoiceHost session binding', () => {
       finishStart();
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       expect(engine.deactivate).toHaveBeenCalled();
+      // The late cleanup must not erase an error a newer activation raised.
+      expect(engine.deactivate).toHaveBeenCalledWith({ keepError: true });
     } finally {
       vi.useRealTimers();
     }
@@ -184,6 +186,46 @@ describe('VoiceHost session binding', () => {
       requestVoiceStart(); // A settling must not clear B's guard and permit another start
       await act(async () => { await vi.advanceTimersByTimeAsync(450); });
       expect(engine.setHandsFree.mock.calls.filter(([on]) => on)).toHaveLength(2);
+      finishes[1]();
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('orb exit() during a pending start clears the guard: a fresh Start runs, and stale A never stops B', async () => {
+    vi.useFakeTimers();
+    try {
+      resolveMock.mockResolvedValue('voice-home-exit');
+      let hf = false;
+      const finishes: Array<() => void> = [];
+      const engine = engineStub();
+      engine.setHandsFree = vi.fn(async (on: boolean) => {
+        hf = on;
+        if (on) await new Promise<void>(resolve => finishes.push(resolve));
+      });
+      useVoiceMock.mockImplementation(() => ({ ...engine, handsFree: hf }));
+      await act(async () => { root.render(<VoiceHost />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      requestVoiceStart(); // Start A, activation still pending
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree).toHaveBeenCalledTimes(1);
+      await act(async () => { root.render(<VoiceHost />); }); // handsFree is now published
+      const published = useCommandCenter.getState().voiceConversation;
+      expect(published).not.toBeNull();
+
+      await act(async () => { published!.exit(); });
+      expect(engine.deactivate).toHaveBeenCalledOnce();
+      await act(async () => { root.render(<VoiceHost />); });
+
+      requestVoiceStart(); // Start B: must not be blocked by A's stale in-progress flag
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(engine.setHandsFree.mock.calls.filter(([on]) => on)).toHaveLength(2);
+
+      finishes[0](); // A settles late: it must not end B
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(engine.deactivate).toHaveBeenCalledOnce();
       finishes[1]();
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     } finally {

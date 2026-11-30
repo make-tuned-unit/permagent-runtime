@@ -1616,9 +1616,9 @@ function AppearancePanel() {
   const prefs = useThemeHook();
   // Literal hex by design: these swatch gradients intentionally depict each theme's own palette, regardless of the active theme.
   const themes: Array<{ id: ThemePref; l: string; g: string }> = [
-    { id: 'system', l: 'System', g: 'linear-gradient(135deg, #F8FAFC 0%, #D8DEE8 48%, #0B1220 52%, #1E2433 100%)' },
-    { id: 'dark', l: 'Permagent dark', g: 'linear-gradient(135deg, #0B1220, #1E2433)' },
-    { id: 'aurora', l: 'Aurora', g: 'linear-gradient(135deg, #0B1220 30%, #8D44AE)' },
+    { id: 'system', l: 'System', g: 'linear-gradient(135deg, #F8FAFC 0%, #D8DEE8 48%, #16171A 52%, #2B2C31 100%)' },
+    { id: 'dark', l: 'Permagent dark', g: 'linear-gradient(135deg, #071120 15%, #0F2B46 65%, #0095B8 100%)' },
+    { id: 'aurora', l: 'Aurora', g: 'linear-gradient(135deg, #110924 15%, #4C1D95 62%, #A855CC 100%)' },
     { id: 'silver', l: 'Silver', g: 'linear-gradient(135deg, #F8FAFC 0%, #D8DEE8 70%, #00BFEF 85%, #8B5CFF 100%)' },
   ];
   const animOptions: IdleAnim[] = ['still', 'breathing', 'drifting'];
@@ -1631,7 +1631,7 @@ function AppearancePanel() {
       <Section title="Henry on your desktop" sub="Choose when Henry's full body stays in a small floating window.">
         <FloatHenryPreference />
       </Section>
-      <Section title="Theme" sub="System follows your device — silver by day, dark when your other apps go dark.">
+      <Section title="Theme" sub="System matches macOS neutral colors — silver by day, neutral graphite when your other apps go dark.">
         <div role="radiogroup" aria-label="Theme" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(120px, 100%), 1fr))', gap: space.lg }}>
           {themes.map(th => {
             const on = prefs.themePref === th.id;

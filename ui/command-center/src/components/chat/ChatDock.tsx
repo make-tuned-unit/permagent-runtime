@@ -259,7 +259,8 @@ export function ChatDock() {
 
   if (!open && !closing) return null;
 
-  const endVoiceOnClose = !chatWindowOpen && !worldConversationActive && !floatShown && !!voiceConversation;
+  const endVoiceOnClose = !!voiceConversation
+    && (voiceConversation.state === 'error' || (!chatWindowOpen && !worldConversationActive && !floatShown));
 
   // Closing the dock closes the CONVERSATION too — but only when the dock is
   // the LAST chat surface. The popped-out window is also a surface (ChatView
@@ -269,7 +270,9 @@ export function ChatDock() {
   // leaving the mic hot behind a closed UI is worse than ending cleanly.
   const closeChat = () => {
     const { voiceConversation, chatWindowOpen, worldConversationActive } = useCommandCenter.getState();
-    if (!chatWindowOpen && !worldConversationActive && !floatShown) voiceConversation?.exit();
+    if (voiceConversation?.state === 'error' || (!chatWindowOpen && !worldConversationActive && !floatShown)) {
+      voiceConversation?.exit();
+    }
     closeChatDock();
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-chat-launcher]')?.focus());
   };

@@ -9,7 +9,7 @@
  * `strokeDasharray={1}` and `strokeDashoffset={on ? 0 : 1}`, transitioning with
  * `drawTransition()` (stroke-dashoffset only: transform-free).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { duration, ease } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
@@ -59,4 +59,58 @@ export function useDrawIn(id: string, ready: boolean): boolean {
 /** The transition for the dashoffset and the area fade; none under Reduce Motion. */
 export function drawTransition(reduceMotion: boolean, property = 'stroke-dashoffset'): string | undefined {
   return reduceMotion ? undefined : `${property} ${duration.smooth * 2}ms ${ease.out}`;
+}
+
+/**
+ * Measure the sparkline element's real CSS pixel width so the SVG `viewBox` maps
+ * 1:1 to screen pixels without `preserveAspectRatio="none"` or
+ * `vectorEffect="non-scaling-stroke"`.
+ *
+ * In WebKit (WKWebView / Safari), combining `preserveAspectRatio="none"` +
+ * `vectorEffect="non-scaling-stroke"` + `pathLength={1}` normalizes the dash
+ * length in pre-transform user units while stroking in post-transform screen
+ * pixels, cutting the stroke short on wide cards and squashing end-cap circles
+ * into ovals. Drawing at measured CSS pixel width fixes both.
+ */
+export function useSparkWidth<T extends Element = SVGSVGElement>(fallback = 240, active = true) {
+  const ref = useRef<T | null>(null);
+  const [width, setWidth] = useState(fallback);
+  // Layout effect: the first real measurement lands before paint, so the marks
+  // never show one frame at the fallback width and then snap.
+  useLayoutEffect(() => {
+    if (!active) return;
+    const node = ref.current;
+    if (!node) return;
+    const read = (rectWidth?: number) => {
+      const measured = rectWidth && rectWidth > 0
+        ? rectWidth
+        : (node as unknown as HTMLElement).clientWidth || node.getBoundingClientRect().width;
+      if (measured > 0) setWidth(Math.round(measured));
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      read(entries[0]?.contentRect.width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active]);
+  return { ref, width };
+}
+
+/**
+ * True once the initial draw-in animation has finished (or immediately when the
+ * sparkline mounted already drawn / under Reduce Motion). Once settled, callers
+ * drop `strokeDasharray` so the rendered polyline is a solid, unclipped stroke.
+ */
+export function useDrawSettled(on: boolean, reduceMotion: boolean): boolean {
+  const [settled, setSettled] = useState(() => on || reduceMotion);
+  useEffect(() => {
+    if (settled) return;
+    if (!on) return;
+    if (reduceMotion) { setSettled(true); return; }
+    const timer = setTimeout(() => setSettled(true), duration.smooth * 2 + 40);
+    return () => clearTimeout(timer);
+  }, [on, reduceMotion, settled]);
+  return settled;
 }

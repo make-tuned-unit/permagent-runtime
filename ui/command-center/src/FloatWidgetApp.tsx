@@ -13,8 +13,8 @@ import { extendForumLoader } from './components/world/forum/forumGltf';
 import {
   buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial,
 } from './components/world/forum/heroRobot';
-import { createFloatLoop, createFloatPositionTracker, floatAnimating, floatRing, saveFloatPos } from './lib/floatHenry';
-import { readLiveConversation, requestFloatChat, requestFloatPin, requestFloatReady, requestFloatUnpin, requestVoiceEnd, requestVoiceStart } from './lib/voiceHandoff';
+import { createFloatLoop, createFloatPositionTracker, floatAnimating, floatVoiceView, saveFloatPos } from './lib/floatHenry';
+import { readFloatVoiceError, readLiveConversation, requestFloatChat, requestFloatPin, requestFloatReady, requestFloatUnpin, requestVoiceEnd, requestVoiceStart } from './lib/voiceHandoff';
 import { getFloatMode } from './lib/floatHenry';
 import { getReduceMotion, space } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
@@ -101,6 +101,7 @@ export default function FloatWidgetApp() {
   const feed = useRef<Feed>({ state: null, level: 0 });
   const [state, setState] = useState<string | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [visible, setVisible] = useState(document.visibilityState !== 'hidden');
   const [exiting, setExiting] = useState(false);
   const [pinned, setPinned] = useState(() => getFloatMode() === 'pinned');
@@ -149,9 +150,11 @@ export default function FloatWidgetApp() {
   useEffect(() => {
     const id = window.setInterval(() => {
       const live = readLiveConversation();
+      const err = readFloatVoiceError();
       feed.current = { state: live?.state ?? null, level: live?.level ?? 0 };
       setState(prev => (prev === feed.current.state ? prev : feed.current.state));
       setVoiceActive(prev => (prev === !!live ? prev : !!live));
+      setVoiceError(prev => (prev === err ? prev : err));
     }, 150);
     return () => window.clearInterval(id);
   }, []);
@@ -198,7 +201,7 @@ export default function FloatWidgetApp() {
     return () => { dead = true; un?.(); };
   }, []);
 
-  const ring = floatRing(state);
+  const { ring, title: voiceTitle, label: voiceLabel } = floatVoiceView(voiceActive, state, voiceError);
   return (
     <div className="float-root" data-exiting={exiting ? 'true' : 'false'} data-reduce={reduce ? 'true' : 'false'}>
       <style>{CSS}</style>
@@ -239,7 +242,7 @@ export default function FloatWidgetApp() {
             <FiMapPin aria-hidden="true" size={18} />
           </button>
           <span className="float-sep" aria-hidden />
-          <button type="button" className="float-btn float-voice" data-ring={ring} data-live={state === 'recording' || state === 'playing' ? 'true' : 'false'} aria-label={voiceActive ? `End voice. Henry is ${ring}` : 'Start voice with Henry'} onClick={voiceActive ? requestVoiceEnd : requestVoiceStart}>
+          <button type="button" className="float-btn float-voice" data-ring={ring} data-live={state === 'recording' || state === 'playing' ? 'true' : 'false'} title={voiceTitle} aria-label={voiceLabel} onClick={voiceActive ? requestVoiceEnd : requestVoiceStart}>
             {voiceActive ? <FiMicOff aria-hidden="true" size={20} /> : <FiMic aria-hidden="true" size={20} />}
           </button>
         </Glass>
@@ -274,6 +277,7 @@ const CSS = `
 .float-voice::after{content:"";position:absolute;inset:1px;border-radius:999px;border:2px solid transparent;pointer-events:none}
 .float-voice[data-ring=listening]::after{border-color:#5eead4}
 .float-voice[data-ring=thinking]::after{border-color:#fbbf24}
+.float-voice[data-ring=error]::after{border-color:#FFB4A2}
 .float-voice[data-ring=speaking]::after{border-color:#a78bfa}
 .float-root[data-reduce=false] .float-voice[data-live=true]::after{animation:float-ring 1.4s ease-in-out infinite}
 @keyframes float-ring{50%{opacity:.45}}
