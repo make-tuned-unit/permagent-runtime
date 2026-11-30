@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useGLTF } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
-import { CylinderGeometry, Group, Mesh, MeshStandardMaterial, Object3D } from 'three';
+import { CylinderGeometry, Group, InstancedMesh, Mesh, MeshStandardMaterial, Object3D } from 'three';
 import { useCommandCenter } from '../../../lib/store';
 import { registerForumActorCollisions } from './walkCollision';
 import { extendForumLoader } from './forumGltf';
@@ -11,6 +11,7 @@ import { STATE } from '../shared/palette';
 import { getForumMotion } from './ForumInhabitants';
 import { HABITAT_DECOR, ORCHESTRATOR_TABLE_SEAT, stationFor } from './habitatLayout';
 import { instanceGardenDecor } from './staticGardenInstances';
+import { createFoliageLod } from './gardenInstanceLod';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
@@ -35,13 +36,22 @@ const fernPlacements=decorPlacements.filter(p=>p.asset==='fern');
 const otherPlacements = decorPlacements.filter(p => p.asset!=='fern'&&!craftedDecor.some(asset=>asset.asset===p.asset));
 const keepFallback = () => {};
 
+/** Shadow-pass budget (2026-11-30): thin shrub branches sit under their own leaf
+ * crown, whose shadow already covers them, yet cost 0.8 M triangles in the 2048 px
+ * shadow pass. Tree trunks and all leaf crowns still cast. */
+export function decorCastsShadow(asset:string,sourceName:string|undefined){
+  if(['flowers','fern','vine'].includes(asset))return false;
+  return !(asset==='shrub'&&/woody/i.test(sourceName??''));
+}
 function GardenDecorInstances({scene,placements}:{scene:Object3D;placements:readonly GardenDecorPlacement[]}) {
   const decor=useMemo(()=>{
     const result=instanceGardenDecor(scene,placements);
-    result.group.children.forEach(mesh=>{if(['flowers','fern','vine'].includes(mesh.userData.asset))mesh.castShadow=false;});
-    return result;
+    result.group.children.forEach(mesh=>{if(!decorCastsShadow(mesh.userData.asset,mesh.userData.sourceName))mesh.castShadow=false;});
+    const lod=createFoliageLod(result.group.children.filter((m):m is InstancedMesh=>m instanceof InstancedMesh));
+    return {...result,lod,dispose:()=>{lod.dispose();result.dispose();}};
   },[scene,placements]);
   useEffect(()=>()=>decor.dispose(),[decor]);
+  useFrame(({camera})=>decor.lod.update(camera));
   return <primitive object={decor.group} dispose={null}/>;
 }
 function CraftedGardenAsset({url,placements}:{url:string;placements:readonly GardenDecorPlacement[]}) {

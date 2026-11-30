@@ -20,9 +20,20 @@ function cloneAsset(scene: Object3D, name: string) {
   return copy;
 }
 
+// Budget triage 2026-11-30: each robot used to clone a MeshPhysicalMaterial per
+// mesh (about 25 per robot, 300 for the 12 agents). Only the Ceramic tint and the
+// Eyes emissive differ between agents, so every other material is one shared,
+// reference-counted instance, and the Ceramic is shared per tint.
+const sharedRobotMaterials = new Map<string, { material: MeshPhysicalMaterial; refs: number }>();
+export const sharedRobotMaterialCount = () => sharedRobotMaterials.size;
+
 export type HeroRobotParts = {
   object: Object3D;
+  /** Every material the body uses (shared and per-agent). Release with disposeHeroRobot. */
   materials: Material[];
+  /** Materials owned by this robot alone (the Eyes, whose emissive state differs per agent). */
+  ownMaterials: Material[];
+  sharedKeys: string[];
   geometries: BufferGeometry[];
   wardrobe: ReturnType<typeof createAgentWardrobe>;
   head: Object3D | undefined;
@@ -41,6 +52,9 @@ export type HeroRobotParts = {
 export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
   const object = cloneAsset(scene, 'robot');
   const materials: Material[] = [];
+  const ownMaterials: Material[] = [];
+  const sharedKeys: string[] = [];
+  const perSource = new Map<string, MeshPhysicalMaterial>();
   const geometries: BufferGeometry[] = [];
   const wardrobe = createAgentWardrobe(id);
   object.traverse(object3d => {
@@ -48,6 +62,18 @@ export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
     const sourceMaterials = Array.isArray(object3d.material) ? object3d.material : [object3d.material];
     object3d.castShadow = sourceMaterials.some(material => material.name.startsWith('Ceramic'));
     const copy = (source: MeshStandardMaterial) => {
+      const ceramicTint = id === 'strix' ? '#a6b0ac' : id === 'forecaster' ? '#d3dfe0' : id === 'picker' ? '#e2d4b5' : '#eee5d0';
+      const own = source.name.startsWith('Eyes');
+      const key = `${source.uuid}|${source.name.startsWith('Ceramic') ? ceramicTint : ''}`;
+      const memo = own ? perSource.get(key) : undefined;
+      if (memo) return memo;
+      const shared = own ? undefined : sharedRobotMaterials.get(key);
+      if (shared) {
+        shared.refs++;
+        sharedKeys.push(key);
+        materials.push(shared.material);
+        return shared.material;
+      }
       const cloned = new MeshPhysicalMaterial({
         name: source.name,
         color: source.color,
@@ -65,7 +91,7 @@ export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
         depthTest: source.depthTest,
       });
       if (cloned.name.startsWith('Ceramic')) {
-        cloned.color.set(id === 'strix' ? '#a6b0ac' : id === 'forecaster' ? '#d3dfe0' : id === 'picker' ? '#e2d4b5' : '#eee5d0');
+        cloned.color.set(ceramicTint);
         cloned.roughness = .28;
         cloned.clearcoat = .34;
         cloned.clearcoatRoughness = .22;
@@ -78,6 +104,13 @@ export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
       }
       cloned.needsUpdate = true;
       materials.push(cloned);
+      if (own) {
+        perSource.set(key, cloned);
+        ownMaterials.push(cloned);
+      } else {
+        sharedRobotMaterials.set(key, { material: cloned, refs: 1 });
+        sharedKeys.push(key);
+      }
       return cloned;
     };
     object3d.material = Array.isArray(object3d.material)
@@ -128,11 +161,15 @@ export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
   head?.traverse(object3d => {
     if (object3d instanceof Mesh && (object3d.material as MeshStandardMaterial).name?.startsWith('Eyes')) eyes.push(object3d);
   });
-  return { object, materials, geometries, wardrobe, head, limbs, eyes, mouth, seatedBody, seatMaterials: [seatWood, seatCeramic, seatJoint] };
+  return { object, materials, ownMaterials, sharedKeys, geometries, wardrobe, head, limbs, eyes, mouth, seatedBody, seatMaterials: [seatWood, seatCeramic, seatJoint] };
 }
 
 export function disposeHeroRobot(robot: HeroRobotParts) {
-  robot.materials.forEach(material => material.dispose());
+  robot.ownMaterials.forEach(material => material.dispose());
+  for (const key of robot.sharedKeys.splice(0)) {
+    const shared = sharedRobotMaterials.get(key);
+    if (shared && --shared.refs <= 0) { shared.material.dispose(); sharedRobotMaterials.delete(key); }
+  }
   robot.geometries.forEach(geometry => geometry.dispose());
   robot.wardrobe.materials.forEach(material => material.dispose());
   finishDetails(robot.wardrobe.body);

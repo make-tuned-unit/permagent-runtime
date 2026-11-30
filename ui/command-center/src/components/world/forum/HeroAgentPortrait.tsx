@@ -1,7 +1,7 @@
 import { useForumActivity } from './ForumActivity';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { textSize } from '../../../styles/tokens';
 import { useForumReducedMotion } from './useForumReducedMotion';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
@@ -11,34 +11,32 @@ import { disposeHeroRobot, buildHeroRobot, HERO_KIT_URL, heroProportions } from 
 
 type PortraitSize = 'desk' | 'dock' | 'profile';
 
-function DemandIdle({ reducedMotion, active }: { reducedMotion: boolean; active: boolean }) {
-  const invalidate = useThree(state => state.invalidate);
-  useEffect(() => {
-    if (reducedMotion || !active) return;
-    let stopped = false;
-    let timer: number | undefined;
-    const requestFrame = () => {
-      if (stopped || document.hidden) return;
-      invalidate();
-      timer = window.setTimeout(requestFrame, 100);
-    };
-    timer = window.setTimeout(requestFrame, 100);
-    return () => {
-      stopped = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [invalidate, reducedMotion, active]);
-  return null;
-}
-
-function PortraitRobot({ id, reducedMotion }: { id: string; reducedMotion: boolean }) {
+/** Budget triage 2026-11-30: each portrait owns a WebGL context and used to redraw
+ * the 56 k-triangle robot every 100 ms for an idle head drift nobody asked for.
+ * It now renders on demand only: when the portrait wakes or its state changes
+ * (agent, reduced motion, visibility) and while the head is still easing to a
+ * small yaw chosen on wake. In demand mode the R3F clock barely advances while
+ * idle, so that yaw is effectively the same few degrees each time rather than a
+ * live sample of the old sway. A static portrait costs no frames. */
+function PortraitRobot({ id, reducedMotion, active }: { id: string; reducedMotion: boolean; active: boolean }) {
   const { scene } = useGLTF(HERO_KIT_URL, false, false, extendForumLoader);
+  const invalidate = useThree(state => state.invalidate);
+  const clock = useThree(state => state.clock);
   const robot = useMemo(() => buildHeroRobot(scene, id), [scene, id]);
+  const target = useRef(0);
   useEffect(() => () => disposeHeroRobot(robot), [robot]);
-  useFrame(({ clock }, delta) => {
+  useEffect(() => {
+    if (!active) return;
+    target.current = reducedMotion ? 0 : Math.sin((clock?.elapsedTime ?? performance.now() / 1000) * .3) * .12;
+    invalidate();
+  }, [robot, reducedMotion, active, clock, invalidate]);
+  useFrame((_, delta) => {
     if (!robot.head) return;
-    const target = reducedMotion ? 0 : Math.sin(clock.elapsedTime * .3) * .12;
-    robot.head.rotation.y += (target - robot.head.rotation.y) * (1 - Math.exp(-delta * 4));
+    const remaining = target.current - robot.head.rotation.y;
+    if (reducedMotion) robot.head.rotation.y = target.current;
+    else robot.head.rotation.y += remaining * (1 - Math.exp(-delta * 4));
+    if (Math.abs(target.current - robot.head.rotation.y) > 1e-3) invalidate();
+    else robot.head.rotation.y = target.current;
   });
   return <group scale={heroProportions(id)} position={[0, -.92, 0]}>
     <primitive object={robot.object} dispose={null} />
@@ -47,11 +45,10 @@ function PortraitRobot({ id, reducedMotion }: { id: string; reducedMotion: boole
 
 function PortraitScene({ id, reducedMotion, active }: { id: string; reducedMotion: boolean; active: boolean }) {
   return <>
-    <DemandIdle reducedMotion={reducedMotion} active={active} />
     <ambientLight intensity={1.35} />
     <directionalLight position={[-2.2, 3.2, 3.4]} intensity={2.4} color="#ffe2b8" />
     <directionalLight position={[2.4, 1.8, 2]} intensity={1.25} color="#b9d9ed" />
-    <PortraitRobot id={id} reducedMotion={reducedMotion} />
+    <PortraitRobot id={id} reducedMotion={reducedMotion} active={active} />
   </>;
 }
 

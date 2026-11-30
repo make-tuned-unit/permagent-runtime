@@ -11,6 +11,19 @@ import { GardenAssetBoundary } from './GardenAssetBoundary';
  * collapse the garden into one repeated crown silhouette. */
 export const HABITAT_PLANT_FORMS = ['canopy tree', 'broadleaf shrub', 'fern groundcover', 'climbing vine', 'flowering accent'] as const;
 
+/** Sub-5 cm flower parts and 1 cm stems read identically at 8x5 / 5-segment density
+ * (budget triage 2026-11-30: 16x10 spheres and 12-segment tubes were 1.6 M of the
+ * habitat's triangles). Spheres keep their authored size and colour. */
+export const FLOWER_SPHERE_SEGMENTS:[number,number]=[8,5];
+export const CLUMP_STEM_SEGMENTS=5;
+/** Folded-leaf rows (24 -> 16 triangles per leaf; 37 k leaves). */
+export const LEAF_ROWS=4;
+/** XZ batch edge (m): keeps each merged planting batch's bounds local enough to be culled. */
+export const PLANTING_CELL=12;
+/** Stems and flowers are tiny after the density trim; a coarser cell keeps their batch count low. */
+export const PLANTING_DETAIL_CELL=24;
+export const leafCell=(x:number,z:number)=>`${Math.floor(x/PLANTING_CELL)},${Math.floor(z/PLANTING_CELL)}`;
+
 /** Solid leaves fill out the atlas foliage at table distance. Static instances
  * share one folded leaf, so density does not add thousands of draw calls. */
 export function HabitatPlanting({onReady}:{onReady?:()=>void}) {
@@ -39,11 +52,11 @@ export function* buildHabitatPlanting(texture?: Texture) {
     yield; const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
     yield; const geometry = scope.own(new BufferGeometry());
     yield; const vertices:number[]=[],indices:number[]=[],uvs:number[]=[];
-    yield; for(let row=0;row<=6;row++){yield;
-      const t=row/6,width=texture?.29:Math.pow(Math.sin(Math.PI*t),.8)*.21,curve=Math.sin(t*Math.PI)*.10;
+    yield; for(let row=0;row<=LEAF_ROWS;row++){yield;
+      const t=row/LEAF_ROWS,width=texture?.29:Math.pow(Math.sin(Math.PI*t),.8)*.21,curve=Math.sin(t*Math.PI)*.10;
       vertices.push(-width,t*.92,curve,0,t*.92,curve+.04*Math.sin(t*Math.PI),width,t*.92,curve);
       uvs.push(0,t,.5,t,1,t);
-      if(row<6){const k=row*3;indices.push(k,k+3,k+1,k+1,k+3,k+4,k+1,k+4,k+2,k+2,k+4,k+5);}
+      if(row<LEAF_ROWS){const k=row*3;indices.push(k,k+3,k+1,k+1,k+3,k+4,k+1,k+4,k+2,k+2,k+4,k+5);}
     }
     yield; geometry.setAttribute('position', new Float32BufferAttribute(vertices,3));
     yield; geometry.setAttribute('uv',new Float32BufferAttribute(uvs,2));
@@ -52,7 +65,7 @@ export function* buildHabitatPlanting(texture?: Texture) {
     yield; const map=texture;
     yield; const leaf = scope.own(new MeshStandardMaterial({ color: '#ffffff', map:map??null, alphaTest:map?.48:0, side: DoubleSide, roughness: .76 }));
     yield; const matrices: Object3D[] = [], colors: Color[] = [];
-    yield; const details = scope.own(new DetailBuilder()), stem = material('#56643a'), petal = material('#e5b575'), pollen = material('#d1b249');
+    yield; const details = scope.own(new DetailBuilder(PLANTING_DETAIL_CELL)), stem = material('#56643a'), petal = material('#e5b575'), pollen = material('#d1b249');
     yield; const addLeaf = (x:number,y:number,z:number,length:number,heading:number,tilt:number) => {
       const o = new Object3D(); o.position.set(x,y,z); o.rotation.set(tilt,heading,(random()-.5)*.5); o.scale.set(length*(.7+random()*.65),length,length); o.updateMatrix(); matrices.push(o);
       const hue=random(),saturation=random(),lightness=random();
@@ -62,9 +75,9 @@ export function* buildHabitatPlanting(texture?: Texture) {
       for(let branch=0;branch<7;branch++) {
         const a=branch*2.4+random(),r=.18+random()*.24,top=.5+random()*.7;
         const tx=x+Math.cos(a)*r*scale,tz=z+Math.sin(a)*r*scale;
-        details.tube([[x,y,z],[tx,y+top*.5*scale,tz],[tx,y+top*scale,tz]],.008*scale,stem);
+        details.tube([[x,y,z],[tx,y+top*.5*scale,tz],[tx,y+top*scale,tz]],.008*scale,stem,CLUMP_STEM_SEGMENTS);
         for(let j=0;j<6;j++) for(const side of [-1,1]) addLeaf(tx,y+(j/7)*top*scale,tz,(.25+random()*.19)*scale,a+side*1.4,-.95-random()*.6);
-        if(flowers&&branch%2===0){const fy=y+top*scale;details.sphere([tx,fy,tz],[.036,.035,.036],pollen);for(let k=0;k<5;k++){const p=k*Math.PI*.4;details.sphere([tx+Math.cos(p)*.05,fy-.012,tz+Math.sin(p)*.05],[.045,.018,.039],petal);}}
+        if(flowers&&branch%2===0){const fy=y+top*scale;details.sphere([tx,fy,tz],[.036,.035,.036],pollen,FLOWER_SPHERE_SEGMENTS);for(let k=0;k<5;k++){const p=k*Math.PI*.4;details.sphere([tx+Math.cos(p)*.05,fy-.012,tz+Math.sin(p)*.05],[.045,.018,.039],petal,FLOWER_SPHERE_SEGMENTS);}}
       }
     };
     yield; for(const bed of HABITAT_BEDS){yield; for(let i=0,n=bed.groundcover?24:14;i<n;i++) {yield;
@@ -115,9 +128,17 @@ export function* buildHabitatPlanting(texture?: Texture) {
       }
       details.tube(points,.006,stem);
     }
-    yield; const mesh = scope.own(new InstancedMesh(geometry,leaf,matrices.length));yield; mesh.name='Layered living garden';yield; mesh.castShadow=true;yield; mesh.receiveShadow=true;
-    yield; for(let i=0;i<matrices.length;i++){mesh.setMatrixAt(i,matrices[i].matrix);mesh.setColorAt(i,colors[i]);if(i%256===0)yield;}yield; mesh.computeBoundingSphere();
-    yield; const group = new Group();yield; group.name='Five-form planted habitat';yield; group.userData.readableForms=[...HABITAT_PLANT_FORMS];yield; group.add(mesh,(yield* details.finishSteps('Garden stems, vines and flowering accents')));scope.defer(()=>finishDetails(group));yield; group.traverse(o=>{if(o instanceof Mesh)o.castShadow=false;});
+    // One instanced leaf mesh per XZ cell (shared geometry and material): a single
+    // habitat-wide mesh had a bounding sphere over the whole habitat and was never culled.
+    const leafCells=new Map<string,number[]>();
+    yield; matrices.forEach((m,i)=>{const key=leafCell(m.position.x,m.position.z);const list=leafCells.get(key);if(list)list.push(i);else leafCells.set(key,[i]);});
+    const leafMeshes:InstancedMesh[]=[];
+    for(const [key,ids] of leafCells){
+      yield; const mesh = scope.own(new InstancedMesh(geometry,leaf,ids.length));mesh.name=`Layered living garden ${key}`;mesh.castShadow=false;mesh.receiveShadow=true;
+      ids.forEach((source,i)=>{mesh.setMatrixAt(i,matrices[source].matrix);mesh.setColorAt(i,colors[source]);});
+      mesh.computeBoundingSphere();leafMeshes.push(mesh);
+    }
+    yield; const group = new Group();yield; group.name='Five-form planted habitat';yield; group.userData.readableForms=[...HABITAT_PLANT_FORMS];yield; group.add(...leafMeshes,(yield* details.finishSteps('Garden stems, vines and flowering accents')));scope.defer(()=>finishDetails(group));yield; group.traverse(o=>{if(o instanceof Mesh)o.castShadow=false;});
     completed=true; return {group,geometry,map,materials:[leaf,stem,petal,pollen,moss]};
 
   } finally {if(!completed)scope.dispose();}

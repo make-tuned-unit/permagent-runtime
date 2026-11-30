@@ -11,6 +11,7 @@ import { prepareForumCollision } from './walkCollision';
 import { getForumMotion } from './ForumInhabitants';
 import { commandHabitatAgent } from './habitatMotion';
 import { HabitatSky } from './HabitatSky';
+import { ShadowGovernor } from './ShadowGovernorEffect';
 import { HabitatWater } from './HabitatWater';
 import type { ForumDistrict } from './districts';
 import { useForumReducedMotion } from './useForumReducedMotion';
@@ -46,6 +47,7 @@ export function HabitatLighting({appearance,skyAttempt=0}:{appearance:'day'|'nig
   const sunPosition=useMemo(()=>HABITAT_SUN_DIR.clone().multiplyScalar(52).add(sunTarget.position),[]);
   return <>
   <HabitatSky key={skyAttempt} appearance={appearance}/>
+  <ShadowGovernor/>
   <color attach="background" args={[day?'#2A1E14':'#010208']}/>
   {day
     ? <fogExp2 attach="fog" args={['#C4D2DC', .0021]}/>
