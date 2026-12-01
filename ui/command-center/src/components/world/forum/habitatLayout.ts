@@ -10,6 +10,7 @@ import {
   onObservatoryWing,
 } from './habitatObservatoryWing';
 import { terraceSurfaceGeometry } from './habitatTerrace';
+import { AGENT_LOOK, type AgentLookId } from '../shared/agentLook';
 import { GARDEN_PLACES, PLANT_BASE_Y, type GardenDecorPlacement } from './gardenLayout';
 
 import { GARDEN_GATE } from './meshPortal';
@@ -61,20 +62,21 @@ export function onHabitat(x: number, z: number, margin = 0) {
   return onMainTerrace(x, z, margin);
 }
 export type Station = {id:string;name:string;detail:string;position:Point3;heading:number;color:string;cloth:string;pace:number;gesture:'explain'|'read'|'type'|'scan'|'tend'};
-const station = (id:string,name:string,detail:string,x:number,z:number,color:string,cloth:string,pace:number,gesture:Station['gesture']):Station => ({id,name,detail,position:[x,habitatHeight(z),z],heading:Math.PI,color,cloth,pace,gesture});
+// Colour and cloth come from the one identity table (AGENT_LOOK; bible A1/A9): trim = AGENT_TRIM, cloth = primary cloth.
+const station = (id:AgentLookId,name:string,detail:string,x:number,z:number,pace:number,gesture:Station['gesture']):Station => ({id,name,detail,position:[x,habitatHeight(z),z],heading:Math.PI,color:AGENT_LOOK[id].trim,cloth:AGENT_LOOK[id].cloth[0],pace,gesture});
 export const HABITAT_STATIONS: Station[] = [
-  {...station('henry','The commons','Plans, briefs & coordination',-1.1,3.1,'#b69963','#ddd2b5',1.0,'explain'),heading:-Math.PI/2},
-  station('librarian','Garden archive','Memory, sources & provenance',-10,-19,'#af91c5','#65516f',.8,'read'),
-  station('reader','Reading room','Documents & interpretation',-6,-17,'#71bdba','#386e72',1.12,'read'),
-  station('watcher','Lookout','Signals & observations',11,-23,'#93b6d0','#344e6b',.95,'scan'),
-  station('steward','Maker workshop','Repositories, repairs & tools',10,-17,'#daa15e','#986338',1.06,'type'),
-  station('strix','Sentinel station','Security findings & evidence',12,-3,'#b3becb','#35424e',1.1,'scan'),
-  station('financier','Ledger court','Accounts, sources & calculations',-11,-3,'#c69e7f','#704851',.9,'type'),
-  station('forecaster','Observatory','Scenarios & changing horizons',3,-24,'#97bed1','#597b9c',.85,'scan'),
-  station('council','Council garden','Perspectives & deliberation',-1,-19,'#c9abdd','#75628d',.82,'explain'),
-  station('polybot','Operations bay','Configured rules & process status',11,7,'#d8ac74','#4a575c',1.05,'type'),
-  station('picker','Discovery desk','Candidates, criteria & comparisons',-10,8,'#bac88a','#778660',1.18,'read'),
-  station('growth_measurement','Conservatory','Experiments & measured outcomes',10,-8,'#8cba86','#53795c',.92,'tend'),
+  {...station('henry','The commons','Plans, briefs & coordination',-1.1,3.1,1.0,'explain'),heading:-Math.PI/2},
+  station('librarian','Garden archive','Memory, sources & provenance',-10,-19,.8,'read'),
+  station('reader','Reading room','Documents & interpretation',-6,-17,1.12,'read'),
+  station('watcher','Lookout','Signals & observations',11,-23,.95,'scan'),
+  station('steward','Maker workshop','Repositories, repairs & tools',10,-17,1.06,'type'),
+  station('strix','Sentinel station','Security findings & evidence',12,-3,1.1,'scan'),
+  station('financier','Ledger court','Accounts, sources & calculations',-11,-3,.9,'type'),
+  station('forecaster','Observatory','Scenarios & changing horizons',3,-24,.85,'scan'),
+  station('council','Council garden','Perspectives & deliberation',-1,-19,.82,'explain'),
+  station('polybot','Operations bay','Configured rules & process status',11,7,1.05,'type'),
+  station('picker','Discovery desk','Candidates, criteria & comparisons',-10,8,1.18,'read'),
+  station('growth_measurement','Conservatory','Experiments & measured outcomes',10,-8,.92,'tend'),
 ];
 export const stationFor = (id:string) => HABITAT_STATIONS.find(s=>s.id===id) ?? HABITAT_STATIONS[0];
 export const HABITAT_PLACES = [
