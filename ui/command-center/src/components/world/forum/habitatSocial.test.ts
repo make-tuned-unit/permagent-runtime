@@ -1,5 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { Mesh } from 'three';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Mesh, PerspectiveCamera } from 'three';
 import {
   advanceHabitatAgent,
   canHabitatWorkReturn,
@@ -10,9 +12,11 @@ import {
   stopHabitatAgent,
 } from './habitatMotion';
 import {
+  AMBIENT,
   advanceHabitatSocial,
   buildAmbientCandidates,
   canAmbientReturnHome,
+  debugExtendAmbientPlan,
   debugForceAmbientMeet,
   debugForceAmbientStroll,
   debugInstallAmbientCandidates,
@@ -20,7 +24,6 @@ import {
   getHabitatMeetingReservation,
   getHabitatSocialCandidates,
   getHabitatSocialClock,
-  getHabitatSocialCycleSeconds,
   getHabitatSocialPathCommandCount,
   getHabitatSocialPhase,
   getHabitatSocialPlan,
@@ -29,6 +32,8 @@ import {
   isAmbientSafePoint,
   isHabitatSocialPlanIdle,
   meetingStands,
+  noteHabitatUserInput,
+  setHabitatSocialSeed,
   prepareHabitatSocial,
   proveAmbientRoute,
   resetHabitatSocial,
@@ -101,130 +106,267 @@ describe('habitat ambient social controller', () => {
     expect(Math.hypot(stands![0][0] - stands![1][0], stands![0][2] - stands![1][2])).toBeGreaterThanOrEqual(0.84);
   });
 
-  it('within 120s records a simultaneous pair gesture at separated stands, journeys, and resters', () => {
-    const plan = getHabitatSocialPlan();
-    const meets = plan.filter(e => e.kind === 'meet');
-    const strolls = plan.filter(e => e.kind === 'stroll');
-    expect(meets.length).toBeGreaterThanOrEqual(1);
-    expect(strolls.length).toBeGreaterThanOrEqual(2);
-    expect(meets[0].at).toBeLessThan(getHabitatSocialCycleSeconds());
-    // Meet participants are not also first-cycle strollers (avoids discard conflict).
-    const strollAgents = new Set(strolls.filter(e => e.at < 120).map(e => e.agent));
-    expect(strollAgents.has(meets[0].agents[0])).toBe(false);
-    expect(strollAgents.has(meets[0].agents[1])).toBe(false);
-
-    const meet = meets[0];
-    const sep = Math.hypot(meet.standA[0] - meet.standB[0], meet.standA[2] - meet.standB[2]);
+  it('a meet puts the pair at separated stands, gesturing together, then sends them home', () => {
+    expect(debugForceAmbientMeet()).toBe(true);
+    const reserved = getHabitatMeetingReservation()!;
+    const [a, b] = reserved.agents;
+    const sep = Math.hypot(reserved.standA[0] - reserved.standB[0], reserved.standA[2] - reserved.standB[2]);
     expect(sep).toBeGreaterThanOrEqual(0.84);
-
-    const traversed = new Set<string>();
-    const homeDist = new Map<string, number>();
-    for (const s of HABITAT_STATIONS) homeDist.set(s.id, 0);
-    let simultaneousGesture = false;
-    let gestureNearStands = false;
-    const atGesture: { id: string; x: number; z: number }[] = [];
-
-    const steps = Math.ceil(120 / 0.05);
-    for (let i = 0; i < steps; i++) {
-      advanceHabitatSocial({
-        dt: 0.05,
-        active: true,
-        reducedMotion: false,
-        conversation: false,
-        liveWorking: [],
-        following: null,
-        directing: null,
-      });
+    let gestured = false, near = false;
+    for (let i = 0; i < Math.ceil(90 / 0.05); i++) {
+      advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null });
       for (const station of HABITAT_STATIONS) advanceHabitatAgent(station.id, 0.05);
-      for (const station of HABITAT_STATIONS) {
-        const pose = getForumMotion(station.id)!;
-        const home = station.position;
-        const d = Math.hypot(pose.x - home[0], pose.z - home[2]);
-        homeDist.set(station.id, Math.max(homeDist.get(station.id)!, d));
-        if (d > 1.2) traversed.add(station.id);
-      }
-      const a = meet.agents[0], b = meet.agents[1];
       if (getHabitatSocialPhase(a) === 'gesture' && getHabitatSocialPhase(b) === 'gesture') {
-        simultaneousGesture = true;
+        gestured = true;
         const pa = getForumMotion(a)!, pb = getForumMotion(b)!;
-        if (atGesture.length === 0) {
-          atGesture.push({ id: a, x: pa.x, z: pa.z }, { id: b, x: pb.x, z: pb.z });
-        }
-        const nearA = Math.hypot(pa.x - meet.standA[0], pa.z - meet.standA[2]) < 0.7
-          || Math.hypot(pa.x - meet.standB[0], pa.z - meet.standB[2]) < 0.7;
-        const nearB = Math.hypot(pb.x - meet.standA[0], pb.z - meet.standA[2]) < 0.7
-          || Math.hypot(pb.x - meet.standB[0], pb.z - meet.standB[2]) < 0.7;
-        const apart = Math.hypot(pa.x - pb.x, pa.z - pb.z) >= 0.7;
-        if (nearA && nearB && apart) gestureNearStands = true;
+        const at = (p: { x: number; z: number }, s: Point3) => Math.hypot(p.x - s[0], p.z - s[2]) < 0.7;
+        if ((at(pa, reserved.standA) || at(pa, reserved.standB)) && (at(pb, reserved.standA) || at(pb, reserved.standB)) && Math.hypot(pa.x - pb.x, pa.z - pb.z) >= 0.7) near = true;
       }
     }
-
-    expect(simultaneousGesture).toBe(true);
-    expect(gestureNearStands).toBe(true);
-    expect(traversed.size).toBeGreaterThanOrEqual(2);
-    expect(atGesture.length).toBe(2);
-
-    // After gesture, pair must leave the meeting stands (not remain idle on the slot).
-    tick(25);
-    for (const prior of atGesture) {
-      const phase = getHabitatSocialPhase(prior.id);
-      expect(['return', 'idle'].includes(phase)).toBe(true);
-      const p = getForumMotion(prior.id)!;
-      const moved = Math.hypot(p.x - prior.x, p.z - prior.z);
-      const awayA = Math.hypot(p.x - meet.standA[0], p.z - meet.standA[2]);
-      const awayB = Math.hypot(p.x - meet.standB[0], p.z - meet.standB[2]);
-      const home = stationFor(prior.id).position;
-      const atHome = Math.hypot(p.x - home[0], p.z - home[2]) < 0.7;
-      expect(moved > 0.35 || (awayA > 0.9 && awayB > 0.9) || atHome).toBe(true);
+    expect(gestured).toBe(true);
+    expect(near).toBe(true);
+    for (let i = 0; i < 4000 && (getHabitatSocialPhase(a) !== 'idle' || getHabitatSocialPhase(b) !== 'idle'); i++) {
+      advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null });
+      for (const station of HABITAT_STATIONS) advanceHabitatAgent(station.id, 0.05);
     }
-    const mostlyRest = [...homeDist.entries()].filter(([, d]) => d < 0.8).map(([id]) => id);
-    expect(mostlyRest.length).toBeGreaterThanOrEqual(4);
+    for (const id of [a, b]) {
+      expect(getHabitatSocialPhase(id)).toBe('idle');
+      const home = stationFor(id).position, p = getForumMotion(id)!;
+      expect(Math.hypot(p.x - home[0], p.z - home[2])).toBeLessThan(0.7);
+    }
   }, 180_000);
 
-  it('keeps seeded activity after the first 120s with new path commands and bounded plan', () => {
-    const traversedAfter = new Set<string>();
-    tick(120);
-    const commandsAt120 = getHabitatSocialPathCommandCount();
-    const clockAt120 = getHabitatSocialClock();
-    expect(clockAt120).toBeGreaterThan(119);
-    expect(commandsAt120).toBeGreaterThan(0);
-    const planLenAt120 = getHabitatSocialRetainedPlanLength();
-
-    const steps = Math.ceil(30 / 0.05);
-    for (let i = 0; i < steps; i++) {
-      advanceHabitatSocial({
-        dt: 0.05, active: true, reducedMotion: false, conversation: false,
-        liveWorking: [], following: null, directing: null,
-      });
-      for (const station of HABITAT_STATIONS) {
-        advanceHabitatAgent(station.id, 0.05);
-        const pose = getForumMotion(station.id)!;
-        const home = station.position;
-        if (Math.hypot(pose.x - home[0], pose.z - home[2]) > 1.2) traversedAfter.add(station.id);
+  describe('calm ambient scheduler (D1)', () => {
+    const idle = (id: string) => getHabitatSocialPhase(id) === 'idle';
+    const walkers = () => HABITAT_STATIONS.filter(s => !idle(s.id)).map(s => s.id);
+    const legLength = (id: string, to: Point3) => {
+      const from = stationFor(id).position;
+      const route = proveAmbientRoute(from, to)!;
+      let length = 0, prev = from;
+      for (const p of route) { length += Math.hypot(p[0] - prev[0], p[2] - prev[2]); prev = p; }
+      return length;
+    };
+    /** Run `seconds`, noting user input every `inputEvery` s (pulses far apart, so the 5 s quiet window rarely hides an event) so the unattended stop never trips. Records every idle -> walking start. */
+    function run(seconds: number, input: Partial<Parameters<typeof advanceHabitatSocial>[0]> = {}, inputEvery = 0) {
+      const starts: { id: string; at: number }[] = [];
+      const wasIdle = new Map(HABITAT_STATIONS.map(s => [s.id, idle(s.id)]));
+      let maxWalkers = 0, maxStrollWalkers = 0, sinceInput = 0, sawMeet = false;
+      const steps = Math.ceil(seconds / 0.05);
+      for (let i = 0; i < steps; i++) {
+        sinceInput += 0.05;
+        if (inputEvery > 0 && sinceInput >= inputEvery) { noteHabitatUserInput(); sinceInput = 0; }
+        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ...input });
+        for (const station of HABITAT_STATIONS) advanceHabitatAgent(station.id, 0.05);
+        const now = walkers();
+        if (getHabitatMeetingReservation()) sawMeet = true;
+        maxWalkers = Math.max(maxWalkers, now.length);
+        // reader and council only ever meet (they are not strollers), including on their way home afterwards.
+        const strolling = now.filter(id => id !== 'reader' && id !== 'council');
+        maxStrollWalkers = Math.max(maxStrollWalkers, strolling.length);
+        for (const station of HABITAT_STATIONS) {
+          const nowIdle = idle(station.id);
+          if (wasIdle.get(station.id) && !nowIdle) starts.push({ id: station.id, at: getHabitatSocialClock() });
+          wasIdle.set(station.id, nowIdle);
+        }
       }
+      return { starts, maxWalkers, maxStrollWalkers, sawMeet };
     }
-    expect(getHabitatSocialClock()).toBeGreaterThan(clockAt120 + 25);
-    expect(getHabitatSocialPathCommandCount()).toBeGreaterThan(commandsAt120);
-    expect(traversedAfter.size).toBeGreaterThanOrEqual(1);
-    expect(getHabitatSocialRetainedPlanLength()).toBeLessThanOrEqual(planLenAt120 + 40);
 
-    // Continue to 300s total wall of schedule time from start — plan stays bounded.
-    tick(150);
-    expect(getHabitatSocialClock()).toBeGreaterThan(290);
-    expect(getHabitatSocialRetainedPlanLength()).toBeLessThan(80);
-
-    // Hidden pause must not advance clock or dump events.
-    const pausedClock = getHabitatSocialClock();
-    const pausedCommands = getHabitatSocialPathCommandCount();
-    tick(40, { active: false });
-    expect(getHabitatSocialClock()).toBeCloseTo(pausedClock, 5);
-    expect(getHabitatSocialPathCommandCount()).toBe(pausedCommands);
-    advanceHabitatSocial({
-      dt: 5, active: true, reducedMotion: false, conversation: false,
-      liveWorking: [], following: null, directing: null,
+    it('plans one event every 120-180 s, a meet at most every 900 s, legs 2-10 m, and all six strollers eligible', () => {
+      debugExtendAmbientPlan(7200);
+      const plan = getHabitatSocialPlan();
+      expect(plan.length).toBeGreaterThan(20);
+      const times = plan.map(e => e.at);
+      expect(times[0]).toBeGreaterThanOrEqual(AMBIENT.firstSec[0]);
+      expect(times[0]).toBeLessThanOrEqual(AMBIENT.firstSec[1]);
+      // A skipped slot (nobody eligible) only widens a gap, never narrows it.
+      for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(AMBIENT.gapSec[0] - 1e-6);
+      const meets = plan.filter(e => e.kind === 'meet');
+      expect(meets.length).toBeGreaterThanOrEqual(1);
+      for (let i = 1; i < meets.length; i++) expect(meets[i].at - meets[i - 1].at).toBeGreaterThanOrEqual(Math.max(AMBIENT.meetEverySec, AMBIENT.agentCooldownSec));
+      const eligible = new Set<string>();
+      for (const e of plan) {
+        if (e.kind === 'stroll') {
+          for (const choice of e.choices ?? [e]) {
+            eligible.add(choice.agent);
+            const length = legLength(choice.agent, choice.point);
+            expect(length).toBeLessThanOrEqual(AMBIENT.maxLegM);
+            expect(length).toBeGreaterThanOrEqual(AMBIENT.minLegM);
+          }
+        } else {
+          expect(legLength(e.agents[0], e.standA)).toBeLessThanOrEqual(AMBIENT.maxLegM);
+          expect(legLength(e.agents[1], e.standB)).toBeLessThanOrEqual(AMBIENT.maxLegM);
+        }
+      }
+      // picker and polybot (11+ m from every shared candidate) take part through their local spots.
+      expect([...eligible].sort()).toEqual(['forecaster', 'henry', 'picker', 'polybot', 'steward', 'strix']);
+      expect(eligible.size).toBeGreaterThanOrEqual(6);
+      // Occasional, not constant: at most ~one event per 120 s over the horizon.
+      expect(plan.length).toBeLessThanOrEqual(Math.ceil(7200 / AMBIENT.gapSec[0]) + 1);
     });
-    expect(getHabitatSocialClock()).toBeCloseTo(pausedClock + 0.05, 5);
-  }, 300_000);
+
+    it('a different seed gives a different schedule, the same seed the same one', () => {
+      const firstAt = (seed: number) => {
+        resetHabitatSocial(); setHabitatSocialSeed(seed); bootAgents(); prepareHabitatSocial();
+        return getHabitatSocialPlan().map(e => [e.kind, Math.round(e.at * 1000), e.kind === 'stroll' ? e.agent : ''].join(':'));
+      };
+      expect(firstAt(5)).toEqual(firstAt(5));
+      expect(firstAt(5)).not.toEqual(firstAt(6));
+    });
+
+    it('runs one stroll at a time over 30 min: caps, per-agent cooldowns, a scheduler-started meet, activity past the first cycle', () => {
+      const { starts, maxWalkers, maxStrollWalkers, sawMeet } = run(1800, {}, 200);
+      // About one slot per 150 s: a calm 8-14 starts (a meet starts two walkers).
+      expect(starts.length).toBeGreaterThanOrEqual(6);
+      expect(starts.length).toBeLessThanOrEqual(15);
+      expect(maxStrollWalkers).toBeLessThanOrEqual(AMBIENT.maxWalkers);
+      expect(maxWalkers).toBeLessThanOrEqual(AMBIENT.maxMeetWalkers);
+      // Activity continues past the first 600 s planning cycle.
+      expect(starts.filter(s => s.at > 600).length).toBeGreaterThanOrEqual(3);
+      // Cooldown applies per agent, and only to strolls that really started.
+      const byAgent = new Map<string, number[]>();
+      for (const s of starts) byAgent.set(s.id, [...(byAgent.get(s.id) ?? []), s.at]);
+      for (const [id, at] of byAgent) for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual((id === 'henry' ? AMBIENT.henryCooldownSec : AMBIENT.agentCooldownSec) - 1);
+      // A meet that the scheduler itself started (no debugForceAmbientMeet).
+      expect(sawMeet).toBe(true);
+      // The retained plan stays bounded.
+      expect(getHabitatSocialRetainedPlanLength()).toBeLessThan(20);
+    }, 240_000);
+
+    it('resuming after a long hidden stretch advances the clock by one clamped frame, with no burst', () => {
+      run(60, {}, 0);
+      const clock = getHabitatSocialClock();
+      const commands = getHabitatSocialPathCommandCount();
+      advanceHabitatSocial({ dt: 0.05, active: false, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null });
+      expect(getHabitatSocialClock()).toBeCloseTo(clock, 5);
+      advanceHabitatSocial({ dt: 5, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null });
+      expect(getHabitatSocialClock()).toBeCloseTo(clock + 0.05, 5);
+      expect(getHabitatSocialPathCommandCount()).toBe(commands);
+    });
+
+    it("a busy voice (recording, processing, playing) keeps everything quiet; 'ready' and 'connecting' do not count as busy", () => {
+      // The kit maps the engine state to voiceBusy; 'ready' (socket open, waiting for push-to-talk) is its resting state.
+      const kit = readFileSync(fileURLToPath(new URL('./HeroGardenKit.tsx', import.meta.url)), 'utf8');
+      expect(kit).toContain("['recording','processing','playing'].includes(voice.state)");
+      expect(kit).not.toMatch(/'idle','error'\]\.includes\(voice/);
+      const first = getHabitatSocialPlan()[0].at;
+      expect(run(first + 400, { voiceBusy: true }).starts).toHaveLength(0);
+    }, 120_000);
+
+    it('with voice merely connected (voiceBusy false) the schedule still runs, and the unattended stop still trips', () => {
+      const { starts } = run(900, { voiceBusy: false }, 0);
+      expect(starts.length).toBeGreaterThanOrEqual(1);
+      for (const s of starts) expect(s.at).toBeLessThanOrEqual(AMBIENT.unattendedSec + 0.1);
+    }, 120_000);
+
+    it('Henry mid-stroll walks back to his station when voice becomes busy, and nothing new starts', () => {
+      const point = getHabitatSocialCandidates().find(p => legLength('henry', p) >= AMBIENT.minLegM && legLength('henry', p) <= AMBIENT.maxLegM)!;
+      expect(debugForceAmbientStroll('henry', point)).toBe(true);
+      tick(4);
+      const before = getHabitatSocialPathCommandCount();
+      tick(0.1, { voiceBusy: true });
+      expect(getHabitatSocialPhase('henry')).toBe('return');
+      expect(getHabitatSocialPathCommandCount()).toBe(before + 1);
+      expect(getHabitatTravel('henry')?.moving).toBe(true);
+      const home = stationFor('henry').position;
+      const { starts } = run(60, { voiceBusy: true });
+      expect(starts).toHaveLength(0);
+      const pose = getForumMotion('henry')!;
+      expect(Math.hypot(pose.x - home[0], pose.z - home[2])).toBeLessThan(0.7);
+      expect(getHabitatSocialPhase('henry')).toBe('idle');
+    }, 120_000);
+
+    it('walks well under a quarter of the time (today it is nearly constant)', () => {
+      let walking = 0, frames = 0;
+      const steps = Math.ceil(600 / 0.05);
+      for (let i = 0; i < steps; i++) {
+        if (i % 600 === 0) noteHabitatUserInput();
+        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null });
+        for (const s of HABITAT_STATIONS) advanceHabitatAgent(s.id, 0.05);
+        frames++;
+        if (HABITAT_STATIONS.some(s => getHabitatTravel(s.id)?.moving)) walking++;
+      }
+      expect(walking / frames).toBeLessThan(0.25);
+    }, 120_000);
+
+    it('starts nothing while the camera does not see the agents, and does not catch up when it turns back', () => {
+      const away = new PerspectiveCamera(50, 1.6, 0.1, 400);
+      away.position.set(0, 12, 22); away.lookAt(0, 12, 200); away.updateMatrixWorld(true);
+      const at = new PerspectiveCamera(70, 1.6, 0.1, 400);
+      at.position.set(0, 40, 45); at.lookAt(0, 0, 0); at.updateMatrixWorld(true);
+      const seen = (c: PerspectiveCamera) => ({ camera: c });
+      expect(run(400, seen(away), 200).starts).toHaveLength(0);
+      expect(getHabitatSocialPathCommandCount()).toBe(0);
+      // Looking back: the slots that were skipped are gone, so nothing starts at once.
+      expect(run(3, seen(at), 1).starts).toHaveLength(0);
+      expect(run(500, seen(at), 200).starts.length).toBeGreaterThanOrEqual(1);
+    }, 120_000);
+
+    it('keeps quiet for 5 s after input and while the user follows, directs or talks', () => {
+      const first = getHabitatSocialPlan()[0].at;
+      run(first - 2, {}, 0);
+      noteHabitatUserInput();
+      // The first event falls due 2 s into the 5 s quiet window and is dropped.
+      expect(run(4).starts).toHaveLength(0);
+      for (const busy of [{ following: 'steward' }, { directing: 'strix' }, { conversation: true }]) {
+        resetHabitatSocial(); bootAgents(); prepareHabitatSocial();
+        expect(run(first + 60, busy).starts.filter(s => s.id !== 'henry' || !busy.conversation)).toHaveLength(0);
+      }
+    }, 120_000);
+
+    it('starts no new event after 300 s without input, and a running one still finishes', () => {
+      const { starts } = run(900, {}, 0);
+      expect(starts.length).toBeGreaterThanOrEqual(1);
+      for (const s of starts) expect(s.at).toBeLessThanOrEqual(AMBIENT.unattendedSec + 0.1);
+      expect(walkers()).toEqual([]);
+    }, 120_000);
+
+    it('off cancels an in-flight stroll with one return to the station and starts nothing after', () => {
+      const point = getHabitatSocialCandidates().find(p => legLength('steward', p) <= AMBIENT.maxLegM) ?? getHabitatSocialCandidates()[0];
+      expect(debugForceAmbientStroll('steward', point)).toBe(true);
+      tick(2);
+      const before = getHabitatSocialPathCommandCount();
+      tick(0.1, { ambient: 'off' });
+      expect(getHabitatSocialPhase('steward')).toBe('return');
+      expect(getHabitatSocialPathCommandCount()).toBe(before + 1);
+      tick(0.5, { ambient: 'off' });
+      expect(getHabitatSocialPathCommandCount()).toBe(before + 1);
+      const home = stationFor('steward').position;
+      for (let i = 0; i < 4000 && !idle('steward'); i++) {
+        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ambient: 'off' });
+        advanceHabitatAgent('steward', 0.05);
+      }
+      expect(idle('steward')).toBe(true);
+      const pose = getForumMotion('steward')!;
+      expect(Math.hypot(pose.x - home[0], pose.z - home[2])).toBeLessThan(0.7);
+      // Off for a long unattended-free stretch: nothing starts, and turning it back on does not burst.
+      expect(run(400, { ambient: 'off' }, 200).starts).toHaveLength(0);
+      expect(run(3, {}, 1).starts).toHaveLength(0);
+    }, 120_000);
+
+    it('off during a meeting releases the reservation and returns both partners', () => {
+      expect(debugForceAmbientMeet()).toBe(true);
+      const [a, b] = getHabitatMeetingReservation()!.agents;
+      tick(3);
+      tick(0.1, { ambient: 'off' });
+      expect(getHabitatMeetingReservation()).toBeNull();
+      expect(getHabitatSocialPhase(a)).toBe('return');
+      expect(getHabitatSocialPhase(b)).toBe('return');
+      tick(0.5, { ambient: 'off' });
+      // Switching off twice in a row, or off during an off return, is harmless.
+      tick(1, { ambient: 'off' });
+      expect(getHabitatMeetingReservation()).toBeNull();
+    });
+
+    it('reduced motion and a hidden World freeze the clock and start nothing', () => {
+      const clock = getHabitatSocialClock();
+      const commands = getHabitatSocialPathCommandCount();
+      tick(500, { reducedMotion: true });
+      tick(500, { active: false });
+      expect(getHabitatSocialClock()).toBeCloseTo(clock, 5);
+      expect(getHabitatSocialPathCommandCount()).toBe(commands);
+    });
+  });
 
   it('user travel and Stop outrank work; failed user route keeps hold', () => {
     const elsewhere: Point3 = [0.5, habitatElevation(0.5, 4.8), 4.8];
@@ -267,6 +409,7 @@ describe('habitat ambient social controller', () => {
     // Partial command failure: second agent blocked → no reservation, no orphan ambient.
     initializeHabitatAgent(a);
     initializeHabitatAgent(b);
+    debugExtendAmbientPlan(1500);
     const meet = getHabitatSocialPlan().find(e => e.kind === 'meet');
     expect(meet && meet.kind === 'meet').toBe(true);
     if (meet && meet.kind === 'meet') {

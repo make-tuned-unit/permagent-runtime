@@ -20,6 +20,8 @@ import {
   prepareHabitatSocial,
   resetHabitatSocial,
   scheduleHabitatSocialPreparation,
+  setHabitatSocialActive,
+  setHabitatSocialSeed,
 } from './habitatSocial';
 import { stationFor, type Point3 } from './habitatLayout';
 
@@ -60,14 +62,55 @@ describe('habitat social planning stays off the input path', () => {
   });
 
   it('background slices produce exactly the plan the synchronous planner proves', () => {
+    setHabitatSocialSeed(7);
     prepareHabitatSocial();
     const syncCandidates = getHabitatSocialCandidates().map(p => [...p]);
     const syncPlan = JSON.parse(JSON.stringify(getHabitatSocialPlan()));
     resetHabitatSocial();
+    setHabitatSocialSeed(7);
     scheduleHabitatSocialPreparation();
     finishBackgroundPlanning();
     expect(getHabitatSocialCandidates().map(p => [...p])).toEqual(syncCandidates);
     expect(JSON.parse(JSON.stringify(getHabitatSocialPlan()))).toEqual(syncPlan);
+  });
+
+  it('an off-screen World (socialActive false) pauses the planning timers and an on-screen one resumes them', () => {
+    scheduleHabitatSocialPreparation();
+    vi.advanceTimersToNextTimer();
+    expect(vi.getTimerCount()).toBe(1);
+    setHabitatSocialActive(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(isHabitatSocialPlanning()).toBe(true);
+    setHabitatSocialActive(true);
+    expect(vi.getTimerCount()).toBe(1);
+    finishBackgroundPlanning();
+    expect(isHabitatSocialPlanning()).toBe(false);
+  });
+
+  it('an interrupted first plan (the synchronous fallback cancels the job) leaves the same plan as a clean one', () => {
+    // Fixed 1 ms per clock read, so the 6 ms slices fall on the same nodes every run.
+    let t = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (t += 1));
+    try {
+      setHabitatSocialSeed(3);
+      prepareHabitatSocial();
+      const clean = JSON.parse(JSON.stringify(getHabitatSocialPlan()));
+      resetHabitatSocial();
+      setHabitatSocialSeed(3);
+      scheduleHabitatSocialPreparation();
+      const total = finishBackgroundPlanning();
+      // Cut the job at several points near its end (inside the slot chain), then ask for the plan early.
+      for (let cut = total - 1; cut >= Math.max(1, total - 12); cut--) {
+        resetHabitatSocial();
+        setHabitatSocialSeed(3);
+        scheduleHabitatSocialPreparation();
+        for (let i = 0; i < cut && isHabitatSocialPlanning(); i++) vi.advanceTimersToNextTimer();
+        // Asking for the plan before it is ready runs the synchronous planner over the part-built chain.
+        expect(JSON.parse(JSON.stringify(getHabitatSocialPlan())), `cut at task ${cut} of ${total}`).toEqual(clean);
+      }
+    } finally {
+      vi.mocked(performance.now).mockRestore();
+    }
   });
 
   it('leaving the World cancels queued planning', () => {
@@ -90,6 +133,11 @@ describe('habitat social planning stays off the input path', () => {
     }
     expect(result).toEqual(findHabitatPath(from, to));
     expect(yields).toBeGreaterThan(0);
+  });
+
+  it('the World tells the planner when its panel goes on or off screen', () => {
+    const source = readFileSync(fileURLToPath(new URL('./HeroGardenKit.tsx', import.meta.url)), 'utf8');
+    expect(source).toContain('setHabitatSocialActive(socialActive)');
   });
 
   it('the World mount schedules planning instead of running it synchronously', () => {

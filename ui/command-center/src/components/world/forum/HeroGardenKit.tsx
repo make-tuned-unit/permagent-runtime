@@ -21,7 +21,7 @@ import { workReturnDue } from './workReturnGate';
 import { useAgentMotion } from './useAgentMotion';
 import { resetAmbientScheduler } from './agentAmbient';
 import { advanceHabitatAgent, canHabitatWorkReturn, commandHabitatAgent, getHabitatTravel, initializeHabitatAgent } from './habitatMotion';
-import { advanceHabitatSocial, resetHabitatSocial, scheduleHabitatSocialPreparation } from './habitatSocial';
+import { advanceHabitatSocial, resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { applyPoseToPivots, buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
@@ -122,11 +122,14 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
     const release=registerForumActorCollisions(bodies.meshes);
     return()=>{release();resetHabitatSocial();resetAmbientScheduler();bodies.geometry.dispose();bodies.material.dispose();};
   },[bodies]);
+  // The frame loop stops while the World is off screen, so a frame can never report it: tell the planner directly.
+  useEffect(()=>{setHabitatSocialActive(socialActive);},[socialActive]);
   // One group scheduler tick before per-agent locomotion (priority -2 < robot frames).
-  useFrame((_,dt)=>{
+  useFrame(({camera},dt)=>{
     const liveWorking=new Set<string>();
     for(const state of states){if(!authError&&state.source==='daemon'&&state.hudState==='working')liveWorking.add(state.id);}
-    advanceHabitatSocial({dt,active:socialActive,reducedMotion:getReduceMotion(),conversation,liveWorking,following,directing});
+    const voice=useCommandCenter.getState().voiceEngine;
+    advanceHabitatSocial({dt,active:socialActive,reducedMotion:getReduceMotion(),conversation,liveWorking,following,directing,camera,voiceBusy:!!voice&&['recording','processing','playing'].includes(voice.state)});
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 

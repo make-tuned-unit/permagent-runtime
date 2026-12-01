@@ -1,3 +1,4 @@
+import { shadowRefreshStats } from '../shared/shadowRefreshStats';
 import { DirectionalLight, InstancedMesh, Light, Mesh, type Object3D, type Scene } from 'three';
 
 /**
@@ -66,6 +67,7 @@ export class ShadowDirtyTracker {
 
   /** True when the shadow map should be re-rendered for this frame. Commits its baseline when it is. */
   update(scene: Scene, nowMs: number): boolean {
+    shadowRefreshStats.decisions++;
     // Matrices must be current before they are compared. three repeats this walk inside render() (it recomposes
     // local matrices again); the duplicate costs about 0.07 ms per frame on the habitat, which we accept.
     scene.updateMatrixWorld();
@@ -104,6 +106,7 @@ export class ShadowDirtyTracker {
     const interval = motion >= texel * .5 ? SHADOW_MOTION.strollIntervalMs : SHADOW_MOTION.microIntervalMs;
     const refresh = changed || motion >= texel || (motion >= Math.min(SHADOW_MOTION.ignore, texel * .25) && nowMs - this.lastRenderMs >= interval);
     if (!refresh) return false;
+    shadowRefreshStats.refreshes++;
     this.forced = false; this.structure = hash; this.casterCount = this.casters.length; this.lastRenderMs = nowMs;
     // Reuse each caster's buffer; drop entries for casters that left.
     const next = new Map<Object3D, Float32Array>();

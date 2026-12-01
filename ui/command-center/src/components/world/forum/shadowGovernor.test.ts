@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BoxGeometry, DirectionalLight, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Scene } from 'three';
 import { SHADOW_MOTION, ShadowDirtyTracker, shadowTexel } from './shadowGovernor';
+import { resetShadowRefreshStats, shadowRefreshStats } from '../shared/shadowRefreshStats';
 
 function world() {
   const scene = new Scene(), sun = new DirectionalLight(); sun.castShadow = true; sun.position.set(10, 20, 5);
@@ -100,5 +101,19 @@ describe('shadow map dirty rules', () => {
   it('mark() (context restore, explicit invalidation) forces exactly one refresh', () => {
     const { scene, t } = world(); t.update(scene, 0);
     t.mark(); expect(t.update(scene, 16)).toBe(true); expect(t.update(scene, 32)).toBe(false);
+  });
+});
+
+describe('refresh counter (measurement only)', () => {
+  it('counts every decision and every refresh, so duty is refreshes / decisions', () => {
+    resetShadowRefreshStats();
+    const { scene, agent, t } = world();
+    expect(t.update(scene, 0)).toBe(true);
+    for (let i = 1; i < 10; i++) t.update(scene, i * 16);
+    expect(shadowRefreshStats).toEqual({ refreshes: 1, decisions: 10 });
+    agent.position.x = 76 / 2048 * 1.05; t.update(scene, 200);
+    expect(shadowRefreshStats).toEqual({ refreshes: 2, decisions: 11 });
+    resetShadowRefreshStats();
+    expect(shadowRefreshStats).toEqual({ refreshes: 0, decisions: 0 });
   });
 });

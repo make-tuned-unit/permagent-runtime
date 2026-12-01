@@ -12,11 +12,17 @@
 // number the overlay has published since has been 0. Same measurement-
 // corruption class as the two amendments above, so it is fixed the same way:
 // the duplicate mount is gone AND the module now refuses to sample twice.)
+// (amended 2026-11-30, World Phase 1 S1: __worldPerf also reports the sun-shadow
+// governor's refresh counters (shadowRefreshes / shadowDecisions / shadowDuty) so
+// refresh duty is measured, not inferred from one sampled frame. Additive only:
+// the sampling method above is unchanged. The counters live in
+// shared/shadowRefreshStats, written by forum/shadowGovernor.)
 // One measurement method for all lane evidence so numbers are comparable.
 // Mount <PerfSampler/> inside the Canvas; read window.__worldPerf or getPerfSnapshot().
 
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+import { shadowRefreshStats } from './shadowRefreshStats';
 
 export interface PerfSnapshot {
   fps: number;
@@ -26,6 +32,12 @@ export interface PerfSnapshot {
   textures: number;
   programs: number;
   dpr: number;
+  /** Cumulative sun-shadow map refreshes since load (ShadowDirtyTracker), for measuring refresh duty. */
+  shadowRefreshes: number;
+  /** Cumulative main renders the governor decided on; refreshes / decisions is the duty. */
+  shadowDecisions: number;
+  /** Refresh duty over the last sample window (0..1); 0 when no render was decided in it. */
+  shadowDuty: number;
 }
 
 declare global {
@@ -42,6 +54,9 @@ export function getPerfSnapshot(): PerfSnapshot | null {
 // Only the first mounted sampler owns gl.info. Any second one is a mounting
 // mistake, not a second opinion.
 let samplerMounted = false;
+// Governor counts at the previous sample, for the windowed duty.
+let prevRefreshes = 0;
+let prevDecisions = 0;
 
 export function PerfSampler() {
   const gl = useThree((s) => s.gl);
@@ -96,6 +111,11 @@ export function PerfSampler() {
     }
     if (t - last.current >= 1) {
       const info = gl.info;
+      const refreshes = shadowRefreshStats.refreshes, decisions = shadowRefreshStats.decisions;
+      const windowDecisions = decisions - prevDecisions;
+      const shadowDuty = windowDecisions > 0 ? Math.round(((refreshes - prevRefreshes) / windowDecisions) * 1000) / 1000 : 0;
+      prevRefreshes = refreshes;
+      prevDecisions = decisions;
       latest = {
         fps: Math.round((frames.current / (t - last.current)) * 10) / 10,
         calls: info.render.calls,
@@ -104,6 +124,9 @@ export function PerfSampler() {
         textures: info.memory.textures,
         programs: info.programs?.length ?? 0,
         dpr: gl.getPixelRatio(),
+        shadowRefreshes: refreshes,
+        shadowDecisions: decisions,
+        shadowDuty,
       };
       window.__worldPerf = latest;
       frames.current = 0;
