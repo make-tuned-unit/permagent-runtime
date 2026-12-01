@@ -20,7 +20,9 @@ import { getReduceMotion } from '../../../styles/tokens';
 import { workReturnDue } from './workReturnGate';
 import { useAgentMotion } from './useAgentMotion';
 import { resetAmbientScheduler } from './agentAmbient';
-import { advanceHabitatAgent, canHabitatWorkReturn, commandHabitatAgent, getHabitatTravel, initializeHabitatAgent } from './habitatMotion';
+import { advanceHabitatAgent, canHabitatWorkReturn, commandHabitatAgent, getHabitatTravel, initializeHabitatAgent, setHabitatHeadingTarget, setHabitatReducedMotion } from './habitatMotion';
+import { gaitFor, measureGaitGeometry, wrapAngle } from './agentStride';
+import { LOCOMOTION } from './agentMotionTokens';
 import { advanceHabitatSocial, resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { applyPoseToPivots, buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
@@ -79,6 +81,7 @@ function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversa
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
   const pose=useMemo(()=>initializeHabitatAgent(id),[id]);
   const motion=useAgentMotion(id,index,{selected,hovered,following:following===id,hud:state,live,authError,conversation},ROSTER.length);
+  const gait=useMemo(()=>measureGaitGeometry(owned.limbs,heroProportions(id),gaitFor(id)),[owned,id]);
   const workReturnAt=useRef(0);
   useEffect(()=>()=>disposeHeroRobot(owned),[owned]);
   useEffect(()=>{setHeroEyeMaterial(owned,id,live,state);
@@ -96,12 +99,15 @@ function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversa
         commandHabitatAgent(id,[...station.position],'Returning to workstation',true,'work');
       }
     }
-    const seated=conversation&&id==='henry'&&!getHabitatTravel(id)?.moving&&Math.hypot(pose.x-ORCHESTRATOR_TABLE_SEAT[0],pose.z-ORCHESTRATOR_TABLE_SEAT[2])<.25;
-    // Simulation-owned heading snap while seated; S3 turns it into a heading target.
-    if(seated){pose.heading=0;host.rotation.y=0;}
+    const atSeat=conversation&&id==='henry'&&!travel?.moving&&Math.hypot(pose.x-ORCHESTRATOR_TABLE_SEAT[0],pose.z-ORCHESTRATOR_TABLE_SEAT[2])<.25;
+    // At the seat the agent turns to face the table (a heading target, never a snap); it sits once it faces it.
+    if(atSeat)setHabitatHeadingTarget(id,0);
+    const seated=atSeat&&Math.abs(wrapAngle(pose.heading))<LOCOMOTION.turnEps;
     // Presentation only from here: signals -> state machine -> springs -> pose -> pivots.
-    const out=motion.step({dt,t:clock.elapsedTime,camera:camera.position,sim:pose,travelMoving:!!travel?.moving,atDesk,seated,gesture:station.gesture});
+    const out=motion.step({dt,t:clock.elapsedTime,camera:camera.position,sim:pose,travelMoving:!!travel?.moving,atDesk,seated,gesture:station.gesture,gait,loco:travel?.loco});
     applyPoseToPivots(owned,out);
+    // The presented root (stepped yaw, pivot offset); the simulation root above stays with the camera and collision.
+    host.position.set(out.root.x,pose.y,out.root.z);host.rotation.y=out.root.yaw;
   });
   const proportions=heroProportions(id);
   return <group ref={root} onClick={e=>{e.stopPropagation();onSelect(id);}} onPointerOver={e=>{e.stopPropagation();onHover(id);}} onPointerOut={()=>onHover(null)}>
@@ -120,7 +126,7 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
     // right after World mounted and blocked the first click out (r34 exit stall).
     scheduleHabitatSocialPreparation();
     const release=registerForumActorCollisions(bodies.meshes);
-    return()=>{release();resetHabitatSocial();resetAmbientScheduler();bodies.geometry.dispose();bodies.material.dispose();};
+    return()=>{release();setHabitatReducedMotion(null);resetHabitatSocial();resetAmbientScheduler();bodies.geometry.dispose();bodies.material.dispose();};
   },[bodies]);
   // The frame loop stops while the World is off screen, so a frame can never report it: tell the planner directly.
   useEffect(()=>{setHabitatSocialActive(socialActive);},[socialActive]);
@@ -129,7 +135,8 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
     const liveWorking=new Set<string>();
     for(const state of states){if(!authError&&state.source==='daemon'&&state.hudState==='working')liveWorking.add(state.id);}
     const voice=useCommandCenter.getState().voiceEngine;
-    advanceHabitatSocial({dt,active:socialActive,reducedMotion:getReduceMotion(),conversation,liveWorking,following,directing,camera,voiceBusy:!!voice&&['recording','processing','playing'].includes(voice.state)});
+    const reduced=getReduceMotion();setHabitatReducedMotion(reduced);
+    advanceHabitatSocial({dt,active:socialActive,reducedMotion:reduced,conversation,liveWorking,following,directing,camera,voiceBusy:!!voice&&['recording','processing','playing'].includes(voice.state)});
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 

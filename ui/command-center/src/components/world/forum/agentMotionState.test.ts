@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { avatarCue, NO_CUE } from './agentCue';
 import { createAgentMotion, createSignals, deriveAttention, deriveBase, requestReseed, stepAgentMotion, type AgentMotion, type MotionSignals } from './agentMotionState';
-import { BEAT_MS } from './agentMotionTokens';
+import { BEAT_MS, GAIT_DEFAULTS, LOCOMOTION } from './agentMotionTokens';
+import type { GaitGeometry } from './agentStride';
 import { createAgentPose, motionDemand } from './agentPose';
 
 const DT = 1 / 60;
+/** The measured hero kit (agentStride.test pins these against the GLB). */
+const GEO: GaitGeometry = { reach: 0.68, legLength: 0.68, hipHalf: 0.125, style: GAIT_DEFAULTS };
 function rig() {
   const m = createAgentMotion(), s = createSignals();
   let frames = 0;
@@ -119,10 +122,17 @@ describe('real-state poses', () => {
     const err = r.run(1.5, { workIntent: false, atDeskWorking: false, hudError: true });
     expect(err.head.pitch).toBeCloseTo(0.12, 1); expect(err.arms[0].x).toBeCloseTo(-0.05, 2);
   });
-  it('walks with today\'s stride: legs +-0.38, arms +-0.31, bob up to 22 mm', () => {
-    const r = rig(); let legMax = 0, armMax = 0, bobMax = 0;
-    for (let i = 0; i < 240; i++) { const p = r.step({ moving: true, stride: i * 0.12 }); legMax = Math.max(legMax, Math.abs(p.legs[0].x)); armMax = Math.max(armMax, Math.abs(p.arms[0].x)); bobMax = Math.max(bobMax, -p.root.dip); }
-    expect(legMax).toBeGreaterThan(0.2); expect(legMax).toBeLessThan(0.38 + 1e-9); expect(armMax).toBeLessThan(0.31 + 1e-9); expect(bobMax).toBeLessThanOrEqual(0.022 + 1e-9);
+  it('walks with the stride-matched gait: legs inside the measured swing, arms counter-swinging at 0.82, hip dipping (never bobbing up)', () => {
+    const r = rig(); let legMax = 0, armMax = 0, dipMax = 0, dipMin = 0;
+    const stepM = LOCOMOTION.stepM, theta = Math.asin(stepM / (2 * GEO.reach));
+    for (let i = 0; i < 240; i++) {
+      const p = r.step({ moving: true, gait: { geo: GEO, u: i * 0.02, stepM } });
+      legMax = Math.max(legMax, Math.abs(p.legs[0].x)); armMax = Math.max(armMax, Math.abs(p.arms[0].x)); dipMax = Math.max(dipMax, p.root.dip); dipMin = Math.min(dipMin, p.root.dip);
+    }
+    // Peak is a little past theta: stance extends for double support and the swing reaches forward before the strike.
+    expect(legMax).toBeGreaterThan(theta * 0.95); expect(legMax).toBeLessThan(theta * 1.25);
+    expect(armMax).toBeGreaterThan(LOCOMOTION.armRatio * theta * 0.9 * 0.5); expect(armMax).toBeLessThan(LOCOMOTION.armRatio * theta * 1.25);
+    expect(dipMin).toBeGreaterThanOrEqual(-1e-9); expect(dipMax).toBeLessThan(0.045); expect(dipMax).toBeGreaterThan(0.02);
     expect(r.m.pose.settled).toBe(false);
   });
   it('listening tilts, lowers the head and leans in a little; thinking looks up and aside; speaking adds an arm accent', () => {
@@ -147,8 +157,8 @@ describe('Reduce Motion', () => {
     const p = r.step({ attention: 'selected', looking: true, lookYaw: 0.4, lookPitch: 0.1, atDeskWorking: true, workIntent: true, gesture: 'type', seated: false });
     expect(p.head.yaw).toBeCloseTo(0.4, 6); expect(p.arms[0].x).toBeCloseTo(-1.11, 6);
     expect(fired(r.m)).toEqual([]); expect(p.settled).toBe(true);
-    const walk = r.step({ moving: true, stride: 1, atDeskWorking: false, looking: false });
-    expect(walk.root.dip).toBe(0); expect(walk.settled).toBe(false);
+    const walk = r.step({ moving: true, gait: { geo: GEO, u: 0.25, stepM: LOCOMOTION.stepM }, atDeskWorking: false, looking: false });
+    expect(walk.root.dip).toBe(0); expect(walk.legs[0].x).toBe(0); expect(r.m.fired).toEqual([]); expect(walk.settled).toBe(false);
     r.run(0.2, { ambient: { blink: 0.12, glanceYaw: 0.1, glanceEyes: 0.01, burstGain: 1, breath: 0.01, active: true } });
     expect(r.m.pose.head.yaw).toBeCloseTo(0, 6); expect(r.m.pose.garment.y).toBe(0); expect(r.m.pose.ambient).toBe(false);
   });
@@ -200,7 +210,7 @@ describe('seated, accents, caps and switches', () => {
   });
   it('standing up while walking swaps the chair away at once (no 125 ms glide)', () => {
     const r = rig(); r.run(0.3, { seated: true }); expect(r.m.pose.seated).toBe(true);
-    expect(r.step({ seated: false, moving: true, stride: 0.5 }).seated).toBe(false);
+    expect(r.step({ seated: false, moving: true }).seated).toBe(false);
     const q = rig(); q.run(0.3); q.step({ seated: true }); expect(q.m.pose.seated).toBe(false);
     expect(q.step({ moving: true }).seated).toBe(true);
   });
@@ -231,8 +241,8 @@ describe('seated, accents, caps and switches', () => {
     expect(peak(1)).toBeGreaterThan(0.03); expect(peak(4)).toBeLessThan(peak(1) * 1.3);
   });
   it('NaN in a signal does not poison the pose', () => {
-    const r = rig(); r.run(0.3); r.step({ lookYaw: NaN, looking: true, stride: NaN });
-    const p = r.run(0.5, { lookYaw: 0.2, stride: 0 });
+    const r = rig(); r.run(0.3); r.step({ lookYaw: NaN, looking: true, gait: { geo: GEO, u: NaN, stepM: NaN } });
+    const p = r.run(0.5, { lookYaw: 0.2, gait: { geo: GEO, u: 0, stepM: LOCOMOTION.stepM } });
     expect(Number.isFinite(p.head.yaw)).toBe(true); expect(p.head.yaw).toBeCloseTo(0.2, 2);
   });
   it('the standing greeting rhythm is a self-driven ambient: gone under worldAmbient=off', () => {

@@ -3,7 +3,8 @@ import { Mesh, Vector3 } from 'three';
 import { OBSERVATORY_BRIDGE, OBSERVATORY_PLINTH, OBSERVATORY_WING_HEIGHT } from './habitatObservatoryWing';
 import { HABITAT_DECOR, HABITAT_START, HABITAT_STATIONS, decorSolidSize, habitatCollisionSource, habitatElevation, habitatWalkable, type Point3 } from './habitatLayout';
 import { GARDEN_GATE, gardenGateApproach } from './meshPortal';
-import { findHabitatPath } from './habitatMotion';
+import { clearHabitatSegment, findHabitatPath } from './habitatMotion';
+import { filletRoute } from './agentStride';
 import { attemptWalk, registerForumCollision } from './walkCollision';
 
 function disposeSource(source: ReturnType<typeof habitatCollisionSource>) {
@@ -13,10 +14,12 @@ function disposeSource(source: ReturnType<typeof habitatCollisionSource>) {
 }
 
 function walkRoute(start: Point3, target: Point3) {
-  const path = findHabitatPath(start, target);
-  expect(path, `route to ${target}`).not.toBeNull();
+  const raw = findHabitatPath(start, target);
+  expect(raw, `route to ${target}`).not.toBeNull();
+  // The agents walk the FILLETED route (arcs, one-sided swings), so that is what must clear the colliders.
+  const path = filletRoute(start, raw!, (a, b) => clearHabitatSegment(a, b), habitatElevation).path;
   const feet = new Vector3(...start);
-  for (const point of path!) {
+  for (const point of path) {
     let steps = 0; const maxSteps = Math.ceil(Math.hypot(feet.x - point[0], feet.z - point[2]) / .1) + 10;
     while (Math.hypot(feet.x - point[0], feet.z - point[2]) > .025) {
       expect(++steps, `progress toward ${point}`).toBeLessThanOrEqual(maxSteps);

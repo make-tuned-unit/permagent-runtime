@@ -9,6 +9,7 @@ import {
   findHabitatPathSteps,
   getHabitatTravel,
   hasHabitatUserHold,
+  setHabitatHeadingTarget,
 } from './habitatMotion';
 
 export type SocialPhase = 'idle' | 'stroll' | 'dwell' | 'approach' | 'ready' | 'face' | 'gesture' | 'return';
@@ -100,7 +101,6 @@ const RETURN_TIMEOUT = 70;
 const CYCLE_SEC = 600;
 const MAX_CANDIDATES = 10;
 const STAND_SEPARATION = 0.84;
-const TURN_RATE = 4.5;
 const RETURN_LABEL = 'Returning to station';
 const STROLL_LABEL = 'Strolling';
 const MEET_LABEL = 'Meeting briefly';
@@ -633,13 +633,12 @@ export function canAmbientReturnHome(id: string): boolean {
   return !!findHabitatPath([motion.x, motion.y, motion.z], home);
 }
 
-function easeFacePartner(id: string, partnerId: string, dt: number) {
+function easeFacePartner(id: string, partnerId: string) {
   const motion = getForumMotion(id);
   const partner = getForumMotion(partnerId);
   if (!motion || !partner) return;
-  const yaw = Math.atan2(partner.x - motion.x, partner.z - motion.z);
-  const delta = Math.atan2(Math.sin(yaw - motion.heading), Math.cos(yaw - motion.heading));
-  motion.heading += delta * (1 - Math.exp(-dt * TURN_RATE));
+  // The heading is never assigned here: the stationary agent turns toward this target in habitatMotion.
+  setHabitatHeadingTarget(id, Math.atan2(partner.x - motion.x, partner.z - motion.z));
   motion.engaged = 'standing';
 }
 
@@ -729,7 +728,7 @@ function bothReturnFromMeeting(meetingId: string) {
   }
 }
 
-function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<string>, dt: number) {
+function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<string>) {
   // The voice engine started listening, thinking or speaking while Henry was out: he walks back to his station
   // rather than freezing mid-garden (a hard cancel would stop him in place with no return).
   if (input.voiceBusy && social.id === 'henry' && social.phase !== 'idle' && social.phase !== 'return') {
@@ -799,13 +798,13 @@ function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<stri
     if (partnerReady(social.partnerId)) {
       social.phase = 'face';
       social.phaseUntil = clock + FACE_SEC;
-      if (social.partnerId) easeFacePartner(social.id, social.partnerId, dt);
+      if (social.partnerId) easeFacePartner(social.id, social.partnerId);
     }
     return;
   }
 
   if (social.phase === 'face') {
-    if (social.partnerId) easeFacePartner(social.id, social.partnerId, dt);
+    if (social.partnerId) easeFacePartner(social.id, social.partnerId);
     // Stay in face until both have entered face/gesture (partner may still be ready→face this frame).
     const partner = social.partnerId ? agents.get(social.partnerId) : null;
     if (partner && partner.phase === 'ready') return;
@@ -819,7 +818,7 @@ function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<stri
   }
 
   if (social.phase === 'gesture') {
-    if (social.partnerId) easeFacePartner(social.id, social.partnerId, dt);
+    if (social.partnerId) easeFacePartner(social.id, social.partnerId);
     if (clock >= social.phaseUntil) {
       const meetingId = social.meetingId;
       beginReturn(social);
@@ -975,7 +974,7 @@ export function advanceHabitatSocial(input: SocialInput): void {
     if (mayStart) tryStartEvent(event, input, working);
   }
 
-  for (const social of agents.values()) advanceAgent(social, input, working, dt);
+  for (const social of agents.values()) advanceAgent(social, input, working);
 }
 
 export function resetHabitatSocial(): void {
