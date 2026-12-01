@@ -2,6 +2,7 @@ import { BufferGeometry, Group, Material, Mesh, MeshBasicMaterial, MeshPhysicalM
 import { stationFor } from './habitatLayout';
 import { createAgentWardrobe } from './agentWardrobe';
 import { heroNode, replaceFixedHeroMouth } from './heroRig';
+import type { AgentPose } from './agentPose';
 import { DetailBuilder, finishDetails, material } from './habitatGeometry';
 
 export const HERO_KIT_URL = `${import.meta.env.BASE_URL}world/garden-hero/hero-kit-v3b.glb?v=e114f28bedaa`;
@@ -193,4 +194,29 @@ export function setHeroEyeMaterial(robot: HeroRobotParts, id: string, live: bool
       material.emissiveIntensity = live && state === 'working' ? .8 : .6;
     }
   });
+}
+
+/**
+ * The pivot-rig adapter: writes an AgentPose onto this robot's joints. The
+ * simulation root (position, heading, ring, nameplate, collision) is the
+ * caller's; lean and dip are presentation offsets on the robot's own object,
+ * so they never move the camera, ring or collision body. Defensive about
+ * missing parts (test doubles build robots without joints).
+ */
+export function applyPoseToPivots(robot: HeroRobotParts, pose: AgentPose) {
+  const { object, limbs, head, eyes, mouth, seatedBody } = robot;
+  object.position.y = -pose.root.dip;
+  object.rotation.x = pose.root.lean;
+  object.rotation.z = pose.root.roll;
+  if (seatedBody) seatedBody.visible = pose.seated;
+  if (limbs) for (let i = 0; i < 4; i++) {
+    const limb = limbs[i];
+    if (!limb) continue;
+    limb.visible = !pose.seated;
+    if (i < 2) { limb.rotation.x = pose.arms[i].x; limb.rotation.z = pose.arms[i].z; }
+    else { limb.rotation.x = pose.legs[i - 2].x; limb.rotation.z = 0; limb.scale.y = pose.legs[i - 2].lift; }
+  }
+  if (head) { head.rotation.y = pose.head.yaw; head.rotation.x = pose.head.pitch; head.rotation.z = pose.head.roll; }
+  if (eyes) for (const eye of eyes) { eye.scale.y = pose.eyesY; eye.position.x = pose.eyesX; }
+  if (mouth) mouth.scale.set(pose.mouth.w, pose.mouth.h, .013);
 }

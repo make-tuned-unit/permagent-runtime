@@ -17,11 +17,12 @@ import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
 import { HabitatNameplate } from './HabitatNameplate';
 import { getReduceMotion } from '../../../styles/tokens';
-import { createAnalyserEnergy, createMouthState, sampleMouth, stepMouth } from './agentSpeech';
-import { avatarCue, NO_CUE } from './agentCue';
+import { workReturnDue } from './workReturnGate';
+import { useAgentMotion } from './useAgentMotion';
+import { resetAmbientScheduler } from './agentAmbient';
 import { advanceHabitatAgent, canHabitatWorkReturn, commandHabitatAgent, getHabitatTravel, initializeHabitatAgent } from './habitatMotion';
 import { advanceHabitatSocial, resetHabitatSocial, scheduleHabitatSocialPreparation } from './habitatSocial';
-import { buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
+import { applyPoseToPivots, buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
 let flowerCount = 0;
@@ -73,11 +74,11 @@ export function HeroGardenDecor(){
     })}
   </>;
 }
-function HeroRobot({id,index,state,live,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{id:string;index:number;state:keyof typeof STATE;live:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
+function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
   const {scene}=useGLTF(HERO_KIT_URL,false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
   const pose=useMemo(()=>initializeHabitatAgent(id),[id]);
-  const speech=useRef({mouth:createMouthState(),analyserEnergy:createAnalyserEnergy()});
+  const motion=useAgentMotion(id,index,{selected,hovered,following:following===id,hud:state,live,authError,conversation},ROSTER.length);
   const workReturnAt=useRef(0);
   useEffect(()=>()=>disposeHeroRobot(owned),[owned]);
   useEffect(()=>{setHeroEyeMaterial(owned,id,live,state);
@@ -91,43 +92,16 @@ function HeroRobot({id,index,state,live,selected,hovered,name,conversation,follo
     const travel=getHabitatTravel(id);
     const atDesk=Math.hypot(pose.x-station.position[0],pose.z-station.position[2])<.8;
     if(live&&state==='working'&&!userBusy&&!atDesk&&canHabitatWorkReturn(id)&&travel?.source!=='work'){
-      const now=clock.elapsedTime;
-      if(now-workReturnAt.current>=1){
-        workReturnAt.current=now;
+      if(workReturnDue(workReturnAt,clock.elapsedTime)){
         commandHabitatAgent(id,[...station.position],'Returning to workstation',true,'work');
       }
     }
-    const reduced=getReduceMotion(),working=state==='working'&&live&&!getHabitatTravel(id)?.moving&&Math.hypot(pose.x-station.position[0],pose.z-station.position[2])<.8;
     const seated=conversation&&id==='henry'&&!getHabitatTravel(id)?.moving&&Math.hypot(pose.x-ORCHESTRATOR_TABLE_SEAT[0],pose.z-ORCHESTRATOR_TABLE_SEAT[2])<.25;
-    owned.seatedBody.visible=seated;if(seated){pose.heading=0;host.rotation.y=0;}
-    const engine=id==='henry'?useCommandCenter.getState().voiceEngine:null,speaking=engine?.state==='playing',nowMs=performance.now();
-    // Shape comes from the server's word timings on the playback clock; the PCM's own loudness only scales it.
-    const heard=speaking?sampleMouth(nowMs):null;let energy=heard?.energy??0,shape=heard?.shape??null;
-    if(speaking&&!heard?.active){energy=speech.current.analyserEnergy(engine?.getAnalyser()??null);shape=null;}
-    stepMouth(speech.current.mouth,dt,nowMs,{speaking:speaking&&(!!heard?.active||energy>0),shape,energy});
-    owned.mouth.scale.set(speech.current.mouth.w,speech.current.mouth.h,.013);
-    const cue=conversation&&id==='henry'?avatarCue(engine?.state,clock.elapsedTime,reduced):NO_CUE;
-    const stride=(pose.strideDistance??0)*7.5,wave=Math.sin(stride),t=clock.elapsedTime;
-    owned.limbs.forEach((limb,i)=>{
-      if(!limb)return;limb.visible=!seated;
-      let target=pose.walking?wave*(i%2?-1:1)*(i<2?.31:.38):0,spread=0;
-      if(working&&i<2){
-        const rhythm=reduced?0:Math.sin(t*(station.gesture==='type'?6:station.gesture==='read'?.8:1.6)+i*Math.PI);
-        if(station.gesture==='type'){target=-1.11+rhythm*.045;spread=(i===0?-1:1)*.10;}
-        else if(station.gesture==='read'){target=-.93+rhythm*.025;spread=(i===0?-1:1)*.15;}
-        else if(station.gesture==='tend'){target=-1.04+rhythm*.10;spread=(i===0?-1:1)*.06;}
-        else if(station.gesture==='scan'){target=i===0?-.88+rhythm*.07:-.30;}
-        else {target=-.75+rhythm*.11;spread=(i===0?1:-1)*.15;}
-      }else if(!working&&pose.engaged==='standing'&&i<2){
-        // Ambient greeting / inspect pose — visual only, not daemon work.
-        const rhythm=reduced?0:Math.sin(t*2.4+i*Math.PI);
-        target=-.62+rhythm*.07;spread=(i===0?-1:1)*.12;
-      }
-      const ease=1-Math.exp(-dt*12);limb.rotation.x+=(target-limb.rotation.x)*ease;limb.rotation.z+=(spread-limb.rotation.z)*ease;
-    });
-    if(owned.head){let targetYaw=0,targetPitch=working?.14:0;if((selected||hovered)&&!pose.walking){targetYaw=Math.max(-.6,Math.min(.6,Math.atan2(camera.position.x-pose.x,camera.position.z-pose.z)-pose.heading));const horizontal=Math.hypot(camera.position.x-pose.x,camera.position.z-pose.z);targetPitch=Math.max(-.28,Math.min(.24,Math.atan2(camera.position.y-(pose.y+1.55),horizontal)));}else if(!reduced&&!working)targetYaw=Math.sin(t*.3+index)*.10;owned.head.rotation.y+=(targetYaw+cue.yaw-owned.head.rotation.y)*(1-Math.exp(-dt*4));owned.head.rotation.x+=(targetPitch+cue.pitch-owned.head.rotation.x)*(1-Math.exp(-dt*4));owned.head.rotation.z+=(cue.roll-owned.head.rotation.z)*(1-Math.exp(-dt*4));}
-    if(reduced)owned.eyes.forEach(eye=>eye.scale.y=cue.eyeScaleY);
-    if(!reduced){if(pose.walking)host.position.y+=Math.abs(wave)*.022;else host.position.y+=Math.sin(t*1.0+index)*.006;const blink=Math.sin(t*.72+index*1.37)>.999?.12:1;owned.eyes.forEach(eye=>eye.scale.y=blink*cue.eyeScaleY);}
+    // Simulation-owned heading snap while seated; S3 turns it into a heading target.
+    if(seated){pose.heading=0;host.rotation.y=0;}
+    // Presentation only from here: signals -> state machine -> springs -> pose -> pivots.
+    const out=motion.step({dt,t:clock.elapsedTime,camera:camera.position,sim:pose,travelMoving:!!travel?.moving,atDesk,seated,gesture:station.gesture});
+    applyPoseToPivots(owned,out);
   });
   const proportions=heroProportions(id);
   return <group ref={root} onClick={e=>{e.stopPropagation();onSelect(id);}} onPointerOver={e=>{e.stopPropagation();onHover(id);}} onPointerOut={()=>onHover(null)}>
@@ -146,7 +120,7 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
     // right after World mounted and blocked the first click out (r34 exit stall).
     scheduleHabitatSocialPreparation();
     const release=registerForumActorCollisions(bodies.meshes);
-    return()=>{release();resetHabitatSocial();bodies.geometry.dispose();bodies.material.dispose();};
+    return()=>{release();resetHabitatSocial();resetAmbientScheduler();bodies.geometry.dispose();bodies.material.dispose();};
   },[bodies]);
   // One group scheduler tick before per-agent locomotion (priority -2 < robot frames).
   useFrame((_,dt)=>{
@@ -156,6 +130,6 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 
-  return <group><AgentStateSources/>{ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} onSelect={onSelect} onHover={onHover}/>;})}</group>;
+  return <group><AgentStateSources/>{ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
 }
 export const getHeroPosition=getForumMotion;
