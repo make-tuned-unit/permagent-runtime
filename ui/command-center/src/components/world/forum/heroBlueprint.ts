@@ -1,5 +1,6 @@
 import { BufferGeometry, Box3, Euler, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, Quaternion, Vector3 } from 'three';
 import { stationFor } from './habitatLayout';
+import { AGENT_LOOK, type AgentLookId } from '../shared/agentLook';
 import { cutHeroMouthGeometry, heroNode } from './heroRig';
 
 /**
@@ -16,7 +17,7 @@ export const HERO_PIVOTS: readonly HeroPivot[] = ['root', 'Arm.L', 'Arm.R', 'Hea
 
 export interface HeroIdentity {
   ceramicTint: string;
-  /** Eye colour; null means the agent's station colour. */
+  /** Eye colour override; null means the agent's AGENT_LOOK optic hue. */
   eyeColor: string | null;
   proportions: [number, number, number];
   /** Eye emissive intensity when working and live, and otherwise. */
@@ -30,12 +31,12 @@ export const HERO_IDENTITY: Record<string, Partial<HeroIdentity>> = {
   picker: { ceramicTint: '#e2d4b5', proportions: [1, .95, 1] },
   reader: { proportions: [.94, 1.02, .96] },
   librarian: { proportions: [1, 1.07, 1] },
-  henry: { eyeColor: '#a0dbb9' },
 };
 export function heroIdentity(id: string): HeroIdentity { return { ...BASE_IDENTITY, ...HERO_IDENTITY[id] }; }
 /** A fresh array, as the pre-blueprint heroProportions returned (callers may keep or mutate it). */
 export const heroProportionsOf = (id: string): [number, number, number] => [...heroIdentity(id).proportions];
-export const heroEyeColor = (id: string) => heroIdentity(id).eyeColor ?? stationFor(id).color;
+/** The optic (eye) colour: the agent's `AGENT_LOOK` optic hue on every rig (never its trim/station colour). */
+export const heroEyeColor = (id: string) => heroIdentity(id).eyeColor ?? AGENT_LOOK[id as AgentLookId]?.optic.hue ?? stationFor(id).color;
 export function heroEyeIntensity(id: string, live: boolean, state: string) {
   const { working, rest } = heroIdentity(id).eyeIntensity;
   return live && state === 'working' ? working : rest;

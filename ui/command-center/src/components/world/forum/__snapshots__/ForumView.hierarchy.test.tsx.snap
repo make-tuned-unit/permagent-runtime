@@ -344,7 +344,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -1425,7 +1425,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -2506,7 +2506,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -3587,7 +3587,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -4668,7 +4668,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -5749,7 +5749,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -6830,7 +6830,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -7911,7 +7911,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -8992,7 +8992,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -10075,7 +10075,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -11158,7 +11158,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -12241,7 +12241,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -13324,7 +13324,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -14407,7 +14407,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -15490,7 +15490,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -16573,7 +16573,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -24800,7 +24800,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -25882,7 +25882,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -26964,7 +26964,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -28046,7 +28046,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -29128,7 +29128,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -30210,7 +30210,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -31292,7 +31292,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"
@@ -32374,7 +32374,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
         <section
           aria-label="Agent movement and work"
           class="habitat-agent-dock"
-          style="--identity: #b69963;"
+          style="--identity: #F0E6D0;"
         >
           <div
             class="habitat-agent-heading"

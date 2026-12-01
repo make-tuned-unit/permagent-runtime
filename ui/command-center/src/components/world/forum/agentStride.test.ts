@@ -1,7 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Mesh } from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ROSTER } from '../agents/roster';
 import { createAgentMotion, createSignals, stepAgentMotion, type MotionSignals } from './agentMotionState';
 import { GAIT_DEFAULTS, GAIT_OVERRIDES, LOCOMOTION as K } from './agentMotionTokens';
@@ -12,20 +10,11 @@ import { heroNode } from './heroRig';
 const DT = 1 / 60;
 const GEO: GaitGeometry = { reach: 0.68, legLength: 0.68, hipHalf: 0.125, style: GAIT_DEFAULTS };
 
-async function loadKit() {
-  const bytes = readFileSync(new URL('../../../../public/world/garden-hero/hero-kit-v3b.glb', import.meta.url));
-  const size = bytes.readUInt32LE(12), json = JSON.parse(bytes.subarray(20, 20 + size).toString());
-  for (const mesh of json.meshes) for (const primitive of mesh.primitives) delete primitive.material;
-  const text = Buffer.from(JSON.stringify(json)), padded = Buffer.alloc(Math.ceil(text.length / 4) * 4, 32); text.copy(padded);
-  const bin = bytes.subarray(20 + size), header = Buffer.alloc(20); bytes.copy(header, 0, 0, 12);
-  header.writeUInt32LE(20 + padded.length + bin.length, 8); header.writeUInt32LE(padded.length, 12); header.writeUInt32LE(0x4e4f534a, 16);
-  const fixture = Buffer.concat([header, padded, bin]);
-  return new GLTFLoader().parseAsync(fixture.buffer.slice(fixture.byteOffset, fixture.byteOffset + fixture.byteLength), '');
-}
+import { loadHeroKit } from './heroKitFixture';
 
 describe('measured leg geometry', () => {
   it('reads the leg pivot height and hip half-width from the real kit (Leg.L / Leg.R), scaled by the agent proportions', async () => {
-    const gltf = await loadKit(), robot = heroNode(gltf.scene, 'robot')!;
+    const scene = await loadHeroKit(), robot = heroNode(scene, 'robot')!;
     const limbs = ['Arm.L', 'Arm.R', 'Leg.L', 'Leg.R'].map(n => heroNode(robot, n));
     const geo = measureGaitGeometry(limbs, [1, 1, 1])!;
     expect(geo.legLength).toBeCloseTo(0.68, 6); expect(geo.hipHalf).toBeCloseTo(0.125, 6); expect(geo.reach).toBeCloseTo(0.68, 6);
@@ -35,7 +24,7 @@ describe('measured leg geometry', () => {
     const theta = thetaMax(geo.reach, K.stepM), dip = geo.legLength * (1 - Math.cos(theta));
     expect(theta).toBeCloseTo(0.3128, 3); expect(dip).toBeCloseTo(0.0331, 3);
     expect(measureGaitGeometry([undefined, undefined, undefined, undefined], [1, 1, 1])).toBeNull();
-    gltf.scene.traverse(n => { if (n instanceof Mesh) n.geometry.dispose(); });
+    scene.traverse(n => { if (n instanceof Mesh) n.geometry.dispose(); });
   });
 });
 

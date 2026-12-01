@@ -37,9 +37,6 @@ let latched: WorldRig | null = null;
 /** The flag read once per page load (a storage change must not swap rigs and re-initialise the agents mid-session). */
 export function latchedWorldRig(): WorldRig { return latched ??= getWorldRig(); }
 
-/** A robot's culling bound: a sphere about its waist. Generous for the pivot rig's per-mesh bounds, tight enough that
- * the main pass draws a robot only when part of it can be on screen. */
-export const HERO_BOUND = { centerY: .92, radius: 1.1 };
 /** Margin (m) the pick capsule keeps beyond the robot's rest bounds. */
 const PICK_MARGIN = .02;
 
@@ -77,6 +74,8 @@ interface RigMesh {
   /** Per-agent world matrices, 16 floats each. */
   store: Float32Array;
   triangles: number;
+  /** The geometry's bounding sphere: the main pass culls per part and agent exactly as three culls the pivot rig's meshes. */
+  bound: Sphere;
 }
 
 export interface HeroRigCensus {
@@ -184,7 +183,7 @@ export function assembleHeroRig(blueprint: HeroBlueprint, ids: readonly string[]
     stores.set(partIndex, store);
     const rm: RigMesh = {
       mesh, partIndex, part, limb: !!part && /^(Arm|Leg)/.test(part.pivot), caster: shadowOnly, shadowOnly, tint, emissive, slots: [], scratch: [], main: 0, total: 0,
-      store, triangles: tris(geometry),
+      store, triangles: tris(geometry), bound: (geometry.boundingSphere ?? geometry.computeBoundingSphere() ?? geometry.boundingSphere)!,
     };
     if (shadowOnly) {
       mesh.userData.dynamicInstances = true; mesh.userData.shadowCount = 0;
@@ -217,7 +216,7 @@ export function assembleHeroRig(blueprint: HeroBlueprint, ids: readonly string[]
     wardrobe.meshes++; wardrobe.triangles += tris(o.geometry); if (o.castShadow) wardrobe.casters++;
   });
 
-  const seated = new Array<boolean>(n).fill(false), centre = ids.map(() => new Vector3()), radius = identities.map(i => HERO_BOUND.radius * Math.max(...i.proportions));
+  const seated = new Array<boolean>(n).fill(false);
   const pivotMatrix = {} as Record<HeroPivot, Matrix4>;
   for (const p of Object.keys(blueprint.pivots) as HeroPivot[]) pivotMatrix[p] = new Matrix4();
   const pivotNames = Object.keys(pivotMatrix) as HeroPivot[];
@@ -243,7 +242,6 @@ export function assembleHeroRig(blueprint: HeroBlueprint, ids: readonly string[]
       else pivotMatrix[name].multiplyMatrices(_base, pivotOf(pose, name, _piv));
     }
     seated[index] = pose.seated;
-    centre[index].set(sim.x, sim.y + HERO_BOUND.centerY, sim.z);
     for (const rm of rigMeshes) {
       if (rm.shadowOnly) continue; // shares its twin's store
       if (!rm.part) {
@@ -270,15 +268,21 @@ export function assembleHeroRig(blueprint: HeroBlueprint, ids: readonly string[]
     for (const rm of rigMeshes) if (rm.emissive) fillIdentity(rm);
   };
 
-  const view: number[] = [];
+  /** three's own per-mesh test: the geometry's bounding sphere under the instance matrix (radius by the largest axis scale). */
+  const partInView = (frustum: Frustum, rm: RigMesh, agent: number) => {
+    const e = rm.store, o = agent * 16, c = rm.bound.center;
+    const sx = e[o] * e[o] + e[o + 1] * e[o + 1] + e[o + 2] * e[o + 2], sy = e[o + 4] * e[o + 4] + e[o + 5] * e[o + 5] + e[o + 6] * e[o + 6], sz = e[o + 8] * e[o + 8] + e[o + 9] * e[o + 9] + e[o + 10] * e[o + 10];
+    _sphere.center.set(e[o] * c.x + e[o + 4] * c.y + e[o + 8] * c.z + e[o + 12], e[o + 1] * c.x + e[o + 5] * c.y + e[o + 9] * c.z + e[o + 13], e[o + 2] * c.x + e[o + 6] * c.y + e[o + 10] * c.z + e[o + 14]);
+    _sphere.radius = rm.bound.radius * Math.sqrt(Math.max(sx, sy, sz));
+    return frustum.intersectsSphere(_sphere);
+  };
   const commit: HeroRig['commit'] = frustum => {
-    view.length = 0;
-    for (let i = 0; i < n; i++) if (frustum.intersectsSphere(_sphere.set(centre[i], radius[i]))) view.push(i);
     for (const rm of rigMeshes) {
-      // Main meshes: the agents in view. Shadow twins: every agent, in roster order, so panning never reorders slots.
+      // Main meshes: the agents whose part is in view (per part, as the pivot rig is culled). Shadow twins: every agent, in
+      // roster order, so panning never reorders slots.
       const next = rm.scratch; next.length = 0;
       if (rm.shadowOnly) { for (let i = 0; i < n; i++) if (!(rm.limb && seated[i])) next.push(i); }
-      else for (let k = 0; k < view.length; k++) if (!(rm.limb && seated[view[k]])) next.push(view[k]);
+      else for (let i = 0; i < n; i++) if (!(rm.limb && seated[i]) && partInView(frustum, rm, i)) next.push(i);
       let reordered = next.length !== rm.slots.length;
       for (let k = 0; !reordered && k < next.length; k++) if (next[k] !== rm.slots[k]) reordered = true;
       if (reordered) { rm.scratch = rm.slots; rm.slots = next; }

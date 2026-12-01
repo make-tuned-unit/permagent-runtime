@@ -4,7 +4,10 @@ import { HABITAT_SUN_DIR } from './habitatVista';
 import { syncAgentStates } from './HeroRigInstancedMount';
 import { ShadowDirtyTracker } from './shadowGovernor';
 import { buildHeroBlueprint, heroEyeColor, heroEyeIntensity, heroIdentity, heroProportionsOf, type HeroBlueprint } from './heroBlueprint';
-import { applyPoseToPivots, assembleHeroRobot, disposeHeroRobot, sharedRobotMaterialCount } from './heroRobot';
+import { applyPoseToPivots, assembleHeroRobot, disposeHeroRobot, setHeroEyeMaterial, sharedRobotMaterialCount } from './heroRobot';
+import { createAgentMotion, createSignals, stepAgentMotion } from './agentMotionState';
+import { gaitGeometryFor, gaitGeometryFromPivots } from './heroAgentController';
+import { AGENT_LOOK } from '../shared/agentLook';
 import { assembleHeroRig, getWorldRig, heroFrustum, patchInstancedEyes, type HeroRig } from './heroRigInstanced';
 import { createAgentPose, type AgentPose } from './agentPose';
 import { loadHeroKit } from './heroKitFixture';
@@ -175,6 +178,92 @@ describe('instanced rig: structure', () => {
   });
 });
 
+describe('instanced rig: S3 locomotion parity (walk, turn, seat, presented root)', () => {
+  it('matches the pivot rig world matrices frame by frame through a walk, a stepped turn and a seat', () => {
+    const ids = ['strix', 'reader', 'henry'] as const;
+    const rig = assembleHeroRig(blueprint, ids), world = new Group(), hosts = ids.map(() => new Group());
+    ids.forEach((_, i) => hosts[i].add(rig.anchors[i].root, rig.anchors[i].head)); world.add(rig.group, ...hosts);
+    const pivots = ids.map(id => ({ id, ...(() => { const r = assembleHeroRobot(kit, id), h = new Group(), sc = new Group(); sc.scale.set(...heroIdentity(id).proportions); sc.add(r.object); h.add(sc); return { robot: r, host: h }; })() }));
+    const motions = ids.map(() => createAgentMotion()), signals = ids.map(() => createSignals());
+    const gaits = ids.map(id => gaitGeometryFromPivots(id, blueprint.pivots));
+    gaits.forEach(g => expect(g).not.toBeNull());
+    const dt = 1 / 60; let worst = 0, sawLift = false, sawTurnOffset = false, sawSeat = false;
+    for (let f = 0; f < 420; f++) {
+      const t = f * dt;
+      ids.forEach((id, i) => {
+        const s = signals[i], g = gaits[i]!;
+        s.t = t; s.gait.geo = g; s.gait.stepM = .42; s.gait.nEnd = 40;
+        const walking = f < 150, turning = f >= 150 && f < 300;
+        s.moving = walking; s.seated = f >= 330 && id === 'henry';
+        s.sim.x = walking ? f * .02 + i : 150 * .02 + i; s.sim.y = 0; s.sim.z = i * 2;
+        s.sim.heading = turning ? .6 + (f - 150) * .01 : walking ? .6 : f >= 300 ? 2.1 : .6;
+        s.gait.u = walking ? f * .02 / .42 : 0;
+        s.turnGoal = turning ? 2.1 : null;
+        const out = stepAgentMotion(motions[i], s, dt);
+        if (out.legs[0].lift < .999) sawLift = true;
+        if (Math.abs(out.root.yaw - s.sim.heading) > 1e-3 || Math.abs(out.root.x - s.sim.x) > 1e-3) sawTurnOffset = true;
+        if (out.seated) sawSeat = true;
+        // the pivot rig: host takes the presented root on the simulation's y, then the pose goes on the pivots
+        const { robot, host } = pivots[i];
+        host.position.set(out.root.x, s.sim.y, out.root.z); host.rotation.y = out.root.yaw;
+        applyPoseToPivots(robot, out); host.updateMatrixWorld(true);
+        rig.write(i, { x: out.root.x, y: s.sim.y, z: out.root.z, heading: out.root.yaw }, out);
+        hosts[i].position.set(out.root.x, s.sim.y, out.root.z); hosts[i].rotation.y = out.root.yaw;
+      });
+      rig.commit(everything()); world.updateMatrixWorld(true);
+      ids.forEach((id, i) => {
+        const { robot } = pivots[i];
+        robot.object.traverse(o => {
+          if (!(o instanceof Mesh)) return;
+          for (let n: Object3D | null = o; n; n = n.parent) if (n === robot.wardrobe.body || n === robot.wardrobe.headwear || n === robot.seatedBody || n === robot.mouth) return;
+          const mesh = rig.meshes.find(m => m.name === `Hero rig ${o.userData.name ?? o.name}`)!;
+          if (mesh.count < ids.length) return; // seated limbs dropped out of their meshes
+          const d = maxDiff(slotMatrix(mesh, i), o.matrixWorld); worst = Math.max(worst, d); expect(d, `${id} f${f} ${o.name}`).toBeLessThan(1e-5);
+        });
+        const d = maxDiff(slotMatrix(rig.meshes.find(m => m.name === 'Hero rig mouth')!, i), robot.mouth.matrixWorld); expect(d).toBeLessThan(1e-5);
+        expect(maxDiff(rig.anchors[i].root.children[0].matrixWorld, robot.wardrobe.body.matrixWorld)).toBeLessThan(1e-5);
+        expect(maxDiff(rig.anchors[i].head.children[0].matrixWorld, robot.wardrobe.headwear.matrixWorld)).toBeLessThan(1e-5);
+      });
+    }
+    // the sequence really exercised the S3 pose fields: swing-leg lift, a presented root off the simulation's, a seat
+    expect(sawLift).toBe(true); expect(sawTurnOffset).toBe(true); expect(sawSeat).toBe(true);
+    world.removeFromParent(); rig.dispose(); pivots.forEach(p => disposeHeroRobot(p.robot));
+  });
+});
+
+describe('gait geometry on both rigs', () => {
+  it('measured from the blueprint pivots equals the pivot rig\'s limb measurement, for every agent', () => {
+    for (const id of ['henry', 'strix', 'librarian', 'picker']) {
+      const robot = assembleHeroRobot(kit, id);
+      expect(gaitGeometryFromPivots(id, blueprint.pivots)).toEqual(gaitGeometryFor(id, robot.limbs));
+      disposeHeroRobot(robot);
+    }
+  });
+});
+
+describe('optic colour (C1): eyes take AGENT_LOOK optic hue on both rigs', () => {
+  it("Strix's eye colour is its optic hue, not its trim; Henry's follows the table too", () => {
+    expect(AGENT_LOOK.strix.optic.hue).not.toBe(AGENT_LOOK.strix.trim);
+    for (const id of ['strix', 'henry', 'reader'] as const) {
+      const hue = new Color(AGENT_LOOK[id].optic.hue), trim = new Color(AGENT_LOOK[id].trim);
+      expect(heroEyeColor(id)).toBe(AGENT_LOOK[id].optic.hue);
+      // pivot path
+      const robot = assembleHeroRobot(kit, id); setHeroEyeMaterial(robot, id, true, 'working');
+      const eyes = robot.materials.find(m => m.name.startsWith('Eyes')) as MeshPhysicalMaterial;
+      expect(eyes.color.getHexString()).toBe(hue.getHexString()); expect(eyes.emissive.getHexString()).toBe(hue.getHexString());
+      if (id === 'strix') expect(eyes.emissive.getHexString()).not.toBe(trim.getHexString());
+      disposeHeroRobot(robot);
+    }
+    // instanced path: instance colour and per-instance emissive
+    const rig = assembleHeroRig(blueprint, ['strix', 'henry']); rig.write(0, sims[0], createAgentPose()); rig.write(1, sims[1], createAgentPose()); rig.commit(everything());
+    const eyes = rig.meshes.find(m => m.name === 'Hero rig Head_Eyes • jade phosphor')!, c = new Color(), a = eyes.geometry.getAttribute('aEmissive').array as Float32Array;
+    eyes.getColorAt(0, c); expect(c.getHexString()).toBe(new Color(AGENT_LOOK.strix.optic.hue).getHexString());
+    expect(a[0]).toBeCloseTo(new Color(AGENT_LOOK.strix.optic.hue).r * .6, 6);
+    eyes.getColorAt(1, c); expect(c.getHexString()).toBe(new Color(AGENT_LOOK.henry.optic.hue).getHexString());
+    rig.dispose();
+  });
+});
+
 describe('instanced rig: culling and shadows', () => {
   const camera = () => { const c = new PerspectiveCamera(50, 1, .1, 200); c.position.set(0, 1.5, 10); c.lookAt(0, 1, 0); c.updateMatrixWorld(); return c; };
   const place = (rig: HeroRig, xs: number[]) => IDS.forEach((_, i) => rig.write(i, { x: xs[i], y: 0, z: 0, heading: 0 }, createAgentPose()));
@@ -193,6 +282,32 @@ describe('instanced rig: culling and shadows', () => {
     const full = assembleHeroRig(blueprint, IDS); place(full, xs.map((_, i) => i * .5 - 1)); full.commit(heroFrustum(camera()));
     expect(census.mainTriangles).toBeCloseTo(full.census().mainTriangles / 2, 0);
     rig.dispose(); full.dispose();
+  });
+
+  it('main-pass triangles and calls equal the pivot rig\'s per-mesh culling, including robots only partly in view', () => {
+    // a close camera: robots are cut by the frame, so some parts are in view and others are not
+    const close = new PerspectiveCamera(60, 1.6, .1, 200); close.position.set(0, 1.4, 2.2); close.lookAt(0, 1.0, 0); close.updateMatrixWorld();
+    const frustum = heroFrustum(close);
+    const poses = IDS.map((_, i) => poseFor(i + 40)), rig = assembleHeroRig(blueprint, IDS);
+    const at = IDS.map((_, i) => ({ x: (i - 2.5) * .75, y: 0, z: (i % 2) * -.6, heading: i * .4 }));
+    IDS.forEach((_, i) => rig.write(i, at[i], poses[i])); rig.commit(frustum);
+    let calls = 0, tris = 0;
+    IDS.forEach((id, i) => {
+      const { robot } = (() => { const r = assembleHeroRobot(kit, id), h = new Group(), sc = new Group(); sc.scale.set(...heroIdentity(id).proportions); sc.add(r.object); h.add(sc); h.position.set(at[i].x, at[i].y, at[i].z); h.rotation.y = at[i].heading; applyPoseToPivots(r, poses[i]); h.updateMatrixWorld(true); return { robot: r }; })();
+      const skip = new Set<Object3D>([robot.wardrobe.body, robot.wardrobe.headwear, robot.seatedBody]);
+      robot.object.traverse(o => {
+        if (!(o instanceof Mesh)) return;
+        for (let n: Object3D | null = o; n; n = n.parent) if (skip.has(n)) return;
+        if (!o.visible || !frustum.intersectsObject(o)) return;
+        calls++; const g = o.geometry; tris += (g.index?.count ?? g.getAttribute('position').count) / 3;
+      });
+      disposeHeroRobot(robot);
+    });
+    const c = rig.census();
+    expect(rig.meshes.some(m => !m.name.includes('shadow') && m.count > 0 && m.count < IDS.length)).toBe(true); // really partial
+    expect(c.mainTriangles).toBe(tris); // instance counts add up to the same drawn meshes
+    expect(rig.meshes.filter(m => !m.name.includes('shadow')).reduce((t, m) => t + m.count, 0)).toBe(calls);
+    rig.dispose();
   });
 
   it('the shadow set is every robot, whatever the view: casters draw all slots in the shadow pass and none in the main pass', () => {
