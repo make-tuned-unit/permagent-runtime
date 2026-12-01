@@ -13,7 +13,7 @@ import { useCommandCenter } from '../../../lib/store';
 import { getReduceMotion } from '../../../styles/tokens';
 import { avatarCue, NO_CUE } from './agentCue';
 import { sampleAccents } from './agentAccents';
-import { getAmbientScheduler, getWorldAmbient, type AmbientContext } from './agentAmbient';
+import { getAmbientScheduler, getWorldAmbientCached, type AmbientContext } from './agentAmbient';
 import { createAgentMotion, createSignals, requestReseed, stepAgentMotion, type Gesture, type VoiceSignal } from './agentMotionState';
 import type { AgentPose } from './agentPose';
 import { createAnalyserEnergy, createMouthState, sampleMouth, stepMouth } from './agentSpeech';
@@ -48,12 +48,6 @@ function reducedAt(t: number): boolean {
   if (t !== reducedT) { reducedT = t; reducedValue = getReduceMotion(); }
   return reducedValue;
 }
-let ambientT = NaN, ambientValue = true;
-function ambientOn(t: number): boolean {
-  if (t !== ambientT) { ambientT = t; ambientValue = getWorldAmbient() === 'calm'; }
-  return ambientValue;
-}
-
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const VOICE: Record<string, VoiceSignal> = { recording: 'recording', processing: 'processing', playing: 'playing' };
 
@@ -100,7 +94,7 @@ export function createAgentMotionDriver(id: string, index: number, props: { curr
       s.cue = cued ? avatarCue(cued.state, f.t, reduced) : NO_CUE;
       if (accenting && !reduced) sampleAccents(nowMs, s.accent); else { s.accent.left = 0; s.accent.right = 0; s.accent.pitch = 0; }
       // Ambient: blink, glance, work bursts, breath. Frozen under Reduce Motion or when switched off.
-      ctx.enabled = !reduced && ambientOn(f.t); s.ambientOn = ctx.enabled; ctx.agentCount = rosterSize; ctx.working = s.atDeskWorking; ctx.continuous = p.selected || p.following;
+      ctx.enabled = !reduced && getWorldAmbientCached() === 'calm'; s.ambientOn = ctx.enabled; ctx.agentCount = rosterSize; ctx.working = s.atDeskWorking; ctx.continuous = p.selected || p.following;
       ctx.cameraDistance = Math.hypot(f.camera.x - f.sim.x, f.camera.y - f.sim.y, f.camera.z - f.sim.z);
       ctx.glanceEligible = !attended && !s.atDeskWorking && !f.seated && heardVoice === 'idle' && !f.sim.walking;
       getAmbientScheduler().sample(index, f.t, ctx, s.ambient);
