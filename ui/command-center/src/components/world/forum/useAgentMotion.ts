@@ -16,6 +16,7 @@ import { sampleAccents } from './agentAccents';
 import { getAmbientScheduler, getWorldAmbientCached, type AmbientContext } from './agentAmbient';
 import { createAgentMotion, createSignals, requestReseed, stepAgentMotion, type Gesture, type VoiceSignal } from './agentMotionState';
 import type { AgentPose } from './agentPose';
+import type { GaitGeometry, LocoState } from './agentStride';
 import { createAnalyserEnergy, createMouthState, sampleMouth, stepMouth } from './agentSpeech';
 
 export interface MotionProps {
@@ -40,6 +41,10 @@ export interface MotionFrame {
   atDesk: boolean;
   seated: boolean;
   gesture: Gesture;
+  /** Leg geometry measured from the kit (agentStride.measureGaitGeometry). Null: the legs stay at rest. */
+  gait?: GaitGeometry | null;
+  /** The simulation's locomotion state for this agent (stride phase, turn goal, anticipation). */
+  loco?: Pick<LocoState, 'u' | 'stepM' | 'nEnd' | 'striding' | 'anticipating' | 'turnGoal' | 'headingTarget'>;
 }
 
 let reducedT = NaN, reducedValue = false;
@@ -80,12 +85,13 @@ export function createAgentMotionDriver(id: string, index: number, props: { curr
       // Real signals.
       s.t = f.t; s.reduced = reduced; s.attention = p.selected ? 'selected' : p.hovered ? 'hover' : 'none'; s.voice = voice;
       s.live = p.live; s.authError = p.authError; s.workIntent = p.hud === 'working' && p.live; s.hudError = p.hud === 'error';
-      s.atDeskWorking = s.workIntent && !f.travelMoving && f.atDesk; s.moving = f.sim.walking; s.stride = (f.sim.strideDistance ?? 0) * 7.5;
+      s.atDeskWorking = s.workIntent && !f.travelMoving && f.atDesk; s.moving = f.loco ? f.loco.striding : f.sim.walking; s.gait.geo = f.gait ?? null; s.gait.u = f.loco?.u ?? 0; s.gait.stepM = f.loco?.stepM ?? 0; s.gait.nEnd = f.loco?.nEnd ?? 0;
+      s.anticipating = f.loco?.anticipating ?? false; s.turnGoal = f.loco?.turnGoal ?? f.loco?.headingTarget ?? null;
       s.engagedStanding = !s.atDeskWorking && f.sim.engaged === 'standing'; s.seated = f.seated; s.gesture = f.gesture;
       s.terminal = null; // No confirmed terminal-event source exists yet: doneNod stays off (design 2.2).
       s.sim.x = f.sim.x; s.sim.y = f.sim.y; s.sim.z = f.sim.z; s.sim.heading = f.sim.heading;
       // Look-at: the camera, clamped to today's limits, while not walking.
-      s.looking = attended && !f.sim.walking;
+      s.looking = attended && !s.moving;
       if (s.looking) {
         const dx = f.camera.x - f.sim.x, dz = f.camera.z - f.sim.z;
         s.lookYaw = clamp(Math.atan2(dx, dz) - f.sim.heading, -.6, .6);

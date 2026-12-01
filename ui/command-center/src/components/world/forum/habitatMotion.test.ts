@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Mesh, Vector3 } from 'three';
 import { advanceHabitatAgent, commandHabitatAgent, findHabitatPath, getHabitatTravel, initializeHabitatAgent } from './habitatMotion';
 import { getForumMotion } from './ForumInhabitants';
-import { HABITAT_STATIONS, HABITAT_START, ORCHESTRATOR_TABLE_SEAT, habitatCollisionSource, habitatElevation, habitatWalkable, type Point3 } from './habitatLayout';
+import { HABITAT_STATIONS, HABITAT_START, ORCHESTRATOR_TABLE_SEAT, stationFor, habitatCollisionSource, habitatElevation, habitatWalkable, type Point3 } from './habitatLayout';
 import { attemptWalk, registerForumCollision } from './walkCollision';
 
 describe('inhabited garden paths',()=>{
@@ -32,13 +32,15 @@ describe('inhabited garden paths',()=>{
       HABITAT_STATIONS.forEach(s=>initializeHabitatAgent(s.id));
       const destination:Point3=[2,3.4,-23];
       expect(commandHabitatAgent('henry',destination)).toBe(true);
+      const route=getHabitatTravel('henry')!,pathLength=(()=>{let r=0,x=getForumMotion('henry')!.x,z=getForumMotion('henry')!.z;for(const p of route.path){r+=Math.hypot(p[0]-x,p[2]-z);x=p[0];z=p[2];}return r;})(),plannedStops=route.stops.size;
       if(movesIntoRoute){
         const lead=getForumMotion('henry')!,target=getHabitatTravel('henry')!.path.find(p=>Math.hypot(p[0]-lead.x,p[2]-lead.z)>2)!;
         const distance=Math.hypot(target[0]-lead.x,target[2]-lead.z),council=getForumMotion('council')!;
         council.x=lead.x+(target[0]-lead.x)/distance*1.2;council.z=lead.z+(target[2]-lead.z)/distance*1.2;
         council.y=habitatElevation(council.x,council.z);
       }
-      for(let frame=0;frame<2400&&getHabitatTravel('henry')?.moving;frame++){
+      let frames=0;
+      for(let frame=0;frame<2400&&getHabitatTravel('henry')?.moving;frame++){frames++;
         advanceHabitatAgent('henry',.05);
         const lead=getForumMotion('henry')!;
         for(const s of HABITAT_STATIONS.filter(s=>s.id!=='henry')){
@@ -47,6 +49,9 @@ describe('inhabited garden paths',()=>{
         }
       }
       expect(getHabitatTravel('henry')?.label).toBe('Arrived');
+      // Arrival-time bound (design 6): the route at pace, plus the anticipate hold, ramp, deceleration and the arcs' slowdown. A stop at a corner would add seconds and fail this.
+      const seconds=frames*.05,ideal=pathLength/stationFor('henry').pace;
+      expect(seconds).toBeGreaterThanOrEqual(ideal);expect(seconds).toBeLessThanOrEqual(ideal*1.12+1.2+plannedStops*2.2+(movesIntoRoute?4:0));
       if(movesIntoRoute)expect(getHabitatTravel('henry')!.replans).toBeGreaterThan(0);
       const lead=getForumMotion('henry')!;
       expect(Math.hypot(lead.x-destination[0],lead.z-destination[2])).toBeLessThan(.08);

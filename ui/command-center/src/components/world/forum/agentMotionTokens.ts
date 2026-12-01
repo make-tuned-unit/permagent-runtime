@@ -56,8 +56,8 @@ export type BeatKind = keyof typeof BEAT_MS;
  * What each beat adds to the spring TARGETS at the top of its bump (the
  * envelope is sin(pi * progress), so it can never pop). `dip` is metres down,
  * the rest radians. `blink` closes the eyes once.
- * anticipate, plant and settle belong to S3: the simulation must hold speed
- * at 0 for the anticipation, so the state machine never emits them in S2.
+ * anticipate, plant and settle belong to S3: the simulation holds speed at 0
+ * for the anticipation, and the plant lands on arrival.
  */
 export const BEAT_AMPLITUDE: Record<BeatKind, { lean?: number; dip?: number; pitch?: number; armX?: number; blink?: boolean }> = {
   anticipate: { lean: -0.05, armX: -0.12, dip: 0.008 },
@@ -69,8 +69,71 @@ export const BEAT_AMPLITUDE: Record<BeatKind, { lean?: number; dip?: number; pit
   sitDip: { dip: 0.025 },
   doneNod: { pitch: 0.08 },
 };
-/** Beats the S2 state machine may emit. */
-export const S2_BEATS: readonly BeatKind[] = ['gather', 'release', 'ack', 'sitDip', 'doneNod'];
+/** Beats the state machine may emit (S3 adds the locomotion trio). */
+export const ACTIVE_BEATS: readonly BeatKind[] = ['gather', 'release', 'ack', 'sitDip', 'doneNod', 'anticipate', 'plant', 'settle'];
+
+/**
+ * Locomotion (design 2.5). Distances in metres, angles in radians, rates per second.
+ * The stride and the speed envelope live here so that no component or simulation file carries a literal.
+ */
+export const LOCOMOTION = {
+  /** One step (feet together to feet together): today's 7.5 rad/m sine gives pi / 7.5 m. */
+  stepM: Math.PI / 7.5,
+  /** The stride length may be warped by this fraction so the last step lands feet together. */
+  planWarp: 0.25,
+  /** Fraction of the two-step cycle spent in double support (both feet planted). */
+  doubleSupport: 0.05,
+  /** Arm counter-swing relative to the same-side leg (today's arm / leg ratio, 0.31 / 0.38). */
+  armRatio: 0.82,
+  /** y-scale of the swing leg at mid-swing (telescoping clearance). */
+  swingLift: 0.96,
+  /** The simulation holds speed at 0 for the anticipate beat. */
+  anticipateS: BEAT_MS.anticipate / 1000,
+  /** Time to reach full pace from rest. */
+  rampS: BEAT_MS.plant / 1000,
+  /** Deceleration runs over the last stretch of the route. */
+  decelM: 0.35,
+  /** Never slower than this fraction of pace, so the arrival radius is always reached. */
+  speedFloor: 0.12,
+  /** Arrival radius of a waypoint (today's .075). */
+  arriveM: 0.075,
+  /** Beyond this yaw error the agent turns on the spot before translating. */
+  turnInPlaceRad: 1.0,
+  /** Turn-in-place rate cap. */
+  turnRate: 2.4,
+  /** Yaw easing while translating (today's rate). */
+  walkEaseRate: 9,
+  /** Presented turns are made of steps of at most this angle. */
+  turnStepMaxRad: 0.6,
+  turnStepS: WORLD_DURATION.turnStep / 1000,
+  /** Leg x of the stepping foot during a turn step. */
+  turnLegX: 0.1,
+  /** Below this yaw error a turn is finished (also the seat gate). */
+  turnEps: 0.01,
+  /** A user Stop completes the stride only if the next feet-together is no further than this many steps. */
+  brakeMaxSteps: 1,
+  brakeMinM: 0.01,
+  /** Remaining-route jump (m) that counts as a replan. */
+  replanJumpM: 0.02,
+  /** The last step of a route may be this long or short (x the base step); earlier steps stay within planWarp. */
+  lastStepMin: 0.2,
+  lastStepMax: 1.5,
+  /** The swing bump fades in over the first and out over the last this many steps, so the foot is grounded at both ends. */
+  liftFadeSteps: 0.5,
+  /** A block shorter than this keeps the stride phase (the legs wait mid-stride). */
+  blockGraceS: 0.25,
+  /** Route corners above this turn are filleted with an arc (smaller ones are walked through). */
+  filletMinRad: 0.2,
+  /** Preferred and minimum fillet radius (m). The radius shrinks until the arc is walkable. */
+  cornerRadiusM: 0.9,
+  cornerMinRadiusM: 0.3,
+  /** Maximum turn per arc chord (rad). */
+  arcChordRad: 0.3,
+  /** Lateral acceleration (m/s^2) that caps the speed through an arc: v = sqrt(a r). */
+  lateralAccel: 1.5,
+  /** Deceleration (m/s^2) used to slow ahead of an arc. */
+  curveDecel: 2,
+} as const;
 
 /** Speech accents (design 2.6). */
 export const ACCENT = {
@@ -132,3 +195,33 @@ export const AMBIENT = {
   breathM: 0.01,
   breathHz: 0.25,
 } as const;
+
+/**
+ * Per-agent gait style. Every field is a RATIO on the shared locomotion tokens, never an absolute length: stride
+ * length still derives from the measured leg (design 2.5, 8). `gaitFor(id)` (agentStride.ts) merges an override over
+ * GAIT_DEFAULTS. The overrides are empty until the character redesign supplies them.
+ */
+export interface GaitStyle {
+  /** Step length relative to LOCOMOTION.stepM. */
+  strideScale: number;
+  /** Pace multiplier (steps per second follows from pace / stride). */
+  cadence: number;
+  /** Largest turn step relative to LOCOMOTION.turnStepMaxRad. */
+  turnStepScale: number;
+  /** Compass-gait hip dip relative to the physical dip. */
+  hipDipScale: number;
+  /** Arm counter-swing relative to the same-side leg. */
+  armSwingRatio: number;
+  /** y-scale of the swing leg at mid-swing. */
+  swingLift: number;
+}
+export const GAIT_DEFAULTS: GaitStyle = {
+  strideScale: 1,
+  cadence: 1,
+  turnStepScale: 1,
+  /** 0.85 of the physical compass dip: about 2.8 cm at the measured leg, the design's intent (review 2026-12-01). */
+  hipDipScale: 0.85,
+  armSwingRatio: LOCOMOTION.armRatio,
+  swingLift: LOCOMOTION.swingLift,
+};
+export const GAIT_OVERRIDES: Record<string, Partial<GaitStyle>> = {};
