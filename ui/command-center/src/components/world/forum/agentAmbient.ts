@@ -18,8 +18,7 @@ import { AMBIENT } from './agentMotionTokens';
 export type WorldAmbient = 'calm' | 'off';
 const STORAGE_KEY = 'permagent.world.ambient';
 
-/** The ambient switch: `?worldAmbient=off|calm`, then localStorage, default calm. */
-export function getWorldAmbient(): WorldAmbient {
+function readWorldAmbient(): WorldAmbient {
   try {
     const q = new URLSearchParams(window.location.search).get('worldAmbient');
     if (q === 'off' || q === 'calm') return q;
@@ -27,6 +26,28 @@ export function getWorldAmbient(): WorldAmbient {
     if (s === 'off' || s === 'calm') return s;
   } catch { /* storage unavailable */ }
   return 'calm';
+}
+
+/** The ambient switch, uncached: `?worldAmbient=off|calm`, then localStorage, default calm. */
+export function getWorldAmbient(): WorldAmbient { return readWorldAmbient(); }
+
+let cachedAmbient: WorldAmbient = 'calm', cachedSearch: string | null = null, ambientDirty = true, listening = false;
+/** Drop the cached switch value (a same-tab write does not fire `storage`; tests and a future settings toggle call this). */
+export function invalidateWorldAmbient(): void { ambientDirty = true; }
+function currentSearch(): string { try { return window.location.search; } catch { return ''; } }
+
+/**
+ * The ambient switch for per-frame callers. It re-reads URL and localStorage only when the query string changed, a
+ * `storage` event arrived (another tab), or `invalidateWorldAmbient()` was called, not every frame.
+ */
+export function getWorldAmbientCached(): WorldAmbient {
+  if (!listening && typeof window !== 'undefined') {
+    listening = true;
+    try { window.addEventListener('storage', e => { if (e.key === null || e.key === STORAGE_KEY) ambientDirty = true; }); } catch { /* no window */ }
+  }
+  const search = currentSearch();
+  if (ambientDirty || search !== cachedSearch) { cachedSearch = search; ambientDirty = false; cachedAmbient = readWorldAmbient(); }
+  return cachedAmbient;
 }
 
 /** Deterministic hash to [0, 1). */
@@ -181,4 +202,4 @@ export class AmbientScheduler {
 
 let shared: AmbientScheduler | null = null;
 export function getAmbientScheduler(): AmbientScheduler { return shared ?? (shared = new AmbientScheduler(1)); }
-export function resetAmbientScheduler(): void { shared = null; }
+export function resetAmbientScheduler(): void { shared = null; invalidateWorldAmbient(); }

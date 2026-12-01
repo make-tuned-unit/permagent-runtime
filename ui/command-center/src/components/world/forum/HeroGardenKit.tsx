@@ -16,12 +16,12 @@ import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { GardenFerns } from './GardenFerns';
 import type { GardenDecorPlacement } from './gardenLayout';
 import { HabitatNameplate } from './HabitatNameplate';
-import { getReduceMotion } from '../../../styles/tokens';
 import { workReturnDue } from './workReturnGate';
 import { useAgentMotion } from './useAgentMotion';
 import { resetAmbientScheduler } from './agentAmbient';
 import { advanceHabitatAgent, canHabitatWorkReturn, commandHabitatAgent, getHabitatTravel, initializeHabitatAgent } from './habitatMotion';
-import { advanceHabitatSocial, resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
+import { tickWorldSocial } from './worldSocialTick';
+import { resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { latchedWorldRig } from './heroRigInstanced';
 import { HeroRigInstanced } from './HeroRigInstancedMount';
 import { applyPoseToPivots, buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
@@ -131,7 +131,7 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
     const liveWorking=new Set<string>();
     for(const state of states){if(!authError&&state.source==='daemon'&&state.hudState==='working')liveWorking.add(state.id);}
     const voice=useCommandCenter.getState().voiceEngine;
-    advanceHabitatSocial({dt,active:socialActive,reducedMotion:getReduceMotion(),conversation,liveWorking,following,directing,camera,voiceBusy:!!voice&&['recording','processing','playing'].includes(voice.state)});
+    tickWorldSocial({dt,active:socialActive,conversation,liveWorking,following,directing,camera,voiceBusy:!!voice&&['recording','processing','playing'].includes(voice.state)});
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 

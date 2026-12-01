@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { AmbientScheduler, hashUnit, NEUTRAL_AMBIENT, type AmbientContext, type AmbientSample } from './agentAmbient';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AmbientScheduler, getWorldAmbientCached, hashUnit, invalidateWorldAmbient, NEUTRAL_AMBIENT, type AmbientContext, type AmbientSample } from './agentAmbient';
 import { AMBIENT } from './agentMotionTokens';
 import { SHADOW_MOTION } from './shadowGovernor';
 import { createAgentMotion, createSignals, stepAgentMotion } from './agentMotionState';
@@ -188,5 +189,24 @@ describe('work bursts against the shadow governor (simulation)', () => {
     expect(one).toBeGreaterThan(0); expect(three).toBeLessThanOrEqual(one * 1.25);
     // Bounded by the 15 Hz micro rate over the shared window duty, never the multiplied per-agent cost.
     expect(three).toBeLessThan(15 * 1.5 / 8);
+  });
+});
+
+describe('cached ambient switch', () => {
+  afterEach(() => { localStorage.removeItem('permagent.world.ambient'); window.history.replaceState(null, '', '/'); invalidateWorldAmbient(); vi.restoreAllMocks(); });
+  it('does not touch storage every frame, and refreshes on a storage event, an invalidate and a URL change', () => {
+    localStorage.removeItem('permagent.world.ambient'); invalidateWorldAmbient();
+    const get = vi.spyOn(Storage.prototype, 'getItem');
+    expect(getWorldAmbientCached()).toBe('calm');
+    for (let i = 0; i < 100; i++) getWorldAmbientCached();
+    expect(get.mock.calls.length).toBeLessThanOrEqual(1);
+    localStorage.setItem('permagent.world.ambient', 'off');
+    expect(getWorldAmbientCached()).toBe('calm');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'permagent.world.ambient' }));
+    expect(getWorldAmbientCached()).toBe('off');
+    localStorage.setItem('permagent.world.ambient', 'calm'); invalidateWorldAmbient();
+    expect(getWorldAmbientCached()).toBe('calm');
+    window.history.replaceState(null, '', '/?worldAmbient=off');
+    expect(getWorldAmbientCached()).toBe('off');
   });
 });
