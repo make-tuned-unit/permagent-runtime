@@ -22,7 +22,8 @@
 
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import { shadowRefreshStats } from './shadowRefreshStats';
+import { shadowRefreshReasons, shadowRefreshStats } from './shadowRefreshStats';
+import { heroRigStats } from './heroRigStats';
 
 export interface PerfSnapshot {
   fps: number;
@@ -38,6 +39,10 @@ export interface PerfSnapshot {
   shadowDecisions: number;
   /** Refresh duty over the last sample window (0..1); 0 when no render was decided in it. */
   shadowDuty: number;
+  /** Cumulative refreshes by cause since load. */
+  shadowReasons: { forced: number; structure: number; motion: number; interval: number };
+  /** The instanced hero rig's own draw census by pass (rig = 'pivot' means not mounted). */
+  heroRig: { rig: 'pivot' | 'instanced'; mainCalls: number; shadowCalls: number; mainTriangles: number; shadowTriangles: number; meshes: number; wardrobeMeshes: number; wardrobeCasters: number };
 }
 
 declare global {
@@ -127,6 +132,8 @@ export function PerfSampler() {
         shadowRefreshes: refreshes,
         shadowDecisions: decisions,
         shadowDuty,
+        shadowReasons: { ...shadowRefreshReasons },
+        heroRig: { ...heroRigStats },
       };
       window.__worldPerf = latest;
       frames.current = 0;

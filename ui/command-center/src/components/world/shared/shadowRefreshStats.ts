@@ -6,3 +6,8 @@
  */
 export const shadowRefreshStats = { refreshes: 0, decisions: 0 };
 export function resetShadowRefreshStats() { shadowRefreshStats.refreshes = 0; shadowRefreshStats.decisions = 0; }
+
+/** Why each refresh happened (forced, structure, motion, interval), process-wide, for receipts. Separate from the
+ * counters above so their shape stays fixed. */
+export const shadowRefreshReasons = { forced: 0, structure: 0, motion: 0, interval: 0 };
+export function resetShadowRefreshReasons() { shadowRefreshReasons.forced = 0; shadowRefreshReasons.structure = 0; shadowRefreshReasons.motion = 0; shadowRefreshReasons.interval = 0; }

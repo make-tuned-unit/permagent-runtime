@@ -117,3 +117,57 @@ describe('refresh counter (measurement only)', () => {
     expect(shadowRefreshStats).toEqual({ refreshes: 0, decisions: 0 });
   });
 });
+
+describe('dynamic instances (the instanced hero rig)', () => {
+  /** A rig-like caster: one InstancedMesh whose slots move while the mesh itself never does. */
+  function rig(slots = 3) {
+    const w = world(); w.agent.removeFromParent();
+    const geometry = new BoxGeometry(.3, 1, .3); geometry.translate(0, -.5, 0); // hangs from its pivot: a 1 m lever
+    const mesh = new InstancedMesh(geometry, new MeshStandardMaterial(), 4);
+    mesh.castShadow = true; mesh.userData.dynamicInstances = true; mesh.userData.shadowCount = slots; mesh.count = slots; mesh.frustumCulled = false;
+    for (let i = 0; i < slots; i++) mesh.setMatrixAt(i, new Matrix4().makeTranslation(i * 2, 0, 0));
+    w.scene.add(mesh);
+    const move = (slot: number, x: number, rotY = 0) => { mesh.setMatrixAt(slot, new Matrix4().makeRotationY(rotY).setPosition(slot * 2 + x, 0, 0)); mesh.instanceMatrix.needsUpdate = true; };
+    return { ...w, mesh, move };
+  }
+
+  it('a per-frame buffer rewrite with identical matrices is not a refresh (settled means 0 refreshes)', () => {
+    const { scene, mesh, t } = rig(); expect(t.update(scene, 0)).toBe(true);
+    for (let f = 1; f <= 120; f++) { mesh.instanceMatrix.needsUpdate = true; expect(t.update(scene, f * 16)).toBe(false); }
+    expect(t.reasons).toEqual({ forced: 1, structure: 0, motion: 0, interval: 0 });
+  });
+
+  it('an instance move under half a texel is throttled to 15 Hz, not refreshed every frame', () => {
+    const { scene, mesh, move, t } = rig(); t.update(scene, 0);
+    let refreshed = 0;
+    for (let frame = 1; frame <= 60; frame++) { move(1, frame % 2 ? .01 : 0); if (t.update(scene, frame * 16.7)) refreshed++; }
+    expect(refreshed).toBeGreaterThanOrEqual(10); expect(refreshed).toBeLessThanOrEqual(17);
+    void mesh;
+  });
+
+  it('a move of a texel or more refreshes the same frame; stroll speed refreshes at most 30 Hz', () => {
+    const { scene, move, t } = rig(); t.update(scene, 0);
+    move(2, 76 / 2048 * 1.05); expect(t.update(scene, 1)).toBe(true); expect(t.reasons.motion).toBe(1);
+    let refreshed = 0;
+    for (let frame = 1; frame <= 120; frame++) { move(0, frame * .023); if (t.update(scene, 2 + frame * 16.67)) refreshed++; }
+    expect(refreshed).toBeLessThanOrEqual(62); expect(refreshed).toBeGreaterThanOrEqual(40);
+  });
+
+  it('rotation of a slot counts through the part lever arm', () => {
+    const { scene, move, t } = rig(); t.update(scene, 0);
+    move(1, 0, .002); expect(t.update(scene, 100)).toBe(false);
+    move(1, 0, .2); expect(t.update(scene, 101)).toBe(true);
+  });
+
+  it('the shadow count, not the main count, is structure: a robot entering the throw band refreshes', () => {
+    const { scene, mesh, t } = rig(2); t.update(scene, 0);
+    mesh.userData.shadowCount = 3; mesh.setMatrixAt(2, new Matrix4().makeTranslation(4, 0, 0)); // main count stays 2
+    expect(t.update(scene, 16)).toBe(true); expect(t.reasons.structure).toBe(1);
+    expect(t.update(scene, 32)).toBe(false);
+  });
+
+  it('plain instanced meshes keep the buffer version in their structure hash', () => {
+    const { scene, mesh, t } = rig(); delete mesh.userData.dynamicInstances; t.update(scene, 0);
+    mesh.instanceMatrix.needsUpdate = true; expect(t.update(scene, 16)).toBe(true);
+  });
+});

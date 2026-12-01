@@ -5,6 +5,11 @@ import { DetailBuilder } from './habitatGeometry';
 import { decorCastsShadow } from './HeroGardenKit';
 import { createFoliageLod, FOLIAGE_LOD, thinComponents } from './gardenInstanceLod';
 import { buildHeroRobot, disposeHeroRobot, sharedRobotMaterialCount } from './heroRobot';
+import { buildHeroBlueprint } from './heroBlueprint';
+import { assembleHeroRig, heroFrustum } from './heroRigInstanced';
+import { createAgentPose } from './agentPose';
+import { loadHeroKit } from './heroKitFixture';
+import { ROSTER } from '../agents';
 
 const tris = (g: BufferGeometry) => (g.index?.count ?? g.getAttribute('position').count) / 3;
 function run<T>(gen: Generator<void, T>): T { let n = gen.next(); while (!n.done) n = gen.next(); return n.value; }
@@ -154,5 +159,43 @@ describe('habitat frame budget (structural guards)', () => {
     lod.update(cam); expect(far.count).toBe(1);
     parent.position.set(0, 0, 0); lod.update(cam); expect(far.count).toBe(0);
     lod.dispose();
+  });
+});
+
+// World Phase 1 S4 (design 6): robot draw calls go from about 363 (main + shadow) to about 85 with all twelve in
+// view, triangles do not rise. Analytic from the real kit's part and wardrobe census (a renderer trace needs WebGL).
+describe('instanced hero rig budget (flag worldRig=instanced)', () => {
+  it('cuts robot draw calls with all twelve in view and never raises triangles', async () => {
+    const kit = await loadHeroKit(), blueprint = buildHeroBlueprint(kit), ids = ROSTER.map(a => a.id), n = ids.length;
+    const rig = assembleHeroRig(blueprint, ids);
+    ids.forEach((_, i) => rig.write(i, { x: i * .4, y: 0, z: 0, heading: 0 }, createAgentPose()));
+    const everything = new PerspectiveCamera(60, 1, .1, 500); everything.position.set(2, 2, 12); everything.lookAt(2, 1, 0); everything.updateMatrixWorld();
+    rig.commit(heroFrustum(everything));
+    const census = rig.census();
+    const parts = blueprint.parts.length, casters = blueprint.parts.filter(p => p.castShadow).length;
+    // Pivot rig: one mesh per part, per robot, in each pass it appears in; wardrobe meshes are the same on both rigs.
+    const pivotMain = n * (parts + 1) + rig.wardrobe.meshes, pivotShadow = n * casters + rig.wardrobe.casters;
+    const instMain = census.mainCalls + rig.wardrobe.meshes, instShadow = census.shadowCalls + rig.wardrobe.casters;
+    expect(census.mainCalls).toBe(parts + 1); expect(census.shadowCalls).toBe(casters);
+    expect(instMain + instShadow).toBeLessThan((pivotMain + pivotShadow) / 2.5);
+    expect(pivotMain + pivotShadow - (instMain + instShadow)).toBe((n - 1) * (parts + 1 + casters));
+    // Triangles: the same robots draw the same parts (plus the 24x12 mouth sphere the pivot rig also draws): equal, not higher.
+    const robotTris = blueprint.parts.reduce((t, p) => t + p.triangles, 0), mouthTris = 24 * 12 * 2 - 24 * 2;
+    expect(census.mainTriangles).toBe(n * (robotTris + mouthTris));
+    expect(census.shadowTriangles).toBe(n * blueprint.parts.filter(p => p.castShadow).reduce((t, p) => t + p.triangles, 0));
+    console.info(`robot calls main+shadow: pivot ${pivotMain}+${pivotShadow}=${pivotMain + pivotShadow}, instanced ${instMain}+${instShadow}=${instMain + instShadow} (wardrobe ${rig.wardrobe.meshes} meshes/${rig.wardrobe.casters} casters), robot tris ${n * robotTris}`);
+    rig.dispose(); blueprint.dispose();
+  });
+
+  it('one robot in view draws one instance of every mesh; robots far outside the view and the shadow throw add nothing', async () => {
+    const kit = await loadHeroKit(), blueprint = buildHeroBlueprint(kit), ids = ROSTER.map(a => a.id), rig = assembleHeroRig(blueprint, ids);
+    const cam = new PerspectiveCamera(50, 1, .1, 200); cam.position.set(0, 1.5, 10); cam.lookAt(0, 1, 0); cam.updateMatrixWorld();
+    ids.forEach((_, i) => rig.write(i, { x: i === 0 ? 0 : 80 + i, y: 0, z: 0, heading: 0 }, createAgentPose()));
+    rig.commit(heroFrustum(cam));
+    const one = rig.census();
+    expect(one.mainCalls).toBe(blueprint.parts.length + 1); // one robot in view: every mesh draws one instance
+    expect(one.mainTriangles).toBe(blueprint.parts.reduce((t, p) => t + p.triangles, 0) + 24 * 12 * 2 - 24 * 2);
+    expect(one.shadowCalls).toBe(blueprint.parts.filter(p => p.castShadow).length);
+    rig.dispose(); blueprint.dispose();
   });
 });

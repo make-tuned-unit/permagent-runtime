@@ -1,4 +1,4 @@
-import { shadowRefreshStats } from '../shared/shadowRefreshStats';
+import { shadowRefreshReasons, shadowRefreshStats } from '../shared/shadowRefreshStats';
 import { DirectionalLight, InstancedMesh, Light, Mesh, type Object3D, type Scene } from 'three';
 
 /**
@@ -44,6 +44,11 @@ export function shadowTexel(lights: readonly DirectionalLight[]): number {
   return Number.isFinite(texel) && texel > 0 ? texel : SHADOW_MOTION.fallbackTexel;
 }
 
+/** Meshes flagged `userData.dynamicInstances` move their instances without moving the mesh. */
+const isDynamic = (mesh: Mesh): boolean => (mesh as InstancedMesh).isInstancedMesh === true && mesh.userData.dynamicInstances === true;
+/** Instances the shadow pass draws (a rig may draw more in the shadow pass than in the main pass). */
+const shadowCount = (mesh: Mesh): number => typeof mesh.userData.shadowCount === 'number' ? mesh.userData.shadowCount : (mesh as InstancedMesh).count;
+
 const mix = (h: number, n: number) => Math.imul(h ^ (n | 0), 16777619) >>> 0;
 const q = (v: number) => Math.round(v * 1000);
 
@@ -53,6 +58,9 @@ export class ShadowDirtyTracker {
   private casterCount = -1;
   private lastRenderMs = -Infinity;
   private snapshot = new Map<Object3D, Float32Array>();
+  private slotSnapshot = new Map<Object3D, Float32Array>();
+  /** Why each refresh happened, for receipts. */
+  readonly reasons = { forced: 0, structure: 0, motion: 0, interval: 0 };
   private casters: Mesh[] = [];
   private lights: DirectionalLight[] = [];
   /** Force the next decision to refresh (context restore, explicit invalidation). */
@@ -79,7 +87,13 @@ export class ShadowDirtyTracker {
       for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) { hash = mix(hash, (material as unknown as { id: number }).id); hash = mix(hash, material.version); }
       hash = mix(hash, mesh.geometry.drawRange.count === Infinity ? -1 : mesh.geometry.drawRange.count);
       hash = mix(hash, mesh.geometry.drawRange.start);
-      if ((mesh as InstancedMesh).isInstancedMesh) { const i = mesh as InstancedMesh; hash = mix(hash, i.count); hash = mix(hash, i.instanceMatrix.version); }
+      if ((mesh as InstancedMesh).isInstancedMesh) {
+        const i = mesh as InstancedMesh;
+        // Dynamic instances (the instanced hero rig) rewrite their matrices every frame, so the buffer version says
+        // nothing; membership (the count the shadow pass draws) is structure, per-slot motion is measured below.
+        if (isDynamic(i)) hash = mix(hash, shadowCount(i));
+        else { hash = mix(hash, i.count); hash = mix(hash, i.instanceMatrix.version); }
+      }
     }
     for (const light of this.lights) {
       const s = light.shadow, c = s.camera as unknown as { left: number; right: number; top: number; bottom: number; near: number; far: number };
@@ -101,17 +115,40 @@ export class ShadowDirtyTracker {
         const lever = Math.max(.05, ((bound ? bound.center.length() + bound.radius : 1)) * scale);
         for (let i = 0; i < 15; i++) { const d = Math.abs(now[i] - was[i]) * (i >= 12 ? 1 : lever); if (d > motion) motion = d; }
         if (motion >= texel) break;
+        if (isDynamic(mesh)) {
+          // Per instance slot, against the matrices of the last map: the same texel tiers and lever arm, with the
+          // slot's own scale (the mesh's matrixWorld never changes for an InstancedMesh).
+          const slots = this.slotSnapshot.get(mesh), live = (mesh as InstancedMesh).instanceMatrix.array, count = shadowCount(mesh);
+          if (!slots || slots.length !== count * 16) { motion = Infinity; break; }
+          const reach = (bound ? bound.center.length() + bound.radius : 1) * scale;
+          for (let s = 0; s < count && motion < texel; s++) {
+            const o = s * 16, sx = Math.hypot(live[o], live[o + 1], live[o + 2]), sy = Math.hypot(live[o + 4], live[o + 5], live[o + 6]), sz = Math.hypot(live[o + 8], live[o + 9], live[o + 10]);
+            const arm = Math.max(.05, reach * Math.cbrt(sx * sy * sz));
+            for (let i = 0; i < 15; i++) { const d = Math.abs(live[o + i] - slots[o + i]) * (i >= 12 ? 1 : arm); if (d > motion) motion = d; }
+          }
+          if (motion >= texel) break;
+        }
       }
     }
     const interval = motion >= texel * .5 ? SHADOW_MOTION.strollIntervalMs : SHADOW_MOTION.microIntervalMs;
     const refresh = changed || motion >= texel || (motion >= Math.min(SHADOW_MOTION.ignore, texel * .25) && nowMs - this.lastRenderMs >= interval);
     if (!refresh) return false;
     shadowRefreshStats.refreshes++;
+    const reason = this.forced ? 'forced' : changed ? 'structure' : motion >= texel ? 'motion' : 'interval';
+    this.reasons[reason]++; shadowRefreshReasons[reason]++;
     this.forced = false; this.structure = hash; this.casterCount = this.casters.length; this.lastRenderMs = nowMs;
     // Reuse each caster's buffer; drop entries for casters that left.
     const next = new Map<Object3D, Float32Array>();
     for (const mesh of this.casters) { const buffer = this.snapshot.get(mesh) ?? new Float32Array(16); buffer.set(mesh.matrixWorld.elements); next.set(mesh, buffer); }
     this.snapshot = next;
+    const nextSlots = new Map<Object3D, Float32Array>();
+    for (const mesh of this.casters) {
+      if (!isDynamic(mesh)) continue;
+      const count = shadowCount(mesh), buffer = this.slotSnapshot.get(mesh);
+      const copy = buffer && buffer.length === count * 16 ? buffer : new Float32Array(count * 16);
+      copy.set(((mesh as InstancedMesh).instanceMatrix.array as Float32Array).subarray(0, count * 16)); nextSlots.set(mesh, copy);
+    }
+    this.slotSnapshot = nextSlots;
     return true;
   }
 }

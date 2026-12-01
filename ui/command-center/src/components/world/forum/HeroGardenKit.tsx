@@ -22,6 +22,8 @@ import { useAgentMotion } from './useAgentMotion';
 import { resetAmbientScheduler } from './agentAmbient';
 import { advanceHabitatAgent, canHabitatWorkReturn, commandHabitatAgent, getHabitatTravel, initializeHabitatAgent } from './habitatMotion';
 import { advanceHabitatSocial, resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
+import { latchedWorldRig } from './heroRigInstanced';
+import { HeroRigInstanced } from './HeroRigInstancedMount';
 import { applyPoseToPivots, buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
@@ -133,6 +135,7 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 
+  if(latchedWorldRig()==='instanced')return <HeroRigInstanced states={states} authError={!!authError} selected={selected} hovered={hovered} orchestratorName={orchestratorName} conversation={conversation} following={following} directing={directing} onSelect={onSelect} onHover={onHover}/>;
   return <group><AgentStateSources/>{ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
 }
 export const getHeroPosition=getForumMotion;
