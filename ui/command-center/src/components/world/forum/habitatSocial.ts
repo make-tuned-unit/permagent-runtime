@@ -1,4 +1,5 @@
 import { HABITAT_DECOR, HABITAT_PLACES, HABITAT_STATIONS, ORCHESTRATOR_TABLE_SEAT, habitatElevation, habitatWalkable, onGardenBridge, stationFor, type Point3 } from './habitatLayout';
+import { Frustum, Matrix4, Sphere, Vector3 } from 'three';
 import { GARDEN_AGENT_SEATS } from './gardenLayout';
 import { getForumMotion } from './ForumInhabitants';
 import {
@@ -22,7 +23,49 @@ export type SocialInput = {
   liveWorking: ReadonlySet<string> | readonly string[];
   following: string | null;
   directing: string | null;
+  /** The voice engine is recording, processing or playing (not merely connected/'ready'): Henry returns to his station, and it counts as attention. */
+  voiceBusy?: boolean;
+  /** `calm` (default) runs occasional strolls; `off` starts none and cancels in-flight ones with one return to station. */
+  ambient?: 'calm' | 'off';
+  /** The viewing camera, for the view-only rule. Absent (headless, tests) means every point counts as in view. */
+  camera?: ViewCamera;
 };
+
+/** What the view test needs from a camera (a three Camera satisfies it). */
+export type ViewCamera = { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 };
+
+/**
+ * Calm ambient tokens (World Phase 1 S1, owner decision D1 "calm ambient, capped"). Strolls are occasional, not
+ * constant: one event at a time (a meet is the only event, so two walkers), a new one every 120-180 s.
+ */
+export const AMBIENT = {
+  /** Gap between event starts (s), jittered with hashUnit. */
+  gapSec: [120, 180],
+  /** Delay before the first event (s). Not in the design; a calm opening rather than 2+ minutes of nothing. */
+  firstSec: [40, 70],
+  /** Walkers at once: one stroll, or the two of a meet. */
+  maxWalkers: 1,
+  maxMeetWalkers: 2,
+  /** Per-agent cooldown between strolls (s). */
+  agentCooldownSec: 900,
+  henryCooldownSec: 1800,
+  /** Minimum time between meets (s). */
+  meetEverySec: 600,
+  /** Longest proven path one way (m). */
+  maxLegM: 10,
+  /** Shortest stroll (m); an addition to the design: the station itself is a candidate and would burn a slot and a cooldown with no walk. */
+  minLegM: 2,
+  /** Dwell at the destination (s). Still, so it costs no shadow. */
+  dwellSec: [8, 16],
+  /** View-only: inflate the frustum test by this radius (m). */
+  viewMarginM: 3,
+  /** No event starts within this long after user input (s), or while the user is following, directing or talking. */
+  quietAfterInputSec: 5,
+  /** With no input for this long (s) no new event starts; the running one finishes. */
+  unattendedSec: 300,
+  /** A planned event this late (s) is dropped, never caught up. */
+  staleSec: 10,
+} as const;
 
 type AgentSocial = {
   id: string;
@@ -44,16 +87,17 @@ type MeetingReservation = {
   until: number;
 };
 
-type PlannedStroll = { kind: 'stroll'; agent: string; at: number; point: Point3 };
+/** `agent`/`point` is the first choice; `choices` lists every eligible stroller in rotation order, so a slot whose first
+ *  choice is in cooldown, busy or out of view can fall to the next one instead of being wasted. */
+type PlannedStroll = { kind: 'stroll'; agent: string; at: number; point: Point3; choices?: { agent: string; point: Point3 }[] };
 type PlannedMeet = { kind: 'meet'; agents: [string, string]; at: number; slot: Point3; standA: Point3; standB: Point3 };
 type Planned = PlannedStroll | PlannedMeet;
 
 const FACE_SEC = 2.2;
 const GESTURE_SEC = 3.4;
-const DWELL_SEC = 2.8;
 const MEET_TIMEOUT = 55;
 const RETURN_TIMEOUT = 70;
-const CYCLE_SEC = 120;
+const CYCLE_SEC = 600;
 const MAX_CANDIDATES = 10;
 const STAND_SEPARATION = 0.84;
 const TURN_RATE = 4.5;
@@ -61,8 +105,14 @@ const RETURN_LABEL = 'Returning to station';
 const STROLL_LABEL = 'Strolling';
 const MEET_LABEL = 'Meeting briefly';
 /** Strollers never include meet participants in the same cycle window. */
-const STROLLERS = ['picker', 'steward', 'strix', 'forecaster', 'polybot'] as const;
+const STROLLERS = ['steward', 'strix', 'forecaster', 'picker', 'polybot', 'henry'] as const;
 const MEET_PAIR: [string, string] = ['reader', 'council'];
+/** Extra proven spots within a short walk of a station, for agents whose station is far from every shared candidate
+ *  (picker and polybot are 11+ m from the nearest one). Each is path-proven against the leg limits at plan time. */
+const LOCAL_SPOTS: Record<string, [number, number][]> = {
+  picker: [[-6, 6], [-12, 3]],
+  polybot: [[7, 4], [8, 2]],
+};
 
 let clock = 0;
 let pathCommands = 0;
@@ -76,11 +126,38 @@ let planIdle = false;
 const agents = new Map<string, AgentSocial>();
 let reservation: MeetingReservation | null = null;
 let ready = false;
+/** Plan-time chain: event times run on across planning cycles. */
+let slotCursor = 0;
+let slotCount = 0;
+let rotation = 0;
+let lastPlannedMeet = 0;
+/** Per-mount seed: a rendered World draws one at mount so the schedule differs between loads. Tests pin it. */
+let seed = 0;
+let seedPinned = false;
+/** The World panel is on screen (HeroGardenAgents `socialActive`). False pauses planning like a hidden page. */
+let appActive = true;
+function resetPlanChain() {
+  slotCursor = 0; slotCount = 0; rotation = 0; lastPlannedMeet = 0;
+}
+/** Pin the schedule seed (tests, receipts). Without it a rendered World picks a random one per mount. */
+export function setHabitatSocialSeed(value: number): void {
+  seed = value | 0;
+  seedPinned = true;
+}
+/** Proven one-way path length (m) per `from>to`, or null when unreachable. Cleared with the plan. */
+const legCache = new Map<string, number | null>();
+/** Run-time state: when each agent last started a stroll, and the last input on the social clock. */
+const lastStrollStart = new Map<string, number>();
+let lastInputAt = 0;
+let inputSeen = false;
+let offApplied = false;
+let jobPaused = false;
+let listening = false;
 /** Set once a mounted World asks for background planning: from then on the
  *  route proving runs in bounded slices instead of inside a frame or effect. */
 let sliced = false;
 /** The one background planning job (initial plan or the next cycle). */
-let job: { steps: Generator<void, void, void>; timer: ReturnType<typeof setTimeout> | null } | null = null;
+let job: { steps: Generator<void, void, void>; timer: ReturnType<typeof setTimeout> | null; run: () => void } | null = null;
 /** Main-thread budget per background slice. Native WebKit ran the whole
  *  initial plan (~0.4-1.6 s) as one task right after World mounted, which is
  *  what blocked the first click out of the World (r34 exit stall). */
@@ -98,7 +175,7 @@ function now(): number {
 }
 
 function hashUnit(id: string, salt: number): number {
-  let h = salt | 0;
+  let h = (salt + seed * 7919) | 0;
   for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
   return ((h >>> 0) % 10_000) / 10_000;
 }
@@ -202,44 +279,93 @@ export function meetingStands(slot: Point3): [Point3, Point3] | null {
   return null;
 }
 
-function appendCycle(points: Point3[], index: number): Planned[] {
-  return drain(appendCycleSteps(points, index));
+function pathLength(from: Point3, route: readonly Point3[]): number {
+  let length = 0, prev = from;
+  for (const p of route) { length += Math.hypot(p[0] - prev[0], p[2] - prev[2]); prev = p; }
+  return length;
 }
 
-function* appendCycleSteps(points: Point3[], index: number): Steps<Planned[]> {
-  if (points.length === 0) return [];
-  const base = index * CYCLE_SEC;
-  const events: Planned[] = [];
-  for (let i = 0; i < STROLLERS.length; i++) {
-    const id = STROLLERS[i];
-    const at = base + 8 + i * 18 + hashUnit(id, 11 + index) * 4;
-    const point = points[Math.floor(hashUnit(id, 29 + index) * points.length) % points.length];
-    if (!(yield* proveAmbientRouteSteps(stationFor(id).position, point))) continue;
-    events.push({ kind: 'stroll', agent: id, at, point });
+/** True when the proven one-way path from `from` to `to` is within maxLegM (path length cached per pair). */
+function* legWithinLimit(from: Point3, to: Point3, minM = 0): Steps<boolean> {
+  const straight = Math.hypot(to[0] - from[0], to[2] - from[2]);
+  // A path is never shorter than the straight line, so far points need no search.
+  if (straight > AMBIENT.maxLegM || straight < minM) return false;
+  const key = `${from[0].toFixed(2)},${from[2].toFixed(2)}>${to[0].toFixed(2)},${to[2].toFixed(2)}`;
+  if (!legCache.has(key)) {
+    const route = yield* proveAmbientRouteSteps(from, to);
+    legCache.set(key, route ? pathLength(from, route) : null);
   }
-  let meet: PlannedMeet | null = null;
+  const length = legCache.get(key);
+  return length != null && length <= AMBIENT.maxLegM && length >= minM;
+}
+
+function cooldownSec(id: string): number {
+  return id === 'henry' ? AMBIENT.henryCooldownSec : AMBIENT.agentCooldownSec;
+}
+
+/** The first meeting slot whose two stands are both within the leg limit of their agents' stations. */
+function* findMeetSteps(points: readonly Point3[], at: number): Steps<PlannedMeet | null> {
   for (const point of points) {
     const stands = meetingStands(point);
     if (!stands) continue;
     const [sa, sb] = stands;
-    if (!(yield* proveAmbientRouteSteps(stationFor(MEET_PAIR[0]).position, sa))) continue;
-    if (!(yield* proveAmbientRouteSteps(stationFor(MEET_PAIR[1]).position, sb))) continue;
-    meet = {
-      kind: 'meet',
-      agents: MEET_PAIR,
-      at: base + 36 + hashUnit(MEET_PAIR[0], 7 + index) * 6,
-      slot: point,
-      standA: sa,
-      standB: sb,
-    };
-    break;
+    if (!(yield* legWithinLimit(stationFor(MEET_PAIR[0]).position, sa))) continue;
+    if (!(yield* legWithinLimit(stationFor(MEET_PAIR[1]).position, sb))) continue;
+    return { kind: 'meet', agents: MEET_PAIR, at, slot: point, standA: sa, standB: sb };
   }
-  if (meet) events.push(meet);
-  const henryPoint = points[Math.floor(hashUnit('henry', 41 + index) * points.length) % points.length];
-  if (yield* proveAmbientRouteSteps(stationFor('henry').position, henryPoint)) {
-    events.push({ kind: 'stroll', agent: 'henry', at: base + 100, point: henryPoint });
+  return null;
+}
+
+function appendCycle(points: Point3[], index: number): Planned[] {
+  return drain(appendCycleSteps(points, index));
+}
+
+/**
+ * Plans the events that start inside planning window `index` (CYCLE_SEC long): one every 120-180 s, a meet at most
+ * every 900 s, a stroll otherwise. A stroll slot lists every stroller (rotating first choice) with a destination
+ * within 2-10 m of proven path; the run-time gates pick among them.
+ */
+function* appendCycleSteps(points: Point3[], index: number): Steps<Planned[]> {
+  if (points.length === 0) return [];
+  const end = (index + 1) * CYCLE_SEC;
+  const events: Planned[] = [];
+  for (;;) {
+    if (slotCount === 0) slotCursor = AMBIENT.firstSec[0] + hashUnit('first', 3) * (AMBIENT.firstSec[1] - AMBIENT.firstSec[0]);
+    if (slotCursor >= end) break;
+    const at = slotCursor, n = slotCount++;
+    slotCursor += AMBIENT.gapSec[0] + hashUnit('gap', 17 + n) * (AMBIENT.gapSec[1] - AMBIENT.gapSec[0]);
+    // The meet pair obey the per-agent cooldown too, so a meet is never closer than max(meetEvery, cooldown).
+    if (at - lastPlannedMeet >= Math.max(AMBIENT.meetEverySec, AMBIENT.agentCooldownSec)) {
+      const meet = yield* findMeetSteps(points, at);
+      if (meet) {
+        events.push(meet);
+        lastPlannedMeet = at;
+        continue;
+      }
+    }
+    // Cooldowns are enforced when the slot runs (and charged only when a stroll really starts), so a slot that is
+    // dropped for view, input or a busy agent costs nobody their turn.
+    const choices: { agent: string; point: Point3 }[] = [];
+    let firstK = -1;
+    for (let k = 0; k < STROLLERS.length; k++) {
+      const id = STROLLERS[(rotation + k) % STROLLERS.length];
+      const home = stationFor(id).position;
+      const pool = [...points, ...(LOCAL_SPOTS[id] ?? []).map(([x, z]) => elevate(x, z))];
+      const first = Math.floor(hashUnit(id, 29 + n) * pool.length);
+      for (let j = 0; j < pool.length; j++) {
+        const point = pool[(first + j) % pool.length];
+        if (!isAmbientSafePoint(point[0], point[2])) continue;
+        if (!(yield* legWithinLimit(home, point, AMBIENT.minLegM))) continue;
+        if (firstK < 0) firstK = k;
+        choices.push({ agent: id, point });
+        break;
+      }
+    }
+    if (choices.length === 0) continue;
+    rotation = (rotation + firstK + 1) % STROLLERS.length;
+    events.push({ kind: 'stroll', agent: choices[0].agent, at, point: choices[0].point, choices });
   }
-  return events.sort((a, b) => a.at - b.at);
+  return events.sort((x, y) => x.at - y.at);
 }
 
 function ensureAgents() {
@@ -259,6 +385,8 @@ function ensureAgents() {
 }
 
 function* initialPlanSteps(): Steps<void> {
+  // A fresh first cycle starts the slot chain over, even if an earlier first cycle was interrupted part way.
+  resetPlanChain();
   const nextCandidates = yield* ambientCandidateSteps();
   const nextPlan = yield* appendCycleSteps(nextCandidates, 0);
   candidates = nextCandidates;
@@ -277,10 +405,11 @@ function cancelPlanningJob() {
 /** Run `steps` in bounded slices on later tasks, so no single task holds the
  *  main thread for more than about one slice plus one A* node expansion. */
 function startPlanningJob(steps: Steps<void>, measure: boolean) {
-  const current: NonNullable<typeof job> = { steps, timer: null };
+  const current: NonNullable<typeof job> = { steps, timer: null, run: () => undefined };
   const run = () => {
     if (job !== current) return;
     current.timer = null;
+    if (jobPaused) return;
     const sliceStart = now();
     for (;;) {
       if (current.steps.next().done) {
@@ -293,8 +422,53 @@ function startPlanningJob(steps: Steps<void>, measure: boolean) {
     if (measure) planningMs += now() - sliceStart;
     current.timer = setTimeout(run, 0);
   };
+  current.run = run;
   job = current;
-  current.timer = setTimeout(run, 0);
+  if (!jobPaused) current.timer = setTimeout(run, 0);
+}
+
+/** Hidden World: the planning timers stop (they would otherwise tick on setTimeout regardless) and resume on return. */
+function setPlanningPaused(paused: boolean) {
+  if (jobPaused === paused) return;
+  jobPaused = paused;
+  if (!job) return;
+  if (paused) {
+    if (job.timer != null) clearTimeout(job.timer);
+    job.timer = null;
+  } else if (job.timer == null) {
+    job.timer = setTimeout(job.run, 0);
+  }
+}
+
+/** Last user input, dated on the social clock at the next tick. Called by the window listeners and by tests. */
+export function noteHabitatUserInput(): void {
+  inputSeen = true;
+}
+const onUserInput = () => { inputSeen = true; };
+const pageHidden = () => typeof document !== 'undefined' && document.hidden;
+/** Planning timers run only while the World panel is on screen AND the page is visible. */
+const syncPlanningPause = () => setPlanningPaused(!appActive || pageHidden());
+const onVisibility = syncPlanningPause;
+
+/** The World panel went on or off screen. The frame loop stops then, so no frame can say so itself. */
+export function setHabitatSocialActive(active: boolean): void {
+  appActive = active;
+  syncPlanningPause();
+}
+const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
+
+function installListeners() {
+  if (listening || typeof window === 'undefined') return;
+  listening = true;
+  // Capture: ForumView and HudShell stop propagation on capture, so a bubble listener never sees Escape and friends.
+  for (const name of INPUT_EVENTS) window.addEventListener(name, onUserInput, { capture: true, passive: true });
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+}
+function removeListeners() {
+  if (!listening || typeof window === 'undefined') return;
+  listening = false;
+  for (const name of INPUT_EVENTS) window.removeEventListener(name, onUserInput, { capture: true });
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
 }
 
 /**
@@ -304,8 +478,12 @@ function startPlanningJob(steps: Steps<void>, measure: boolean) {
  */
 export function scheduleHabitatSocialPreparation(): void {
   sliced = true;
+  installListeners();
+  syncPlanningPause();
   ensureAgents();
   if (ready || job) return;
+  // One draw per mount, when the plan job starts (not on every frame that finds the plan not ready yet).
+  if (!seedPinned) seed = Math.floor(Math.random() * 1_000_000);
   planningMs = 0;
   startPlanningJob(initialPlanSteps(), true);
 }
@@ -552,6 +730,12 @@ function bothReturnFromMeeting(meetingId: string) {
 }
 
 function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<string>, dt: number) {
+  // The voice engine started listening, thinking or speaking while Henry was out: he walks back to his station
+  // rather than freezing mid-garden (a hard cancel would stop him in place with no return).
+  if (input.voiceBusy && social.id === 'henry' && social.phase !== 'idle' && social.phase !== 'return') {
+    beginReturn(social);
+    return;
+  }
   if (isPreempted(social.id, input, working)) {
     cancelAmbient(social.id, true);
     return;
@@ -566,7 +750,7 @@ function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<stri
     if (arrivedOrIdle(social.id)) {
       if (social.target && near(social.id, social.target, 0.55)) {
         social.phase = 'dwell';
-        social.phaseUntil = clock + DWELL_SEC;
+        social.phaseUntil = clock + AMBIENT.dwellSec[0] + hashUnit(social.id, 53 + Math.floor(clock)) * (AMBIENT.dwellSec[1] - AMBIENT.dwellSec[0]);
       } else if (social.replans < 1 && social.target) {
         social.replans++;
         if (!issueAmbient(social.id, social.target, STROLL_LABEL)) beginReturn(social);
@@ -688,6 +872,70 @@ function cancelAllAmbientForReducedMotion(input: SocialInput, working: Set<strin
   reservation = null;
 }
 
+/** `off`: no new events, and every in-flight one ends with one return to the station (a response to the change). */
+function applyAmbientOff() {
+  for (const social of [...agents.values()]) {
+    if (social.phase === 'idle' || social.phase === 'return') continue;
+    // beginReturn releases a meeting reservation and clears the pose; the partner gets the same return.
+    beginReturn(social);
+  }
+}
+
+let viewFrustum: Frustum | null = null;
+const viewMatrix = new Matrix4();
+const viewSphere = new Sphere();
+const viewCentre = new Vector3();
+function inView(camera: ViewCamera | undefined, points: readonly Point3[]): boolean {
+  if (!camera) return true;
+  viewFrustum ??= new Frustum();
+  viewFrustum.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  for (const p of points) {
+    viewSphere.set(viewCentre.set(p[0], p[1] + 1, p[2]), AMBIENT.viewMarginM);
+    if (!viewFrustum.intersectsSphere(viewSphere)) return false;
+  }
+  return true;
+}
+
+function agentPoint(id: string): Point3 {
+  const motion = getForumMotion(id);
+  return motion ? [motion.x, motion.y, motion.z] : stationFor(id).position;
+}
+
+function walkerCount(): number {
+  let n = 0;
+  for (const social of agents.values()) if (social.phase !== 'idle') n++;
+  return n;
+}
+
+/** Skip means skip: a slot that fails any gate is dropped, never caught up. */
+function tryStartEvent(event: Planned, input: SocialInput, working: Set<string>) {
+  if (clock - event.at > AMBIENT.staleSec) return;
+  if (event.kind === 'stroll') {
+    if (walkerCount() + 1 > AMBIENT.maxWalkers) return;
+    for (const choice of event.choices ?? [{ agent: event.agent, point: event.point }]) {
+      if (isPreempted(choice.agent, input, working)) continue;
+      const last = lastStrollStart.get(choice.agent);
+      if (last != null && clock - last < cooldownSec(choice.agent)) continue;
+      if (!inView(input.camera, [agentPoint(choice.agent), choice.point])) continue;
+      startStroll(choice.agent, choice.point);
+      if (agents.get(choice.agent)?.phase === 'stroll') {
+        lastStrollStart.set(choice.agent, clock);
+        return;
+      }
+    }
+    return;
+  }
+  const [a, b] = event.agents;
+  if (walkerCount() + 2 > AMBIENT.maxMeetWalkers) return;
+  if (isPreempted(a, input, working) || isPreempted(b, input, working)) return;
+  for (const id of event.agents) {
+    const last = lastStrollStart.get(id);
+    if (last != null && clock - last < cooldownSec(id)) return;
+  }
+  if (!inView(input.camera, [agentPoint(a), agentPoint(b), event.slot])) return;
+  if (startMeet(event)) for (const id of event.agents) lastStrollStart.set(id, clock);
+}
+
 export function advanceHabitatSocial(input: SocialInput): void {
   if (!ready) {
     // A rendered World never proves routes inside a frame: agents stay idle at
@@ -708,15 +956,23 @@ export function advanceHabitatSocial(input: SocialInput): void {
   if (!(dt > 0)) return;
   clock += dt;
   const working = workingSet(input);
+  const off = input.ambient === 'off';
+  if (off !== offApplied) {
+    offApplied = off;
+    if (off) applyAmbientOff();
+  }
   ensurePlanAhead();
+
+  // Input is dated on this clock. Following, directing or talking is attention too.
+  if (inputSeen || input.following || input.directing || input.conversation || input.voiceBusy) {
+    lastInputAt = clock;
+    inputSeen = false;
+  }
+  const mayStart = !off && clock - lastInputAt >= AMBIENT.quietAfterInputSec && clock - lastInputAt < AMBIENT.unattendedSec;
 
   while (planCursor < plan.length && plan[planCursor].at <= clock) {
     const event = plan[planCursor++];
-    if (event.kind === 'stroll') {
-      if (!isPreempted(event.agent, input, working)) startStroll(event.agent, event.point);
-    } else if (!isPreempted(event.agents[0], input, working) && !isPreempted(event.agents[1], input, working)) {
-      startMeet(event);
-    }
+    if (mayStart) tryStartEvent(event, input, working);
   }
 
   for (const social of agents.values()) advanceAgent(social, input, working, dt);
@@ -724,7 +980,13 @@ export function advanceHabitatSocial(input: SocialInput): void {
 
 export function resetHabitatSocial(): void {
   cancelPlanningJob();
+  removeListeners();
+  jobPaused = false;
   sliced = false;
+  resetPlanChain();
+  legCache.clear(); lastStrollStart.clear();
+  seed = 0; seedPinned = false; appActive = true;
+  lastInputAt = 0; inputSeen = false; offApplied = false;
   for (const social of agents.values()) {
     stopAmbientTravelOnly(social.id);
     resetAgent(social);
@@ -785,9 +1047,16 @@ export function isHabitatSocialPlanIdle(): boolean {
   return planIdle || (ready && candidates.length === 0);
 }
 
+/** Test seam: the social-clock time of the last dated user input. */
+export function getHabitatSocialLastInputAt(): number {
+  return lastInputAt;
+}
+
 /** Test helper: install candidates/plan without rebuild (zero-candidate / blocked plan). */
 export function debugInstallAmbientCandidates(points: Point3[]): void {
   cancelPlanningJob();
+  resetPlanChain();
+  legCache.clear();
   ensureAgents();
   candidates = points;
   plan = points.length ? appendCycle(points, 0) : [];
@@ -795,6 +1064,15 @@ export function debugInstallAmbientCandidates(points: Point3[]): void {
   cycleIndex = 1;
   planIdle = points.length === 0;
   ready = true;
+}
+
+/** Test helper: plan whole cycles ahead until events cover `untilSec` (synchronous, uses the installed candidates). */
+export function debugExtendAmbientPlan(untilSec: number): void {
+  if (!ready) prepareHabitatSocial();
+  while (cycleIndex * CYCLE_SEC < untilSec) {
+    plan.push(...appendCycle(candidates, cycleIndex++));
+  }
+  plan.sort((x, y) => x.at - y.at);
 }
 
 /** Test helper: override return home (unreachable return / stale-route clear). */
@@ -819,7 +1097,7 @@ export function debugForceAmbientStroll(id: string, point: Point3): boolean {
 export function debugForceAmbientMeet(): boolean {
   if (!ready) prepareHabitatSocial();
   if (reservation) return false;
-  const meet = plan.find((e): e is PlannedMeet => e.kind === 'meet');
+  const meet = plan.find((e): e is PlannedMeet => e.kind === 'meet') ?? drain(findMeetSteps(candidates, clock));
   if (!meet) return false;
   for (const id of meet.agents) {
     const social = agents.get(id);
