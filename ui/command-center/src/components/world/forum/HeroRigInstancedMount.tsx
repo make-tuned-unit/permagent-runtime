@@ -9,7 +9,7 @@ import { stationFor } from './habitatLayout';
 import { HabitatNameplate } from './HabitatNameplate';
 import { canHabitatWorkReturn, commandHabitatAgent } from './habitatMotion';
 import { createHeroAgentController, gaitGeometryFromPivots, isUserBusy, reseedOnVisible, syncAgentState, type AgentControllerProps } from './heroAgentController';
-import { HERO_KIT_URL } from './heroRobot';
+import { agentKitUrl } from './heroRobot';
 import { buildHeroBlueprint } from './heroBlueprint';
 import { assembleHeroRig, heroFrustum } from './heroRigInstanced';
 import { heroRigStats, resetHeroRigStats } from '../shared/heroRigStats';
@@ -45,7 +45,7 @@ export function syncAgentStates(a: {
  * each pose into the rig, then compacts and uploads. The rigs differ only in how they apply the pose.
  */
 export function HeroRigInstanced(props: HeroRigInstancedProps) {
-  const { scene } = useGLTF(HERO_KIT_URL, false, false, extendForumLoader);
+  const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const ids = useMemo(() => ROSTER.map(a => a.id), []);
   const rig = useMemo(() => { const blueprint = buildHeroBlueprint(scene); return { blueprint, built: assembleHeroRig(blueprint, ids) }; }, [scene, ids]);
   useEffect(() => () => { rig.built.dispose(); rig.blueprint.dispose(); resetHeroRigStats(); }, [rig]);

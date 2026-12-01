@@ -292,11 +292,11 @@ describe('the widget shows the same Henry as World', () => {
   it('uses the hero kit builder and URL that World uses, and no legacy Henry', () => {
     const widget = read('../FloatWidgetApp.tsx');
     const world = read('../components/world/forum/HeroGardenKit.tsx');
-    // World: HERO_KIT_URL + buildHeroRobot(scene, id)
-    expect(world).toMatch(/useGLTF\(HERO_KIT_URL/);
+    // World: agentKitUrl() + buildHeroRobot(scene, id)
+    expect(world).toMatch(/useGLTF\(agentKitUrl\(\)/);
     expect(world).toMatch(/buildHeroRobot\(scene,id\)/);
     // Widget: the very same exports.
-    expect(widget).toMatch(/useGLTF\(HERO_KIT_URL/);
+    expect(widget).toMatch(/useGLTF\(agentKitUrl\(\)/);
     expect(widget).toMatch(/buildHeroRobot\(scene, 'henry'\)/);
     expect(widget).toMatch(/from '\.\/components\/world\/forum\/heroRobot'/);
     // Legacy rig / armor / characters/henry.glb are gone.

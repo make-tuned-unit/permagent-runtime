@@ -6,18 +6,25 @@ import { ACESFilmicToneMapping, AmbientLight, DirectionalLight, PerspectiveCamer
 import type { Group } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { withMeshopt } from '../../world/forum/forumGltf';
-import { buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions } from '../../world/forum/heroRobot';
+import { agentKitUrl, buildHeroRobot, disposeHeroRobot, heroProportions } from '../../world/forum/heroRobot';
 
 const THUMBNAIL_PIXELS = 192;
 const IDLE_RELEASE_MS = 3000;
+const THUMBNAIL_CACHE_VERSION = 'agents-v4-default-v1';
 const snapshots = new Map<string, Promise<string | null>>();
 let loadedScene: Promise<Group> | undefined;
+let loadedSceneUrl = '';
 let renderer: WebGLRenderer | undefined;
 let queue: Promise<unknown> = Promise.resolve();
 let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
 function heroScene(): Promise<Group> {
-  loadedScene ??= withMeshopt(new GLTFLoader()).loadAsync(HERO_KIT_URL)
+  const url = agentKitUrl();
+  if (loadedSceneUrl !== url) {
+    loadedScene = undefined;
+    loadedSceneUrl = url;
+  }
+  loadedScene ??= withMeshopt(new GLTFLoader()).loadAsync(url)
     .then(gltf => gltf.scene)
     .catch(error => {
       // A transient load failure must not poison every later portrait request.
@@ -79,15 +86,16 @@ async function capture(id: string): Promise<string | null> {
 }
 
 export function getAgentThumbnail(worldId: string): Promise<string | null> {
-  const hit = snapshots.get(worldId);
+  const cacheKey = `${THUMBNAIL_CACHE_VERSION}:${agentKitUrl()}:${worldId}`;
+  const hit = snapshots.get(cacheKey);
   if (hit) return hit;
   const result = queue.then(() => capture(worldId)).catch(() => null);
   queue = result.then(() => undefined);
-  snapshots.set(worldId, result);
+  snapshots.set(cacheKey, result);
   void result.then(url => {
     // Keep successful stills (and in-flight requests) shared across rows, but
     // let a later explicit request retry a failed load or WebGL capture.
-    if (url === null && snapshots.get(worldId) === result) snapshots.delete(worldId);
+    if (url === null && snapshots.get(cacheKey) === result) snapshots.delete(cacheKey);
   });
   return result;
 }

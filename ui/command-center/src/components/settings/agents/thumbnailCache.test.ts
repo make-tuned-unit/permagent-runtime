@@ -49,7 +49,7 @@ vi.mock('../../world/forum/forumGltf', () => ({ withMeshopt: (loader: unknown) =
 vi.mock('../../world/forum/heroRobot', async () => {
   const { Group } = await import('three');
   return {
-    HERO_KIT_URL: '/world/garden-hero/hero-kit-v3b.glb',
+    agentKitUrl: () => '/world/garden-hero/hero-kit-v3b.glb',
     buildHeroRobot: (_scene: unknown, id: string) => {
       if (id === state.failId) throw new Error('model unavailable');
       const object = new Group();

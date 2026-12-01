@@ -68,6 +68,13 @@ import { HeroAgentPortrait } from './HeroAgentPortrait';
 import { AgentDeskProfile } from './AgentDeskProfile';
 import { ReaderDeskPanel } from './ReaderDeskPanel';
 import { setWorldInstanceVisible } from '../../../lib/floatHenryState';
+import {
+  acceptsAgentsKitManifestVersion,
+  acceptsHeroKitManifestVersion,
+  agentsKitManifestUrl,
+  getWorldAgents,
+  heroKitManifestUrl,
+} from './heroRobot';
 
 /**
  * Depth range, and why these two numbers matter more than they look.
@@ -282,7 +289,25 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
   const kitFailure=useCallback(()=>{setKitReady(false);setAssetNotice('Detailed assets could not load. The walkable garden and agent controls remain available.');},[]);
   // Retry World re-reads the kit manifest too: a failed read otherwise leaves the garden without its agents for the session.
   const [kitAttempt,setKitAttempt]=useState(0);
-  useEffect(()=>{let cancelled=false;fetch(`${import.meta.env.BASE_URL}world/garden-hero/manifest.json`).then(r=>r.ok?r.json():null).then(value=>{if(!cancelled && (value?.version?.startsWith('hero-kit-v1.1') || value?.version?.startsWith('hero-kit-v2') || value?.version === 'hero-kit-v3b'))setKitReady(true);}).catch(()=>{});return()=>{cancelled=true;};},[kitAttempt]);
+  useEffect(()=>{
+    let cancelled=false;
+    const mode=getWorldAgents();
+    setKitReady(false);
+    const loadManifest = (url: string) => fetch(url).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (mode === 'v4') {
+      Promise.all([
+        loadManifest(heroKitManifestUrl()),
+        loadManifest(agentsKitManifestUrl()),
+      ]).then(([heroManifest, agentsManifest]) => {
+        if (cancelled) return;
+        if (acceptsHeroKitManifestVersion(heroManifest?.version) && acceptsAgentsKitManifestVersion(agentsManifest?.version)) setKitReady(true);
+      });
+    } else {
+      loadManifest(heroKitManifestUrl())
+        .then(manifest => { if (!cancelled && acceptsHeroKitManifestVersion(manifest?.version)) setKitReady(true); });
+    }
+    return()=>{cancelled=true;};
+  },[kitAttempt]);
   const places = compact ? HABITAT_PLACES : DISTRICTS;
   // The agent wears the name its user gave it, everywhere. `useOrchestratorName`
   // reads that from the daemon; the store's `agentName` is the same name kept

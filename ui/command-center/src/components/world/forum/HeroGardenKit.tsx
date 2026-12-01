@@ -22,7 +22,7 @@ import { tickWorldSocial } from './worldSocialTick';
 import { resetHabitatSocial, scheduleHabitatSocialPreparation, setHabitatSocialActive } from './habitatSocial';
 import { latchedWorldRig } from './heroRigInstanced';
 import { HeroRigInstanced } from './HeroRigInstancedMount';
-import { applyPoseToPivots, buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial } from './heroRobot';
+import { HERO_KIT_URL, agentKitUrl, applyPoseToPivots, buildHeroRobot, disposeHeroRobot, getWorldAgents, heroProportions, setHeroEyeMaterial } from './heroRobot';
 
 // Retain the bounded foreground flower population and all authored foliage.
 let flowerCount = 0;
@@ -75,7 +75,7 @@ export function HeroGardenDecor(){
   </>;
 }
 function HeroRobot({id,index,state,live,authError,selected,hovered,name,conversation,following,directing,onSelect,onHover}:{id:string;index:number;state:keyof typeof STATE;live:boolean;authError:boolean;selected:boolean;hovered:boolean;name:string;conversation:boolean;following:string|null;directing:string|null;onSelect:(id:string)=>void;onHover:(id:string|null)=>void}){
-  const {scene}=useGLTF(HERO_KIT_URL,false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
+  const {scene}=useGLTF(agentKitUrl(),false,false,extendForumLoader),root=useRef<Group>(null),station=stationFor(id);
   const owned=useMemo(()=>buildHeroRobot(scene,id),[scene,id]);
   const gait=useMemo(()=>gaitGeometryFor(id,owned.limbs),[owned,id]);
   const ctl=useHeroAgentController(id,index,{selected,hovered,following:following===id,directing:directing===id,hud:state,live,authError,conversation},gait,ROSTER.length);
@@ -119,7 +119,12 @@ export function HeroGardenAgents({onSelect,onHover,selected='',hovered='',orches
   },-2);
   useFrame(()=>{bodies.meshes.forEach((body,i)=>{const pose=getForumMotion(ROSTER[i].id);if(pose){body.position.set(pose.x,pose.y+.925,pose.z);body.updateMatrixWorld(true);}});},-1);
 
-  if(latchedWorldRig()==='instanced')return <HeroRigInstanced states={states} authError={!!authError} selected={selected} hovered={hovered} orchestratorName={orchestratorName} conversation={conversation} following={following} directing={directing} onSelect={onSelect} onHover={onHover}/>;
+  if(getWorldAgents()==='v4' && latchedWorldRig()==='instanced'){
+    if(!(window as Window & { __worldAgentsV4RigWarned?: boolean }).__worldAgentsV4RigWarned){
+      (window as Window & { __worldAgentsV4RigWarned?: boolean }).__worldAgentsV4RigWarned=true;
+      console.info('worldRig=instanced ignored while worldAgents=v4; using pivot rig');
+    }
+  } else if(latchedWorldRig()==='instanced') return <HeroRigInstanced states={states} authError={!!authError} selected={selected} hovered={hovered} orchestratorName={orchestratorName} conversation={conversation} following={following} directing={directing} onSelect={onSelect} onHover={onHover}/>;
   return <group><AgentStateSources/>{ROSTER.map((a,i)=>{const state=states.find(s=>s.id===a.id);return <HeroRobot key={a.id} id={a.id} index={i} conversation={conversation} following={following} directing={directing} name={a.isHenry?orchestratorName:a.name} selected={selected===a.id} hovered={hovered===a.id} state={state?.hudState??'idle'} live={!authError&&state?.source==='daemon'} authError={!!authError} onSelect={onSelect} onHover={onHover}/>;})}</group>;
 }
 export const getHeroPosition=getForumMotion;

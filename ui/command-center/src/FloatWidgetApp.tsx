@@ -11,7 +11,7 @@ import { FiMessageSquare, FiMic, FiMicOff, FiMapPin } from 'react-icons/fi';
 import { Glass } from './components/common/Glass';
 import { extendForumLoader } from './components/world/forum/forumGltf';
 import {
-  buildHeroRobot, disposeHeroRobot, HERO_KIT_URL, heroProportions, setHeroEyeMaterial,
+  agentKitUrl, buildHeroRobot, disposeHeroRobot, heroProportions, setHeroEyeMaterial,
 } from './components/world/forum/heroRobot';
 import { createFloatLoop, createFloatPositionTracker, floatAnimating, floatVoiceView, saveFloatPos } from './lib/floatHenry';
 import { readFloatVoiceError, readLiveConversation, requestFloatChat, requestFloatPin, requestFloatReady, requestFloatUnpin, requestVoiceEnd, requestVoiceStart } from './lib/voiceHandoff';
@@ -24,7 +24,7 @@ interface Feed { state: string | null; level: number }
 /** The CURRENT Henry: the same hero kit GLB and builder World renders at the Commons Table. */
 function HenryBody({ feed, reduce, onModelReady }: { feed: React.MutableRefObject<Feed>; reduce: boolean; onModelReady: () => void }) {
   const { advance } = useThree();
-  const { scene } = useGLTF(HERO_KIT_URL, false, false, extendForumLoader);
+  const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const owned = useMemo(() => {
     const robot = buildHeroRobot(scene, 'henry');
     setHeroEyeMaterial(robot, 'henry', false, 'idle');

@@ -118,10 +118,10 @@ describe('ForumView agent select→focus wiring', () => {
   async function renderWithManifest(ok: boolean, visible = true) {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo) => {
       const url = String(input);
-      if (url.includes('garden-hero/manifest.json')) {
-        return ok
-          ? { ok: true, json: async () => ({ version: 'hero-kit-v3b' }) }
-          : { ok: false, json: async () => ({}) };
+      if (url.includes('garden-hero/manifest.json') || url.includes('agents-v4/manifest.json')) {
+        if (!ok) return { ok: false, json: async () => ({}) };
+        if (url.includes('garden-hero/manifest.json')) return { ok: true, json: async () => ({ version: 'hero-kit-v3b' }) };
+        return { ok: true, json: async () => ({ version: 'agents-kit-v4-preview' }) };
       }
       return { ok: false, json: async () => ({}) };
     }));

@@ -4,9 +4,35 @@ import { heroNode, replaceFixedHeroMouth } from './heroRig';
 import type { AgentPose } from './agentPose';
 import { DetailBuilder, finishDetails, material } from './habitatGeometry';
 import { acquireSharedMaterial, cloneHeroAsset, heroEyeColor, heroEyeIntensity, heroIdentity, heroProportionsOf, makeRobotMaterial, releaseSharedMaterials, sharedRobotMaterialCount } from './heroBlueprint';
+import { assembleAgentV4, releaseAgentV4Materials } from './agentV4';
 
 export { sharedRobotMaterialCount };
 export const HERO_KIT_URL = `${import.meta.env.BASE_URL}world/garden-hero/hero-kit-v3b.glb?v=e114f28bedaa`;
+export const AGENT_V4_KIT_URL = `${import.meta.env.BASE_URL}world/agents-v4/agents-v4.glb?v=3699f61e8261`;
+const AGENTS_KEY = 'permagent.world.agents';
+const HERO_MANIFEST_URL = `${import.meta.env.BASE_URL}world/garden-hero/manifest.json`;
+const AGENTS_V4_MANIFEST_URL = `${import.meta.env.BASE_URL}world/agents-v4/manifest.json`;
+
+export type WorldAgents = 'v3' | 'v4';
+/** Agent kit switch: `?worldAgents=v4|v3`, then localStorage, default v4. */
+export function getWorldAgents(): WorldAgents {
+  try {
+    const q = new URLSearchParams(window.location.search).get('worldAgents');
+    if (q === 'v3' || q === 'v4') return q;
+    const s = window.localStorage.getItem(AGENTS_KEY);
+    if (s === 'v3' || s === 'v4') return s;
+  } catch { /* storage unavailable */ }
+  return 'v4';
+}
+export const agentKitUrl = () => (getWorldAgents() === 'v4' ? AGENT_V4_KIT_URL : HERO_KIT_URL);
+export const heroKitManifestUrl = () => HERO_MANIFEST_URL;
+export const agentsKitManifestUrl = () => AGENTS_V4_MANIFEST_URL;
+export function acceptsHeroKitManifestVersion(version: string | undefined) {
+  return !!version && (version.startsWith('hero-kit-v1.1') || version.startsWith('hero-kit-v2') || version === 'hero-kit-v3b');
+}
+export function acceptsAgentsKitManifestVersion(version: string | undefined) {
+  return !!version && version.startsWith('agents-kit-v4');
+}
 
 export type HeroRobotParts = {
   object: Object3D;
@@ -116,7 +142,11 @@ export function assembleHeroRobot(scene: Object3D, id: string): HeroRobotParts {
 }
 
 export function disposeHeroRobot(robot: HeroRobotParts) {
+  robot.ownMaterials.forEach(material => {
+    if (material instanceof MeshPhysicalMaterial && material.emissiveMap) material.emissiveMap.dispose();
+  });
   robot.ownMaterials.forEach(material => material.dispose());
+  releaseAgentV4Materials(robot.sharedKeys);
   releaseSharedMaterials(robot.sharedKeys);
   robot.geometries.forEach(geometry => geometry.dispose());
   robot.wardrobe.materials.forEach(material => material.dispose());
@@ -132,17 +162,24 @@ export const heroProportions = heroProportionsOf;
 
 export function setHeroEyeMaterial(robot: HeroRobotParts, id: string, live: boolean, state: string) {
   const eyeColor = heroEyeColor(id);
+  const intensity = heroEyeIntensity(id, live, state);
   robot.materials.forEach(material => {
     if (material instanceof MeshStandardMaterial && material.name.startsWith('Eyes')) {
       material.color.set(eyeColor);
       material.emissive.set(eyeColor);
-      material.emissiveIntensity = heroEyeIntensity(id, live, state);
+      material.emissiveIntensity = intensity;
+    } else if (material instanceof MeshPhysicalMaterial && material.name.startsWith('Faceplate') && material.emissiveMap) {
+      material.emissive.set(eyeColor);
+      material.emissiveIntensity = intensity;
     }
   });
 }
 
 /** The identity seam for the World and its portraits (the Object3D-tree assembler). */
-export const buildHeroRobot = assembleHeroRobot;
+export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
+  if (getWorldAgents() === 'v4' && heroNode(scene, `wardrobe.${id}`)) return assembleAgentV4(scene, id);
+  return assembleHeroRobot(scene, id);
+}
 
 /**
  * The pivot-rig adapter: writes an AgentPose onto this robot's joints. The

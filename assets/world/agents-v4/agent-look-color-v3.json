@@ -1,0 +1,19 @@
+{
+  "version": "color-v3-proposal-2026-12-01",
+  "note": "Overlay on agent-look.json (only changed fields). Re-solved twelve-hue plan: dominant identity hues at least 20 degrees apart, state bands (amber 25-45, cyan 180-200) avoided for large areas. Dominant read per agent: Henry = sapphire lining, Watcher = coral accent on slate ink, Strix = crimson accent, Polybot = lime accent, every other agent = cloth. Ceramic tints are clear casts. Enamel/trim (AGENT_TRIM) and optic hues are unchanged.",
+  "dominant": {"henry": "cloth2", "watcher": "accent", "strix": "accent", "polybot": "accent"},
+  "agents": {
+    "henry":     {"cloth": ["#E2D2AE", "#1F3C88"], "ceramic": "#F1DDB0", "accent": "#2A4FB0"},
+    "librarian": {"cloth": ["#5E2C86", "#43206A"], "ceramic": "#E4D2EE", "accent": "#1F8A6A", "metal": {"color": "#B08A45", "roughness": 0.30, "metalness": 0.85}},
+    "reader":    {"cloth": ["#1C6E5C", "#2E8A72"], "ceramic": "#CDE9DD", "accent": "#F0E3B8"},
+    "watcher":   {"cloth": ["#343C48", "#262D38"], "ceramic": "#CFCAD8", "accent": "#FF5A36"},
+    "steward":   {"cloth": ["#6B6A22", "#4D4C18"], "ceramic": "#E8D2AE", "accent": "#B5483A"},
+    "strix":     {"cloth": ["#2A3036", "#3A424A"], "ceramic": "#CFA9A8", "accent": "#A3243F"},
+    "financier": {"cloth": ["#7A1F58", "#531239"], "ceramic": "#EFD4D4", "accent": "#E7D9A8"},
+    "forecaster":{"cloth": ["#4B3F9A", "#352C75"], "ceramic": "#D6D8F2", "accent": "#C98BE0"},
+    "council":   {"cloth": ["#8A3F8F", "#5E2A62"], "ceramic": "#EAD3E4", "accent": "#4FB3A6"},
+    "polybot":   {"cloth": ["#39424C", "#2A2F36"], "ceramic": "#D4DEEA", "accent": "#8BD21F"},
+    "picker":    {"cloth": ["#3F7A2C", "#2E5A20"], "ceramic": "#E3E4B8", "accent": "#C9622F"},
+    "growth_measurement": {"cloth": ["#2F7D44", "#1F5C30"], "ceramic": "#CFE8CB", "accent": "#E26D8F"}
+  }
+}

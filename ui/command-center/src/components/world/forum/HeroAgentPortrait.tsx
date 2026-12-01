@@ -7,7 +7,7 @@ import { useForumReducedMotion } from './useForumReducedMotion';
 import { GardenAssetBoundary } from './GardenAssetBoundary';
 import { extendForumLoader } from './forumGltf';
 import { useForumRetryGeneration } from './forumAssetRetry';
-import { disposeHeroRobot, buildHeroRobot, HERO_KIT_URL, heroProportions } from './heroRobot';
+import { agentKitUrl, disposeHeroRobot, buildHeroRobot, heroProportions } from './heroRobot';
 
 type PortraitSize = 'desk' | 'dock' | 'profile';
 
@@ -19,7 +19,7 @@ type PortraitSize = 'desk' | 'dock' | 'profile';
  * idle, so that yaw is effectively the same few degrees each time rather than a
  * live sample of the old sway. A static portrait costs no frames. */
 function PortraitRobot({ id, reducedMotion, active }: { id: string; reducedMotion: boolean; active: boolean }) {
-  const { scene } = useGLTF(HERO_KIT_URL, false, false, extendForumLoader);
+  const { scene } = useGLTF(agentKitUrl(), false, false, extendForumLoader);
   const invalidate = useThree(state => state.invalidate);
   const clock = useThree(state => state.clock);
   const robot = useMemo(() => buildHeroRobot(scene, id), [scene, id]);

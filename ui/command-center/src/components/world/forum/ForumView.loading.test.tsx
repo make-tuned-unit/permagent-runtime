@@ -76,13 +76,16 @@ it('Retry World drops cached failed loads and re-reads the kit manifest', () => 
   noteForumAssetRequest('test:failed', ['world/failed.webp'], failedClear);
   noteForumAssetRequest('test:loaded', ['world/loaded.webp'], loadedClear);
   noteForumAssetLoaded('world/loaded.webp');
-  const manifestReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('garden-hero/manifest.json')).length;
+  const manifestReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => {
+    const value = String(url);
+    return value.endsWith('garden-hero/manifest.json') || value.endsWith('agents-v4/manifest.json');
+  }).length;
   const before = manifestReads();
   gpu.fail = false;
   act(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'Retry World')!.click());
   expect(failedClear).toHaveBeenCalledTimes(1);
   expect(loadedClear).not.toHaveBeenCalled();
-  expect(manifestReads()).toBe(before + 1);
+  expect(manifestReads()).toBe(before + 2);
   expect(host.textContent).toContain('Loading World…');
 });
 it('does not tell a failed World that it is still loading', () => {
