@@ -9,6 +9,7 @@ vi.mock('./ForumPassport', () => ({ ForumPassport: () => <div data-testid="passp
 vi.mock('./ForumCapabilities', () => ({ ForumCapabilities: () => <div>Existing tools and skills</div> }));
 vi.mock('./ForumConversation', () => ({ ForumConversation: () => <div>Existing shared conversation</div> }));
 vi.mock('./forumQuery', () => ({ askFromForum: vi.fn() }));
+vi.mock('./ReaderDeskPanel', () => ({ ReaderDeskPanel: () => <div data-testid="reader-workbench">Reader workbench</div> }));
 vi.mock('../agents/goalActivity', () => ({ useActiveGoals: () => ({ goals: [], loaded: false }) }));
 import { ForumView } from './ForumView';
 import { askFromForum } from './forumQuery';
@@ -108,4 +109,45 @@ it('returns keyboard focus to the desk trigger before hiding the focused close c
   act(() => trigger.click());
   expect(trigger.getAttribute('aria-expanded')).toBe('true');
   expect(profile()).not.toBeNull();
+});
+
+const chooseAgent = (id: string) => { const select = host.querySelector('#forum-agent') as HTMLSelectElement; act(() => { select.value = id; select.dispatchEvent(new Event('change', { bubbles: true })); }); };
+const tabButton = (label: string) => [...host.querySelectorAll('.forum-tabs button')].find(button => button.textContent === label) as HTMLButtonElement | undefined;
+
+it('takes the Reader straight to its workbench instead of a generic question', () => {
+  chooseAgent('reader');
+  expect(profile().textContent).toContain('Read a document');
+  expect(profile().textContent).not.toContain('Try a question for this role');
+  expect(profile().textContent).not.toContain('Write a brief');
+  clickProfile('Read a document');
+  expect(host.querySelector('[data-testid=reader-workbench]')).not.toBeNull();
+  expect(tabButton('Read')?.getAttribute('aria-pressed')).toBe('true');
+  expect((host.querySelector('#forum-brief') as HTMLTextAreaElement | null)?.value ?? '').toBe('');
+  chooseAgent('librarian');
+  expect(tabButton('Read')).toBeUndefined();
+  expect(host.querySelector('[data-testid=reader-workbench]')).toBeNull();
+  expect(profile()).not.toBeNull();
+});
+
+it('does not offer the Job intent for the Reader but keeps it for others', () => {
+  chooseAgent('reader');
+  act(() => tabButton('Brief')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  const options = () => [...(host.querySelector('#forum-kind') as HTMLSelectElement).options].map(o => o.text);
+  expect(options()).toEqual(['Query', 'Capability']);
+  chooseAgent('librarian');
+  act(() => tabButton('Brief')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  expect(options()).toEqual(['Query', 'Job', 'Capability']);
+});
+
+it('titles generic Field Guide prompts for the orchestrator, not the selected specialist', () => {
+  chooseAgent('reader');
+  act(() => tabButton('Learn')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  expect(host.textContent).toContain('Try asking Ada');
+  expect(host.textContent).not.toContain('Try asking The Reader');
+  expect(host.textContent).not.toMatch(/my request|this material/);
+});
+
+it('says a desk question starts a new conversation', () => {
+  act(() => tabButton('Brief')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  expect(host.textContent).toContain('starts a new conversation');
 });

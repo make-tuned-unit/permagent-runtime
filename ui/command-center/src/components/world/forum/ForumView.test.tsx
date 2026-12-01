@@ -34,7 +34,7 @@ function findElement(node: unknown, type: unknown): React.ReactElement | undefin
 it('turns a lesson into an editable draft without claiming dispatch', () => {
   expect(host.textContent).toContain('Job feed unavailable');
   click('How agents work'); click('Use this question');
-  expect((host.querySelector('#forum-brief') as HTMLTextAreaElement).value).toContain('turn my request into a plan');
+  expect((host.querySelector('#forum-brief') as HTMLTextAreaElement).value).toContain('turn a vague request');
   expect(host.textContent).toContain('does not dispatch work');
   expect(host.textContent).toContain('Export keeps this as a draft');
 });

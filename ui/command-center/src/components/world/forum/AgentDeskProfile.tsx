@@ -10,6 +10,10 @@ type Props = {
   wire: string; sovereign: boolean;
   onChat: () => void; onSit: () => void; onBrief: () => void;
   onQuestion: () => void; onLearn: () => void;
+  /** A seat whose real use is a tool, not a question: replaces the suggested question. */
+  roleAction?: { eyebrow: string; text: string; label: string; onClick: () => void };
+  /** The seat is not a dispatchable worker, so no job brief is offered. */
+  noJob?: boolean;
 };
 
 /** A profile first; the longer operating and identity records remain on demand. */
@@ -28,14 +32,20 @@ export function AgentDeskProfile(props: Props) {
     <div className="agent-desk-primary-actions" role="group" aria-label="Conversation and briefs">
       <Button size="legacy" colors={colors} variant="primary" flashSuccess={false} onClick={props.onChat}>Chat <span aria-hidden="true">↗</span></Button>
       {props.sovereign && <Button size="legacy" colors={colors} flashSuccess={false} aria-label={`Sit with ${props.name}`} onClick={props.onSit}>Sit together</Button>}
-      <Button size="legacy" colors={colors} flashSuccess={false} onClick={props.onBrief}>Write a brief</Button>
+      {!props.noJob && <Button size="legacy" colors={colors} flashSuccess={false} onClick={props.onBrief}>Write a brief</Button>}
     </div>
-    <p className="agent-desk-chat-context">Chat continues your shared conversation.{!props.sovereign && ' Briefs include this role as context for your orchestrator.'}</p>
-    <div className="agent-desk-question">
-      <span className="eyebrow">Start with a Question</span>
-      <p className="agent-desk-suggested-question">“{props.question}”</p>
-      <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={props.onQuestion}>Try a question for this role <span aria-hidden="true">↗</span></Button>
-    </div>
+    <p className="agent-desk-chat-context">Chat continues your shared conversation.{!props.sovereign && !props.noJob && ' Briefs include this role as context for your orchestrator.'}</p>
+    {props.roleAction
+      ? <div className="agent-desk-question">
+        <span className="eyebrow">{props.roleAction.eyebrow}</span>
+        <p className="agent-desk-suggested-question">{props.roleAction.text}</p>
+        <Button colors={colors} variant="bare" flashSuccess={false} onClick={props.roleAction.onClick}>{props.roleAction.label} <span aria-hidden="true">↗</span></Button>
+      </div>
+      : <div className="agent-desk-question">
+        <span className="eyebrow">Start with a Question</span>
+        <p className="agent-desk-suggested-question">“{props.question}”</p>
+        <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={props.onQuestion}>Try a question for this role <span aria-hidden="true">↗</span></Button>
+      </div>}
     <details className="agent-desk-disclosure">
       <summary>Role & working style</summary>
       <p>{props.description}</p>

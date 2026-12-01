@@ -1233,7 +1233,7 @@ export interface ReaderDigest {
  * Reader found too little text to ingest as the sole source — the caller should
  * still send the image so visual Q&A works, and fold any OCR that did land.
  */
-export async function readerIngest(file: File): Promise<ReaderDigest> {
+export async function readerIngest(file: File, opts?: { signal?: AbortSignal }): Promise<ReaderDigest> {
   await requireCredential('/api/reader/ingest');
   const form = new FormData();
   form.append('file', file, file.name);
@@ -1244,6 +1244,7 @@ export async function readerIngest(file: File): Promise<ReaderDigest> {
     method: 'POST',
     headers,
     body: form,
+    signal: opts?.signal,
   });
   if (!resp.ok) {
     // The daemon puts an honest, user-facing reason in the error body (#468):
@@ -3481,6 +3482,13 @@ export const api = {
       total: number;
       has_more: boolean;
     }>(`/api/brain/memories?${qs.toString()}`);
+  },
+
+  /** Existence check for a memory key (GET /api/brain/memory?key=; there is no lighter route).
+   *  Resolves true when stored and throws on 404/timeout. The body is discarded, never kept. */
+  brainMemoryExists: async (key: string, signal?: AbortSignal): Promise<true> => {
+    await apiFetch<unknown>(`/api/brain/memory?key=${encodeURIComponent(key)}`, { signal });
+    return true;
   },
 
   /** DELETE /api/brain/memory?key= — hard-delete a memory across every
