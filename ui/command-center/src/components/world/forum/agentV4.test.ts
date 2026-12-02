@@ -50,6 +50,25 @@ afterAll(() => {
 });
 
 describe('assembleAgentV4', () => {
+  it('releases shared ceramics after the last robot and disposes wardrobe once', () => {
+    const first = assembleAgentV4(v4Kit, 'reader');
+    const second = assembleAgentV4(v4Kit, 'reader');
+    const ceramic = first.materials.find(m => m.name.startsWith('Ceramic'))!;
+    expect(second.materials.filter(m => m.name.startsWith('Ceramic')).every(m => m === ceramic)).toBe(true);
+    const ceramicDisposed = vi.fn();
+    const wardrobeDisposed = vi.fn();
+    ceramic.addEventListener('dispose', ceramicDisposed);
+    first.wardrobe.materials[0].addEventListener('dispose', wardrobeDisposed);
+    disposeHeroRobot(first);
+    expect(ceramicDisposed).not.toHaveBeenCalled();
+    disposeHeroRobot(second);
+    expect(ceramicDisposed).toHaveBeenCalledTimes(1);
+    expect(wardrobeDisposed).toHaveBeenCalledTimes(1);
+    const remounted = assembleAgentV4(v4Kit, 'reader');
+    expect(remounted.materials.find(m => m.name.startsWith('Ceramic'))).not.toBe(ceramic);
+    disposeHeroRobot(remounted);
+  });
+
   it('keeps pivot names and attaches each wardrobe mesh under its target pivot', () => {
     for (const id of AGENT_LOOK_IDS) {
       const robot = assembleAgentV4(v4Kit, id);

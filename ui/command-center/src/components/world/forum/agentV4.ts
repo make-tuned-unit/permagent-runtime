@@ -249,12 +249,14 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
   const ownMaterials: Material[] = [];
   const sharedKeys: string[] = [];
   const geometries: BufferGeometry[] = [];
+  let ceramic: MeshPhysicalMaterial | undefined;
 
   object.traverse(object3d => {
     if (!(object3d instanceof Mesh)) return;
     const source = (Array.isArray(object3d.material) ? object3d.material[0] : object3d.material) as MeshStandardMaterial;
     if (source.name.startsWith('Ceramic')) {
-      const cached = acquireCeramicForAgent(source, id, heroIdentity(id).ceramicTint);
+      // One retained reference per robot, shared by all its ceramic meshes.
+      const cached = ceramic ??= acquireCeramicForAgent(source, id, heroIdentity(id).ceramicTint);
       object3d.material = cached;
       materials.push(cached);
     } else if (source.name.startsWith('Faceplate')) {
@@ -303,7 +305,7 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
       vertexColors: true,
     })
     : new MeshPhysicalMaterial({ name: 'Wardrobe • palette', vertexColors: true });
-  ownMaterials.push(wardrobeMaterial);
+  // Owned by wardrobe.materials; disposeHeroRobot releases it there.
 
   wardrobeRoot.updateMatrixWorld(true);
   object.updateMatrixWorld(true);
@@ -356,7 +358,7 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
     object,
     materials,
     ownMaterials,
-    sharedKeys: sharedKeys.concat(`v4-ceramic:${id}`),
+    sharedKeys: ceramic ? sharedKeys.concat(`v4-ceramic:${id}`) : sharedKeys,
     geometries,
     wardrobe,
     head,
