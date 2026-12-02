@@ -33,11 +33,15 @@ WebSocket; pairing token in the Keychain; zero user data on-device.
 xcodegen generate
 ```
 
-Then open `PermagentMobile.xcodeproj` in Xcode 16+ (the mini). Requires the
-hub daemon bound to the tailnet (`HOST=0.0.0.0`). Target iOS 17+ / watchOS
-10+ (`.sensoryFeedback`, `AVAudioApplication`). Microphone and camera usage
-strings are generated from `project.yml`. No speech-recognition entitlement
-is needed: STT happens on the hub, not via Apple's recognizer.
+Then open `PermagentMobile.xcodeproj` in Xcode 16+ (the mini). For remote
+pairing, keep the hub daemon on its default loopback listener and enable
+Tailscale Serve in Settings → Devices; the phone must be connected to the same
+tailnet. Do not bind the app daemon to `0.0.0.0` for pairing. The embedded
+Watch app relays through the iPhone using WatchConnectivity. The distinct
+watch-only `/voice` path uses the opt-in, TLS-pinned LAN gateway. Target iOS
+17+ / watchOS 10+ (`.sensoryFeedback`, `AVAudioApplication`). Microphone and
+camera usage strings are generated from `project.yml`. No speech-recognition
+entitlement is needed: STT happens on the hub, not via Apple's recognizer.
 
 ## The companion model (Jesse's rule 2026-07-11)
 - **Key info at a glance:** the Home tab — hub health, decisions pending,

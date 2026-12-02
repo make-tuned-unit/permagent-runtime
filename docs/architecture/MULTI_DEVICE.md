@@ -55,16 +55,19 @@ satellite** (never a second writable Brain) or the Mesh track (#306).
 
 ## Enablement (all seams exist today)
 
-1. **Bind the hub daemon to the tailnet:** `HOST=0.0.0.0` (or the Tailscale
-   IP) in the daemon environment — the `Settings.host` layer already reads it
-   (`configuration.rs`). Default stays loopback; exposure is explicit opt-in.
-   The bearer middleware protects every real route regardless of bind.
+1. **Enable Tailscale Serve in Settings → Devices.** The daemon stays bound
+   to `127.0.0.1:3001`; Tailscale Serve proxies the hub onto the tailnet and
+   nowhere else. This is the supported remote-access topology. Do not bind the
+   app daemon to `0.0.0.0` to make pairing work: that exposes its listener on
+   every network interface, while Serve provides the intended tailnet-only
+   path. The device page reports the Serve URL before a pairing link is made.
 2. **Pair a device:** Settings → Devices on the hub names the device and
    mints a one-time pairing URL
-   (`http://<magicdns-name>:3001/ui/#claim=…`, single-use, 10-min expiry —
-   #628). Any browser on the tailnet — phone, laptop, tablet — becomes a
-   full Permagent client with its own revocable token (#366's bootstrap seam,
-   upgraded). The web UI is served by the daemon at `/ui`.
+   (`http://<magicdns-name>/ui/#claim=…`, single-use, 10-min expiry — #628).
+   The companion must be connected to that tailnet and able to resolve the
+   hub's MagicDNS name. Any browser on the tailnet — phone, laptop, tablet —
+   becomes a full Permagent client with its own revocable token (#366's
+   bootstrap seam, upgraded). The web UI is served by the daemon at `/ui`.
 3. **Biggest-model access from anywhere:** clients talk to the hub daemon, so
    they inherit its models automatically. A second *daemon* (e.g. a laptop
    wanting local tools but hub inference) points its Ollama provider at the
@@ -79,6 +82,11 @@ pairing model. v1 surfaces are the *supervision* set: chat with the agent,
 Decision Inbox (approve/decline), active goals, Control (agents, features,
 pronunciation, model), and live notifications from `/events`. World View
 and Build stay desktop-class surfaces.
+
+The iPhone pairs through the same Tailscale Serve URL. The ordinary Watch app
+relays through its paired iPhone using WatchConnectivity; it does not connect
+to the tailnet. The separate watch-only `/voice` credential path uses the
+opt-in, TLS-pinned LAN voice gateway and is not the iPhone pairing path.
 
 Build/verify note: Swift compiles only where Xcode lives (the mini); the
 scaffold is authored to be opened as an Xcode project there. CI does not gate

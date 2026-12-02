@@ -177,6 +177,7 @@ async fn mint_watch_credential(
     let (voice_token, device) = state
         .device_registry
         .mint_voice_credential(&id, conversation_id.as_deref(), ttl, chrono::Utc::now())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     tracing::info!(
         target: "permagentd::voice_gateway",
@@ -238,6 +239,7 @@ async fn rename_device(
     state
         .device_registry
         .rename(&id, name)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)
 }
@@ -251,6 +253,7 @@ async fn revoke_device(
     state
         .device_registry
         .revoke(&id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)
 }
@@ -264,6 +267,7 @@ async fn claim(
     state
         .device_registry
         .claim(&body.code)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map(|(token, device)| {
             Json(ClaimResponse {
                 token,
@@ -333,7 +337,11 @@ mod tests {
             (365, 30, 365),
             (10_000, 30, 365),
         ] {
-            assert_eq!(watch_credential_ttl_days(&phone, configured), device, "device {configured}");
+            assert_eq!(
+                watch_credential_ttl_days(&phone, configured),
+                device,
+                "device {configured}"
+            );
             assert_eq!(
                 watch_credential_ttl_days(&AuthPrincipal::Master, configured),
                 master,
@@ -346,7 +354,7 @@ mod tests {
     fn device_view_lists_scope_without_token_material() {
         let dir = tempfile::tempdir().unwrap();
         let reg = crate::device_registry::DeviceRegistry::load(dir.path().join("d.json"));
-        let (_t, phone) = reg.pair("Phone");
+        let (_t, phone) = reg.pair("Phone").unwrap();
         let (tok, _w) = reg
             .mint_voice_credential(
                 &phone.id,
@@ -354,7 +362,8 @@ mod tests {
                 chrono::Duration::days(30),
                 chrono::Utc::now(),
             )
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         let listed = serde_json::to_string(&reg.list()).unwrap();
         assert!(listed.contains("\"scope\":\"voice_only\""));
         assert!(listed.contains("\"scope\":\"full\""));
@@ -403,15 +412,18 @@ mod tests {
         crate::test_support::test_root();
         let state = AppState::new(true).await.unwrap();
         let master = state.daemon_token.clone().unwrap();
-        let (token_a, a) = state.device_registry.pair("F2 test A");
-        let (token_b, b) = state.device_registry.pair("F2 test B");
-        let (_token_c, c) = state.device_registry.pair("F2 test C");
+        let (token_a, a) = state.device_registry.pair("F2 test A").unwrap();
+        let (token_b, b) = state.device_registry.pair("F2 test B").unwrap();
+        let (_token_c, c) = state.device_registry.pair("F2 test C").unwrap();
         let app = crate::routes::configure(state.clone());
         let pair_body = Some(r#"{"name":"F2 planted"}"#);
         let rename_body = Some(r#"{"name":"renamed"}"#);
 
         // Ordinary read access still works for a device.
-        assert_eq!(call(&app, "GET", "/api/devices", &token_a, None).await, StatusCode::OK);
+        assert_eq!(
+            call(&app, "GET", "/api/devices", &token_a, None).await,
+            StatusCode::OK
+        );
 
         // A device cannot mint, rename or revoke others (or probe unknown ids).
         assert_eq!(
@@ -419,9 +431,19 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         let revoke_b = format!("/api/devices/{}/revoke", b.id);
-        assert_eq!(call(&app, "POST", &revoke_b, &token_a, None).await, StatusCode::FORBIDDEN);
         assert_eq!(
-            call(&app, "PATCH", &format!("/api/devices/{}", b.id), &token_a, rename_body).await,
+            call(&app, "POST", &revoke_b, &token_a, None).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &app,
+                "PATCH",
+                &format!("/api/devices/{}", b.id),
+                &token_a,
+                rename_body
+            )
+            .await,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
@@ -436,15 +458,28 @@ mod tests {
             StatusCode::OK
         );
         let revoke_c = format!("/api/devices/{}/revoke", c.id);
-        assert_eq!(call(&app, "POST", &revoke_c, &master, None).await, StatusCode::OK);
+        assert_eq!(
+            call(&app, "POST", &revoke_c, &master, None).await,
+            StatusCode::OK
+        );
         assert!(state.device_registry.get(&c.id).unwrap().revoked);
 
         // A device may rename and revoke itself; afterwards its token is dead.
         assert_eq!(
-            call(&app, "PATCH", &format!("/api/devices/{}", b.id), &token_b, rename_body).await,
+            call(
+                &app,
+                "PATCH",
+                &format!("/api/devices/{}", b.id),
+                &token_b,
+                rename_body
+            )
+            .await,
             StatusCode::OK
         );
-        assert_eq!(call(&app, "POST", &revoke_b, &token_b, None).await, StatusCode::OK);
+        assert_eq!(
+            call(&app, "POST", &revoke_b, &token_b, None).await,
+            StatusCode::OK
+        );
         assert!(state.device_registry.get(&b.id).unwrap().revoked);
         assert_eq!(
             call(&app, "GET", "/api/devices", &token_b, None).await,
@@ -464,8 +499,14 @@ mod tests {
     async fn an_old_device_entry_revokes_itself_and_leaves_its_replacement_working() {
         crate::test_support::test_root();
         let state = AppState::new(true).await.unwrap();
-        let (old_token, old) = state.device_registry.pair("Capture re-pair: old entry");
-        let (new_token, new) = state.device_registry.pair("Capture re-pair: new entry");
+        let (old_token, old) = state
+            .device_registry
+            .pair("Capture re-pair: old entry")
+            .unwrap();
+        let (new_token, new) = state
+            .device_registry
+            .pair("Capture re-pair: new entry")
+            .unwrap();
         let app = crate::routes::configure(state.clone());
         let revoke_old = format!("/api/devices/{}/revoke", old.id);
         let revoke_new = format!("/api/devices/{}/revoke", new.id);
@@ -475,11 +516,13 @@ mod tests {
         let (old_watch, _) = state
             .device_registry
             .mint_voice_credential(&old.id, None, ttl, now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         let (new_watch, _) = state
             .device_registry
             .mint_voice_credential(&new.id, None, ttl, now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
 
         // The adversarial case: the OLD token tries to revoke the NEW entry's id (403, and
         // nothing changes). Only a device may retire itself.

@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn valid_device_token_admits_with_device_id() {
         let (_dir, reg) = temp_registry();
-        let (token, view) = reg.pair("iPhone");
+        let (token, view) = reg.pair("iPhone").unwrap();
         assert_eq!(
             validate_with_devices(Some("master"), &reg, Some(&token)),
             Ok(AuthPrincipal::Device(view.id)),
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn revoked_device_token_is_401() {
         let (_dir, reg) = temp_registry();
-        let (token, view) = reg.pair("Lost Phone");
+        let (token, view) = reg.pair("Lost Phone").unwrap();
         reg.revoke(&view.id).unwrap();
         assert_eq!(
             validate_with_devices(Some("master"), &reg, Some(&token)),
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn unknown_token_is_401_with_devices_registered() {
         let (_dir, reg) = temp_registry();
-        reg.pair("Real Device");
+        reg.pair("Real Device").unwrap();
         assert_eq!(
             validate_with_devices(Some("master"), &reg, Some("intruder")),
             Err(StatusCode::UNAUTHORIZED),
@@ -484,7 +484,7 @@ mod tests {
         // H3 preserved: a hub without its master token is a broken install —
         // refuse everything, device tokens notwithstanding.
         let (_dir, reg) = temp_registry();
-        let (token, _) = reg.pair("iPhone");
+        let (token, _) = reg.pair("iPhone").unwrap();
         assert_eq!(
             validate_with_devices(None, &reg, Some(&token)),
             Err(StatusCode::SERVICE_UNAVAILABLE),
@@ -500,7 +500,7 @@ mod tests {
         // ct over sha256 digests is inherently length-independent; prove the
         // observable contract anyway.
         let (_dir, reg) = temp_registry();
-        let (token, _) = reg.pair("iPad");
+        let (token, _) = reg.pair("iPad").unwrap();
         let mut truncated = token.clone();
         truncated.truncate(token.len() - 2);
         let extended = format!("{token}00");

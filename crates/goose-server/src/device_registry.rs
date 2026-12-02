@@ -24,6 +24,7 @@
 //! auth hot path never turns into a write-per-request.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -140,6 +141,15 @@ pub struct DeviceRegistry {
     pending: Mutex<Vec<PendingClaim>>,
     /// Per-device throttle clock for persisted last-seen writes.
     last_persist: Mutex<HashMap<String, Instant>>,
+    /// A corrupt or unreadable existing registry must not be silently replaced
+    /// with an empty one by the next pairing/revocation request.
+    load_error: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum RegistryMutationError {
+    Persistence(io::Error),
+    Unavailable(String),
 }
 
 fn hash_token(token: &str) -> String {
@@ -153,23 +163,29 @@ fn random_hex<const N: usize>() -> String {
 }
 
 impl DeviceRegistry {
-    /// Load the registry from `path`. Missing file → empty registry (fresh
-    /// install / pre-#628 daemon). Malformed file → warn and start empty
-    /// (fail-safe: an unreadable registry must never fail the daemon open or
-    /// closed for the master token, which lives elsewhere).
+    /// Load the registry from `path`. A missing file is a fresh registry.
+    /// Malformed or unreadable existing state fails closed for device tokens
+    /// and blocks writes, so a later mutation cannot overwrite recoverable data.
     pub fn load(path: PathBuf) -> Self {
-        let devices = match std::fs::read_to_string(&path) {
+        let (devices, load_error) = match std::fs::read_to_string(&path) {
             Ok(contents) => match serde_json::from_str::<StoredRegistry>(&contents) {
-                Ok(stored) => stored.devices,
+                Ok(stored) => (stored.devices, None),
                 Err(e) => {
                     tracing::warn!(
                         target: "permagentd::auth",
                         "device_tokens.json is malformed ({e}); starting with an empty device registry"
                     );
-                    Vec::new()
+                    (Vec::new(), Some(format!("malformed device registry: {e}")))
                 }
             },
-            Err(_) => Vec::new(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
+            Err(e) => {
+                tracing::error!(target: "permagentd::auth", "read device_tokens.json: {e}; device credentials disabled");
+                (
+                    Vec::new(),
+                    Some(format!("cannot read device registry: {e}")),
+                )
+            }
         };
         tracing::info!(
             target: "permagentd::auth",
@@ -182,6 +198,7 @@ impl DeviceRegistry {
             devices: Mutex::new(devices),
             pending: Mutex::new(Vec::new()),
             last_persist: Mutex::new(HashMap::new()),
+            load_error,
         }
     }
 
@@ -192,9 +209,13 @@ impl DeviceRegistry {
             .join("device_tokens.json")
     }
 
-    /// Persist the given snapshot (0600, atomic). Best-effort: a failed write
-    /// is logged, and in-memory state stays authoritative for this process.
-    fn persist(&self, devices: &[DeviceRecord]) {
+    /// Persist a candidate snapshot (0600, atomic). Callers publish it to
+    /// memory only after this succeeds; failed mutations are never reported as
+    /// successful.
+    fn persist(&self, devices: &[DeviceRecord]) -> Result<(), RegistryMutationError> {
+        if let Some(error) = &self.load_error {
+            return Err(RegistryMutationError::Unavailable(error.clone()));
+        }
         let stored = StoredRegistry {
             devices: devices.to_vec(),
         };
@@ -202,23 +223,24 @@ impl DeviceRegistry {
             Ok(j) => j,
             Err(e) => {
                 tracing::error!(target: "permagentd::auth", "serialize device registry: {e}");
-                return;
+                return Err(RegistryMutationError::Unavailable(format!(
+                    "serialize device registry: {e}"
+                )));
             }
         };
         if let Some(parent) = self.path.parent() {
             if let Err(e) = permagent::config::secure_fs::ensure_private_dir(parent) {
                 tracing::error!(target: "permagentd::auth", "create secrets dir: {e}");
-                return;
+                return Err(RegistryMutationError::Persistence(e));
             }
         }
         if let Err(e) =
             permagent::config::secure_fs::write_private_file(&self.path, json.as_bytes())
         {
-            tracing::error!(
-                target: "permagentd::auth",
-                "write device_tokens.json: {e} — device registry change not persisted"
-            );
+            tracing::error!(target: "permagentd::auth", "write device_tokens.json: {e} — registry mutation not committed");
+            return Err(RegistryMutationError::Persistence(e));
         }
+        Ok(())
     }
 
     /// Mint a one-time claim code for a device named `name`. The code (not a
@@ -240,7 +262,7 @@ impl DeviceRegistry {
     /// Exchange a claim code for a fresh device token. Single-use: the code is
     /// removed whether or not it turned out to be expired. Returns the ONE
     /// place the raw token ever exists.
-    pub fn claim(&self, code: &str) -> Option<(String, DeviceView)> {
+    pub fn claim(&self, code: &str) -> Result<Option<(String, DeviceView)>, RegistryMutationError> {
         let name = {
             let mut pending = self.pending.lock().unwrap();
             // Constant-time scan: compare against every pending code without
@@ -253,20 +275,20 @@ impl DeviceRegistry {
                     found = Some(i);
                 }
             }
-            let idx = found?;
+            let Some(idx) = found else { return Ok(None) };
             let entry = pending.remove(idx);
             if entry.expires_at <= Instant::now() {
-                return None;
+                return Ok(None);
             }
             entry.name
         };
-        Some(self.pair(&name))
+        self.pair(&name).map(Some)
     }
 
     /// Register a new device and mint its token directly (the claim path calls
     /// this; tests may too). Returns `(raw_token, view)` — the raw token is
     /// shown once and never stored.
-    pub fn pair(&self, name: &str) -> (String, DeviceView) {
+    pub fn pair(&self, name: &str) -> Result<(String, DeviceView), RegistryMutationError> {
         let token = random_hex::<32>(); // same 256-bit strength as the daemon token
         let record = DeviceRecord {
             id: uuid::Uuid::new_v4().to_string(),
@@ -282,9 +304,11 @@ impl DeviceRegistry {
         };
         let view = DeviceView::from(&record);
         let mut devices = self.devices.lock().unwrap();
-        devices.push(record);
-        self.persist(&devices);
-        (token, view)
+        let mut candidate = devices.clone();
+        candidate.push(record);
+        self.persist(&candidate)?;
+        *devices = candidate;
+        Ok((token, view))
     }
 
     /// All devices (revoked included — the UI shows them as revoked), newest
@@ -309,31 +333,43 @@ impl DeviceRegistry {
     }
 
     /// Rename a device. Returns the updated view, or None if unknown.
-    pub fn rename(&self, id: &str, new_name: &str) -> Option<DeviceView> {
+    pub fn rename(
+        &self,
+        id: &str,
+        new_name: &str,
+    ) -> Result<Option<DeviceView>, RegistryMutationError> {
         let mut devices = self.devices.lock().unwrap();
-        let record = devices.iter_mut().find(|d| d.id == id)?;
+        let mut candidate = devices.clone();
+        let Some(record) = candidate.iter_mut().find(|d| d.id == id) else {
+            return Ok(None);
+        };
         record.name = new_name.to_string();
         let view = DeviceView::from(&*record);
-        self.persist(&devices);
-        Some(view)
+        self.persist(&candidate)?;
+        *devices = candidate;
+        Ok(Some(view))
     }
 
     /// Revoke a device's token. Persisted immediately (revocation must survive
     /// a crash). Idempotent. Returns the updated view, or None if unknown.
-    pub fn revoke(&self, id: &str) -> Option<DeviceView> {
+    pub fn revoke(&self, id: &str) -> Result<Option<DeviceView>, RegistryMutationError> {
         let mut devices = self.devices.lock().unwrap();
-        let record = devices.iter_mut().find(|d| d.id == id)?;
+        let mut candidate = devices.clone();
+        let Some(record) = candidate.iter_mut().find(|d| d.id == id) else {
+            return Ok(None);
+        };
         record.revoked = true;
         let view = DeviceView::from(&*record);
         // A phone's watch credentials die with the phone.
-        for child in devices
+        for child in candidate
             .iter_mut()
             .filter(|d| d.parent_id.as_deref() == Some(id))
         {
             child.revoked = true;
         }
-        self.persist(&devices);
-        Some(view)
+        self.persist(&candidate)?;
+        *devices = candidate;
+        Ok(Some(view))
     }
 
     /// Check `provided` against every non-revoked device token. Constant-time:
@@ -369,13 +405,18 @@ impl DeviceRegistry {
         conversation_id: Option<&str>,
         ttl: chrono::Duration,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Option<(String, DeviceView)> {
+    ) -> Result<Option<(String, DeviceView)>, RegistryMutationError> {
         let mut devices = self.devices.lock().unwrap();
-        let parent = devices
+        let mut candidate = devices.clone();
+        let Some(parent_name) = candidate
             .iter()
-            .find(|d| d.id == parent_id && !d.revoked && d.scope == DeviceScope::Full)?;
-        let name = format!("{} Watch", parent.name);
-        for old in devices
+            .find(|d| d.id == parent_id && !d.revoked && d.scope == DeviceScope::Full)
+            .map(|parent| parent.name.clone())
+        else {
+            return Ok(None);
+        };
+        let name = format!("{parent_name} Watch");
+        for old in candidate
             .iter_mut()
             .filter(|d| d.parent_id.as_deref() == Some(parent_id) && !d.revoked)
         {
@@ -398,9 +439,10 @@ impl DeviceRegistry {
             parent_id: Some(parent_id.to_string()),
         };
         let view = DeviceView::from(&record);
-        devices.push(record);
-        self.persist(&devices);
-        Some((token, view))
+        candidate.push(record);
+        self.persist(&candidate)?;
+        *devices = candidate;
+        Ok(Some((token, view)))
     }
 
     /// Check `provided` against `voice_only` credentials ONLY. Constant-time
@@ -463,20 +505,26 @@ impl DeviceRegistry {
 
     /// Bind an unbound voice credential to `conversation_id` (first use), or
     /// confirm it is already bound to exactly that id. Persisted.
-    pub fn bind_conversation(&self, id: &str, conversation_id: &str) -> bool {
+    pub fn bind_conversation(
+        &self,
+        id: &str,
+        conversation_id: &str,
+    ) -> Result<bool, RegistryMutationError> {
         let mut devices = self.devices.lock().unwrap();
-        let Some(record) = devices
+        let mut candidate = devices.clone();
+        let Some(record) = candidate
             .iter_mut()
             .find(|d| d.id == id && d.scope == DeviceScope::VoiceOnly)
         else {
-            return false;
+            return Ok(false);
         };
         match record.conversation_id.as_deref() {
-            Some(bound) => bound == conversation_id,
+            Some(bound) => Ok(bound == conversation_id),
             None => {
                 record.conversation_id = Some(conversation_id.to_string());
-                self.persist(&devices);
-                true
+                self.persist(&candidate)?;
+                *devices = candidate;
+                Ok(true)
             }
         }
     }
@@ -500,7 +548,9 @@ impl DeviceRegistry {
         if let Some(record) = devices.iter_mut().find(|d| d.id == id) {
             record.last_seen = Some(now_ts);
             if should_persist {
-                self.persist(&devices);
+                if let Err(error) = self.persist(&devices) {
+                    tracing::debug!(target: "permagentd::auth", "last-seen update was not persisted: {error:?}");
+                }
             }
         }
     }
@@ -519,7 +569,7 @@ mod tests {
     #[test]
     fn pair_mints_token_and_stores_only_the_hash() {
         let (_dir, reg) = temp_registry();
-        let (token, view) = reg.pair("iPhone");
+        let (token, view) = reg.pair("iPhone").unwrap();
         assert_eq!(token.len(), 64, "256-bit hex token");
         assert_eq!(view.name, "iPhone");
         assert!(!view.revoked);
@@ -536,7 +586,7 @@ mod tests {
     #[test]
     fn verify_accepts_valid_rejects_unknown_and_revoked() {
         let (_dir, reg) = temp_registry();
-        let (token, view) = reg.pair("iPad");
+        let (token, view) = reg.pair("iPad").unwrap();
         assert_eq!(reg.verify(&token), Some(view.id.clone()));
         assert_eq!(reg.verify("not-a-token"), None);
 
@@ -547,7 +597,7 @@ mod tests {
     #[test]
     fn get_returns_the_paired_name() {
         let (_dir, reg) = temp_registry();
-        let (_token, view) = reg.pair("iPhone");
+        let (_token, view) = reg.pair("iPhone").unwrap();
         assert_eq!(
             reg.get(&view.id).map(|v| v.name),
             Some("iPhone".to_string())
@@ -558,7 +608,7 @@ mod tests {
     #[test]
     fn list_never_exposes_token_material() {
         let (_dir, reg) = temp_registry();
-        let (token, _) = reg.pair("Laptop");
+        let (token, _) = reg.pair("Laptop").unwrap();
         let listed = serde_json::to_string(&reg.list()).unwrap();
         assert!(!listed.contains(&token));
         assert!(!listed.contains(&hash_token(&token)));
@@ -568,10 +618,13 @@ mod tests {
     #[test]
     fn rename_updates_and_persists() {
         let (_dir, reg) = temp_registry();
-        let (_, view) = reg.pair("Old Name");
-        let renamed = reg.rename(&view.id, "New Name").unwrap();
+        let (_, view) = reg.pair("Old Name").unwrap();
+        let renamed = reg
+            .rename(&view.id, "New Name")
+            .unwrap()
+            .expect("device exists");
         assert_eq!(renamed.name, "New Name");
-        assert!(reg.rename("ghost", "x").is_none());
+        assert!(reg.rename("ghost", "x").unwrap().is_none());
 
         // Reload from disk: rename survived.
         let reloaded = DeviceRegistry::load(reg.path.clone());
@@ -581,7 +634,7 @@ mod tests {
     #[test]
     fn revocation_survives_reload() {
         let (_dir, reg) = temp_registry();
-        let (token, view) = reg.pair("Lost Phone");
+        let (token, view) = reg.pair("Lost Phone").unwrap();
         reg.revoke(&view.id).unwrap();
 
         let reloaded = DeviceRegistry::load(reg.path.clone());
@@ -590,26 +643,83 @@ mod tests {
     }
 
     #[test]
+    fn failed_revoke_is_not_acknowledged_or_applied_and_restart_matches_disk() {
+        let (dir, reg) = temp_registry();
+        let (token, view) = reg.pair("Lost Phone").unwrap();
+        let durable_path = reg.path.clone();
+
+        // Make the destination's parent a regular file so the atomic write
+        // fails without modifying the previously committed registry.
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"block").unwrap();
+        reg.path = blocker.join("device_tokens.json");
+
+        assert!(matches!(
+            reg.revoke(&view.id),
+            Err(RegistryMutationError::Persistence(_))
+        ));
+        assert_eq!(reg.verify(&token), Some(view.id.clone()));
+        assert!(!reg.get(&view.id).unwrap().revoked);
+
+        let reloaded = DeviceRegistry::load(durable_path);
+        assert_eq!(reloaded.verify(&token), Some(view.id.clone()));
+        assert!(!reloaded.get(&view.id).unwrap().revoked);
+    }
+
+    #[test]
+    fn failed_pair_never_returns_or_publishes_an_unpersisted_credential() {
+        let (dir, reg) = temp_registry();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"block").unwrap();
+        reg.path = blocker.join("device_tokens.json");
+
+        assert!(matches!(
+            reg.pair("Unpersisted Phone"),
+            Err(RegistryMutationError::Persistence(_))
+        ));
+        assert!(reg.list().is_empty());
+    }
+
+    #[test]
+    fn malformed_registry_fails_closed_and_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device_tokens.json");
+        let original = b"{ not json }";
+        std::fs::write(&path, original).unwrap();
+        let reg = DeviceRegistry::load(path.clone());
+
+        assert!(reg.verify("any-device-token").is_none());
+        assert!(matches!(
+            reg.pair("Phone"),
+            Err(RegistryMutationError::Unavailable(_))
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    #[test]
     fn claim_code_is_single_use() {
         let (_dir, reg) = temp_registry();
         let (code, _expires) = reg.create_claim("Tablet");
-        let (token, view) = reg.claim(&code).expect("first claim succeeds");
+        let (token, view) = reg.claim(&code).unwrap().expect("first claim succeeds");
         assert_eq!(view.name, "Tablet");
         assert_eq!(reg.verify(&token), Some(view.id));
-        assert!(reg.claim(&code).is_none(), "second claim must fail");
+        assert!(
+            reg.claim(&code).unwrap().is_none(),
+            "second claim must fail"
+        );
     }
 
     #[test]
     fn unknown_claim_code_is_rejected() {
         let (_dir, reg) = temp_registry();
         reg.create_claim("Real");
-        assert!(reg.claim("0000000000000000").is_none());
+        assert!(reg.claim("0000000000000000").unwrap().is_none());
     }
 
     #[test]
     fn touch_updates_last_seen_in_memory() {
         let (_dir, reg) = temp_registry();
-        let (_, view) = reg.pair("Watch");
+        let (_, view) = reg.pair("Watch").unwrap();
         assert!(reg.list()[0].last_seen.is_none());
         reg.touch(&view.id);
         assert!(reg.list()[0].last_seen.is_some());
@@ -618,7 +728,7 @@ mod tests {
     #[test]
     fn touch_throttles_persisted_writes() {
         let (_dir, reg) = temp_registry();
-        let (_, view) = reg.pair("Phone");
+        let (_, view) = reg.pair("Phone").unwrap();
         reg.touch(&view.id); // first touch: persisted (no prior clock entry)
         let first = std::fs::read_to_string(&reg.path).unwrap();
         assert!(first.contains("last_seen"));
@@ -663,10 +773,11 @@ mod tests {
     #[test]
     fn voice_credential_is_a_separate_voice_only_identity() {
         let (_dir, reg) = temp_registry();
-        let (phone_token, phone) = reg.pair("Test iPhone");
+        let (phone_token, phone) = reg.pair("Test iPhone").unwrap();
         let now = chrono::Utc::now();
         let (watch_token, watch) = reg
             .mint_voice_credential(&phone.id, Some("conv-1"), ttl(), now)
+            .unwrap()
             .expect("phone may mint");
         assert_ne!(watch_token, phone_token, "never the phone's token");
         assert_ne!(watch.id, phone.id);
@@ -690,11 +801,12 @@ mod tests {
     #[test]
     fn voice_credential_expires() {
         let (_dir, reg) = temp_registry();
-        let (_t, phone) = reg.pair("Phone");
+        let (_t, phone) = reg.pair("Phone").unwrap();
         let now = chrono::Utc::now();
         let (tok, _) = reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         assert!(reg
             .verify_voice(&tok, now + chrono::Duration::days(29))
             .is_some());
@@ -706,15 +818,17 @@ mod tests {
     #[test]
     fn voice_credential_revocation_direct_cascade_and_rotation() {
         let (_dir, reg) = temp_registry();
-        let (_t, phone) = reg.pair("Phone");
+        let (_t, phone) = reg.pair("Phone").unwrap();
         let now = chrono::Utc::now();
         let (tok1, w1) = reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         // Rotation: minting again revokes the previous watch credential.
         let (tok2, w2) = reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         assert!(reg.verify_voice(&tok1, now).is_none());
         assert!(!reg.voice_credential_valid(&w1.id, now));
         assert!(reg.verify_voice(&tok2, now).is_some());
@@ -724,7 +838,8 @@ mod tests {
         // Revoking the phone kills a live watch credential too.
         let (tok3, w3) = reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         assert!(reg.voice_credential_valid(&w3.id, now));
         reg.revoke(&phone.id).unwrap();
         assert!(reg.verify_voice(&tok3, now).is_none());
@@ -732,38 +847,43 @@ mod tests {
         // A revoked phone cannot mint.
         assert!(reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
+            .unwrap()
             .is_none());
     }
 
     #[test]
     fn a_watch_credential_cannot_mint_and_unknown_parent_cannot_mint() {
         let (_dir, reg) = temp_registry();
-        let (_t, phone) = reg.pair("Phone");
+        let (_t, phone) = reg.pair("Phone").unwrap();
         let now = chrono::Utc::now();
         let (_tok, watch) = reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         assert!(reg
             .mint_voice_credential(&watch.id, None, ttl(), now)
+            .unwrap()
             .is_none());
         assert!(reg
             .mint_voice_credential("no-such-device", None, ttl(), now)
+            .unwrap()
             .is_none());
     }
 
     #[test]
     fn conversation_binds_once_and_persists_scope_across_reload() {
         let (dir, reg) = temp_registry();
-        let (_t, phone) = reg.pair("Phone");
+        let (_t, phone) = reg.pair("Phone").unwrap();
         let now = chrono::Utc::now();
         let (tok, watch) = reg
             .mint_voice_credential(&phone.id, None, ttl(), now)
-            .unwrap();
-        assert!(reg.bind_conversation(&watch.id, "conv-a"));
-        assert!(reg.bind_conversation(&watch.id, "conv-a"));
-        assert!(!reg.bind_conversation(&watch.id, "conv-b"));
+            .unwrap()
+            .expect("phone may mint");
+        assert!(reg.bind_conversation(&watch.id, "conv-a").unwrap());
+        assert!(reg.bind_conversation(&watch.id, "conv-a").unwrap());
+        assert!(!reg.bind_conversation(&watch.id, "conv-b").unwrap());
         assert!(
-            !reg.bind_conversation(&phone.id, "conv-a"),
+            !reg.bind_conversation(&phone.id, "conv-a").unwrap(),
             "full scope has no binding"
         );
         let reloaded = DeviceRegistry::load(dir.path().join("device_tokens.json"));

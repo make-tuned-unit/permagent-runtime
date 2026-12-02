@@ -475,7 +475,10 @@ pub fn admit_voice_only(
     }
     let session_id = authorize_session(cred.conversation_id.as_deref(), requested_session)
         .map_err(|_| StatusCode::FORBIDDEN)?;
-    if !registry.bind_conversation(&cred.id, &session_id) {
+    if !registry
+        .bind_conversation(&cred.id, &session_id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
         return Err(StatusCode::FORBIDDEN);
     }
     let permit = limiter
@@ -766,7 +769,7 @@ mod tests {
     fn voice_only_token_is_rejected_by_the_general_auth_core() {
         // This is the rule that makes every non-/voice route refuse it.
         let (_d, reg) = registry();
-        let (_pt, phone) = reg.pair("Phone");
+        let (_pt, phone) = reg.pair("Phone").unwrap();
         let (tok, _w) = reg
             .mint_voice_credential(
                 &phone.id,
@@ -774,7 +777,8 @@ mod tests {
                 chrono::Duration::days(30),
                 chrono::Utc::now(),
             )
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         let verdict =
             crate::middleware::auth::validate_with_devices(Some("master"), &reg, Some(&tok));
         assert_eq!(verdict, Err(StatusCode::UNAUTHORIZED));
@@ -813,11 +817,12 @@ mod tests {
     fn admission_requires_watch_client_session_and_binds() {
         let (_d, reg) = registry();
         let lim = Arc::new(Limiter::new(limits()));
-        let (_pt, phone) = reg.pair("Phone");
+        let (_pt, phone) = reg.pair("Phone").unwrap();
         let now = chrono::Utc::now();
         let (tok, _w) = reg
             .mint_voice_credential(&phone.id, None, chrono::Duration::days(30), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         let ok = |client, session| admit_voice_only(&reg, &lim, &tok, client, session, now);
         assert_eq!(
             ok(Some("watch_voice"), None).err(),
@@ -866,11 +871,12 @@ mod tests {
     fn revoked_credential_is_refused_and_live_gate_goes_invalid() {
         let (_d, reg) = registry();
         let lim = Arc::new(Limiter::new(limits()));
-        let (_pt, phone) = reg.pair("Phone");
+        let (_pt, phone) = reg.pair("Phone").unwrap();
         let now = chrono::Utc::now();
         let (tok, w) = reg
             .mint_voice_credential(&phone.id, Some("c1"), chrono::Duration::days(30), now)
-            .unwrap();
+            .unwrap()
+            .expect("phone may mint");
         let a = admit_voice_only(&reg, &lim, &tok, Some("watch_voice"), Some("c1"), now)
             .ok()
             .unwrap();

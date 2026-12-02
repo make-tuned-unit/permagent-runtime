@@ -54,7 +54,7 @@ struct PairingView: View {
                     Text("Your current pairing stays in place until the new one connects.")
                         .foregroundStyle(ChatSurface.dim)
                 } else {
-                    Text("Both devices must be on your tailnet.")
+                    Text("Connect this iPhone to your tailnet, and enable Tailscale Serve in Settings → Devices on your Mac.")
                         .foregroundStyle(ChatSurface.dim)
                 }
             }
@@ -257,7 +257,7 @@ struct PairingView: View {
             if let detail {
                 errorMessage = "Couldn’t reach the hub — \(detail)"
             } else {
-                errorMessage = "Couldn’t reach the hub. Check that the hub address matches the machine actually running the daemon, and that both devices are on the tailnet."
+                errorMessage = "Couldn’t reach the hub. Check that Tailscale Serve is enabled in Settings → Devices on your Mac, that this iPhone is connected to the same tailnet, and that the link names the Mac running Permagent."
             }
         case .couldNotSave:
             errorMessage = "This phone couldn’t save the new pairing, so nothing changed. That link is now used up: create a new one on your Mac (Permagent → Settings → Devices → Pair a device) and try again."

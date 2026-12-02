@@ -3802,7 +3802,7 @@ mod tests {
     async fn a_paired_device_is_refused_by_the_privacy_switch_route() {
         let fx = fixture().await;
         let full = crate::routes::configure(fx.state.clone());
-        let (device_token, _) = fx.state.device_registry.pair("r4 test phone");
+        let (device_token, _) = fx.state.device_registry.pair("r4 test phone").unwrap();
         let uri = "/api/meetings/settings";
         let (_, before) = call_with(&full, "GET", uri, None, Some(&device_token)).await;
         let wanted = !before["localOnly"].as_bool().unwrap_or(false);
