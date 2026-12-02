@@ -1,7 +1,8 @@
 /**
  * Session-only, two-person Agora presence over a WebRTC data channel.
  * Signaling is an offer/answer pasted privately by the two people. There is no
- * relay, daemon credential, peer directory, or inference/compute permission.
+ * built-in relay, daemon credential, peer directory, or inference/compute
+ * permission. A person may supply an optional session-only TURN relay.
  */
 import {
   deviceChallengePayload,
