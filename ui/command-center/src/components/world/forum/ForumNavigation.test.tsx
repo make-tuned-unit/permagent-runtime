@@ -6,6 +6,7 @@ import { ensureMotion } from '../agents/motion';
 import { ensureForumMotion } from './ForumInhabitants';
 import { DISTRICTS } from './districts';
 import { FORUM_VISTA, FORUM_BASE_FOV } from './vistaCamera';
+import { agentFocusCamera } from './agentFocusCamera';
 const scene = vi.hoisted(() => ({
   // Enough of a PerspectiveCamera for the field-of-view switch: the vista and
   // the district focuses no longer share one lens.
@@ -32,15 +33,17 @@ it('finds the sovereign at its current walking position again on a repeated requ
   const live = ensureMotion('henry', { x: 0, y: 0, z: 0 });
   Object.assign(live, { x: 99, y: 0, z: 99 });
   const m = ensureForumMotion('henry', { x: 0, y: 0, z: 0 });
-  Object.assign(m, { x: 5, y: 0, z: 3 });
+  Object.assign(m, { x: 5, y: 0, z: 3, heading: Math.PI / 2 });
   act(() => root.render(<ForumNavigation district={DISTRICTS[0]} focusAgent={{ id: 'henry', revision: 1 }} />));
-  expect(scene.camera.position.set).toHaveBeenLastCalledWith(10, 3.5, 10);
-  expect(scene.controls.target.set).toHaveBeenLastCalledWith(5, 1.2, 3);
+  const first = agentFocusCamera([5, 0, 3], Math.PI / 2, 3.5, 1.2);
+  expect(scene.camera.position.set).toHaveBeenLastCalledWith(...first.position);
+  expect(scene.controls.target.set).toHaveBeenLastCalledWith(...first.target);
   Object.assign(live, { x: -99, y: 0, z: -99 });
-  Object.assign(m, { x: -2, y: 4.32, z: 8 });
+  Object.assign(m, { x: -2, y: 4.32, z: 8, heading: -Math.PI / 2 });
   act(() => root.render(<ForumNavigation district={DISTRICTS[0]} focusAgent={{ id: 'henry', revision: 2 }} />));
-  expect(scene.camera.position.set).toHaveBeenLastCalledWith(3, 7.82, 15);
-  expect(scene.controls.target.set).toHaveBeenLastCalledWith(-2, 5.5200000000000005, 8);
+  const second = agentFocusCamera([-2, 4.32, 8], -Math.PI / 2, 3.5, 1.2);
+  expect(scene.camera.position.set).toHaveBeenLastCalledWith(...second.position);
+  expect(scene.controls.target.set).toHaveBeenLastCalledWith(...second.target);
   act(() => root.unmount());
 });
 
@@ -65,9 +68,9 @@ it('drops back to the narrow lens to find a person, so a portrait is not shot on
   const host = document.createElement('div');
   const root = createRoot(host);
   const person = ensureForumMotion('librarian', { x: 0, y: 0, z: 0 });
-  Object.assign(person, { x: 4, y: 0, z: -6 });
+  Object.assign(person, { x: 4, y: 0, z: -6, heading: 0 });
   act(() => root.render(<ForumNavigation district={DISTRICTS[0]} focusAgent={{ id: 'librarian', revision: 1 }} />));
   expect(scene.camera.fov).toBe(FORUM_BASE_FOV);
-  expect(scene.camera.position.set).toHaveBeenLastCalledWith(9, 3.5, 1);
+  expect(scene.camera.position.set).toHaveBeenLastCalledWith(...agentFocusCamera([4, 0, -6], 0, 3.5, 1.2).position);
   act(() => root.unmount());
 });

@@ -5,6 +5,7 @@ import { getForumMotion } from './ForumInhabitants';
 import { ForumDistrict } from './districts';
 import { MESH_GATE, gateApproachPoint } from './meshPortal';
 import { FORUM_VISTA, FORUM_BASE_FOV } from './vistaCamera';
+import { agentFocusCamera } from './agentFocusCamera';
 // The vertical field belongs to the pose, not to the canvas: the vista needs
 // 72 degrees to hold the ridge and the NE spires at once (`vistaCamera.ts`),
 // and every other district focus was framed for the 48 the canvas shipped
@@ -57,8 +58,9 @@ export function ForumNavigation({ district, focusAgent }: { district: ForumDistr
     // A person is a close portrait, not a vista: the wide vista field would
     // put them at the far end of a 55-degree horizontal frame.
     setField(camera, FORUM_BASE_FOV);
-    camera.position.set(person.x + 5, person.y + 3.5, person.z + 7);
-    controls.current?.target.set(person.x, person.y + 1.2, person.z);
+    const frame = agentFocusCamera([person.x, person.y, person.z], person.heading, 3.5, 1.2);
+    camera.position.set(...frame.position);
+    controls.current?.target.set(...frame.target);
     controls.current?.update();
   }, [camera, focusAgent]);
   return <OrbitControls ref={controls} makeDefault target={[0,1,0]} minDistance={5} maxDistance={420} maxPolarAngle={Math.PI/2.05} />;

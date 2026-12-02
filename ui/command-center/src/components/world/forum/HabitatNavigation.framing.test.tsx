@@ -18,6 +18,8 @@ import { HABITAT_ARRIVAL, HABITAT_PLACES, TABLE_CONVERSATION_CAMERA, habitatOver
 import { setReduceMotion } from '../../../styles/tokens';
 import { ForumActivity, ForumCanvasActivity } from './ForumActivity';
 import { DISTRICTS } from './districts';
+import { ensureForumMotion } from './ForumInhabitants';
+import { agentFocusCamera } from './agentFocusCamera';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
 beforeEach(() => {
@@ -97,4 +99,20 @@ it('does not advance a camera transition while World is hidden', () => {
   render(false); render(true); scene.frame({}, .05); const position = scene.camera.position.clone();
   render(true, false); scene.frame({}, .05); expect(scene.camera.position.toArray()).toEqual(position.toArray());
   render(true); scene.frame({}, .05); expect(scene.camera.position.toArray()).not.toEqual(position.toArray());
+});
+it('travels to the selected agent from the front at the agent’s current heading', () => {
+  render(false);
+  const person = ensureForumMotion('reader', { x: 0, y: 0, z: 0 });
+  Object.assign(person, { x: 6, y: .4, z: -3, heading: Math.PI / 2 });
+  const start = scene.camera.position.clone();
+  const startTarget = scene.controls.target.clone();
+  const frame = agentFocusCamera([person.x, person.y, person.z], person.heading, 2.05, 1);
+  render(false, true, { focusAgent: { id: 'reader', revision: 1 } });
+  scene.frame({}, .425);
+  expect(scene.camera.position.x).toBeCloseTo((start.x + frame.position[0]) / 2);
+  expect(scene.camera.position.z).toBeCloseTo((start.z + frame.position[2]) / 2);
+  expect(scene.controls.target.x).toBeCloseTo((startTarget.x + frame.target[0]) / 2);
+  scene.frame({}, .425);
+  scene.camera.position.toArray().forEach((value: number, i: number) => expect(value).toBeCloseTo(frame.position[i]));
+  scene.controls.target.toArray().forEach((value: number, i: number) => expect(value).toBeCloseTo(frame.target[i]));
 });

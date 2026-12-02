@@ -17,6 +17,7 @@ import type { ForumDistrict } from './districts';
 import { useForumReducedMotion } from './useForumReducedMotion';
 import { useForumActivity } from './ForumActivity';
 import { HABITAT_SUN_DIR } from './habitatVista';
+import { agentFocusCamera } from './agentFocusCamera';
 
 function* prepareHabitat(){
   const ground=measureForumStartup('terrain',terrainGeometry);let cleanup:(()=>void)|undefined,completed=false;
@@ -93,8 +94,9 @@ export function HabitatNavigation({district,focusAgent,overview,overviewRevision
     // its near column directly between the camera and the furnished room.
     const archive=district.id==='gallery'&&!p;
     const framing=habitatOverviewCamera(aspect);
-    const to=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.position:overview?framing.position:arrival?HABITAT_ARRIVAL.position:archive?[-10,5.7,-12.5]:[at[0]+2.9,at[1]+2.05,at[2]+4.1]) as Point3);
-    const lookTo=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.target:overview?framing.target:arrival?HABITAT_ARRIVAL.target:archive?[-10,4.65,-20.7]:[at[0],at[1]+1.0,at[2]]) as Point3);
+    const focusFrame=p?agentFocusCamera(at,p.heading,2.05,1.0):null;
+    const to=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.position:overview?framing.position:arrival?HABITAT_ARRIVAL.position:archive?[-10,5.7,-12.5]:focusFrame!.position) as Point3);
+    const lookTo=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.target:overview?framing.target:arrival?HABITAT_ARRIVAL.target:archive?[-10,4.65,-20.7]:focusFrame!.target) as Point3);
     const fovTo=conversation?TABLE_CONVERSATION_CAMERA.fov:overview?framing.fov:arrival?HABITAT_ARRIVAL.fov:58;
     if(initialized.current&&!reducedMotion&&!keyboardInput.current){
       // A ResizeObserver update refits the destination of the same command.
