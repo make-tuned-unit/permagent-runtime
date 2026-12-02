@@ -18,15 +18,14 @@
 #   APPLE_CERTIFICATE_PASSWORD         the .p12 password
 #   APPLE_SIGNING_IDENTITY             "Developer ID Application: Name (TEAMID)"
 #   APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID   for notarization
-# Until the Apple secrets exist the build still runs UNSIGNED (usable via
-# right-click-open). The TAURI_SIGNING_* pair is NOT optional: with
-# bundle.createUpdaterArtifacts enabled, `tauri build` hard-fails without the
-# private key — so even a dry run needs the updater keypair secret set.
+# A dry run may produce an unsigned review artifact. A stable release may not:
+# Apple Developer signing/notarization and updater signing are mandatory, and
+# the GitHub release stays draft-only until all artifact checks pass.
 #
 # Dry runs: workflow_dispatch with dry_run builds everything but publishes
-# nothing (the bundle is attached as a workflow artifact instead). Running
-# workflow_dispatch ON A TAG with dry_run=false re-publishes that tag's
-# release — the recovery path if a release run failed after the build.
+# nothing (the bundle is attached as a workflow artifact instead). A failed
+# publish run can be resumed while its release remains a draft. Rebuilding an
+# already public tag is refused so visible assets are never replaced in place.
 #
 # APPLE SILICON ONLY (deliberate): the sidecar staging is single-arch, the
 # sherpa-onnx/onnxruntime dylibs we bundle are arm64 prebuilts, and ort has no
@@ -79,6 +78,12 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           conf=ui/desktop/src-tauri/tauri.conf.json
 
@@ -104,12 +109,36 @@ jobs:
               echo "::error::plugins.updater.pubkey is still the placeholder. Paste the public key from 'tauri signer generate' (RELEASE.md, step 1) before publishing."
               exit 1
             fi
+
+            # Only resume a draft. Rebuilding a public tag would make assets
+            # visible before this run's verification gates complete.
+            set +e
+            existing_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null)"
+            existing_status=$?
+            set -e
+            if [ "$existing_status" -eq 0 ] && [ "$existing_draft" != "true" ]; then
+              echo "::error::Release $GITHUB_REF_NAME is already public; cut a new version tag instead of replacing its assets."
+              exit 1
+            fi
+
+            missing=()
+            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              if [ -z "${!name}" ]; then missing+=("$name"); fi
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "::error::Stable releases require Developer ID signing and notarization secrets: ${missing[*]}"
+              exit 1
+            fi
+            case "$APPLE_SIGNING_IDENTITY" in
+              "Developer ID Application:"*) ;;
+              *) echo "::error::APPLE_SIGNING_IDENTITY must be a Developer ID Application identity."; exit 1 ;;
+            esac
           fi
 
           if [ -n "$APPLE_CERTIFICATE" ]; then
-            echo "Apple signing secrets present — bundle will be code-signed (+ notarized if APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID are set)."
+            echo "Apple signing secrets present — bundle will be code-signed and notarized."
           else
-            echo "::warning::Apple signing secrets absent — bundle will be UNSIGNED (right-click → Open on first launch)."
+            echo "Apple signing secrets absent — allowed only for non-publishing review builds."
           fi
 
       - name: Install Rust
@@ -178,6 +207,8 @@ jobs:
           npm run build:sidecar
           npm run build:cli-sidecar
           npm run build:mcp-runtime
+          # Use the same Swift universal helper build as `npm run build`.
+          npm run build:audiocap
           npm run build:whisper-model
 
       # copy-sidecar.sh only WARNS when the dylibs it expects in target/release
@@ -221,6 +252,13 @@ jobs:
           test -x ui/desktop/src-tauri/resources/mcp-runtime/node || { echo "::error::mcp-runtime node binary missing"; exit 1; }
           test -f ui/desktop/src-tauri/resources/whisper/whisper-base-q8_0.gguf || { echo "::error::whisper model missing"; exit 1; }
           test -f ui/command-center/dist/index.html || { echo "::error::frontend dist missing"; exit 1; }
+          helper=ui/desktop/src-tauri/audiocap/permagent-audiocap
+          test -x "$helper" || { echo "::error::meeting recorder helper missing"; exit 1; }
+          helper_protocol="$("$helper" --protocol)"
+          echo "$helper_protocol" | jq -e '.helper == "permagent-audiocap" and .protocol == 2' >/dev/null || { echo "::error::meeting recorder helper protocol is invalid"; exit 1; }
+          helper_archs="$(lipo -archs "$helper")"
+          case " $helper_archs " in *" arm64 "*) ;; *) echo "::error::meeting recorder helper lacks arm64: $helper_archs"; exit 1 ;; esac
+          case " $helper_archs " in *" x86_64 "*) ;; *) echo "::error::meeting recorder helper lacks x86_64: $helper_archs"; exit 1 ;; esac
 
           # No load command may point at a path that only exists on this runner
           # (absolute paths into $HOME, homebrew, or the target dir). Allowed:
@@ -234,13 +272,13 @@ jobs:
           done
           echo "Bundle inputs verified."
 
-      - name: Build, sign, and publish the bundle
+      - name: Build and attach release draft
         uses: tauri-apps/tauri-action@v1
         env:
           # Updater signing (independent of Apple — needed for self-update).
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # Apple code-signing + notarization (optional until set).
+          # Apple code-signing + notarization (required for publish runs).
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -255,11 +293,10 @@ jobs:
           tagName: ${{ env.PUBLISH == 'true' && github.ref_name || '' }}
           releaseName: 'Permagent ${{ github.ref_name }}'
           releaseBody: |
-            Automated release. Installed apps self-update on next launch.
+            Signed and notarized release. Installed apps self-update on next launch.
 
             First install: download the `.dmg`, drag Permagent to Applications.
-            (Until notarization is configured, right-click → Open the first time.)
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           # Emit + upload the updater manifest (latest.json) alongside the
           # bundle so the app's endpoint resolves it.
@@ -267,6 +304,32 @@ jobs:
           # Must match the triple copy-sidecar.sh staged the daemon for (the
           # runner is arm64; see the APPLE SILICON ONLY note above).
           args: --target aarch64-apple-darwin
+
+      - name: Install updater signature verifier
+        if: env.PUBLISH == 'true'
+        run: brew install minisign
+
+      # Tauri has uploaded into a draft only. Nothing becomes public until the
+      # signed app/DMG, notarization ticket, bundled UI/helper, and updater
+      # manifest are verified.
+      - name: Verify signed, notarized app and updater draft
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          app=ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Permagent.app
+          dmg_dir=ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+          dmg="$(find "$dmg_dir" -maxdepth 1 -type f -name 'Permagent_*.dmg' -print -quit)"
+          test -d "$app" || { echo "::error::signed app bundle missing"; exit 1; }
+          test -n "$dmg" && test -f "$dmg" || { echo "::error::signed DMG missing"; exit 1; }
+          gh release view "$GITHUB_REF_NAME" --json isDraft,assets > "$RUNNER_TEMP/release-assets.json"
+          mkdir -p "$RUNNER_TEMP/release-latest"
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir "$RUNNER_TEMP/release-latest"
+          ui/desktop/scripts/verify-macos-release.sh \
+            "$app" "$dmg" "$GITHUB_REF_NAME" \
+            "$RUNNER_TEMP/release-assets.json" "$RUNNER_TEMP/release-latest/latest.json" "$APPLE_TEAM_ID"
 
       # The website's "Download for macOS" button needs an evergreen URL, but
       # the dmg asset name embeds the version. Re-upload a stable-named copy:
@@ -280,6 +343,12 @@ jobs:
           dmg="$(ls ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Permagent_*.dmg)"
           cp "$dmg" Permagent.dmg
           gh release upload "$GITHUB_REF_NAME" Permagent.dmg --clobber
+
+      - name: Publish verified release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false
 
       # Build-only runs (dry_run / dispatch from a branch): attach the bundle
       # as a workflow artifact so it can be downloaded and smoke-tested.

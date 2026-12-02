@@ -68,6 +68,7 @@
       "binaries/permagent"
     ],
     "resources": {
+      "../../command-center/dist/": "ui/",
       "resources/mcp-runtime/": "mcp-runtime/",
       "resources/whisper/": "whisper/"
     },

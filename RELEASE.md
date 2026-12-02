@@ -60,8 +60,8 @@ updates (they'd have to re-download once from a new keypair).
 - [ ] Actions → Release → Run workflow (from `main`) with **dry_run** checked.
 - [ ] It builds everything and publishes nothing; the `.dmg` + updater bundle
       are attached as a workflow artifact.
-- [ ] Download the artifact, install the `.dmg` on a Mac, and smoke-test
-      (right-click → Open; unsigned at this stage).
+- [ ] Download the artifact and smoke-test it on a Mac. Dry-run artifacts may
+      be unsigned and are for review only; they are not publishable releases.
 
 ### 3. Apple Developer signing + notarization (for a clean download)
 
@@ -126,7 +126,10 @@ git push origin v1.32.0
 
 The workflow preflights (tag matches the conf version, pubkey not a
 placeholder, updater key present), builds the daemon + bundle on macos-15,
-signs/notarizes if the Apple secrets exist, and publishes to a GitHub Release:
+and requires Developer ID signing, notarization, and updater signing for any
+tagged publish. It uploads to a draft release first, verifies the app and DMG
+signatures, notarization tickets, bundled UI/helper, updater signature, and
+manifest assets, then makes the release public:
 the versioned `.dmg`, the updater `.tar.gz` + `.sig`, `latest.json`, and a
 stable-named `Permagent.dmg`. Installed apps find the new version on their
 next launch.
@@ -135,9 +138,9 @@ After the run, verify the release page has all of: `Permagent.dmg`,
 `Permagent_<version>_aarch64.dmg`, `Permagent.app.tar.gz`, its `.sig`, and
 `latest.json`.
 
-**If the run fails after the tag exists:** fix, then re-run via Actions → Release
-→ Run workflow **on the tag** with dry_run unchecked — it re-publishes that
-tag's release.
+**If the run fails while the release is still a draft:** fix and re-run via
+Actions → Release on the same tag with dry_run unchecked. The workflow refuses
+to replace assets on an already public release; cut a new version tag instead.
 
 ## The website download
 

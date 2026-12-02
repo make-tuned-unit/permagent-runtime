@@ -319,10 +319,16 @@ fn ui_dist_path() -> Option<std::path::PathBuf> {
         }
     }
 
-    // 2. Relative to current exe (../share/permagent/ui or sibling)
+    // 2. In the macOS application bundle. Tauri stages this directory as
+    // Contents/Resources/ui so the daemon can serve pairing/companion pages
+    // without the source checkout or an environment override.
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = packaged_ui_dir(&exe) {
+            return Some(dir);
+        }
+
+        // 3. Development: locate the command center dist relative to the exe.
         if let Some(parent) = exe.parent() {
-            // Development: repo root / ui/command-center/dist
             for ancestor in parent.ancestors().take(5) {
                 let candidate = ancestor.join("ui/command-center/dist");
                 if candidate.join("index.html").exists() {
@@ -333,4 +339,42 @@ fn ui_dist_path() -> Option<std::path::PathBuf> {
     }
 
     None
+}
+
+/// Resolve the explicitly staged UI path for `Contents/MacOS/<daemon>`.
+fn packaged_ui_dir(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let contents = exe.parent()?.parent()?;
+    let ui = contents.join("Resources").join("ui");
+    ui.join("index.html").is_file().then_some(ui)
+}
+
+#[cfg(test)]
+mod packaged_ui_tests {
+    use super::packaged_ui_dir;
+
+    #[test]
+    fn finds_ui_staged_in_macos_bundle_resources_without_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Permagent.app/Contents");
+        let executable = contents.join("MacOS/permagentd");
+        let ui = contents.join("Resources/ui");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&ui).unwrap();
+        std::fs::write(executable, b"fixture daemon").unwrap();
+        std::fs::write(ui.join("index.html"), b"<html>fixture</html>").unwrap();
+
+        assert_eq!(packaged_ui_dir(&executable), Some(ui));
+    }
+
+    #[test]
+    fn ignores_incomplete_bundle_ui_resource() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Permagent.app/Contents");
+        let executable = contents.join("MacOS/permagentd");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(contents.join("Resources/ui")).unwrap();
+        std::fs::write(&executable, b"fixture daemon").unwrap();
+
+        assert_eq!(packaged_ui_dir(&executable), None);
+    }
 }
