@@ -51,3 +51,9 @@ All receipts are synthetic and contain no user memory data:
 One Mac, 16 GiB unified memory; models ran serially. Peak comparison runs began at normal memory pressure and ended with no Ollama resident model. No external endpoint, real provider, user memory content, or remote device was used.
 
 The final loopback inventory contains the same three tags found before testing. The temporary Granite, LFM3 and Qwen3.5 downloads were removed after their results were recorded. The authenticated readback includes the selected Gemma digest and schedule settings. [Installed model and settings](evidence/librarian-installed-selection.json)
+
+## Checking which backend actually answered
+
+The pre-fix candidate warmed the selected Gemma model, then allowed Apple Foundation Models to answer first. The daemon log and the observed Ollama request identify this mismatch. The six Hugging Face candidates were also compared with the available Apple backend under its production labelled-text protocol. The Apple backend generated a parseable answer for all ten cases. It omitted the date in one response and the absence of a departure time in another, for eight factually complete responses. Its median latency was 1.72 seconds. [Pre-fix routing receipt](evidence/librarian-candidate-routing-before.json) · [Apple comparison](evidence/apple-fm-librarian-eval.json)
+
+The corrected candidate used the saved Gemma model through the normal Run Now path. A separate startup inside a disposable schedule window produced one observed warm-up and three structured responses from Gemma. All three fact checks survived restart and the expected ticket ranked first in Brain search. The operator’s actual nightly schedule was paused throughout. [Manual run](evidence/librarian-candidate-run-now.json) · [Scheduled run](evidence/librarian-candidate-scheduled.json)

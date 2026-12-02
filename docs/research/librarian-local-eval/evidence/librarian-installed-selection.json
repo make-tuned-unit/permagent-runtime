@@ -13,5 +13,11 @@
     "digest": "ee665637121887cf3befff38abbb1be4ee117c7db867d97a67e29049ecd7e15f",
     "size": 6146501801
   },
-  "scope": "Authenticated read-only schedule and loopback catalog. Owner memory content was not queried."
+  "scope": "Authenticated read-only schedule and loopback catalog. Owner memory content was not queried.",
+  "advertised_status": {
+    "state": "idle",
+    "model": "gemma4:e4b-it-qat",
+    "provider": "ollama"
+  },
+  "verified_by": "Actual generator identity and search results were separately checked through a disposable daemon and loopback recorder."
 }
