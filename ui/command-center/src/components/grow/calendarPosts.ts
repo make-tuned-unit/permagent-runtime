@@ -280,9 +280,9 @@ export function stillProvenance(
   now: number = Date.now(),
 ): string {
   const what = media.stillSource === 'compose'
-    ? 'Fallback still'
+    ? 'Locally composed image'
     : media.stillSource === 'mflux' ? 'AI still' : 'Still';
-  if (!media.stillGeneratedAt) return `${what} · date not recorded`;
+  if (!media.stillGeneratedAt) return what;
   const then = Date.parse(media.stillGeneratedAt);
   const days = Math.floor((now - then) / 86_400_000);
   const when = days <= 0

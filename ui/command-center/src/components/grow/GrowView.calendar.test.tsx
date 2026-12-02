@@ -687,7 +687,9 @@ describe('Grow calendar lens', () => {
     await renderGrow();
     await openCalendar();
     expect(container.querySelector('[data-testid="publisher-receipt"]')?.textContent)
-      .toContain('Accepted; delivery not checked yet');
+      .toContain('Accepted by Postiz. Delivery status is pending.');
+    expect(container.querySelector('input[aria-label="Reschedule post"]')).toBeNull();
+    expect(container.textContent).toContain('Remove calendar copy');
 
     const refresh = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Refresh status')!;
     await act(async () => { refresh.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
@@ -697,7 +699,7 @@ describe('Grow calendar lens', () => {
     expect(apiFetchMock.mock.calls.some(
       (call) => String(call[0]) === '/api/projects/p1/cards/post-receipt/publish/refresh' && (call[1] as RequestInit)?.method === 'POST',
     )).toBe(true);
-    expect(container.querySelector('[data-testid="publisher-receipt"]')?.textContent).toContain('PUBLISHED');
+    expect(container.querySelector('[data-testid="publisher-receipt"]')?.textContent).toContain('Published');
     expect(container.querySelector('[data-testid="publisher-receipt"] a')?.getAttribute('href'))
       .toBe('https://example.invalid/post/123');
     expect(container.textContent).not.toContain('Calendar only · no Postiz receipt');

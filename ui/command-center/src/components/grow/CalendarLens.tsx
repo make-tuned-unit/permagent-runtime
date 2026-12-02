@@ -62,6 +62,17 @@ import type { LoadState } from './growTypes';
  *  under the 72px thumbnail without the text column jumping around. */
 const STILL_COLUMN_W = 112;
 
+function deliveryLabel(state: string | null): string {
+  switch (state?.toLowerCase()) {
+    case 'published': return 'Published';
+    case 'queue': return 'Queued for delivery';
+    case 'draft': return 'Saved as a draft in Postiz';
+    case 'error': return 'Delivery failed';
+    case 'not_found': return 'Receipt missing from the scheduled date range';
+    default: return state ? `Postiz reports ${state}` : 'Accepted by Postiz. Delivery status is pending.';
+  }
+}
+
 /**
  * The lens section: the header and its hand-off, the three connection rows, and
  * whichever of loading / error / empty / calendar the post state calls for.
@@ -376,10 +387,11 @@ function CalendarPostRow({
     ? channelLabel ?? 'a posting account'
     : null;
   const canRetryStill = status === 'draft' && media.mediaStatus !== 'generating';
+  const submitted = Boolean(meta.publisherPostId) || status === 'publish_unconfirmed';
 
   return (
     <div {...cardAttrs} style={growCard(colors, { r: ROW_R, pad: ROW_PAD })}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.sm }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.md, marginBottom: space.sm }}>
         <Chip kind="static" tone={STATUS_CHIP_TONE[statusBucket]}>
           {STATUS_CHIP_LABEL[statusBucket]}
         </Chip>
@@ -395,8 +407,10 @@ function CalendarPostRow({
         <div style={{ flex: 1 }} />
         {!editing ? (
           <>
-            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
-            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => remove()}>Delete</Button>
+            {!submitted && <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => remove()}>
+              {submitted ? 'Remove calendar copy' : 'Delete'}
+            </Button>
           </>
         ) : (
           <>
@@ -480,7 +494,7 @@ function CalendarPostRow({
         </>
       ) : (
         <>
-          <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>{post.title}</div>
+          <div style={{ fontSize: textSize.body, fontWeight: 600, overflowWrap: 'anywhere', color: colors.text }}>{post.title}</div>
           {/* Moved from the 112px thumbnail column, where it wrapped to three
               lines (QA 2026-09-25) — the meta row has the row's full width. */}
           {!media.videoFile && media.stillFile && (
@@ -544,33 +558,31 @@ function CalendarPostRow({
       {meta.publisherPostId ? (
         <div
           data-testid="publisher-receipt"
-          style={{ marginTop: space.md, padding: `${space.sm}px ${space.md}px`, border: `1px solid ${colors.border}`, borderRadius: ROW_INNER_R, color: colors.textMuted, fontSize: textSize.micro }}
+          style={{ marginTop: space.md, paddingTop: space.md, borderTop: `1px solid ${colors.border}`, color: colors.textMuted, fontSize: textSize.caption }}
         >
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md }}>
-            <span>
-              Postiz receipt · {meta.publisherState
-                ? meta.publisherState === 'not_found' ? 'Not found in the scheduled date range' : meta.publisherState
-                : 'Accepted; delivery not checked yet'}
-            </span>
-            <code>{meta.publisherPostId}</code>
+            <strong style={{ color: colors.text }}>{deliveryLabel(meta.publisherState)}</strong>
             {meta.publisherReleaseUrl && (
               <a href={meta.publisherReleaseUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.cyan }}>Open published post</a>
             )}
-            {meta.publisherPublishDate && <AsOf asOf={meta.publisherPublishDate} prefix="Provider time" />}
-            {meta.publisherLastCheckedAt && <AsOf asOf={meta.publisherLastCheckedAt} prefix="Checked" />}
             <Button colors={colors} type="button" size="small" style={btn} disabled={busy} onClick={() => refreshReceipt()}>
               Refresh status
             </Button>
           </div>
+          <details style={{ marginTop: space.sm, fontSize: textSize.caption }}>
+            <summary style={{ cursor: 'pointer' }}>Delivery receipt</summary>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginTop: space.xs }}>
+              <code style={{ overflowWrap: 'anywhere' }}>{meta.publisherPostId}</code>
+              {meta.publisherPublishDate && <AsOf asOf={meta.publisherPublishDate} prefix="Provider time" />}
+              {meta.publisherLastCheckedAt && <AsOf asOf={meta.publisherLastCheckedAt} prefix="Checked" />}
+            </div>
+          </details>
           {meta.publisherError && (
             <div role="status" style={{ marginTop: space.xs, color: colors.warning }}>
               Postiz reports: {meta.publisherError}. Review the post in Postiz before submitting anything again.
             </div>
           )}
           {meta.publisherRefreshError && <div role="alert" style={{ marginTop: space.xs, color: colors.warning }}>{meta.publisherRefreshError}</div>}
-          {meta.publisherState && meta.publisherState.toLowerCase() !== 'published' && meta.publisherState !== 'not_found' && (
-            <div style={{ marginTop: space.xs }}>Postiz has not confirmed publication. Refresh later to check again.</div>
-          )}
         </div>
       ) : status === 'scheduled' ? (
         <div data-testid="calendar-only-receipt" role="note" style={{ marginTop: space.md, color: colors.textDim, fontSize: textSize.micro }}>
@@ -585,7 +597,7 @@ function CalendarPostRow({
         >{actionError}</div>
       )}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginTop: space.lg, alignItems: 'center' }}>
-        <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
+        {!submitted && <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Schedule
           {/* C6: the 11px text these compact controls had. R3: the medium
               box (24, as Approve on this row — they were 22px small fields). */}
@@ -602,7 +614,7 @@ function CalendarPostRow({
             }}
             style={{ borderRadius: ROW_INNER_R, fontSize: textSize.micro }}
           />
-        </label>
+        </label>}
         {(status === 'scheduled' || status === 'posted') && !meta.publisherPostId && (
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Calendar status
