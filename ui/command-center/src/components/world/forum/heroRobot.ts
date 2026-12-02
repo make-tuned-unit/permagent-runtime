@@ -5,6 +5,7 @@ import type { AgentPose } from './agentPose';
 import { DetailBuilder, finishDetails, material } from './habitatGeometry';
 import { acquireSharedMaterial, cloneHeroAsset, heroEyeColor, heroEyeIntensity, heroIdentity, heroProportionsOf, makeRobotMaterial, releaseSharedMaterials, sharedRobotMaterialCount } from './heroBlueprint';
 import { assembleAgentV4, releaseAgentV4Materials } from './agentV4';
+import type { OpticShaderBinding } from './heroOptic';
 
 export { sharedRobotMaterialCount };
 export const HERO_KIT_URL = `${import.meta.env.BASE_URL}world/garden-hero/hero-kit-v3b.glb?v=e114f28bedaa`;
@@ -49,7 +50,16 @@ export type HeroRobotParts = {
   mouth: Mesh;
   seatedBody: Group;
   seatMaterials: MeshStandardMaterial[];
+  /** Present only for the opt-in v4 shader renderer; v3 and legacy v4 keep their mesh faces. */
+  opticBinding?: OpticShaderBinding;
 };
+
+export type WorldOpticMode = 'legacy' | 'shader';
+/** Explicit opt-in; the existing CanvasTexture face remains the default until visual review. */
+export function getWorldOpticMode(): WorldOpticMode {
+  try { return new URLSearchParams(window.location.search).get('worldOptic') === 'shader' ? 'shader' : 'legacy'; }
+  catch { return 'legacy'; }
+}
 
 /** Henry's seated pose and chair. Built for Henry only by the instanced rig (the pivot rig builds it for every robot). */
 export function buildSeatedBody() {
@@ -163,6 +173,10 @@ export const heroProportions = heroProportionsOf;
 export function setHeroEyeMaterial(robot: HeroRobotParts, id: string, live: boolean, state: string) {
   const eyeColor = heroEyeColor(id);
   const intensity = heroEyeIntensity(id, live, state);
+  if (robot.opticBinding) {
+    robot.opticBinding.updateState(eyeColor, intensity);
+    return;
+  }
   robot.materials.forEach(material => {
     if (material instanceof MeshStandardMaterial && material.name.startsWith('Eyes')) {
       material.color.set(eyeColor);
@@ -177,7 +191,7 @@ export function setHeroEyeMaterial(robot: HeroRobotParts, id: string, live: bool
 
 /** The identity seam for the World and its portraits (the Object3D-tree assembler). */
 export function buildHeroRobot(scene: Object3D, id: string): HeroRobotParts {
-  if (getWorldAgents() === 'v4' && heroNode(scene, `wardrobe.${id}`)) return assembleAgentV4(scene, id);
+  if (getWorldAgents() === 'v4' && heroNode(scene, `wardrobe.${id}`)) return assembleAgentV4(scene, id, getWorldOpticMode());
   return assembleHeroRobot(scene, id);
 }
 
@@ -202,8 +216,9 @@ export function applyPoseToPivots(robot: HeroRobotParts, pose: AgentPose) {
     else { limb.rotation.x = pose.legs[i - 2].x; limb.rotation.z = 0; limb.scale.y = pose.legs[i - 2].lift; }
   }
   if (head) { head.rotation.y = pose.head.yaw; head.rotation.x = pose.head.pitch; head.rotation.z = pose.head.roll; }
-  if (eyes) for (const eye of eyes) { eye.scale.y = pose.eyesY; eye.position.x = pose.eyesX; }
-  if (mouth) {
+  if (robot.opticBinding) robot.opticBinding.updatePose(pose);
+  else if (eyes) for (const eye of eyes) { eye.scale.y = pose.eyesY; eye.position.x = pose.eyesX; }
+  if (mouth && !robot.opticBinding) {
     const base = object.userData.mouthBaseScale as { x?: number } | undefined;
     const scale = base?.x && base.x > 0 ? base.x / .055 : 1;
     mouth.scale.set(pose.mouth.w * scale, pose.mouth.h * scale, .013);

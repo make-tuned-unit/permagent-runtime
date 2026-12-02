@@ -4,7 +4,8 @@ import { Box3, Mesh, MeshPhysicalMaterial, Object3D, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { AGENT_LOOK_IDS } from '../shared/agentLook';
 import { assembleAgentV4 } from './agentV4';
-import { assembleHeroRobot, buildHeroRobot, disposeHeroRobot } from './heroRobot';
+import { applyPoseToPivots, assembleHeroRobot, buildHeroRobot, disposeHeroRobot, getWorldOpticMode, setHeroEyeMaterial } from './heroRobot';
+import { createAgentPose } from './agentPose';
 
 async function loadFixture(path: URL): Promise<Object3D> {
   const bytes = readFileSync(path);
@@ -50,6 +51,15 @@ afterAll(() => {
 });
 
 describe('assembleAgentV4', () => {
+  it('keeps the shader behind the explicit worldOptic=shader query', () => {
+    vi.stubGlobal('window', { location: { search: '' } });
+    expect(getWorldOpticMode()).toBe('legacy');
+    vi.stubGlobal('window', { location: { search: '?worldOptic=shader' } });
+    expect(getWorldOpticMode()).toBe('shader');
+    vi.stubGlobal('window', { location: { search: '?worldOptic=shader&worldAgents=v3' } });
+    expect(getWorldOpticMode()).toBe('shader');
+  });
+
   it('releases shared ceramics after the last robot and disposes wardrobe once', () => {
     const first = assembleAgentV4(v4Kit, 'reader');
     const second = assembleAgentV4(v4Kit, 'reader');
@@ -119,6 +129,64 @@ describe('assembleAgentV4', () => {
       disposeHeroRobot(henry);
       disposeHeroRobot(strix);
     }
+  });
+
+  it('keeps CanvasTexture and mouth in legacy mode; shader mode is opt-in and suppresses only duplicate mouth drawing', () => {
+    const legacy = assembleAgentV4(v4Kit, 'henry');
+    const shader = assembleAgentV4(v4Kit, 'henry', 'shader');
+    const readerShader = assembleAgentV4(v4Kit, 'reader', 'shader');
+    try {
+      const legacyFace = legacy.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Faceplate')) as MeshPhysicalMaterial;
+      const shaderFace = shader.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Faceplate')) as MeshPhysicalMaterial;
+      expect(legacy.opticBinding).toBeUndefined();
+      expect(legacyFace.emissiveMap).toBeTruthy();
+      expect(legacy.mouth.visible).toBe(true);
+      expect(shader.opticBinding).toBeTruthy();
+      expect(shaderFace.emissiveMap).toBeNull();
+      expect(shaderFace.customProgramCacheKey()).toBe('agent-optic-v1');
+      expect(shader.mouth.visible).toBe(false);
+      expect(shaderFace.userData.agentOptic).toEqual({ version: 'agent-optic-v1', voiceVisible: false });
+      const readerFace = readerShader.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Faceplate')) as MeshPhysicalMaterial;
+      const readerPose = createAgentPose(); readerPose.mouth = { w: 0.054, h: 0.04 };
+      applyPoseToPivots(readerShader, readerPose);
+      expect(readerFace.userData.agentOptic.voiceVisible).toBe(false);
+      const glsl = {
+        uniforms: {},
+        vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+        fragmentShader: '#include <common>\nvoid main() { vec3 totalEmissiveRadiance = emissive; }',
+      };
+      shaderFace.onBeforeCompile!(glsl as never, {} as never);
+      const pose = createAgentPose();
+      pose.eyesX = 0.01; pose.eyesY = 0.4; pose.mouth = { w: 0.054, h: 0.04 };
+      expect(() => applyPoseToPivots(shader, pose)).not.toThrow();
+      setHeroEyeMaterial(shader, 'henry', true, 'working');
+      expect(shaderFace.emissiveIntensity).toBe(0);
+      const uniforms = glsl.uniforms as Record<string, { value: unknown }>;
+      expect(uniforms.uAgentOpticIntensity.value).toBe(0.8);
+      expect(uniforms.uAgentOpticPoseEyeX.value).toBe(0.01);
+      expect(uniforms.uAgentOpticPoseEyeY.value).toBe(0.4);
+      expect(uniforms.uAgentOpticVoiceVisible.value).toBe(1);
+    } finally {
+      disposeHeroRobot(legacy);
+      disposeHeroRobot(shader);
+      disposeHeroRobot(readerShader);
+    }
+  });
+
+  it('disposes a shader face material once and creates a fresh binding on remount', () => {
+    const first = assembleAgentV4(v4Kit, 'henry', 'shader');
+    const firstFace = first.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Faceplate')) as MeshPhysicalMaterial;
+    const disposed = vi.fn(); firstFace.addEventListener('dispose', disposed);
+    expect(firstFace.emissiveMap).toBeNull();
+    expect(first.mouth.visible).toBe(false);
+    disposeHeroRobot(first);
+    expect(disposed).toHaveBeenCalledTimes(1);
+
+    const remounted = assembleAgentV4(v4Kit, 'henry', 'shader');
+    const secondFace = remounted.materials.find(m => m instanceof MeshPhysicalMaterial && m.name.startsWith('Faceplate')) as MeshPhysicalMaterial;
+    expect(secondFace).not.toBe(firstFace);
+    expect(secondFace.userData.agentOptic.version).toBe('agent-optic-v1');
+    disposeHeroRobot(remounted);
   });
 
   it('anchors every mouth to the faceplate in head-local space', () => {

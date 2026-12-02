@@ -2,7 +2,6 @@ import {
   Box3,
   BufferGeometry,
   CanvasTexture,
-  Color,
   Group,
   Material,
   Matrix4,
@@ -14,10 +13,13 @@ import {
   SphereGeometry,
   SRGBColorSpace,
   Vector2,
+  Vector3,
 } from 'three';
 import type { HeroRobotParts } from './heroRobot';
 import { AGENT_LOOK, type AgentLookId, type AgentOptic, type OpticShape } from '../shared/agentLook';
-import { acquireSharedMaterial, cloneHeroAsset, heroIdentity, makeRobotMaterial } from './heroBlueprint';
+import { acquireSharedMaterial, cloneHeroAsset, heroEyeColor, heroEyeIntensity, heroIdentity, makeRobotMaterial } from './heroBlueprint';
+import { opticPose, patchAgentOpticMaterial } from './heroOptic';
+import type { WorldOpticMode } from './heroRobot';
 import { heroNode } from './heroRig';
 
 type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -243,13 +245,32 @@ function faceplateBoundsInHeadSpace(head: Object3D | undefined): Box3 | null {
   return faceplateMesh.geometry.boundingBox.clone().applyMatrix4(toHead);
 }
 
-export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
+function faceplatePointFromHead(head: Object3D | undefined, point: Vector2): Vector2 {
+  if (!head) return new Vector2(point.x, point.y);
+  let faceplate: Mesh | undefined;
+  head.traverse(node => {
+    if (faceplate || !(node instanceof Mesh)) return;
+    const source = Array.isArray(node.material) ? node.material[0] : node.material;
+    if (source?.name?.startsWith('Faceplate')) faceplate = node;
+  });
+  if (!faceplate) return new Vector2(point.x, point.y);
+  head.updateWorldMatrix(true, true);
+  faceplate.updateWorldMatrix(true, false);
+  const headPoint = new Vector3(point.x, point.y, 0).applyMatrix4(head.matrixWorld);
+  headPoint.applyMatrix4(faceplate.matrixWorld.clone().invert());
+  return new Vector2(headPoint.x, headPoint.y);
+}
+
+export function assembleAgentV4(scene: Object3D, id: string, opticMode: WorldOpticMode = 'legacy'): HeroRobotParts {
   const object = cloneHeroAsset(scene, 'robot');
   const materials: Material[] = [];
   const ownMaterials: Material[] = [];
   const sharedKeys: string[] = [];
   const geometries: BufferGeometry[] = [];
   let ceramic: MeshPhysicalMaterial | undefined;
+  let opticBinding: ReturnType<typeof patchAgentOpticMaterial> | undefined;
+  let opticFaceMaterial: MeshPhysicalMaterial | undefined;
+  const look = AGENT_LOOK[id as AgentLookId];
 
   object.traverse(object3d => {
     if (!(object3d instanceof Mesh)) return;
@@ -261,10 +282,13 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
       materials.push(cached);
     } else if (source.name.startsWith('Faceplate')) {
       const face = makeRobotMaterial(source, heroIdentity(id).ceramicTint);
-      const tex = createFaceTexture(id);
-      face.emissiveMap = tex;
-      face.emissive.set(new Color(AGENT_LOOK[id as AgentLookId]?.optic.hue ?? '#d6f2ea'));
-      face.emissiveIntensity = 0.6;
+      if (opticMode === 'shader' && look) {
+        opticFaceMaterial = face;
+      } else {
+        face.emissiveMap = createFaceTexture(id);
+        face.emissive.set(heroEyeColor(id));
+        face.emissiveIntensity = heroEyeIntensity(id, false, 'idle');
+      }
       face.needsUpdate = true;
       object3d.material = face;
       materials.push(face);
@@ -343,6 +367,12 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
     mouth.scale.set(0.055, 0.004, 0.013);
     object.userData.mouthBaseScale = { x: 0.055, y: 0.004, z: 0.013 };
   }
+  if (opticFaceMaterial && look) {
+    const voiceCenter = faceplatePointFromHead(head, new Vector2(mouth.position.x, mouth.position.y));
+    const initial = opticPose({ eyesX: 0, eyesY: 1, mouth: { w: 0.05, h: 0.004 } }, look.optic, heroEyeColor(id), heroEyeIntensity(id, false, 'idle'), voiceCenter);
+    opticBinding = patchAgentOpticMaterial(opticFaceMaterial, look.optic, initial, id === 'henry');
+    mouth.visible = false;
+  }
   head?.add(mouth);
 
   const seatedBody = new Group();
@@ -365,6 +395,7 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
     limbs,
     eyes,
     mouth,
+    opticBinding,
     seatedBody,
     seatMaterials: [],
   };
