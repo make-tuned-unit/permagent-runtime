@@ -1,7 +1,7 @@
-import { useEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { useThree } from '@react-three/fiber';
 import { Bloom, EffectComposer, Noise } from '@react-three/postprocessing';
-import { BlendFunction, type EffectComposer as EffectComposerImpl } from 'postprocessing';
+import { BlendFunction } from 'postprocessing';
 import { WORLD_GRAIN_OPACITY } from './constants';
 
 // W4-owned (bible §7/§8). Bloom is the FIRST cut if the frame budget fails;
@@ -55,7 +55,8 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
 // effect uses, and composer.setSize() reads the renderer's actual (now
 // current) drawing-buffer size to resize its buffers — this call only forces
 // that read to happen again.
-function ComposerDprSync({ composerRef }: { composerRef: RefObject<EffectComposerImpl | null> }) {
+type ComposerRef = { current: { setSize: (width: number, height: number) => void } | null };
+function ComposerDprSync({ composerRef }: { composerRef: ComposerRef }) {
   const dpr = useThree((s) => s.viewport.dpr);
   const size = useThree((s) => s.size);
   useEffect(() => {
@@ -66,7 +67,10 @@ function ComposerDprSync({ composerRef }: { composerRef: RefObject<EffectCompose
 
 export function WorldPostProcessing() {
   const { enabled, bloom } = useSyncExternalStore(subscribe, () => flags);
-  const composerRef = useRef<EffectComposerImpl | null>(null);
+  const composerRef = useRef<{ setSize: (width: number, height: number) => void } | null>(null);
+  const setComposerRef = (instance: unknown) => {
+    composerRef.current = instance as { setSize: (width: number, height: number) => void } | null;
+  };
 
   if (!enabled) return null;
 
@@ -76,7 +80,7 @@ export function WorldPostProcessing() {
   if (!bloom) {
     return (
       <>
-        <EffectComposer ref={composerRef} multisampling={0}>
+        <EffectComposer ref={setComposerRef} multisampling={0}>
           <Noise premultiply blendFunction={BlendFunction.ADD} opacity={WORLD_GRAIN_OPACITY} />
         </EffectComposer>
         <ComposerDprSync composerRef={composerRef} />
@@ -86,7 +90,7 @@ export function WorldPostProcessing() {
 
   return (
     <>
-      <EffectComposer ref={composerRef} multisampling={0}>
+      <EffectComposer ref={setComposerRef} multisampling={0}>
         {/* mipmapBlur instead of the old kernelSize={KernelSize.LARGE}.
             KernelSize.LARGE is a wide gaussian convolved at full resolution — a
             lot of texture taps per pixel on a scene that is already fill-rate

@@ -10,6 +10,7 @@ import { resetAmbientScheduler } from './agentAmbient';
 import { tickWorldSocial } from './worldSocialTick';
 
 const KEY = 'permagent.world.ambient';
+const LEVEL_KEY = 'permagent.world.ambientLevel';
 function tick(seconds: number) {
   for (let i = 0; i < Math.ceil(seconds / 0.05); i++) {
     tickWorldSocial({ dt: 0.05, active: true, conversation: false, liveWorking: new Set(), following: null, directing: null, voiceBusy: false });
@@ -21,7 +22,7 @@ describe('the World tick hands the owner ambient switch to the stroll planner', 
   let release: (() => void) | null = null;
   let source: ReturnType<typeof habitatCollisionSource> | null = null;
   beforeEach(() => {
-    localStorage.removeItem(KEY); resetAmbientScheduler(); resetHabitatSocial();
+    localStorage.removeItem(KEY); localStorage.removeItem(LEVEL_KEY); resetAmbientScheduler(); resetHabitatSocial();
     source = habitatCollisionSource(); release = registerForumCollision(source);
     for (const station of HABITAT_STATIONS) initializeHabitatAgent(station.id);
     prepareHabitatSocial();
@@ -29,10 +30,10 @@ describe('the World tick hands the owner ambient switch to the stroll planner', 
   afterEach(() => {
     release?.(); release = null;
     source?.traverse(o => { if (o instanceof Mesh) { o.geometry.dispose(); [o.material].flat().forEach(m => m.dispose()); } });
-    source = null; resetHabitatSocial(); localStorage.removeItem(KEY); resetAmbientScheduler();
+    source = null; resetHabitatSocial(); localStorage.removeItem(KEY); localStorage.removeItem(LEVEL_KEY); resetAmbientScheduler();
   });
 
-  it('calm (default) lets an in-flight stroll continue', () => {
+  it('lively (default) lets an in-flight stroll continue', () => {
     expect(debugForceAmbientStroll('steward', getHabitatSocialCandidates()[0])).toBe(true);
     tick(2);
     expect(getHabitatSocialPhase('steward')).not.toBe('return');

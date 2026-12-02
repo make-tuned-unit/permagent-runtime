@@ -113,8 +113,19 @@ describe('pivot adapter', () => {
 });
 
 describe('driver gating and switches', () => {
-  beforeEach(() => { resetAmbientScheduler(); localStorage.setItem('permagent-reduce-motion', 'false'); localStorage.removeItem('permagent.world.ambient'); });
-  afterEach(() => { useCommandCenter.setState({ voiceEngine: null }); clearPlayback(); vi.restoreAllMocks(); localStorage.removeItem('permagent.world.ambient'); });
+  beforeEach(() => {
+    resetAmbientScheduler();
+    localStorage.setItem('permagent-reduce-motion', 'false');
+    localStorage.removeItem('permagent.world.ambient');
+    localStorage.removeItem('permagent.world.ambientLevel');
+  });
+  afterEach(() => {
+    useCommandCenter.setState({ voiceEngine: null });
+    clearPlayback();
+    vi.restoreAllMocks();
+    localStorage.removeItem('permagent.world.ambient');
+    localStorage.removeItem('permagent.world.ambientLevel');
+  });
 
   function speak(now0: number) {
     const words = [['Hello', 0, 450], ['everyone', 600, 1300], ['wonderful', 1400, 2300], ['gathered', 2400, 3300], ['together', 3400, 4200]] as const;
