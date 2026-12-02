@@ -1,0 +1,35 @@
+{
+  "captured_at_utc": "2026-12-02",
+  "candidate": "app/dogfood-20261201",
+  "installed_cli": {
+    "name": "Codex CLI",
+    "version": "0.173.0",
+    "binary": "/Users/j/.local/share/mise/installs/node/24.19.0/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+  },
+  "fixture": {
+    "home_and_codex_home": "fresh disposable /private/tmp directories",
+    "codex_config_mode": "0600",
+    "project": "synthetic git repository under the same disposable root",
+    "provider": "deterministic synthetic OpenAI Responses-compatible loopback handler",
+    "credential": "dummy fixture-only OPENAI_API_KEY; no stored or real auth read",
+    "seatbelt": "deny by default; localhost provider port only; writes confined to disposable root; /Users/j write denied"
+  },
+  "checks": {
+    "exact_previous_goal_flags": {
+      "args": ["exec", "--approve-for-me", "-s", "workspace-write", "{prompt}"],
+      "exit_code": 2,
+      "result": "rejected before any request: --approve-for-me cannot be combined with --sandbox"
+    },
+    "approve_for_me_without_duplicate_sandbox": {
+      "args": ["exec", "--approve-for-me", "{prompt}"],
+      "exit_code": 1,
+      "result": "argument parsing passed; local thread start failed while synchronizing managed preferences"
+    },
+    "mock_provider_requests": 0,
+    "external_network": "blocked by Seatbelt; no outbound request escaped",
+    "synthetic_repo_changes": 0,
+    "positive_model_completion_or_file_edit": false
+  },
+  "observed_error": "thread/start: thread/start failed: failed to load configuration: Failed to synchronize managed preferences (code -32600)",
+  "host_assumption": "The client appears to need a host managed-preferences service that was unavailable in this isolated run; no host preference or user configuration was modified."
+}

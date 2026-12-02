@@ -642,7 +642,11 @@ impl WorkerEngineKind {
                     supports_streaming: is_claude || is_codex || is_cursor,
                     supports_steering: is_claude,
                     supports_cancellation: true,
-                    supports_sandbox: (is_codex && has_codex_sandbox)
+                    // Codex CLI 0.173's --approve-for-me flag itself selects
+                    // automatic review with the workspace-write sandbox.
+                    // `-s` cannot be combined with it, so keep reporting both
+                    // guarantees for the default invocation.
+                    supports_sandbox: (is_codex && (has_codex_sandbox || has_codex_review))
                         || (is_cursor && has_cursor_sandbox),
                     // Claude's bypass flag and Cursor's force flag explicitly
                     // defeat approval gates. Codex is credited only when its
@@ -927,8 +931,6 @@ pub fn default_roster() -> HashMap<String, WorkerPersona> {
                 args: vec![
                     "exec".to_string(),
                     "--approve-for-me".to_string(),
-                    "-s".to_string(),
-                    "workspace-write".to_string(),
                     "{prompt}".to_string(),
                 ],
             },
@@ -1170,8 +1172,46 @@ pub fn default_roster() -> HashMap<String, WorkerPersona> {
 ///
 /// In-memory only. Persisting belongs to the existing PUT/save path.
 fn merge_missing_default_workers(workers: &mut HashMap<String, WorkerPersona>) {
-    for (key, persona) in default_roster() {
-        workers.entry(key).or_insert(persona);
+    let defaults = default_roster();
+    for (key, persona) in &defaults {
+        workers
+            .entry(key.clone())
+            .or_insert_with(|| persona.clone());
+    }
+
+    // Codex CLI 0.173 rejects `--approve-for-me` together with `-s`/`--sandbox`.
+    // The former already selects automatic review under workspace-write, so
+    // migrate only the exact older shipped args. Operator-edited args stay.
+    const OLD_CODEX_ARGS: &[&str] = &[
+        "exec",
+        "--approve-for-me",
+        "-s",
+        "workspace-write",
+        "{prompt}",
+    ];
+    if let Some(WorkerPersona {
+        engine: WorkerEngineKind::ExternalCli { bin, args },
+        ..
+    }) = workers.get_mut("codex")
+    {
+        let is_old_shipped_default = bin == "codex"
+            && args.len() == OLD_CODEX_ARGS.len()
+            && args
+                .iter()
+                .map(String::as_str)
+                .eq(OLD_CODEX_ARGS.iter().copied());
+        if is_old_shipped_default {
+            if let Some(WorkerPersona {
+                engine:
+                    WorkerEngineKind::ExternalCli {
+                        args: default_args, ..
+                    },
+                ..
+            }) = defaults.get("codex")
+            {
+                *args = default_args.clone();
+            }
+        }
     }
 }
 
@@ -1757,6 +1797,49 @@ workers:
             workers["claude_code"].first_name, "My Claude",
             "a customised worker is the user's — merge must never overwrite it"
         );
+    }
+
+    #[test]
+    fn codex_cli_fix_migrates_only_exact_shipped_legacy_args() {
+        const OLD_ARGS: &[&str] = &[
+            "exec",
+            "--approve-for-me",
+            "-s",
+            "workspace-write",
+            "{prompt}",
+        ];
+        let mut workers = HashMap::new();
+        let mut legacy = default_roster()["codex"].clone();
+        let WorkerEngineKind::ExternalCli { args, .. } = &mut legacy.engine else {
+            panic!("Codex should use the external CLI engine")
+        };
+        *args = OLD_ARGS.iter().map(|arg| (*arg).to_string()).collect();
+        workers.insert("codex".to_string(), legacy);
+        merge_missing_default_workers(&mut workers);
+
+        let WorkerEngineKind::ExternalCli { args, .. } = &workers["codex"].engine else {
+            panic!("Codex should use the external CLI engine")
+        };
+        assert_eq!(
+            args,
+            &[
+                "exec".to_string(),
+                "--approve-for-me".to_string(),
+                "{prompt}".to_string(),
+            ]
+        );
+        let capabilities = workers["codex"].capabilities();
+        assert!(capabilities.supports_sandbox);
+        assert!(capabilities.supports_permission_gates);
+
+        let mut customized = default_roster()["codex"].clone();
+        let WorkerEngineKind::ExternalCli { args, .. } = &mut customized.engine else {
+            unreachable!()
+        };
+        args.push("--operator-custom-flag".to_string());
+        workers.insert("codex".to_string(), customized.clone());
+        merge_missing_default_workers(&mut workers);
+        assert_eq!(workers["codex"], customized);
     }
 
     #[test]
