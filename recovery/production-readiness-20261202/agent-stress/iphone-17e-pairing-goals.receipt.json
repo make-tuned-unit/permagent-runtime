@@ -1,0 +1,21 @@
+{
+  "status": "failed",
+  "device": "disposable iPhone 17e simulator",
+  "daemon_isolated": true,
+  "network_scope": "loopback:59038",
+  "project": {
+    "id": "01a238b1-4621-7f60-af66-cd3f762eac97",
+    "name": "Synthetic iPhone acceptance fixture",
+    "goal_seeded": true
+  },
+  "goal_visible": false,
+  "pairing_ui": false,
+  "goal_state_visible": false,
+  "paired_screen": false,
+  "secrets_recorded": false,
+  "error": "CalledProcessError",
+  "failed_stage": "native app launch and first-run capture",
+  "http_status": 200,
+  "device_registered": false,
+  "daemon_log_sha256": "aa9fa5c6a6813aec197a697b34823917205041f2eb9b25a7674623c4fecbf987"
+}
