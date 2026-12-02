@@ -1,5 +1,10 @@
 /* Daily Home keeps the same width, card dimensions and reading order in
    overview and Customize. Only focused cards use a different presentation. */
+.pa-home-content {
+  width: 100%;
+  max-width: 1200px;
+  margin-inline: auto;
+}
 .pa-home-overview {
   max-width: 1200px;
   margin-inline: auto;
@@ -14,5 +19,7 @@
 @container (max-width: 640px) {
   .pa-home-overview > .pa-home-cell {
     grid-column: 1 / -1 !important;
+    height: auto !important;
+    min-height: 176px;
   }
 }

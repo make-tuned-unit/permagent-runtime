@@ -201,7 +201,6 @@ export function HomeAgentTopView(props: HomeAgentTopViewProps) {
           style={{ ...enterStyle(first, 1), marginBottom: space.xl, borderRadius: shape.card }}
         >
           <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md, marginBottom: space.xs }}>
-            <span aria-hidden style={{ color: colors.purpleBright }}>◆</span>
             <strong style={{ fontFamily: font.display, fontSize: textSize.body, color: colors.text }}>The Watcher</strong>
             <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>Daily insight</span>
           </div>

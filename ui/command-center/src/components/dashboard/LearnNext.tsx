@@ -182,6 +182,9 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
 
   if (!item) return null;
 
+  const explanation = summarize(item.what_it_does);
+  const description = `Not tried yet: ${item.display_name} — ${explanation}${explanation.endsWith('…') ? '' : '.'}`;
+
   return (
     <HomeBanner
       kicker="Learn Next"
@@ -211,10 +214,6 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
           </Button>
         </>
       }
-    >
-      You haven&apos;t tried{' '}
-      <span style={{ fontWeight: 700, color: colors.accentText }}>{item.display_name}</span> yet —{' '}
-      <span style={{ color: colors.textMuted }}>{summarize(item.what_it_does)}{summarize(item.what_it_does).endsWith('…') ? '' : '.'}</span>
-    </HomeBanner>
+    >{description}</HomeBanner>
   );
 }

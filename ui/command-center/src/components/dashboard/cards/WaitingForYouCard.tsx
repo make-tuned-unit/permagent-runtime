@@ -140,9 +140,13 @@ interface TileState {
   leaving?: boolean;
 }
 
-interface Props { activeCount?: number }
+interface Props {
+  activeCount?: number;
+  /** Lets the daily Home board compact the decisions row when it is truly empty. */
+  onEmptyChange?: (empty: boolean) => void;
+}
 
-export function WaitingForYouCard({ activeCount }: Props = {}) {
+export function WaitingForYouCard({ activeCount, onEmptyChange }: Props = {}) {
   const { colors } = useTheme();
   const inbox = useDecisions();
   const { data, error } = inbox;
@@ -336,6 +340,8 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
     ].sort((a, b) => a.index - b.index).map(({ d, ghost }) => ({ d, ghost }));
     return [...stateful, ...rest.map(d => ({ d, ghost: false }))];
   }, [listed, tiles]);
+  const empty = !!data && !error && rows.length === 0;
+  useEffect(() => { onEmptyChange?.(empty); }, [empty, onEmptyChange]);
   // Focus that was on a tile that has gone moves to the next tile's first control
   // (its verdict or Review), else to the card, and never scrolls the page.
   const focusNextTile = useCallback(() => {
@@ -349,7 +355,7 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
 
   return (
     <>
-      <section ref={sectionRef} tabIndex={-1} data-focus-sink="" data-testid="waiting-card" aria-label="Waiting for you" {...cardAttrs} style={{
+      <section ref={sectionRef} tabIndex={-1} data-focus-sink="" data-testid="waiting-card" data-empty={empty ? '' : undefined} aria-label="Waiting for you" {...cardAttrs} style={{
         height: '100%', minHeight: 0, boxSizing: 'border-box',
         ...cardSurface(colors),
         padding: space.xl, display: 'flex', flexDirection: 'column', overflow: 'hidden', gap: space.lg,
@@ -386,13 +392,11 @@ export function WaitingForYouCard({ activeCount }: Props = {}) {
             <div style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.text }}>
               {heroOpen
                 ? (summary.count - 1 > 0 ? `${summary.count - 1} more ${summary.count - 1 === 1 ? 'is' : 'are'} waiting. Open the inbox to see them.` : 'No other decisions are waiting. The decision above is the only open decision.')
-                : summary.attention > 0 ? 'No decisions are waiting.' : 'Nothing is waiting for you.'}
+                : summary.attention > 0 ? 'No decisions are waiting.' : 'Nothing needs a decision right now.'}
             </div>
-            <div style={{ marginTop: space.sm, fontFamily: font.body, ...type.caption, color: summary.attention > 0 ? colors.warning : colors.textMuted }}>
-              {summary.attention > 0
-                ? `${summary.attention} ${summary.attention === 1 ? 'goal needs' : 'goals need'} your attention. Details are in the inbox.`
-                : `${agentName} will bring decisions here when it needs your say.`}
-            </div>
+            {summary.attention > 0 && <div style={{ marginTop: space.sm, fontFamily: font.body, ...type.caption, color: colors.warning }}>
+              {summary.attention} {summary.attention === 1 ? 'goal needs' : 'goals need'} your attention. Details are in the inbox.
+            </div>}
           </div>
         ) : (
           // One row of tiles; any that do not fit fall into zero-height rows

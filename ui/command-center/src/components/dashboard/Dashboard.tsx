@@ -99,6 +99,7 @@ export function Dashboard() {
   const [showPicker, setShowPicker] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showLayouts, setShowLayouts] = useState(false);
+  const [decisionsEmpty, setDecisionsEmpty] = useState(false);
   // dagK home-templates lane: the agent's preview_dashboard_layout tool
   // proposes via a `dashboard_layout_preview` event rather than the gallery —
   // this surfaces it the same way the gallery's own "Try" does (P9: always an
@@ -493,6 +494,7 @@ export function Dashboard() {
           space scale caps at panel-scale padding, and this is exactly that:
           round to the ceiling rather than add a step for one caller. */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: `${space.huge}px ${pageInset.x}px` }}>
+      <div className="pa-home-content">
 
       {/* The banner slot (C8): ONE of these is on screen at a time, never both.
           Echo resurfaces a dormant Brain thread; Learn next coaches an untried
@@ -554,7 +556,10 @@ export function Dashboard() {
           const Component = entry?.component;
           // Manifest cards self-fetch and only need their manifest; first-party
           // code cards read pre-fetched data from cardDataMap.
-          const props = entry?.manifest ? { manifest: entry.manifest } : (cardDataMap[card.type] || {});
+          const props = entry?.manifest ? { manifest: entry.manifest } : {
+            ...(cardDataMap[card.type] || {}),
+            ...(card.type === 'decisions' ? { onEmptyChange: setDecisionsEmpty } : {}),
+          };
           const { x, y, w, h } = cells[index];
           const isResizing = resizeId === card.id;
           const isDragging = dragSrcId === card.id;
@@ -592,7 +597,8 @@ export function Dashboard() {
                 '--pa-home-vt-name': `pa-home-cell-${index}`,
                 gridColumn: dailyOverview ? (w === 12 ? '1 / -1' : `span ${w}`) : `${x + 1} / span ${w}`,
                 gridRow: dailyOverview ? 'auto' : `${y + 1} / span ${h}`,
-                height: dailyOverview ? h * ROW_HEIGHT + (h - 1) * GAP : undefined,
+                height: dailyOverview && !(card.type === 'decisions' && !isEditMode && decisionsEmpty)
+                  ? h * ROW_HEIGHT + (h - 1) * GAP : undefined,
                 alignSelf: 'stretch',
                 cursor: isEditMode ? (isDragging ? 'grabbing' : 'grab') : 'default',
                 // The cell clips the card it holds at zero inset, so its
@@ -739,6 +745,8 @@ export function Dashboard() {
           Add card
         </Button>
       )}
+
+      </div>
 
       </div>
 

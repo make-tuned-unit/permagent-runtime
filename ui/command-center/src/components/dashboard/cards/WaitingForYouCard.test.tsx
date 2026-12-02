@@ -40,7 +40,7 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); });
-const render = () => act(() => root.render(<WaitingForYouCard />));
+const render = (props: { onEmptyChange?: (empty: boolean) => void } = {}) => act(() => root.render(<WaitingForYouCard {...props} />));
 const btn = (name: RegExp) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => name.test(b.getAttribute('aria-label') ?? b.textContent ?? ''))!;
 
 it('shows each decision with its context and a Review, with exactly one primary', () => {
@@ -50,6 +50,22 @@ it('shows each decision with its context and a Review, with exactly one primary'
   expect(host.querySelectorAll('[data-testid^="waiting-tile-"]')).toHaveLength(2);
   expect(host.querySelectorAll('.pa-btn--primary')).toHaveLength(1);
   expect(host.querySelector('[data-testid="waiting-tile-one"] .pa-btn--primary')).toBeTruthy();
+});
+
+it('reports a confirmed empty queue so Home can compact it, and restores the row when work arrives', () => {
+  const onEmptyChange = vi.fn();
+  fixture.data = { ...fixture.data!, total_pending: 0, decisions: [] };
+  render({ onEmptyChange });
+  expect(host.querySelector('[data-testid="waiting-card"]')?.getAttribute('data-empty')).toBe('');
+  expect(host.textContent).toContain('Nothing needs a decision right now.');
+  expect(host.textContent).not.toContain('will bring decisions here');
+  expect(btn(/open the decision inbox/i)).toBeTruthy();
+  expect(onEmptyChange).toHaveBeenLastCalledWith(true);
+
+  fixture.data = { ...fixture.data!, total_pending: 1, decisions: [dec('new')] };
+  render({ onEmptyChange });
+  expect(host.querySelector('[data-testid="waiting-card"]')?.hasAttribute('data-empty')).toBe(false);
+  expect(onEmptyChange).toHaveBeenLastCalledWith(false);
 });
 
 it('holds an inline approval for Undo, then sends it once', async () => {
@@ -135,7 +151,7 @@ describe('only a low-stakes choice may be answered from a tile (allowlist)', () 
 it('says so when nothing waits, and separates loading and failure from zero', () => {
   fixture.data!.total_pending = 0; fixture.data!.decisions = [];
   render();
-  expect(host.querySelector('[data-testid="waiting-empty"]')!.textContent).toContain('Nothing is waiting for you.');
+  expect(host.querySelector('[data-testid="waiting-empty"]')!.textContent).toContain('Nothing needs a decision right now.');
   fixture.data = null; render();
   expect(host.textContent).toContain('Checking decisions');
   fixture.error = true; render();
@@ -151,7 +167,7 @@ it('keeps parked goals distinct from the empty decision queue', () => {
   const empty = host.querySelector('[data-testid="waiting-empty"]')!.textContent!;
   expect(empty).toContain('No decisions are waiting.');
   expect(empty).toContain('6 goals need your attention');
-  expect(empty).not.toContain('Nothing is waiting for you.');
+  expect(empty).not.toContain('Nothing needs a decision right now.');
 });
 
 // ---- Phase 2: decision continuity ------------------------------------------------------

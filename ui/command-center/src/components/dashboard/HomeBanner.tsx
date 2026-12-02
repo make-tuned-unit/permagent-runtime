@@ -2,7 +2,7 @@
  * The Home banner shell — one chrome, one kicker, one dismiss.
  *
  * Echo and Learn next carried byte-identical style objects for the card, the
- * mono `✦ LABEL` kicker and the ✕ button, written out twice. Two unrelated
+ * mono label kicker and the ✕ button, written out twice. Two unrelated
  * features that look this alike are read as one feature, and drifting them
  * apart later would have been worse than the duplication. One shell, two
  * banners; `bannerSlot` decides which of them is on screen.
@@ -16,7 +16,7 @@ import { IconButton } from '../common/IconButton';
 
 import { Tooltip } from '../common/Tooltip';
 export interface HomeBannerProps {
-  /** The word after the ✦, uppercase — "ECHO", "LEARN NEXT". */
+  /** A short uppercase source label — "ECHO", "LEARN NEXT". */
   kicker: string;
   /** A quiet reading beside the kicker ("3/9 explored"). */
   meta?: string;
@@ -68,9 +68,11 @@ export function HomeBanner({
             display: 'flex',
             gap: space.lg,
             alignItems: 'center',
+            letterSpacing: '0.06em',
+            textTransform: 'uppercase',
           }}
         >
-          <span>✦ {kicker}</span>
+          <span>{kicker}</span>
           {meta && <span style={{ color: colors.textMuted }}>{meta}</span>}
         </div>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.text, lineHeight: 1.4 }}>
