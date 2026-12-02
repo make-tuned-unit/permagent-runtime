@@ -28,8 +28,10 @@ The driver starts a separate offline reference process. That process checks the
 pinned model files, streams the full safetensors file once to build and hash a
 trusted tensor manifest, then runs upstream serial generation. It exits before
 the launcher starts the two split ranks. Each rank validates the manifest
-digest and its selected tensor hashes before requesting only its own MLX
-tensors. The driver binds the ranks to loopback and enforces separate
+digest, re-reads the on-disk Safetensors header and checks its keys, dtypes,
+shapes, and offsets against the trusted manifest before checking its selected
+tensor hashes and requesting only its own MLX tensors. The driver binds the
+ranks to loopback and enforces separate
 120-second timeouts. The inference run is offline; no provider or external job
 is involved.
 
@@ -98,22 +100,25 @@ the hash pass can warm the OS page cache. The full 269 MB file is mapped
 virtually, but only manifest-selected tensors are authenticated and requested
 as MLX arrays by each stage.
 
-The first-load peak process RSS was 488.61 MiB for rank 0 and 488.88 MiB for
-rank 1, rising about 370.9 MiB from each worker's pre-load peak. Post-load MLX
-active memory was 155.75 MiB per rank. These RSS figures do not show a reduction
-against the earlier trim run (465.06 / 455.34 MiB), so this result establishes
-selective materialization, not a lower process RSS. Measured stage load times
-were 0.123 seconds per rank, excluding the 0.0023-second distributed init.
+In the final run with the on-disk header guard, process peak RSS was 491.05 MiB
+for rank 0 and 491.11 MiB for rank 1, increasing 373.02 MiB / 372.17 MiB from
+each worker's pre-load peak. Post-load MLX active memory was 155.75 MiB per
+rank. The earlier materialize-then-prune run measured 465.06 / 455.34 MiB, so
+this result establishes selective materialization, not lower process RSS.
+Measured cold stage loads were 0.252 seconds for rank 0 and 0.245 seconds for
+rank 1, excluding distributed initialization (0.0081 / 0.0073 seconds).
 
 The two measured request-time ranges were:
 
 | Prompt | Upstream serial range | Two-rank range |
 | --- | ---: | ---: |
-| `2 + 2` | 97.810–99.951 ms | 176.997–280.734 ms |
-| Rainbow completion | 156.199–162.801 ms | 135.409–149.610 ms |
-| Telescope explanation | 157.801–157.969 ms | 147.351–151.067 ms |
+| `2 + 2` | 72.799–74.366 ms | 162.296–233.317 ms |
+| Rainbow completion | 116.699–130.542 ms | 214.140–241.445 ms |
+| Telescope explanation | 116.219–117.850 ms | 239.939–245.594 ms |
 
 This is one run with two measured requests per prompt; the wide range on the
 arithmetic prompt and one shared GPU make these samples unsuitable for a speed
-claim. The follow-on Permagent chat fixture is separate; keep the provisioned
-scratch until its acceptance is complete, then remove that scratch directory.
+claim. This shows selective tensor materialization, not a memory or latency
+improvement. The follow-on Permagent chat fixture is separate; retain the
+provisioned scratch until all acceptance runs are complete, then remove that
+scratch directory.
