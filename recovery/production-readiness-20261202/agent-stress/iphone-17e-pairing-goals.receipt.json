@@ -2,9 +2,9 @@
   "status": "failed",
   "device": "disposable iPhone 17e simulator",
   "daemon_isolated": true,
-  "network_scope": "loopback:59038",
+  "network_scope": "loopback:62907",
   "project": {
-    "id": "01a238b1-4621-7f60-af66-cd3f762eac97",
+    "id": "01a238cc-1796-77f2-bbba-350edf2a79bb",
     "name": "Synthetic iPhone acceptance fixture",
     "goal_seeded": true
   },
@@ -13,9 +13,22 @@
   "goal_state_visible": false,
   "paired_screen": false,
   "secrets_recorded": false,
-  "error": "CalledProcessError",
-  "failed_stage": "native app launch and first-run capture",
+  "first_run_screenshot": "/Users/j/Developer/permagent-runtime/.codex-worktrees/dogfood-20261201/recovery/production-readiness-20261202/agent-stress/iphone-17e-first-run.png",
+  "first_run_captured_this_run": false,
+  "pairing_method": "debug-bootstrap",
+  "pairing_ui_input_proved": false,
+  "error": "RuntimeError",
+  "failed_stage": "navigate More to In Flight",
   "http_status": 200,
-  "device_registered": false,
-  "daemon_log_sha256": "aa9fa5c6a6813aec197a697b34823917205041f2eb9b25a7674623c4fecbf987"
+  "visible_ui_summary": {
+    "in_flight_header": false,
+    "goal_title_present": true,
+    "goal_title_exact": false,
+    "state_labels": [],
+    "home_activity_suffix": true,
+    "home_in_flight_shortcut": true,
+    "load_error": false
+  },
+  "device_registered": true,
+  "daemon_log_sha256": "56913a353eed0caacb9c074001002f17955a7ef62033a80d1eaef990d5601b82"
 }

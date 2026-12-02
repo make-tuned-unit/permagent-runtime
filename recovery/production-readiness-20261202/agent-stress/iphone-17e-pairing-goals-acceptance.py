@@ -92,9 +92,11 @@ def rect(node):
 def find_control(tree, target):
     target_fold = target.casefold()
     for node in nodes(tree):
-        searchable = " ".join(str(node.get(k, "")) for k in
-                              ("accessibilityLabel", "AXLabel", "label", "name", "title", "value", "AXValue", "identifier"))
-        if target_fold in searchable.casefold():
+        primary = ("accessibilityLabel", "AXLabel", "label", "name", "title")
+        values = ("AXValue", "value")
+        exact_match = any(isinstance(node.get(k), str) and node[k].strip().casefold() == target_fold
+                          for k in primary + values)
+        if exact_match:
             center = rect(node)
             if center:
                 return center
@@ -122,13 +124,83 @@ def pairing_error_category(visible):
     return None
 
 
-def tap_control(idb, udid, target, timeout=25):
+def goal_card_visible(visible):
+    # Some SwiftUI versions expose the row title and state as one AXLabel.
+    # Require the In Flight page header, title, active state, and absence of
+    # Home's "goal state changed" event suffix.
+    if not any(label.strip().casefold() == "in flight" for label in visible):
+        return False
+    if any("goal state changed" in label.casefold() for label in visible):
+        return False
+    has_title = any(GOAL_TITLE in label for label in visible)
+    states = goal_card_states(visible)
+    return has_title and bool(states)
+
+
+def goal_card_states(visible):
+    states = ("READY", "IN PROGRESS", "RUNNING")
+    found = []
+    for label in visible:
+        upper = label.strip().upper()
+        if upper in states:
+            found.append(upper)
+        elif GOAL_TITLE in label and "GOAL STATE CHANGED" not in upper:
+            found.extend(state for state in states if state in upper)
+    return list(dict.fromkeys(found))
+
+
+def navigate_to_goals(idb, udid):
+    tree = describe(idb, udid)
+    # On Home, prefer its observed active-goal tile and tap the geometric
+    # center of its AX frame. This fixed-size simulator reports points (390x844).
+    shortcut = next((n for n in nodes(tree)
+                     if isinstance(n.get("AXLabel"), str)
+                     and n["AXLabel"].casefold().startswith("in flight:")
+                     and "opens in flight." in n["AXLabel"].casefold()), None)
+    if shortcut:
+        center = rect(shortcut)
+        if center:
+            run_idb(idb, udid, "ui", "tap", str(round(center[0])), str(round(center[1])), capture=True)
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                visible = labels(describe(idb, udid))
+                if any(label.strip().casefold() == "in flight" for label in visible):
+                    return visible
+                time.sleep(0.25)
+            raise RuntimeError("Home active-goal tile did not open the In Flight page")
+    if find_control(tree, "In Flight"):
+        tap_control(idb, udid, "In Flight")
+        time.sleep(1)
+        return labels(describe(idb, udid))
+    if find_control(tree, "More"):
+        tap_control(idb, udid, "More")
+    else:
+        # Compact iPhone tab bars tuck In Flight under More. idb exposes the
+        # bar group but not its unselected tab labels, so tap the rightmost
+        # tab using the observed Tab Bar accessibility frame.
+        bar = next((n for n in nodes(tree) if n.get("AXLabel") == "Tab Bar"), None)
+        frame = bar.get("frame") if bar else None
+        if not isinstance(frame, dict):
+            raise RuntimeError("compact More tab is not accessible")
+        x = int(round(frame["x"] + frame["width"] * 0.83))
+        y = int(round(frame["y"] + frame["height"] * 0.40))
+        run_idb(idb, udid, "ui", "tap", str(x), str(y), capture=True)
+    tap_control(idb, udid, "In Flight")
+    time.sleep(1)
+    return labels(describe(idb, udid))
+
+
+def tap_control(idb, udid, target, timeout=25, press_seconds=None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         tree = describe(idb, udid)
         center = find_control(tree, target)
         if center:
-            run_idb(idb, udid, "ui", "tap", str(round(center[0])), str(round(center[1])), capture=True)
+            args = ["ui", "tap"]
+            if press_seconds is not None:
+                args.extend(["--duration", str(press_seconds)])
+            args.extend([str(round(center[0])), str(round(center[1]))])
+            run_idb(idb, udid, *args, capture=True)
             return
         time.sleep(1)
     raise RuntimeError(f"UI control not found: {target}")
@@ -200,6 +272,8 @@ def main():
     parser.add_argument("--device-name", default="Disposable iPhone 17e")
     parser.add_argument("--pairing-method", choices=("ui", "debug-bootstrap"), default="ui",
                         help="debug-bootstrap proves the DEBUG launch hook, not pasted Pairing UI input")
+    parser.add_argument("--reuse-paired", action="store_true",
+                        help="start from the already-paired disposable app; preserves the prior first-run capture")
     args = parser.parse_args()
     if not args.confirmed:
         parser.error("refusing all simulator operations without --confirmed after owner authorization")
@@ -323,25 +397,34 @@ def main():
 
                 # The simulator is expected to be booted by its owner. idb launch
                 # does not boot a device, and a missing booted target is fatal.
-                stage = "native app launch and first-run capture"
-                # Reset only this disposable unpaired app process so an expired
-                # prior fixture URL cannot remain in its in-memory text field.
-                subprocess.run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                run_idb(idb, udid, "launch", "-f", BUNDLE_ID, capture=True)
-                # Wait for splash copy to actually appear before waiting for its
-                # exit; the underlying Pairing form is already in the tree.
-                wait_label(idb, udid,
-                           lambda visible: any(label in SPLASH_LABELS for label in visible), timeout=20)
-                wait_label(idb, udid, lambda visible: "Pairing link" in visible
-                           and "Pair with your Mac" in visible
-                           and not any(label in SPLASH_LABELS for label in visible), timeout=60)
-                # Capture after the native transition settles.
-                time.sleep(1)
-                run_idb(idb, udid, "screenshot", str(args.first_run), capture=True)
-                first_labels = labels(describe(idb, udid))
-                receipt["first_run_labels"] = sorted(set(first_labels))[:80]
-                receipt["first_run_screenshot"] = str(args.first_run)
+                if args.reuse_paired:
+                    receipt["first_run_screenshot"] = str(args.first_run)
+                    receipt["first_run_captured_this_run"] = False
+                else:
+                    stage = "native app launch"
+                    # Reset only this disposable unpaired app process so an expired
+                    # prior fixture URL cannot remain in its in-memory text field.
+                    subprocess.run(["xcrun", "simctl", "launch", "--terminate-running-process",
+                                    udid, BUNDLE_ID], check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    # Wait for splash copy to actually appear before waiting for its
+                    # exit; the underlying Pairing form is already in the tree.
+                    stage = "splash appearance"
+                    wait_label(idb, udid,
+                               lambda visible: any(label in SPLASH_LABELS for label in visible), timeout=20)
+                    stage = "splash dismissal"
+                    wait_label(idb, udid, lambda visible: "Pairing link" in visible
+                               and "Pair with your Mac" in visible
+                               and not any(label in SPLASH_LABELS for label in visible), timeout=60)
+                    # Capture after the native transition settles.
+                    time.sleep(1)
+                    stage = "first-run screenshot"
+                    subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(args.first_run)],
+                                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    stage = "first-run accessibility snapshot"
+                    first_labels = labels(describe(idb, udid))
+                    receipt["first_run_labels"] = sorted(set(first_labels))[:80]
+                    receipt["first_run_screenshot"] = str(args.first_run)
 
                 stage = "pairing UI"
                 claim_status, claim_data = request(base, "/api/devices/pair", master_token, "POST",
@@ -374,12 +457,22 @@ def main():
                             tap_control(idb, udid, "Pair")
                     stage = "pairing link field tap"
                     tap_control(idb, udid, "Pairing link")
-                    stage = "one-time claim text entry"
-                    run_idb(idb, udid, "ui", "text", claim_url, capture=True)
+                    stage = "one-time claim paste"
+                    # Paste through the simulator's own pasteboard so URL
+                    # punctuation is not reinterpreted as keyboard events.
+                    subprocess.run(["xcrun", "simctl", "pbcopy", udid], input=claim_url,
+                                   text=True, check=True, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                    tap_control(idb, udid, "Pairing link", press_seconds=1.0)
+                    if find_control(describe(idb, udid), "Allow Paste"):
+                        receipt["paste_permission_prompt_shown"] = True
+                        tap_control(idb, udid, "Allow Paste", timeout=8)
+                    tap_control(idb, udid, "Paste", timeout=8)
                     entered = pairing_field_value(describe(idb, udid))
                     # Validate locally without persisting or printing any claim text.
                     receipt["claim_input_shape_valid"] = bool(
                         entered and entered.startswith(f"{base}/#claim=") and entered.endswith(claim))
+                    receipt["claim_input_method"] = "native paste menu"
                     if not receipt["claim_input_shape_valid"]:
                         raise RuntimeError("native text input did not preserve the one-time claim link")
                     # The normal product submit path is the TextField's Go action;
@@ -389,12 +482,12 @@ def main():
                     receipt["pairing_ui_input_proved"] = True
                 # The optional voice setup can appear after pairing; dismiss it
                 # only through its explicit skip/close accessibility control.
-                deadline = time.monotonic() + 70
+                deadline = time.monotonic() + 35
                 paired_labels = []
                 pairing_error = None
                 while time.monotonic() < deadline:
                     paired_labels = labels(describe(idb, udid))
-                    if any(GOAL_TITLE in label for label in paired_labels):
+                    if goal_card_visible(paired_labels):
                         break
                     pairing_error = pairing_error_category(paired_labels)
                     if pairing_error:
@@ -404,31 +497,67 @@ def main():
                         candidate = next(label for label in paired_labels if "voice" in label.casefold()
                                          and ("skip" in label.casefold() or "not now" in label.casefold()))
                         tap_control(idb, udid, candidate)
-                    elif any("skip voice" in label.casefold() or "not now" == label.casefold() for label in paired_labels):
-                        target = next(label for label in paired_labels if "skip voice" in label.casefold()
-                                      or "not now" == label.casefold())
-                        tap_control(idb, udid, target)
+                    elif any("skip for now" == label.casefold() for label in paired_labels):
+                        tap_control(idb, udid, "Skip for now")
+                    if "Tab Bar" in paired_labels:
+                        stage = "navigate More to In Flight"
+                        paired_labels = navigate_to_goals(idb, udid)
+                        break
                     time.sleep(1)
-                if not any(GOAL_TITLE in label for label in paired_labels):
+                if not goal_card_visible(paired_labels):
                     if pairing_error:
                         raise RuntimeError("native pairing flow returned a visible error")
-                    # The tab may be present but not selected yet.
-                    if find_control(describe(idb, udid), "In Flight"):
-                        tap_control(idb, udid, "In Flight")
+                    # A compact iPhone surfaces hidden tabs from More.
+                    if not any("Tab Bar" in label for label in paired_labels):
+                        stage = "navigate More to In Flight"
+                        paired_labels = navigate_to_goals(idb, udid)
+                    stage = "verify In Flight card and state"
                     paired_labels = wait_label(idb, udid,
-                        lambda visible: any(GOAL_TITLE in label for label in visible), timeout=30)
-                state_labels = [label for label in paired_labels
-                                if label.strip().casefold() in {"ready", "in progress", "running"}]
-                if not state_labels:
+                        goal_card_visible, timeout=30)
+                state_labels = goal_card_states(paired_labels)
+                if not goal_card_visible(paired_labels) or not state_labels:
                     raise RuntimeError("goal title appeared without a visible Ready/In Progress state")
-                receipt["pairing_ui"] = True
+                receipt["pairing_ui"] = args.pairing_method == "ui"
+                receipt["pairing_screen_observed"] = args.pairing_method == "ui"
                 receipt["goal_visible"] = True
                 receipt["goal_state_visible"] = True
                 receipt["goal_state_ui"] = state_labels[0]
                 receipt["paired_screen"] = True
                 receipt["paired_labels"] = sorted(set(paired_labels))[:100]
+                # Verify the token survives a process restart with NO pairing
+                # launch environment, then capture the persisted Goals UI.
+                stage = "Keychain persistence relaunch"
+                clean_env = os.environ.copy()
+                clean_env.pop("SIMCTL_CHILD_PERMAGENT_PAIR_URL", None)
+                subprocess.run(["xcrun", "simctl", "launch", "--terminate-running-process",
+                                udid, BUNDLE_ID], env=clean_env, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                stage = "persisted active goal readback"
+                persisted_labels = []
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    persisted_labels = labels(describe(idb, udid))
+                    if goal_card_visible(persisted_labels):
+                        break
+                    if any("Pair with your Mac" in label for label in persisted_labels):
+                        break
+                    if "Tab Bar" in persisted_labels:
+                        persisted_labels = navigate_to_goals(idb, udid)
+                        break
+                    time.sleep(1)
+                if not goal_card_visible(persisted_labels):
+                    if not any("Pair with your Mac" in label for label in persisted_labels):
+                        persisted_labels = navigate_to_goals(idb, udid)
+                    persisted_labels = wait_label(idb, udid,
+                        goal_card_visible, timeout=30)
+                persisted_state = goal_card_states(persisted_labels)
+                if not goal_card_visible(persisted_labels) or not persisted_state:
+                    raise RuntimeError("persisted goal title appeared without its active state")
+                receipt["keychain_persistence_after_restart"] = True
+                receipt["persisted_goal_state_ui"] = persisted_state[0]
                 receipt["paired_screenshot"] = str(args.paired_screen)
-                run_idb(idb, udid, "screenshot", str(args.paired_screen), capture=True)
+                subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", str(args.paired_screen)],
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 receipt["status"] = "passed"
                 stage = "complete"
             except Exception as error:
@@ -441,6 +570,19 @@ def main():
                     receipt["http_status"] = last_http_status
                 if "pairing_error" in locals() and pairing_error:
                     receipt["pairing_error_category"] = pairing_error
+                try:
+                    visible = labels(describe(idb, udid))
+                    receipt["visible_ui_summary"] = {
+                        "in_flight_header": any(x.strip().casefold() == "in flight" for x in visible),
+                        "goal_title_present": any(GOAL_TITLE in x for x in visible),
+                        "goal_title_exact": goal_card_visible(visible),
+                        "state_labels": goal_card_states(visible),
+                        "home_activity_suffix": any("goal state changed" in x.casefold() for x in visible),
+                        "home_in_flight_shortcut": any(x.casefold().startswith("in flight:") for x in visible),
+                        "load_error": any("couldn't load active goals" in x.casefold() for x in visible),
+                    }
+                except Exception:
+                    pass
                 try:
                     devices_status, devices = request(base, "/api/devices", master_token)
                     receipt["device_registered"] = bool(
@@ -456,6 +598,14 @@ def main():
                 # No daemon log or UI dump is copied into the durable evidence;
                 # those could contain temporary credentials.
             finally:
+                # The one-time claim stays only in memory during entry; clear
+                # the disposable simulator pasteboard on both success/failure.
+                try:
+                    subprocess.run(["xcrun", "simctl", "pbcopy", udid], input="", text=True,
+                                   check=False, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
