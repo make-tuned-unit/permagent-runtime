@@ -3,6 +3,17 @@
  * Signaling is an offer/answer pasted privately by the two people. There is no
  * relay, daemon credential, peer directory, or inference/compute permission.
  */
+import {
+  deviceChallengePayload,
+  signGroupPayload,
+  type VerifiedAgentPresence,
+  type VerifiedAgentGroupService,
+  type VerifiedPeerEvidence,
+  type VerificationChallenge,
+  type OwnerInvitation,
+  type IssuerGrant,
+} from '../../../services/verifiedAgentGroup';
+
 export const MESH_SIGNAL_PROTOCOL = 'permagent-mesh-presence';
 export const MESH_SIGNAL_TTL_MS = 5 * 60_000;
 export const MESH_SIGNAL_MAX_CHARS = 64_000;
@@ -21,6 +32,9 @@ export interface MeshRoomSnapshot {
   peerLocation: MeshRoomLocation | null;
   signal: string;
   message: string;
+  trust: 'guest' | 'verifying' | 'verified' | 'failed';
+  peerAgent: string | null;
+  peerScopes: string[];
 }
 type SignalDescription = { type: 'offer' | 'answer'; sdp: string };
 type MeshSignal = {
@@ -32,7 +46,61 @@ type MeshSignal = {
   description: SignalDescription;
 };
 
-const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '' };
+const IDLE: MeshRoomSnapshot = { phase: 'idle', peerPresent: false, roomId: null, location: 'agora', peerLocation: null, signal: '', message: '', trust: 'guest', peerAgent: null, peerScopes: [] };
+
+export interface MeshVerifiedIdentity {
+  service: VerifiedAgentGroupService;
+  groupId: string;
+  invitation: OwnerInvitation;
+  grant: IssuerGrant;
+  devicePrivateKey: CryptoKey;
+  peerDeviceKeyId: string;
+  pinAssurance: 'founder-created' | 'out-of-band-confirmed';
+}
+
+export interface VerifiedRoomBinding {
+  local: { agentId: string; deviceKeyId: string; groupId: string; scopes: readonly string[] };
+  peer: { agentId: string; deviceKeyId: string; groupId: string; scopes: readonly string[] };
+  pinAssurance: 'founder-created' | 'out-of-band-confirmed';
+  peerAgentId: string;
+  peerDeviceKeyId: string;
+  groupId: string;
+  roomId: string;
+  sessionId: string;
+  scopes: readonly string[];
+  expiresAt: number;
+  localDtlsFingerprint: string;
+  remoteDtlsFingerprint: string;
+  assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested';
+}
+
+export interface VerifiedRoomText {
+  body: string;
+  senderAgentId: string;
+  senderDeviceKeyId: string;
+  receivedAt: number;
+}
+
+const VERIFIED_AUDIENCE = 'permagent-agora-peer-v1';
+const MAX_PROOF_CHARS = 16_000;
+
+function dtlsFingerprint(sdp: string | undefined): string {
+  if (!sdp) throw new Error('The WebRTC session has no negotiated DTLS identity fingerprint.');
+  const values = [...sdp.matchAll(/^a=fingerprint:sha-256\s+([0-9a-f:]{32,95})\s*$/gim)]
+    .map(match => match[1].toUpperCase());
+  const distinct = [...new Set(values)];
+  if (distinct.length !== 1 || !/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(distinct[0] ?? '')) {
+    throw new Error('The WebRTC session has no single valid SHA-256 DTLS fingerprint. Use a supported WebRTC browser.');
+  }
+  return distinct[0];
+}
+
+function currentFingerprints(pc: RTCPeerConnection) {
+  return {
+    localDtlsFingerprint: dtlsFingerprint(pc.localDescription?.sdp ?? undefined),
+    remoteDtlsFingerprint: dtlsFingerprint(pc.remoteDescription?.sdp ?? undefined),
+  };
+}
 
 function randomRoomId(): string {
   if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
@@ -129,6 +197,11 @@ export class MeshRoomController {
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private helloSent = false;
   private activeExpiresAt: number | null = null;
+  private verifiedHandshakeStarted = false;
+  private verifiedIdentity: MeshVerifiedIdentity | null = null;
+  private issuedChallenges = new Map<string, VerificationChallenge>();
+  private verifiedPresence: VerifiedAgentPresence | null = null;
+  private textListeners = new Set<(message: VerifiedRoomText) => void>();
 
   constructor(
     private readonly makePeerConnection: () => RTCPeerConnection = () => new RTCPeerConnection({ iceServers: [] }),
@@ -138,6 +211,82 @@ export class MeshRoomController {
   getSnapshot = (): MeshRoomSnapshot => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(next: MeshRoomSnapshot) { this.snapshot = next; this.listeners.forEach(listener => listener()); }
+
+  /** Select an enrolled, human-pinned group and the exact peer device before hosting/joining. */
+  configureVerifiedIdentity(identity: MeshVerifiedIdentity | null) {
+    if (this.pc) throw new Error('Disconnect before changing the room trust mode.');
+    this.verifiedIdentity = identity;
+    this.issuedChallenges.clear();
+    this.verifiedPresence = null;
+    this.publish({ ...this.snapshot, trust: 'guest', peerAgent: null, peerScopes: [], message: '' });
+  }
+
+  /** Returns a current process-local authorization binding, never a persisted badge. */
+  getVerifiedPeerBinding(): VerifiedRoomBinding | null {
+    const identity = this.verifiedIdentity;
+    const presence = this.verifiedPresence;
+    const pc = this.pc;
+    const roomId = this.snapshot.roomId;
+    if (!identity || !presence || !pc || !roomId || !this.snapshot.peerPresent) return null;
+    try {
+      const fingerprints = currentFingerprints(pc);
+      if (!identity.service.isPresenceAuthorized(presence, {
+        audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId, sessionId: roomId, ...fingerprints,
+      })) {
+        if (this.snapshot.trust === 'verified') this.invalidateVerifiedPeer('The verified membership changed or expired. Disconnect and verify again.');
+        return null;
+      }
+      return {
+        local: {
+          agentId: identity.invitation.agentId, deviceKeyId: identity.invitation.deviceKeyId,
+          groupId: identity.invitation.groupId, scopes: [...identity.invitation.scopes],
+        },
+        peer: {
+          agentId: presence.agentId, deviceKeyId: presence.deviceKeyId,
+          groupId: presence.groupId, scopes: [...presence.scopes],
+        },
+        pinAssurance: identity.pinAssurance,
+        peerAgentId: presence.agentId, peerDeviceKeyId: presence.deviceKeyId, groupId: presence.groupId,
+        roomId, sessionId: roomId, scopes: [...presence.scopes], expiresAt: presence.expiresAt,
+        ...fingerprints,
+        assurance: 'group-admin-approved device presence; local owner/issuer keys pinned; hardware not attested',
+      };
+    } catch { return null; }
+  }
+
+  /** Recheck durable local membership after enrollment/import/revoke mutations. */
+  refreshVerifiedState(): void {
+    const wasVerified = this.snapshot.trust === 'verified';
+    const binding = this.getVerifiedPeerBinding();
+    if (wasVerified && !binding) {
+      const channel = this.channel;
+      const roomId = this.snapshot.roomId;
+      if (channel?.readyState === 'open' && roomId) {
+        try { channel.send(JSON.stringify({ v: 1, type: 'verified-invalidated', roomId, sessionId: roomId })); }
+        catch { /* local trust is already cleared; notification is best effort */ }
+      }
+    }
+  }
+
+  subscribeVerifiedText(listener: (message: VerifiedRoomText) => void): () => void {
+    this.textListeners.add(listener);
+    return () => this.textListeners.delete(listener);
+  }
+
+  /** Direct, bounded text only; the DTLS identity was just checked against pinned device proof. */
+  publishVerifiedText(body: string): void {
+    const identity = this.verifiedIdentity;
+    const binding = this.getVerifiedPeerBinding();
+    const channel = this.channel;
+    if (!identity || !binding || !channel || channel.readyState !== 'open') throw new Error('Text is available only while a verified group member is connected.');
+    const value = body.trim();
+    if (!value || value.length > 2_000) throw new Error('Enter text from 1 to 2,000 characters.');
+    channel.send(JSON.stringify({
+      v: 1, type: 'verified-text', roomId: binding.roomId, sessionId: binding.sessionId,
+      senderDeviceKeyId: identity.invitation.deviceKeyId,
+      recipientDeviceKeyId: binding.peerDeviceKeyId, body: value,
+    }));
+  }
 
   /** Share only the small, fixed set of room places; callers cannot send poses or URLs. */
   setLocation(location: MeshRoomLocation) {
@@ -207,6 +356,7 @@ export class MeshRoomController {
       this.activeExpiresAt = offer.expiresAt;
       this.setExpiry(offer.roomId, offer.expiresAt);
       this.publish({ ...IDLE, phase: 'connecting', peerPresent: false, roomId: offer.roomId, signal, message: 'Share this answer privately with the host. It expires in five minutes.' });
+      if (this.channel?.readyState === 'open' && this.verifiedIdentity) void this.beginVerifiedHandshake(this.channel, offer.roomId);
       return signal;
     } catch (error) {
       if (!ownedPc || this.pc === ownedPc) this.fail(error);
@@ -232,6 +382,7 @@ export class MeshRoomController {
       if (!current.peerPresent && current.phase !== 'connected') {
         this.publish({ ...current, phase: 'connecting', signal: '', message: 'Answer accepted. Waiting for the friend to join…' });
       }
+      if (this.channel?.readyState === 'open' && this.verifiedIdentity) void this.beginVerifiedHandshake(this.channel, roomId);
     } catch (error) {
       if (this.pc === pc && this.snapshot.roomId === roomId) {
         const message = actionableError(error);
@@ -247,6 +398,8 @@ export class MeshRoomController {
     const channel = this.channel;
     const pc = this.pc;
     this.channel = null; this.pc = null; this.helloSent = false;
+    this.verifiedHandshakeStarted = false;
+    this.issuedChallenges.clear(); this.verifiedPresence = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
     this.publish(IDLE);
@@ -256,25 +409,7 @@ export class MeshRoomController {
     if (pc !== this.pc || channel.label !== MESH_CHANNEL || this.channel) { channel.close(); return; }
     this.channel = channel;
     channel.onopen = () => this.sendHello(channel, roomId);
-    channel.onmessage = event => {
-      if (this.channel !== channel || typeof event.data !== 'string' || event.data.length > 256) { channel.close(); return; }
-      let packet: unknown;
-      try { packet = JSON.parse(event.data); } catch { channel.close(); return; }
-      if (!packet || typeof packet !== 'object') { channel.close(); return; }
-      const message = packet as { v?: unknown; type?: unknown; roomId?: unknown; location?: unknown };
-      const keys = Object.keys(packet as Record<string, unknown>).sort().join(',');
-      if (keys === 'roomId,type,v' && message.v === 1 && message.type === 'hello' && message.roomId === roomId) {
-        this.clearExpiry();
-        this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, roomId, signal: '', message: 'Friend is present in this Agora.' });
-        return;
-      }
-      if (keys === 'location,type,v' && message.v === 1 && message.type === 'location' &&
-          (message.location === 'agora' || message.location === 'forum') && this.snapshot.peerPresent) {
-        this.publish({ ...this.snapshot, phase: 'connected', peerLocation: message.location, message: `Friend is in the ${message.location === 'forum' ? 'Forum' : 'Agora'}.` });
-        return;
-      }
-      channel.close();
-    };
+    channel.onmessage = event => { void this.handleMessage(pc, channel, roomId, event.data); };
     channel.onclose = () => {
       if (this.channel !== channel) return;
       this.clearExpiry();
@@ -283,8 +418,10 @@ export class MeshRoomController {
       const oldPc = this.pc;
       this.pc = null;
       this.helloSent = false;
+      this.issuedChallenges.clear(); this.verifiedPresence = null;
+      this.verifiedHandshakeStarted = false;
       try { oldPc?.close(); } catch { /* already closed */ }
-      this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', message: 'The friend left or the direct connection closed.' });
+      this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', trust: 'guest', peerAgent: null, peerScopes: [], message: 'The friend left or the direct connection closed.' });
     };
     channel.onerror = () => {
       if (this.channel !== channel) return;
@@ -306,9 +443,162 @@ export class MeshRoomController {
     try {
       channel.send(HELLO(roomId));
       this.sendLocation(channel, this.snapshot.location);
+      if (this.verifiedIdentity) void this.beginVerifiedHandshake(channel, roomId);
     } catch {
       if (this.channel === channel) this.fail(new Error('Could not confirm friend presence. Create a fresh invitation.'));
     }
+  }
+
+  private async beginVerifiedHandshake(channel: RTCDataChannel, roomId: string) {
+    const identity = this.verifiedIdentity;
+    const pc = this.pc;
+    if (!identity || !pc || !pc.localDescription || !pc.remoteDescription
+      || this.channel !== channel || channel.readyState !== 'open' || this.verifiedHandshakeStarted) return;
+    try {
+      const fingerprints = currentFingerprints(pc);
+      this.verifiedHandshakeStarted = true;
+      const challenge = identity.service.createChallenge({
+        audience: VERIFIED_AUDIENCE, roomId, groupId: identity.groupId,
+        deviceKeyId: identity.peerDeviceKeyId, sessionId: roomId, ...fingerprints,
+      });
+      this.issuedChallenges.set(challenge.challengeId, challenge);
+      this.publish({ ...this.snapshot, trust: 'verifying', peerAgent: null, peerScopes: [], message: 'Checking the other device against the pinned group…' });
+      channel.send(JSON.stringify({ v: 1, type: 'verify-challenge', roomId, challenge }));
+    } catch (error) {
+      this.publish({ ...this.snapshot, trust: 'failed', message: actionableError(error) });
+    }
+  }
+
+  private async handleMessage(pc: RTCPeerConnection, channel: RTCDataChannel, roomId: string, data: unknown) {
+    if (this.channel !== channel || typeof data !== 'string' || data.length > MAX_PROOF_CHARS) { channel.close(); return; }
+    let packet: unknown;
+    try { packet = JSON.parse(data); } catch { channel.close(); return; }
+    if (!packet || typeof packet !== 'object' || Array.isArray(packet)) { channel.close(); return; }
+    const message = packet as Record<string, unknown>;
+    const keys = Object.keys(message).sort().join(',');
+    if (keys === 'roomId,type,v' && message.v === 1 && message.type === 'hello' && message.roomId === roomId) {
+      this.clearExpiry();
+      this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, roomId, signal: '', trust: this.verifiedIdentity ? 'verifying' : 'guest', message: this.verifiedIdentity ? 'Friend connected; verifying their pinned device…' : 'Friend is present in this Agora (guest, unverified).' });
+      return;
+    }
+    if (keys === 'location,type,v' && message.v === 1 && message.type === 'location' &&
+        (message.location === 'agora' || message.location === 'forum') && this.snapshot.peerPresent) {
+      this.publish({ ...this.snapshot, phase: 'connected', peerLocation: message.location, message: `Friend is in the ${message.location === 'forum' ? 'Forum' : 'Agora'}.` });
+      return;
+    }
+    if (!this.verifiedIdentity || message.v !== 1 || message.roomId !== roomId) { channel.close(); return; }
+    if (keys === 'challenge,roomId,type,v' && message.type === 'verify-challenge') {
+      try { await this.answerVerifiedChallenge(pc, channel, roomId, message.challenge); }
+      catch { if (this.pc === pc && this.channel === channel) this.invalidateVerifiedPeer('Could not answer the device challenge. Re-enroll this device and try again.'); }
+      return;
+    }
+    if (keys === 'evidence,roomId,type,v' && message.type === 'verify-response') {
+      try { await this.acceptVerifiedProof(pc, channel, roomId, message.evidence); }
+      catch { if (this.pc === pc && this.channel === channel) this.invalidateVerifiedPeer('Could not verify the device proof. Disconnect and check the pinned group package.'); }
+      return;
+    }
+    if (keys === 'body,recipientDeviceKeyId,roomId,senderDeviceKeyId,sessionId,type,v'
+      && message.type === 'verified-text') {
+      this.acceptVerifiedText(roomId, message);
+      return;
+    }
+    if (keys === 'roomId,sessionId,type,v' && message.type === 'verified-invalidated'
+      && message.sessionId === roomId) {
+      this.invalidateVerifiedPeer('The other device changed or revoked its group membership. Reconnect and verify the current membership.');
+      return;
+    }
+    channel.close();
+  }
+
+  private acceptVerifiedText(roomId: string, message: Record<string, unknown>) {
+    const identity = this.verifiedIdentity;
+    const binding = this.getVerifiedPeerBinding();
+    if (!identity || !binding || message.roomId !== roomId || message.sessionId !== roomId
+      || message.senderDeviceKeyId !== binding.peerDeviceKeyId
+      || message.recipientDeviceKeyId !== identity.invitation.deviceKeyId
+      || typeof message.body !== 'string' || !message.body.trim() || message.body.length > 2_000) return;
+    const received: VerifiedRoomText = {
+      body: message.body, senderAgentId: binding.peerAgentId,
+      senderDeviceKeyId: binding.peerDeviceKeyId, receivedAt: this.now(),
+    };
+    this.textListeners.forEach(listener => listener(received));
+  }
+
+  private async answerVerifiedChallenge(pc: RTCPeerConnection, channel: RTCDataChannel, roomId: string, raw: unknown) {
+    const identity = this.verifiedIdentity;
+    if (!identity || !raw || typeof raw !== 'object' || Array.isArray(raw)) { channel.close(); return; }
+    const challenge = raw as VerificationChallenge;
+    const fingerprints = currentFingerprints(pc);
+    if (challenge.roomId !== roomId || challenge.groupId !== identity.groupId
+      || challenge.audience !== VERIFIED_AUDIENCE || challenge.sessionId !== roomId
+      || challenge.deviceKeyId !== identity.invitation.deviceKeyId
+      || challenge.localDtlsFingerprint !== fingerprints.remoteDtlsFingerprint
+      || challenge.remoteDtlsFingerprint !== fingerprints.localDtlsFingerprint
+      || !Number.isFinite(challenge.expiresAt) || challenge.expiresAt <= this.now()) {
+      this.invalidateVerifiedPeer('The peer proof does not match this room, group, device, or negotiated WebRTC fingerprints.');
+      return;
+    }
+    const signature = await signGroupPayload(identity.devicePrivateKey, deviceChallengePayload(identity.invitation, challenge));
+    const evidence: VerifiedPeerEvidence = {
+      challenge, invitation: identity.invitation, grant: identity.grant,
+      deviceProof: { challengeId: challenge.challengeId, challenge, signature },
+    };
+    if (this.channel === channel && channel.readyState === 'open') {
+      channel.send(JSON.stringify({ v: 1, type: 'verify-response', roomId, evidence }));
+    }
+  }
+
+  private async acceptVerifiedProof(pc: RTCPeerConnection, channel: RTCDataChannel, roomId: string, raw: unknown) {
+    const identity = this.verifiedIdentity;
+    if (!identity || !raw || typeof raw !== 'object' || Array.isArray(raw) || this.pc !== pc || this.channel !== channel) return;
+    const evidence = raw as VerifiedPeerEvidence;
+    if (!evidence.challenge || !evidence.invitation || !evidence.grant || !evidence.deviceProof
+      || evidence.invitation.deviceKeyId !== identity.peerDeviceKeyId
+      || evidence.challenge.deviceKeyId !== identity.peerDeviceKeyId
+      || evidence.challenge.roomId !== roomId || evidence.challenge.groupId !== identity.groupId) {
+      this.invalidateVerifiedPeer('The peer proof is not for the selected enrolled device and group.');
+      return;
+    }
+    const issued = this.issuedChallenges.get(evidence.challenge.challengeId);
+    if (!issued) {
+      this.invalidateVerifiedPeer('The peer proof is unknown or already used. Disconnect and start a fresh room.');
+      return;
+    }
+    const fingerprints = currentFingerprints(pc);
+    const result = await identity.service.verifyPeer({
+      challengeId: issued.challengeId,
+      expectedAudience: VERIFIED_AUDIENCE,
+      expectedRoomId: roomId,
+      expectedSessionId: roomId,
+      expectedGroupId: identity.groupId,
+      expectedLocalDtlsFingerprint: fingerprints.localDtlsFingerprint,
+      expectedRemoteDtlsFingerprint: fingerprints.remoteDtlsFingerprint,
+      invitation: evidence.invitation,
+      grant: evidence.grant,
+      deviceProof: evidence.deviceProof,
+    });
+    this.issuedChallenges.delete(issued.challengeId);
+    // WebCrypto verification is async; a room can close or be replaced while it runs.
+    if (this.pc !== pc || this.channel !== channel || channel.readyState !== 'open'
+      || this.snapshot.roomId !== roomId || this.verifiedIdentity !== identity) return;
+    if (!result.ok || !identity.service.isPresenceAuthorized(result.presence, {
+      audience: VERIFIED_AUDIENCE, groupId: identity.groupId, roomId, sessionId: roomId,
+      ...fingerprints,
+    })) {
+      this.invalidateVerifiedPeer(`Peer verification failed${result.ok ? '' : `: ${result.reason.replace(/_/g, ' ')}`}. Disconnect and check the pinned group package.`);
+      return;
+    }
+    this.verifiedPresence = result.presence;
+    const pinDescription = identity.pinAssurance === 'out-of-band-confirmed'
+      ? 'owner/issuer fingerprints were confirmed out of band'
+      : 'owner/issuer keys were created and pinned on this device';
+    this.publish({ ...this.snapshot, phase: 'connected', peerPresent: true, trust: 'verified', peerAgent: result.presence.agentId, peerScopes: [...result.presence.scopes], message: `Verified ${result.presence.agentId} for group-admin-approved presence; ${pinDescription}. Hardware is not attested.` });
+  }
+
+  private invalidateVerifiedPeer(message: string) {
+    this.verifiedPresence = null;
+    this.issuedChallenges.clear();
+    this.publish({ ...this.snapshot, trust: 'failed', peerAgent: null, peerScopes: [], message });
   }
 
   private sendLocation(channel: RTCDataChannel, location: MeshRoomLocation) {
@@ -338,9 +628,11 @@ export class MeshRoomController {
     const roomId = this.snapshot.roomId;
     this.clearExpiry(); this.activeExpiresAt = null;
     this.channel = null; this.pc = null; this.helloSent = false;
+    this.verifiedHandshakeStarted = false;
+    this.issuedChallenges.clear(); this.verifiedPresence = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
-    this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', message });
+    this.publish({ ...this.snapshot, phase: 'disconnected', peerPresent: false, peerLocation: null, roomId, signal: '', trust: 'guest', peerAgent: null, peerScopes: [], message });
   }
 
   private setExpiry(roomId: string, expiresAt: number) {
@@ -360,6 +652,8 @@ export class MeshRoomController {
     this.activeExpiresAt = null;
     const channel = this.channel; const pc = this.pc;
     this.channel = null; this.pc = null; this.helloSent = false;
+    this.verifiedHandshakeStarted = false;
+    this.issuedChallenges.clear(); this.verifiedPresence = null;
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
     this.publish({ ...IDLE, phase: 'error', message });

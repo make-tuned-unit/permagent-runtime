@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MESH_SIGNAL_PROTOCOL, MeshRoomController, MESH_SIGNAL_TTL_MS } from './meshRoom';
+import {
+  createMembershipArtifacts, exportPublicJwk, fingerprintPublicJwk, generateDeviceKeyPair,
+  VerifiedAgentGroupService, type AgentGroupClaims, type PinnedGroup,
+} from '../../../services/verifiedAgentGroup';
 
 const candidateSdp = 'v=0\r\na=candidate:1 1 udp 1 192.168.1.2 5000 typ host\r\n';
+const fpA = `01:${'02:'.repeat(30)}03`;
+const fpB = `11:${'12:'.repeat(30)}13`;
+const sdpFor = (fingerprint: string) => `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\na=candidate:1 1 udp 1 192.168.1.2 5000 typ host\r\n`;
 const noCandidateSdp = 'v=0\r\n';
 
 class FakeChannel {
@@ -24,6 +31,7 @@ class FakePeerConnection extends EventTarget {
   connectionState: RTCPeerConnectionState = 'new';
   iceGatheringState: RTCIceGatheringState = 'complete';
   localDescription: RTCSessionDescription | null = null;
+  remoteDescription: RTCSessionDescription | null = null;
   onconnectionstatechange: ((event: Event) => void) | null = null;
   ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
   channel = new FakeChannel();
@@ -40,6 +48,7 @@ class FakePeerConnection extends EventTarget {
     } as RTCSessionDescription;
   }
   async setRemoteDescription(description?: RTCSessionDescriptionInit) {
+    if (description) this.remoteDescription = { ...description, toJSON: () => ({ ...description }) } as RTCSessionDescription;
     if (description?.type === 'offer') {
       if (this.incomingChannelAlreadyOpen) this.channel.readyState = 'open';
       this.ondatachannel?.({ channel: this.channel } as unknown as RTCDataChannelEvent);
@@ -51,6 +60,41 @@ class FakePeerConnection extends EventTarget {
 }
 
 const rtc = (pc: FakePeerConnection) => new MeshRoomController(() => pc as unknown as RTCPeerConnection, () => 10_000);
+async function verifiedPair() {
+  const owner = await generateDeviceKeyPair();
+  const issuer = await generateDeviceKeyPair();
+  const devices = [await generateDeviceKeyPair(), await generateDeviceKeyPair()];
+  const ownerJwk = await exportPublicJwk(owner.publicKey);
+  const issuerJwk = await exportPublicJwk(issuer.publicKey);
+  const ownerKeyId = await fingerprintPublicJwk(ownerJwk);
+  const issuerKeyId = await fingerprintPublicJwk(issuerJwk);
+  const deviceJwks = await Promise.all(devices.map(device => exportPublicJwk(device.publicKey)));
+  const deviceIds = await Promise.all(deviceJwks.map(jwk => fingerprintPublicJwk(jwk)));
+  const claims: AgentGroupClaims[] = devices.map((_, index) => ({
+    agentId: `fixture-agent-${index}`, ownerKeyId, issuerKeyId, deviceKeyId: deviceIds[index],
+    groupId: 'fixture-group', membershipEpoch: 1, expiresAt: Date.now() + 50_000, scopes: ['presence'],
+  }));
+  const artifacts = await Promise.all(claims.map(item => createMembershipArtifacts({
+    claims: item, ownerPrivateKey: owner.privateKey, issuerPrivateKey: issuer.privateKey,
+  })));
+  const group: PinnedGroup = { groupId: 'fixture-group', membershipEpoch: 1, members: claims.map(item => ({
+    agentId: item.agentId, ownerKeyId, deviceKeyId: item.deviceKeyId, scopes: ['presence'], revoked: false,
+  })) };
+  const makeService = () => new VerifiedAgentGroupService(
+    new Map([[issuerKeyId, issuer.publicKey]]), new Map([[ownerKeyId, owner.publicKey]]),
+    new Map(devices.map((device, index) => [deviceIds[index], device.publicKey])), new Map([[group.groupId, structuredClone(group)]]),
+  );
+  return { devices, deviceIds, claims, artifacts, makeService };
+}
+
+async function exchangePackets(first: FakeChannel, second: FakeChannel, rounds = 40) {
+  let firstRead = 0; let secondRead = 0;
+  for (let round = 0; round < rounds; round++) {
+    while (firstRead < first.sent.length) second.receive(first.sent[firstRead++]);
+    while (secondRead < second.sent.length) first.receive(second.sent[secondRead++]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+}
 const signal = (roomId: string, type: 'offer' | 'answer', expiresAt = 10_000 + MESH_SIGNAL_TTL_MS) => JSON.stringify({
   protocol: MESH_SIGNAL_PROTOCOL, version: 1, roomId, createdAt: 10_000,
   expiresAt, description: { type, sdp: candidateSdp },
@@ -228,6 +272,88 @@ describe('MeshRoomController', () => {
     host.leave(); guestPc.channel.close();
     expect(host.getSnapshot().peerPresent).toBe(false);
     expect(guest.getSnapshot()).toMatchObject({ phase: 'disconnected', peerPresent: false, peerLocation: null });
+  });
+
+  it('verifies both enrolled devices over live room challenges bound to each DTLS fingerprint', async () => {
+    const fixture = await verifiedPair();
+    const hostPc = new FakePeerConnection(sdpFor(fpA));
+    const guestPc = new FakePeerConnection(sdpFor(fpB), true);
+    const host = rtc(hostPc); const guest = rtc(guestPc);
+    host.configureVerifiedIdentity({
+      service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[0].invitation,
+      grant: fixture.artifacts[0].grant, devicePrivateKey: fixture.devices[0].privateKey,
+      peerDeviceKeyId: fixture.deviceIds[1], pinAssurance: 'founder-created',
+    });
+    guest.configureVerifiedIdentity({
+      service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[1].invitation,
+      grant: fixture.artifacts[1].grant, devicePrivateKey: fixture.devices[1].privateKey,
+      peerDeviceKeyId: fixture.deviceIds[0], pinAssurance: 'out-of-band-confirmed',
+    });
+    const offer = await host.host();
+    const answer = await guest.join(offer);
+    await host.acceptAnswer(answer);
+    hostPc.channel.open();
+    await exchangePackets(hostPc.channel, guestPc.channel);
+
+    expect(host.getSnapshot()).toMatchObject({ trust: 'verified', peerAgent: 'fixture-agent-1', peerScopes: ['presence'] });
+    expect(guest.getSnapshot()).toMatchObject({ trust: 'verified', peerAgent: 'fixture-agent-0', peerScopes: ['presence'] });
+    expect(host.getVerifiedPeerBinding()).toMatchObject({
+      local: { agentId: 'fixture-agent-0' }, peer: { agentId: 'fixture-agent-1' },
+      groupId: 'fixture-group', assurance: expect.stringContaining('hardware not attested'),
+    });
+
+    const received: string[] = [];
+    guest.subscribeVerifiedText(message => received.push(`${message.senderAgentId}:${message.body}`));
+    host.publishVerifiedText('hello over verified room');
+    guestPc.channel.receive(hostPc.channel.sent[hostPc.channel.sent.length - 1]);
+    expect(received).toEqual(['fixture-agent-0:hello over verified room']);
+
+    host.leave(); guest.leave();
+    expect(host.getSnapshot()).toMatchObject({ phase: 'idle', trust: 'guest', peerAgent: null, peerScopes: [] });
+    expect(host.getVerifiedPeerBinding()).toBeNull();
+  });
+
+  it('does not leave a verified badge after an asynchronous device proof finishes following disconnect', async () => {
+    const fixture = await verifiedPair();
+    const service = fixture.makeService();
+    let proofStarted!: () => void;
+    let releaseProof!: () => void;
+    const started = new Promise<void>(resolve => { proofStarted = resolve; });
+    const gate = new Promise<void>(resolve => { releaseProof = resolve; });
+    const verify = service.verifyPeer.bind(service);
+    service.verifyPeer = async input => {
+      const result = await verify(input);
+      proofStarted();
+      await gate;
+      return result;
+    };
+    const hostPc = new FakePeerConnection(sdpFor(fpA));
+    const guestPc = new FakePeerConnection(sdpFor(fpB), true);
+    const host = rtc(hostPc); const guest = rtc(guestPc);
+    host.configureVerifiedIdentity({ service, groupId: 'fixture-group', invitation: fixture.artifacts[0].invitation,
+      grant: fixture.artifacts[0].grant, devicePrivateKey: fixture.devices[0].privateKey, peerDeviceKeyId: fixture.deviceIds[1], pinAssurance: 'founder-created' });
+    guest.configureVerifiedIdentity({ service: fixture.makeService(), groupId: 'fixture-group', invitation: fixture.artifacts[1].invitation,
+      grant: fixture.artifacts[1].grant, devicePrivateKey: fixture.devices[1].privateKey, peerDeviceKeyId: fixture.deviceIds[0], pinAssurance: 'out-of-band-confirmed' });
+    const offer = await host.host();
+    const answer = await guest.join(offer);
+    await host.acceptAnswer(answer); hostPc.channel.open();
+    let firstRead = 0; let secondRead = 0;
+    for (let round = 0; round < 100; round++) {
+      while (firstRead < hostPc.channel.sent.length) guestPc.channel.receive(hostPc.channel.sent[firstRead++]);
+      while (secondRead < guestPc.channel.sent.length) hostPc.channel.receive(guestPc.channel.sent[secondRead++]);
+      if (round > 0) {
+        const startedAlready = await Promise.race([started.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 0))]);
+        if (startedAlready) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('device proof did not reach verifier')), 1_000))]);
+    host.leave();
+    releaseProof();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(host.getSnapshot()).toMatchObject({ phase: 'idle', trust: 'guest', peerAgent: null, peerScopes: [] });
+    expect(host.getVerifiedPeerBinding()).toBeNull();
+    guest.leave();
   });
 
   it('closes the channel on any message outside the minimal presence protocol', async () => {

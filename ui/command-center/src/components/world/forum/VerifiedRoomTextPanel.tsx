@@ -1,0 +1,63 @@
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
+import type { MeshRoomController } from './meshRoom';
+import { VerifiedRoomTextSession } from './verifiedRoomText';
+
+/** Plain text only. The room adapter owns the cryptographic transport checks. */
+export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
+  const session = useMemo(() => new VerifiedRoomTextSession(room), [room]);
+  const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const roomSnapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
+  const [draft, setDraft] = useState('');
+  const [status, setStatus] = useState('');
+
+  useEffect(() => { session.refresh(); setStatus(''); }, [session, roomSnapshot]);
+  useEffect(() => () => session.dispose(), [session]);
+
+  const send = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const result = session.send(draft);
+    if (result.ok) {
+      setDraft('');
+      setStatus('Sent');
+    } else {
+      setStatus(result.reason === 'too_long' ? 'Messages are limited to 2,000 UTF-8 bytes.'
+        : result.reason === 'empty' ? 'Write a message first.'
+          : result.reason === 'unverified' ? 'Text is available only during a verified group session.'
+            : 'The verified room closed before the message could be sent.');
+    }
+  };
+
+  return (
+    <section aria-label="Verified room text" className="verified-room-text">
+      <h3>Verified text {snapshot.peerAgentId ? `with ${snapshot.peerAgentId}` : ''}</h3>
+      <ol aria-live="polite" aria-label="Verified text history">
+        {snapshot.messages.map((message) => (
+          <li key={message.id} data-direction={message.direction}>
+            <strong>{message.direction === 'sent' ? 'You' : message.senderAgentId}:</strong>{' '}
+            <span>{message.body}</span>
+          </li>
+        ))}
+      </ol>
+      <form onSubmit={send}>
+        <label>
+          Message
+          <textarea
+            value={draft}
+            onChange={(event) => setDraft(event.currentTarget.value)}
+            maxLength={2_000}
+            rows={2}
+            disabled={!snapshot.active}
+            aria-describedby="verified-room-text-status"
+          />
+        </label>
+        <button type="submit" disabled={!snapshot.active || !draft.trim()}>Send text</button>
+      </form>
+      <p id="verified-room-text-status" role="status">
+        {snapshot.active
+          ? status || `Direct text to ${snapshot.peerAgentId}; this is not a command channel.`
+          : 'Connect with a verified group member to use text. Guests can still move in the room.'}
+      </p>
+      <small>Plain text only · 2,000 byte maximum · latest 100 messages in this room session</small>
+    </section>
+  );
+}

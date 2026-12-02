@@ -49,7 +49,7 @@ const ACRONYMS = new Set(('API URL ID JSON CPU GPU RAM SSH HTTP HTTPS CSV PDF AI
   + 'DNS SQL HTML CSS JS TS PR CI CD QA KPI ROI FAQ SDK IP OS MB GB KB TB ETA TTS STT ASR SMS VAT AWS GCP NPM CLI ESC '
   + 'TODO DM BTC ETH YTD MTD IPA SF PNG JPG SVG GIF').split(' '));
 /** Literals that are data formats or DOM/HTTP tokens, not labels. */
-const NOT_LABELS = new Set(['YYYY-MM-DD', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'SECTION', 'PATCH', 'POST', 'AAPL', 'RIFF', 'WAVE', 'NO TOKEN']);
+const NOT_LABELS = new Set(['YYYY-MM-DD', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'SECTION', 'PATCH', 'POST', 'AAPL', 'RIFF', 'WAVE', 'ECDSA', 'NO TOKEN']);
 
 function files(dir: string, ext: RegExp, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {

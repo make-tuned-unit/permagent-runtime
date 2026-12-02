@@ -33,7 +33,7 @@ it('closes the session as soon as the host hides the Agora controls', () => {
 
 it('uses Disconnect for the session action and explains that forum return is separate', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'agora', signal: '', message: 'Friend is present in this Agora.', trust: 'guest', peerAgent: null, peerScopes: [],
   });
   const view = mount(true);
   expect(view.textContent).toContain('Choose where to meet');
@@ -42,7 +42,7 @@ it('uses Disconnect for the session action and explains that forum return is sep
 
 it.each(['disconnected', 'error'] as const)('offers Start again after terminal %s and returns to Agora without reconnecting', phase => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.',
+    phase, peerPresent: false, roomId: '', location: 'forum', peerLocation: null, signal: '', message: phase === 'error' ? 'Could not connect.' : 'Connection ended.', trust: 'guest', peerAgent: null, peerScopes: [],
   });
   const leave = vi.spyOn(room, 'leave').mockImplementation(() => {});
   const onReturnToAgora = vi.fn();
@@ -67,7 +67,7 @@ it('associates unique labels with fields in two simultaneously mounted controls'
   const joinActions = [...host.querySelectorAll('button')].filter(button => button.textContent === 'Join with a code');
   expect(joinActions).toHaveLength(2);
   act(() => joinActions.forEach(button => button.click()));
-  const fields = [...host.querySelectorAll('textarea')];
+  const fields = [...host.querySelectorAll('textarea.forum-mesh-code')];
   expect(fields).toHaveLength(2);
   expect(new Set(fields.map(field => field.id)).size).toBe(2);
   for (const field of fields) {
@@ -77,7 +77,7 @@ it('associates unique labels with fields in two simultaneously mounted controls'
 
 it('shows an explicit local Join action for a friend in the Forum', () => {
   vi.spyOn(room, 'getSnapshot').mockReturnValue({
-    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.',
+    phase: 'connected', peerPresent: true, roomId: 'room', location: 'agora', peerLocation: 'forum', signal: '', message: 'Friend is in the Forum.', trust: 'guest', peerAgent: null, peerScopes: [],
   });
   const setLocation = vi.spyOn(room, 'setLocation');
   const onEnterForum = vi.fn();
@@ -87,6 +87,6 @@ it('shows an explicit local Join action for a friend in the Forum', () => {
   act(() => action!.click());
   expect(setLocation).toHaveBeenCalledWith('forum');
   expect(onEnterForum).toHaveBeenCalledTimes(1);
-  expect(view.querySelector('[role="status"]')?.textContent).toBe('Friend is in the Forum');
+  expect(view.querySelector('[role="status"]')?.textContent).toBe('Friend is in the Forum (unverified guest)');
   expect([...view.querySelectorAll('p')].some(paragraph => paragraph.textContent === 'Friend is in the Forum.')).toBe(false);
 });

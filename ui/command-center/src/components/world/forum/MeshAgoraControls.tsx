@@ -3,6 +3,8 @@ import { Button } from '../../common/Button';
 import { TextArea } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
 import { meshRtcSupported, type MeshRoomController } from './meshRoom';
+import { VerifiedGroupEnrollment } from './VerifiedGroupEnrollment';
+import { VerifiedRoomText } from './VerifiedRoomTextPanel';
 
 /** Manual, private signaling for one presence-only WebRTC room. */
 export function MeshAgoraControls({ room: controller, visible = true, onEnterForum, onReturnToAgora }: {
@@ -24,7 +26,11 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
   const [copyMessage, setCopyMessage] = useState('');
   const supported = meshRtcSupported();
   const terminal = room.phase === 'disconnected' || room.phase === 'error';
-  const statusText = room.peerPresent ? room.peerLocation ? `Friend is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'}` : 'Friend is connected' : ({
+  const statusText = room.peerPresent ? room.trust === 'verified'
+    ? `Verified ${room.peerAgent ?? 'group member'}${room.peerLocation ? ` is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'}` : ' is connected'}`
+    : room.trust === 'verifying' ? 'Friend connected; checking enrolled device'
+      : room.trust === 'failed' ? 'Friend connected; device proof failed (unverified)'
+        : room.peerLocation ? `Friend is in the ${room.peerLocation === 'forum' ? 'Forum' : 'Agora'} (unverified guest)` : 'Friend is connected (unverified guest)' : ({
     idle: 'No one connected', preparing: 'Preparing invite…', 'waiting-answer': 'Waiting for their answer',
     connecting: 'Connecting…', connected: 'Friend is here', disconnected: 'Connection ended', error: 'Could not connect',
   } as const)[room.phase];
@@ -71,7 +77,7 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
       <strong>Meet a friend</strong>
       <span role="status" aria-live="polite">{statusText}</span>
     </header>
-    <p>Friend presence only. No chat, files, or model access. Choose where to meet; you move only yourself. Disconnect or leaving the World ends the session.</p>
+    <p>Friend presence is available to guests. Verified members can also exchange bounded plain text. No files, commands, or model access. Choose where to meet; you move only yourself. Disconnect or leaving the World ends the session.</p>
 
     {!supported && <p role="status">This WebView does not support secure WebRTC room IDs and data channels.</p>}
     {supported && room.phase === 'idle' && mode === 'idle' && <div className="forum-mesh-actions">
@@ -108,7 +114,9 @@ export function MeshAgoraControls({ room: controller, visible = true, onEnterFor
       <Button size="regular" colors={colors} variant="ghost" flashSuccess={false} onClick={terminal ? () => { leave(); onReturnToAgora?.(); } : leave}>{terminal ? 'Start again' : 'Disconnect'}</Button>}
     <details>
       <summary>Connection details</summary>
-      <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. This flow does not verify identity. Connection is encrypted and direct, with no relay configured, so some networks cannot connect.</p>
+      <p>Invite codes contain network candidates and act as one-time invitations; anyone who receives one can try to join. The guest path remains unverified. Verified group admission checks group-admin-approved device control and binds it to the negotiated DTLS fingerprints and a fresh nonce. Owner/issuer fingerprints are compared out of band; hardware is not attested. Connection is encrypted and direct, with no relay configured, so some networks cannot connect.</p>
     </details>
+    <VerifiedGroupEnrollment room={controller} />
+    <VerifiedRoomText room={controller} />
   </section>;
 }
