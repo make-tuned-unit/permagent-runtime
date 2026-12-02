@@ -43,8 +43,7 @@ python3 docs/research/mesh-split-bench/pretrained/run_local_fixture.py
 The generated receipt is
 [`smollm2-135m-2rank.jsonl`](smollm2-135m-2rank.jsonl).
 The provisioned 269 MB weights and isolated venv are removed after the verified
-run to release disk; reproducing it requires restoring the same locally pinned
-model files and MLX-LM venv at the documented temp-path contract.
+run to release disk. The setup above restores the pinned files and runtime.
 Outputs are short and may be odd because this is a 135M model; exact token
 parity establishes stage correctness, not answer quality. There are no
 private prompts or production model claims.
@@ -54,7 +53,9 @@ private prompts or production model claims.
 The pinned weight file is 269,060,381 bytes (`989e3ef746b41999ca096055a60c87057b8e842824253391bc0d9ed8dfc6936e`); config and
 tokenizer hashes are also checked before loading. MLX 0.32.5, MLX-LM 0.32.2,
 and Python 3.12.14 were used. All three prompts matched upstream greedy token
-IDs exactly. Each mode had one warm-up and two timed runs:
+IDs exactly. Each mode had one warm-up and two timed runs. The fixture uses
+nearest-rank percentiles. With two observations, request p50 is the shorter
+observed time and p95 is the longer one.
 
 | Prompt | Serial elapsed p50 | Split elapsed p50 | Serial ITL p50 | Split ITL p50 |
 | --- | ---: | ---: | ---: | ---: |
