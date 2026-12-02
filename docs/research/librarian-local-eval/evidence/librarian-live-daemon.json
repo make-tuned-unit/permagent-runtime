@@ -1,0 +1,45 @@
+{
+  "model": "gemma4:e4b-it-qat",
+  "source": "synthetic local coding turn",
+  "requests": [],
+  "path": "ordinary on-device route, owned Ollama on localhost:11434",
+  "accepted_turn": {
+    "accepted": true
+  },
+  "seeded": true,
+  "start_response": {
+    "status": "started"
+  },
+  "run": {
+    "running": false,
+    "started_at": "2026-12-02T14:43:35.054485-04:00",
+    "finished_at": "2026-12-02T14:43:45.103343-04:00",
+    "described": 1,
+    "last_error": null
+  },
+  "served_model_resident": true,
+  "description": "Mira reviewed ticket QA-417 on April 24 and kept it open for a second review. Related terms: ticket, tickets, review, reviewed, Mira, QA-417, April, second. Categories: support, task management, qa.",
+  "persisted_after_restart": true,
+  "search_after_restart": {
+    "query": "Mira QA-417",
+    "rank_in_first_five": 1
+  },
+  "description_vocabulary_search": [
+    {
+      "query": "tickets",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "support",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "task",
+      "rank_in_first_five": 1
+    },
+    {
+      "query": "management",
+      "rank_in_first_five": 1
+    }
+  ]
+}

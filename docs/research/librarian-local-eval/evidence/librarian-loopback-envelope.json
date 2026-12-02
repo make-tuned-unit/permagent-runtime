@@ -1,0 +1,41 @@
+{
+  "model": "gemma4:e4b-it-qat",
+  "source": "synthetic local coding turn",
+  "requests": [
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": false,
+      "has_fixture_text": false,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    },
+    {
+      "route": "/api/generate",
+      "model": "gemma4:e4b-it-qat",
+      "schema": true,
+      "has_fixture_text": true,
+      "http": 200,
+      "returned_model": "gemma4:e4b-it-qat",
+      "done": true
+    }
+  ],
+  "path": "loopback observer on explicit trusted batch route",
+  "accepted_turn": {
+    "accepted": true
+  },
+  "seeded": true,
+  "start_response": {
+    "status": "started"
+  },
+  "run": {
+    "running": false,
+    "started_at": "2026-12-02T14:28:09.838275-04:00",
+    "finished_at": "2026-12-02T14:28:12.635380-04:00",
+    "described": 1,
+    "last_error": null
+  },
+  "description": "Mira reviewed ticket QA-417 on April 24 and kept it open for a second review. Related terms: ticket, tickets, review, reviewed, Mira, QA-417, second. Categories: support, issue tracking, conversation.",
+  "persisted_after_restart": true
+}
