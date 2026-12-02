@@ -1,0 +1,20 @@
+{
+  "captured_at_utc": "2026-12-02T23:08:56.971488+00:00",
+  "fixture": "two synthetic choice decisions in an isolated project and profile",
+  "candidate_daemon_sha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "model_backend": "deterministic OpenAI-compatible loopback fixture; not a live model quality check",
+  "network_boundary": "daemon sandbox allows only its HTTP port and the loopback mock port; all external destinations denied",
+  "playbook_settings": {
+    "enabled": true,
+    "tick_secs_configured": 60,
+    "minimum_enforced_by_candidate": 60
+  },
+  "decision_rows_seeded_by": "direct SQLite inserts into disposable spectral/permagent.db because no decision creation API exists",
+  "answer_path": "ordinary owner-token POST /api/decisions/{id}/answer",
+  "secrets_recorded": false,
+  "result": "failed",
+  "error_type": "JSONDecodeError",
+  "error_summary": "Expecting value: line 1 column 1 (char 0)",
+  "daemon_log_sha256": "01a1deb69787e979c33338a215daf73c344b3802ce4b4d69df4e0882fdb9e386",
+  "temporary_profile_removed": true
+}
