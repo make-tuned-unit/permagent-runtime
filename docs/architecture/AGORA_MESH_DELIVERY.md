@@ -51,6 +51,8 @@ The cached split returned token IDs instead of vocabulary logits. With batch one
 
 A local EVM stored two revisions of a blinded batch commitment. The current inclusion witness established revocation. The previously valid membership witness and a modified manifest both failed against the new root. The contract isolates each publisher and rejects stale updates. A production verifier still needs current off-chain witnesses and a trusted source of finalized chain state. [Solidity contract and repeatable probe](../research/mesh-checkpoint/README.md)
 
+The group owner's enrollment panel now has a read-only private-roster checkpoint check. It requires separately entered local chain, contract and publisher pins plus a witness bound to the exact current roster and epoch; imported witness data cannot set the RPC URL or pins. The product verifier reads the RPC's `finalized` tag, checks chain/code/revision/root, and rechecks finalized height and block hash. Its Anvil E2E verified a salted synthetic roster inclusion and rejected wrong pins, changed local epoch and stale revision. Anvil ran only on loopback with a mined local finality window. Product UI accepts loopback HTTP endpoints only and submits no transactions or roster material. This is an owner-facing read-only policy check, not offline admission or live revocation, and does not replace the room's current owner challenge. [Verifier and receipt](../research/mesh-checkpoint/README.md) · [Anvil E2E receipt](../research/mesh-checkpoint/evidence/product-verifier-anvil.json)
+
 ## Delivery order
 
 | Stage | Owner and dependency | Demonstration required for acceptance |

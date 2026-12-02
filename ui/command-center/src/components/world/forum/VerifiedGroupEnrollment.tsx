@@ -11,6 +11,7 @@ import {
   setLocalComputeParticipation, storedTrustAssurance,
   type VerifiedGroupRecord,
 } from '../../../services/verifiedAgentEnrollment';
+import { validateMeshCheckpointPins, verifyMeshPolicyCheckpoint } from '../../../services/meshCheckpoint';
 import type { MeshRoomController } from './meshRoom';
 
 /** Explicit local group administration; package exchange is manual and out of band. */
@@ -29,6 +30,11 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
   const [peerDeviceKeyId, setPeerDeviceKeyId] = useState('');
   const [updateDeviceId, setUpdateDeviceId] = useState('');
   const [computeOnApproval, setComputeOnApproval] = useState(false);
+  const [checkpointRpcUrl, setCheckpointRpcUrl] = useState('http://127.0.0.1:8545');
+  const [checkpointChainId, setCheckpointChainId] = useState('31337');
+  const [checkpointContract, setCheckpointContract] = useState('');
+  const [checkpointPublisher, setCheckpointPublisher] = useState('');
+  const [checkpointWitness, setCheckpointWitness] = useState('');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -164,6 +170,26 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
         </div>)}</div>
       </>}
       {memberPackage && <TextArea label="Signed member package (share privately)" value={memberPackage} onChange={event => setMemberPackage(event.target.value)} rows={4} spellCheck={false} />}
+
+      {selected.ownerPrivateKey && <section aria-label="Private group policy checkpoint verification">
+        <strong>Read-only private policy checkpoint</strong>
+        <p>Check this local roster and epoch against a publisher root already placed in a local EVM checkpoint contract. Enter the RPC, chain ID, contract, and publisher pins you trust through a separate channel. The witness does not contain or override pins. This makes read-only RPC calls only; it cannot write a checkpoint and does not enable offline admission or revoke stale room sessions. The roster, salt, and private witness stay in this browser.</p>
+        <div className="forum-mesh-actions">
+          <TextField aria-label="Local checkpoint RPC URL" value={checkpointRpcUrl} onChange={event => setCheckpointRpcUrl(event.target.value)} placeholder="http://127.0.0.1:8545" />
+          <TextField aria-label="Pinned checkpoint chain ID" value={checkpointChainId} onChange={event => setCheckpointChainId(event.target.value)} placeholder="31337" />
+          <TextField aria-label="Pinned checkpoint contract address" value={checkpointContract} onChange={event => setCheckpointContract(event.target.value)} placeholder="0x… contract" />
+          <TextField aria-label="Pinned checkpoint publisher address" value={checkpointPublisher} onChange={event => setCheckpointPublisher(event.target.value)} placeholder="0x… publisher" />
+        </div>
+        <TextArea label="Private roster inclusion witness (JSON)" value={checkpointWitness} onChange={event => setCheckpointWitness(event.target.value)} rows={5} spellCheck={false} />
+        <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !checkpointContract || !checkpointPublisher || !checkpointWitness} onClick={() => void run(async () => {
+          const pins = validateMeshCheckpointPins({
+            chainId: checkpointChainId, rpcUrl: checkpointRpcUrl,
+            contractAddress: checkpointContract, publisherAddress: checkpointPublisher,
+          });
+          const result = await verifyMeshPolicyCheckpoint({ record: selected, pins, witnessSource: checkpointWitness });
+          setStatus(`Private group policy matched publisher revision ${result.revision} at finalized block ${result.finalizedBlockNumber} (${result.finalizedBlockHash}). This confirms this witness and roster against these manual local pins only; it does not enable offline admission or compute.`);
+        })}>Check local checkpoint</Button>
+      </section>}
 
       <section aria-label="Local compute participation">
         <strong>Local compute eligibility: {localComputeEligible ? 'granted by the group owner' : 'not granted'}</strong>
