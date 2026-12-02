@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '../../common/Button';
-import { TextArea } from '../../common/Field';
+import { Select, TextArea, TextField } from '../../common/Field';
 import { useTheme } from '../../../styles/useTheme';
 import {
   approveDeviceEnrollment, createDeviceEnrollmentRequest, createVerifiedGroup,
@@ -63,10 +63,10 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
 
     <div className="forum-mesh-actions">
       <label>Stored group
-        <select aria-label="Stored verified group" value={selectedId} onChange={event => { setSelectedId(event.target.value); setPeerDeviceKeyId(''); }}>
+        <Select aria-label="Stored verified group" value={selectedId} onChange={event => { setSelectedId(event.target.value); setPeerDeviceKeyId(''); }}>
           <option value="">No group selected</option>
           {groups.map(group => <option key={group.groupId} value={group.groupId}>{group.localAgentId} · {group.groupId.slice(0, 8)} · epoch {group.membershipEpoch}</option>)}
-        </select>
+        </Select>
       </label>
       <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported} onClick={() => void run(async () => {
         const created = await createVerifiedGroup(agentId);
@@ -78,9 +78,9 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
 
     <TextArea label="Public group setup to join" value={setupText} onChange={event => setSetupText(event.target.value)} rows={3} spellCheck={false} />
     <div className="forum-mesh-actions">
-      <input aria-label="New member agent name or ID" placeholder="New member agent name or ID" value={agentId} onChange={event => setAgentId(event.target.value)} />
-      <input aria-label="Confirmed owner fingerprint" placeholder="Confirm owner fingerprint out of band" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
-      <input aria-label="Confirmed issuer fingerprint" placeholder="Confirm issuer fingerprint out of band" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
+      <TextField aria-label="New member agent name or ID" placeholder="New member agent name or ID" value={agentId} onChange={event => setAgentId(event.target.value)} />
+      <TextField aria-label="Confirmed owner fingerprint" placeholder="Confirm owner fingerprint out of band" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
+      <TextField aria-label="Confirmed issuer fingerprint" placeholder="Confirm issuer fingerprint out of band" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
       <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported || !setupText || !agentId || !ownerFingerprint || !issuerFingerprint} onClick={() => void run(async () => {
         setRequestText(await createDeviceEnrollmentRequest(setupText, agentId, ownerFingerprint, issuerFingerprint));
         setStatus('Created a pending nonextractable device key. Send the request privately to the group administrator; the private key stays in this browser profile.');
@@ -89,8 +89,8 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
     {requestText && <TextArea label="Device enrollment request (share privately)" value={requestText} onChange={event => setRequestText(event.target.value)} rows={3} spellCheck={false} />}
     <TextArea label="Approved package to import" value={memberPackageInput} onChange={event => setMemberPackageInput(event.target.value)} rows={3} spellCheck={false} />
     <div className="forum-mesh-actions">
-      <input aria-label="Package owner fingerprint" placeholder="Confirm package owner fingerprint out of band" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
-      <input aria-label="Package issuer fingerprint" placeholder="Confirm package issuer fingerprint out of band" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
+      <TextField aria-label="Package owner fingerprint" placeholder="Confirm package owner fingerprint out of band" value={ownerFingerprint} onChange={event => setOwnerFingerprint(event.target.value)} />
+      <TextField aria-label="Package issuer fingerprint" placeholder="Confirm package issuer fingerprint out of band" value={issuerFingerprint} onChange={event => setIssuerFingerprint(event.target.value)} />
       <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !storageSupported || !memberPackageInput || !ownerFingerprint || !issuerFingerprint} onClick={() => void run(async () => {
         const imported = await importMemberEnrollment(memberPackageInput, ownerFingerprint, issuerFingerprint);
         room.refreshVerifiedState();
@@ -124,10 +124,10 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           setStatus('Approved a presence-only member and advanced the signed group epoch. Existing members must import an updated package before reconnecting.');
         })}>Approve and export member package</Button>
         <label>Existing member to send the current epoch
-          <select aria-label="Member to update" value={updateDeviceId} onChange={event => setUpdateDeviceId(event.target.value)}>
+          <Select aria-label="Member to update" value={updateDeviceId} onChange={event => setUpdateDeviceId(event.target.value)}>
             <option value="">Select a current member</option>
             {selected.members.filter(member => !member.revoked).map(member => <option key={member.deviceKeyId} value={member.deviceKeyId}>{member.agentId}</option>)}
-          </select>
+          </Select>
           <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !updateDeviceId} onClick={() => void run(async () => {
             setMemberPackage(await exportMemberUpdate(selected, updateDeviceId));
             setStatus('Created a device-bound update package with the current signed group epoch. Share it privately with that member.');
@@ -146,10 +146,10 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
       {memberPackage && <TextArea label="Signed member package (share privately)" value={memberPackage} onChange={event => setMemberPackage(event.target.value)} rows={4} spellCheck={false} />}
 
       {selected.members.filter(member => !member.revoked).length > 1 && <label>Peer device to verify
-        <select aria-label="Peer device to verify" value={peerDeviceKeyId} onChange={event => setPeerDeviceKeyId(event.target.value)}>
+        <Select aria-label="Peer device to verify" value={peerDeviceKeyId} onChange={event => setPeerDeviceKeyId(event.target.value)}>
           <option value="">Select an enrolled device</option>
           {selectablePeers.map(member => <option key={member.deviceKeyId} value={member.deviceKeyId}>{member.agentId} · {member.deviceKeyId.slice(0, 16)}</option>)}
-        </select>
+        </Select>
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !peerDeviceKeyId} onClick={() => void run(async () => {
           const service = await serviceForGroup(selected);
           room.configureVerifiedIdentity({ service, groupId: selected.groupId, invitation: selected.invitation,

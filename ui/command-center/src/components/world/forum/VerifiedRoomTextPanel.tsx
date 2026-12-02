@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { Button } from '../../common/Button';
+import { TextArea } from '../../common/Field';
+import { useTheme } from '../../../styles/useTheme';
 import type { MeshRoomController } from './meshRoom';
 import { VerifiedRoomTextSession } from './verifiedRoomText';
 
 /** Plain text only. The room adapter owns the cryptographic transport checks. */
 export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
+  const { colors } = useTheme();
   const session = useMemo(() => new VerifiedRoomTextSession(room), [room]);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const roomSnapshot = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
@@ -41,7 +45,7 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
       <form onSubmit={send}>
         <label>
           Message
-          <textarea
+          <TextArea
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
             maxLength={2_000}
@@ -50,7 +54,8 @@ export function VerifiedRoomText({ room }: { room: MeshRoomController }) {
             aria-describedby="verified-room-text-status"
           />
         </label>
-        <button type="submit" disabled={!snapshot.active || !draft.trim()}>Send text</button>
+        <Button type="submit" colors={colors} size="small" variant="primary" flashSuccess={false}
+          disabled={!snapshot.active || !draft.trim()}>Send text</Button>
       </form>
       <p id="verified-room-text-status" role="status">
         {snapshot.active

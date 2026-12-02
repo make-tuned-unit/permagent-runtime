@@ -108,6 +108,9 @@ describe('connected Agora navigation updates only local place and preserves the 
       getSnapshot: () => snapshot,
       subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
       setLocation: (location: 'agora' | 'forum') => { setLocation(location); snapshot = { ...snapshot, location }; listeners.forEach(listener => listener()); },
+      getVerifiedPeerBinding: () => null,
+      publishVerifiedText: vi.fn(),
+      subscribeVerifiedText: vi.fn(() => () => {}),
       leave: vi.fn(),
     } as unknown as MeshRoomController;
     act(() => { root.unmount(); root = createRoot(host); root.render(<ForumView roomFactory={() => room} />); });

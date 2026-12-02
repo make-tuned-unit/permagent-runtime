@@ -431,6 +431,23 @@
 .forum-mesh-controls .forum-mesh-actions .pa-btn { flex:1 }
 .forum-mesh-controls details { margin-top:8px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
 .forum-mesh-controls summary { cursor:pointer }
+.forum-mesh-controls .forum-verified-enrollment { border-top:1px solid var(--forum-border); margin-top:12px; padding-top:10px }
+.forum-verified-enrollment > p { overflow-wrap:anywhere }
+.forum-verified-enrollment .forum-mesh-actions { justify-content:flex-start; flex-wrap:wrap; margin:8px 0 }
+.forum-verified-enrollment .forum-mesh-actions > label,
+.forum-verified-enrollment > label { display:grid; gap:6px; min-width:min(100%, 260px); flex:1; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.forum-verified-enrollment input,
+.forum-verified-enrollment select { box-sizing:border-box; min-width:0; width:100% }
+.forum-verified-enrollment textarea { box-sizing:border-box; width:100%; max-width:100%; font-family:var(--forum-mono); font-size:var(--pa-text-micro, 11px) }
+.forum-verified-enrollment code { color:var(--forum-text); font-size:var(--pa-text-caption1, 10px) }
+.verified-room-text { border-top:1px solid var(--forum-border); margin-top:12px; padding-top:10px }
+.verified-room-text ol { max-height:180px; overflow:auto; padding-left:24px; color:var(--forum-text); font-size:var(--pa-text-small, 13px) }
+.verified-room-text li { overflow-wrap:anywhere; margin:4px 0 }
+.verified-room-text form { display:grid; gap:6px }
+.verified-room-text form label { display:grid; gap:6px; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px) }
+.verified-room-text textarea { box-sizing:border-box; width:100% }
+.verified-room-text form button { justify-self:end }
+.verified-room-text small { color:var(--forum-muted); font-size:var(--pa-text-caption1, 10px) }
 .forum-crosshair { pointer-events:none; position:absolute; top:50%; left:50%; color:var(--forum-accent); font:20px var(--forum-mono); transform:translate(-50%,-50%); text-shadow:0 0 4px #000; }
 .forum-interaction-prompt { pointer-events:none; position:absolute; top:58%; left:50%; transform:translateX(-50%); color:var(--forum-text); background:var(--forum-bg); border:1px solid var(--forum-border); border-left:2px solid var(--forum-accent); border-radius:var(--forum-radius); padding:8px 12px; font:var(--pa-text-micro, 11px) var(--forum-mono);white-space:nowrap; }
 @media(max-width:800px) { .forum-controls { line-height:1.6; } .forum-districts { max-width:calc(100% - 32px); max-height:calc(100% - 300px); } }
