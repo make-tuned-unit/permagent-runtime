@@ -57,6 +57,12 @@ it('an agent with no extra settings gets no block at all', async () => {
   expect(AGENTS_WITH_SETTINGS.has('git_steward')).toBe(false);
 });
 
+it('does not expose a Gmail mailbox setup or unattended precondition for the legacy Concierge', async () => {
+  await mount('concierge');
+  expect(container.innerHTML).toBe('');
+  expect(AGENTS_WITH_SETTINGS.has('concierge')).toBe(false);
+});
+
 describe("the Guard's sweep settings", () => {
   it('preserves a custom sweep cadence and distinguishes an unreadable host', async () => {
     mocked.readConfig.mockImplementation(async key => {

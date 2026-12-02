@@ -21,7 +21,7 @@ def load_credentials() -> Credentials:
     if not path.exists():
         raise FileNotFoundError(
             f"Gmail token not found at {path}. "
-            "Run 'permagent integrations connect gmail' or connect via Command Center."
+            "The current product does not offer Gmail OAuth setup. Use the Command Center browser for user-driven mail reading, or configure this legacy extension only if you already have an authorized token."
         )
     data = json.loads(path.read_text())
     creds = Credentials.from_authorized_user_info(data, SCOPES)

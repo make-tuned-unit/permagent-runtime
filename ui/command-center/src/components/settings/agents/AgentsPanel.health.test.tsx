@@ -17,12 +17,18 @@ vi.mock('../../../lib/api', () => ({
     upsertConfig: vi.fn(async () => ({})),
     getLibrarianSchedule: vi.fn(async () => null),
     getLibrarianStatus: vi.fn(async () => ({ entities_awaiting_context: 0 })),
+    getCouncilMembers: vi.fn(async () => ({ seats: [], exclude: [] })),
+    putCouncilMembers: vi.fn(async () => ({ seats: [], exclude: [] })),
     getOllamaStatus: vi.fn(async () => ({ reachable: false, installed: [], running: [] })),
     runLibrarianNow: vi.fn(async () => ({})),
   },
 }));
 
-const store = vi.hoisted(() => ({ pendingAgentFocus: null as string | null }));
+const store = vi.hoisted(() => ({
+  pendingAgentFocus: null as string | null,
+  openGoalDetail: vi.fn(),
+  openDecisionInbox: vi.fn(() => false),
+}));
 
 vi.mock('../../../lib/store', () => {
   const state = () => ({
@@ -30,6 +36,8 @@ vi.mock('../../../lib/store', () => {
     clearPendingAgentFocus: () => { store.pendingAgentFocus = null; },
     focusWorldAgent: () => true,
     openAgentSettings: () => {},
+    openGoalDetail: store.openGoalDetail,
+    openDecisionInbox: store.openDecisionInbox,
   });
   return {
     useCommandCenter: Object.assign(
@@ -58,6 +66,7 @@ const EMPTY_WORK: WorkReview = {
   spend: { status: 'ok', items: [], truncated: false },
   scheduled_jobs: { status: 'ok', items: [], truncated: false },
 };
+let workFixture: WorkReview = EMPTY_WORK;
 
 let container: HTMLDivElement;
 let root: Root;
@@ -69,11 +78,14 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   store.pendingAgentFocus = null;
+  store.openGoalDetail.mockReset();
+  store.openDecisionInbox.mockReset().mockReturnValue(false);
+  workFixture = EMPTY_WORK;
   apiFetchMock.mockReset();
   apiFetchMock.mockImplementation(async (endpoint: string) => {
     if (endpoint === '/api/agents/roster') return HEALTH_ROSTER as never;
-    if (/^\/api\/agents\/[^/?]+\/work/.test(endpoint)) return EMPTY_WORK as never;
-    const detail = endpoint.match(/^\/api\/agents\/([^/?]+)$/);
+    if (/^\/api\/agents\/[^/?]+\/work/.test(endpoint)) return workFixture as never;
+    const detail = endpoint.match(/^\/api\/agents\/([^/?]+)(?:\?kind=worker)?$/);
     if (detail) {
       const w = HEALTH_ROSTER.workers.find(x => x.id === detail[1]);
       if (w) return { kind: 'worker', ...w } as never;
@@ -105,14 +117,54 @@ describe('agent health on the roster', () => {
     expect(line('financier')?.textContent).toBe('Off — not set up');
     expect(line('onboarding_coach')?.textContent).toBe('Last offered a hint 2 days ago');
     expect(line('scheduler')?.textContent).toBe('Paused since Nov 12 after 3 failures');
-    expect(line('concierge')?.textContent).toBe('No result yet');
+    expect(line('concierge')).toBeNull();
   });
 
   it('tags each line with its state so the tone can be asserted', async () => {
     await mount();
     expect(line('council')?.getAttribute('data-health-state')).toBe('failing');
     expect(line('growth_measurement')?.getAttribute('data-health-state')).toBe('healthy');
-    expect(line('concierge')?.getAttribute('data-health-state')).toBe('never_run');
+    expect(line('concierge')).toBeNull();
+  });
+
+  it('opens only resolvable goal references and routes decision references to Home review', async () => {
+    workFixture = {
+      ...EMPTY_WORK,
+      activity: {
+        attribution: 'actor_exact_match', status: 'ok', truncated: false,
+        items: [
+          { id: 'goal-ref', ts: 'today', kind: 'goal_state_changed', actor: 'council', title: 'Goal advanced', detail: null, ref_kind: 'goal', ref_id: 'g-activity', goal_project_id: 'p-activity' },
+          { id: 'unresolved-goal-ref', ts: 'today', kind: 'goal_state_changed', actor: 'council', title: 'Goal reference incomplete', detail: null, ref_kind: 'goal', ref_id: 'g-missing-project', goal_project_id: null },
+          { id: 'decision-ref', ts: 'today', kind: 'decision_answered', actor: 'council', title: 'Decision answered', detail: null, ref_kind: 'decision', ref_id: 'd-activity', goal_project_id: null },
+        ],
+      },
+      goals: {
+        status: 'ok', truncated: false,
+        items: [{ id: 'g-9', title: 'Ship the review panel', project_id: 'p-9', state: 'review', updated_at: 'today', review_decisions: { status: 'ok', items: [], truncated: false } }],
+      },
+    };
+    await mount();
+    await act(async () => { (container.querySelector('[data-testid="worker-row-council"]') as HTMLElement).click(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.textContent).toContain('Pending review');
+    expect(container.querySelector('[data-testid="work-activity-goal-goal-ref"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="work-activity-goal-unresolved-goal-ref"]')).toBeNull();
+    await act(async () => {
+      (container.querySelector('[data-testid="work-activity-goal-goal-ref"]') as HTMLButtonElement).click();
+    });
+    expect(store.openGoalDetail).toHaveBeenCalledWith('p-activity', 'g-activity');
+
+    await act(async () => {
+      (container.querySelector('[data-testid="work-goal-open-g-9"]') as HTMLButtonElement).click();
+    });
+    expect(store.openGoalDetail).toHaveBeenCalledWith('p-9', 'g-9');
+
+    await act(async () => {
+      (container.querySelector('[data-testid="work-activity-decision-decision-ref"]') as HTMLButtonElement).click();
+    });
+    expect(store.openDecisionInbox).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('Decision Review is on Home, and no workspace holds Home.');
   });
 
   it('shows no health line for a daemon that sends none, rather than inventing one', async () => {

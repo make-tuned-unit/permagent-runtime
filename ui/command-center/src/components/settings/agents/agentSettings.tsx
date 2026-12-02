@@ -25,19 +25,17 @@ import { Toggle } from '../../common/Toggle';
 import { font, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { api, type CouncilMembers, type CouncilSeat } from '../../../lib/api';
-import { conciergePreconditionCopy, gmailTokenPresent, type IntegrationStatus } from '../workerGates';
 
 /**
  * Which agents have a settings block here. Keyed by the agents-API id, which
  * is the id `AgentDetailPane` is routed on.
  *
- * `council` and `concierge` joined when Settings → Features was retired: the
+ * `council` joined when Settings → Features was retired: the
  * board's six toggles were a SECOND writer of the same six `gate.config_key`s
- * the Agents page already writes, but two things on it were not duplicates —
- * the Council's seat list and the Concierge's Gmail precondition. Those came
- * here, to the agent each belongs to.
+ * the Agents page already writes. The Council's seat list came here, to the
+ * agent it belongs to.
  */
-export const AGENTS_WITH_SETTINGS = new Set(['strix', 'watcher', 'librarian', 'council', 'concierge']);
+export const AGENTS_WITH_SETTINGS = new Set(['strix', 'watcher', 'librarian', 'council']);
 
 /** Layout for the Watcher's text fields; the look is the Field primitive's
  *  (C5 — was a hand-set box with its focus ring suppressed inline).
@@ -471,50 +469,6 @@ export function LibrarianScheduleSettings({ onScheduleSaved }: { onScheduleSaved
   );
 }
 
-// ── The Concierge ──────────────────────────────────────────────
-
-/**
- * The Gmail precondition, from the retired Features board.
- *
- * It is not a setting and there is nothing here to switch: the Concierge's
- * switch is the gate row above, and the loop is simply inert until a token
- * exists. But "I turned it on and nothing happened" has exactly one cause, and
- * this row is the only place that says so. It says nothing about consent or
- * permission — read-only Gmail, drafts only, never sends.
- */
-export function ConciergePrecondition() {
-  const { colors } = useTheme();
-  const [integrations, setIntegrations] = useState<IntegrationStatus[] | null>(null);
-  /** The read FAILED. Distinct from "no token": a dead daemon must not tell the
-   *  user to go and run a command they may not need. */
-  const [unreadable, setUnreadable] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    api.getIntegrations()
-      .then(list => { if (active) { setIntegrations(list); setUnreadable(false); } })
-      .catch(() => { if (active) setUnreadable(true); });
-    return () => { active = false; };
-  }, []);
-
-  const token = gmailTokenPresent(integrations);
-  return (
-    <Section title="Mailbox" sub="The Concierge reads your Gmail inbox read-only on the local model, flags what needs you, and proposes an editable reply draft as a Decision-Inbox card. It can never send or change mail.">
-      <Row label="Gmail" hint="Needed before the loop has anything to read. Without it the Concierge stays idle whether or not it is switched on.">
-        <span
-          data-testid="concierge-precondition"
-          style={{
-            fontSize: textSize.caption, fontFamily: font.body, lineHeight: 1.5,
-            color: unreadable ? colors.danger : token === false ? colors.text : colors.textMuted,
-          }}
-        >
-          {conciergePreconditionCopy(token, unreadable)}
-        </span>
-      </Row>
-    </Section>
-  );
-}
-
 // ── The Council ────────────────────────────────────────────────
 
 function seatedSeats(members: CouncilMembers): CouncilSeat[] {
@@ -614,6 +568,5 @@ export function AgentSettingsBlock({ agentId, onScheduleSaved }: { agentId: stri
   if (agentId === 'watcher') return <WatcherTopicSettings />;
   if (agentId === 'librarian') return <LibrarianScheduleSettings onScheduleSaved={onScheduleSaved} />;
   if (agentId === 'council') return <CouncilSeatSettings />;
-  if (agentId === 'concierge') return <ConciergePrecondition />;
   return null;
 }

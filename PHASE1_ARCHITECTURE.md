@@ -1110,6 +1110,8 @@ extensions:
 
 ### G.2 OAuth Flow
 
+> **Historical proposal, not the current product flow.** Native Gmail OAuth onboarding was removed from the candidate on 2026-12-02. The current Command Center has no Gmail connect flow; use the in-app browser for user-driven reading. Existing grants remain stored until explicitly disconnected.
+
 **Gmail (Google OAuth 2.0 via embedded Tauri webview):**
 1. User clicks "Connect Gmail" in Command Center Settings
 2. Tauri app opens an embedded webview loading Google OAuth consent screen with scopes: `gmail.readonly`

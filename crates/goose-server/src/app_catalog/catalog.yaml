@@ -71,7 +71,7 @@ tabs:
       live in the History tab, not here. Settings hosts the sovereign controls
       — the data boundary with its egress audit log (Privacy & data), the
       worker roster, the Guard's security-sweep toggle, and the Agents switches
-      for the off-by-default workers (Initiative, Playbook, Concierge, Steward
+      for the off-by-default workers (Initiative, Playbook, Steward
       git-health, The Guard, The Council).
     affords:
       - Configure AI provider (Anthropic, OpenAI, Ollama)
@@ -80,12 +80,12 @@ tabs:
       - Review spend per project/session and set budget caps (History → Spend)
       - Toggle the data boundary and read the egress audit log (Privacy & data)
       - Enable or disable the Guard's security sweeps (Agents)
-      - Switch on or off Initiative, the Decision Playbook, the Concierge, the Steward's git-health sweep, The Guard, and The Council (Agents)
+      - Switch on or off Initiative, the Decision Playbook, the Steward's git-health sweep, The Guard, and The Council (Agents)
     suggest_when:
       - User asks how to configure a provider, change model, or adjust the Librarian
       - User asks what something is costing, wants a spend cap, or worries about a bill
       - User asks what data has left the machine or wants to audit egress
-      - User asks how to turn on the Concierge, the Playbook, Initiative, the git-health sweep, The Guard, or The Council
+      - User asks how to turn on the Playbook, Initiative, the git-health sweep, The Guard, or The Council
     customizable_layout: false
 
   - name: Projects

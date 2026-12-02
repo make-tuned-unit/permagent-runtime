@@ -134,8 +134,9 @@ pub async fn handle_integrations_list() -> Result<()> {
             println!("No integrations configured.");
             println!();
             println!("Connect one with:");
-            println!("  permagent integrations connect gmail");
             println!("  permagent integrations connect slack");
+            println!("Existing Gmail access can be removed with:");
+            println!("  permagent integrations disconnect gmail");
             return Ok(());
         }
     };
@@ -194,14 +195,32 @@ pub async fn handle_integrations_list() -> Result<()> {
 
 pub async fn handle_integrations_connect(provider: &str) -> Result<()> {
     match provider {
-        "gmail" => connect_gmail().await,
         "slack" => connect_slack().await,
+        "gmail" => anyhow::bail!(
+            "Native Gmail setup is not available. To read mail, open Gmail in the Command Center browser; this does not enable unattended mailbox access. Existing Gmail credentials are left untouched; use `permagent integrations disconnect gmail` to revoke and remove them."
+        ),
         _ => {
             anyhow::bail!(
-                "Unknown provider: '{}'. Supported providers: gmail, slack",
+                "Unknown provider: '{}'. Supported providers for connect: slack",
                 provider
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle_integrations_connect;
+
+    #[tokio::test]
+    async fn gmail_setup_is_refused_without_touching_legacy_credentials() {
+        let error = handle_integrations_connect("gmail")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Native Gmail setup is not available"));
+        assert!(error.contains("Command Center browser"));
+        assert!(error.contains("disconnect gmail"));
     }
 }
 
@@ -210,7 +229,7 @@ pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
         "gmail" | "slack" => {}
         _ => {
             anyhow::bail!(
-                "Unknown provider: '{}'. Supported providers: gmail, slack",
+                "Unknown provider: '{}'. Supported providers for disconnect: gmail, slack",
                 provider
             );
         }
@@ -230,90 +249,6 @@ pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
             provider
         );
     }
-    Ok(())
-}
-
-// ---- Gmail OAuth Flow ----
-
-async fn connect_gmail() -> Result<()> {
-    ensure_secrets_dir()?;
-
-    println!("Connecting Gmail...");
-    println!();
-    println!("You need Google Cloud OAuth credentials (client_id and client_secret).");
-    println!("Create them at: https://console.cloud.google.com/apis/credentials");
-    println!("Required scope: https://www.googleapis.com/auth/gmail.readonly");
-    println!();
-
-    // Prompt for credentials
-    print!("Client ID: ");
-    std::io::stdout().flush()?;
-    let mut client_id = String::new();
-    std::io::stdin().read_line(&mut client_id)?;
-    let client_id = client_id.trim().to_string();
-    if client_id.is_empty() {
-        anyhow::bail!("Client ID is required");
-    }
-
-    print!("Client Secret: ");
-    std::io::stdout().flush()?;
-    let mut client_secret = String::new();
-    std::io::stdin().read_line(&mut client_secret)?;
-    let client_secret = client_secret.trim().to_string();
-    if client_secret.is_empty() {
-        anyhow::bail!("Client Secret is required");
-    }
-
-    // Start local callback server
-    let callback_port = 8095u16;
-    let redirect_uri = format!("http://localhost:{}/callback", callback_port);
-    let scopes = "https://www.googleapis.com/auth/gmail.readonly";
-
-    let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?\
-         client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent",
-        urlencoding::encode(&client_id),
-        urlencoding::encode(&redirect_uri),
-        urlencoding::encode(scopes),
-    );
-
-    println!();
-    println!("Opening browser for Google authorization...");
-    println!("If it doesn't open, visit this URL:");
-    println!("{}", auth_url);
-    println!();
-
-    let _ = webbrowser::open(&auth_url);
-
-    // Listen for OAuth callback using a one-shot axum server
-    let auth_code = listen_for_oauth_callback(callback_port).await?;
-
-    println!("Received authorization code, exchanging for tokens...");
-
-    // Exchange code for tokens
-    let token_response =
-        exchange_google_code(&auth_code, &client_id, &client_secret, &redirect_uri).await?;
-
-    // Save token keyring-first. Include client credentials + token_uri so the
-    // Gmail MCP extension can refresh the access token itself.
-    let token_json = serde_json::json!({
-        "token": token_response.access_token,
-        "refresh_token": token_response.refresh_token,
-        "token_type": token_response.token_type,
-        "expires_in": token_response.expires_in,
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "token_uri": "https://oauth2.googleapis.com/token",
-        "scopes": [scopes],
-    });
-    permagent::config::gmail_oauth::store_token(&serde_json::to_string_pretty(&token_json)?)
-        .context("Failed to store Gmail token")?;
-
-    // Update config.yaml
-    upsert_config_integration("gmail", true)?;
-
-    println!("Gmail connected successfully!");
-    println!("Token stored in the system keyring.");
     Ok(())
 }
 
@@ -393,102 +328,4 @@ async fn connect_slack() -> Result<()> {
     println!("  User: {}", user);
     println!("Token stored at: {}", token_path.display());
     Ok(())
-}
-
-// ---- OAuth Callback Server ----
-
-async fn listen_for_oauth_callback(port: u16) -> Result<String> {
-    use axum::{extract::Query, response::Html, routing::get, Router};
-    use std::collections::HashMap;
-    use tokio::sync::oneshot;
-
-    let (tx, rx) = oneshot::channel::<String>();
-    let tx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx)));
-
-    let app = Router::new().route(
-        "/callback",
-        get({
-            let tx = tx.clone();
-            move |Query(params): Query<HashMap<String, String>>| {
-                let tx = tx.clone();
-                async move {
-                    if let Some(code) = params.get("code") {
-                        if let Some(sender) = tx.lock().await.take() {
-                            let _ = sender.send(code.clone());
-                        }
-                        Html("<html><body><h2>Authorization received!</h2><p>You can close this tab and return to the terminal.</p></body></html>".to_string())
-                    } else {
-                        let error = params.get("error").cloned().unwrap_or_else(|| "unknown".into());
-                        Html(format!("<html><body><h2>Authorization failed</h2><p>Error: {}</p></body></html>", error))
-                    }
-                }
-            }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port))
-        .await
-        .with_context(|| format!("Failed to bind OAuth callback server on port {}", port))?;
-
-    println!(
-        "Listening for OAuth callback on http://127.0.0.1:{}...",
-        port
-    );
-
-    // Spawn the server
-    let server_handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.ok();
-    });
-
-    // Wait for the auth code with a timeout
-    let code = tokio::time::timeout(std::time::Duration::from_secs(120), rx)
-        .await
-        .context("OAuth callback timed out after 120 seconds")?
-        .context("OAuth callback channel closed unexpectedly")?;
-
-    server_handle.abort();
-    Ok(code)
-}
-
-// ---- Google Token Exchange ----
-
-#[derive(serde::Deserialize)]
-struct GoogleTokenResponse {
-    access_token: String,
-    refresh_token: Option<String>,
-    token_type: String,
-    expires_in: u64,
-}
-
-async fn exchange_google_code(
-    code: &str,
-    client_id: &str,
-    client_secret: &str,
-    redirect_uri: &str,
-) -> Result<GoogleTokenResponse> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("code", code),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("redirect_uri", redirect_uri),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .await
-        .context("Failed to exchange authorization code")?;
-
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("Token exchange failed: {}", body);
-    }
-
-    let token: GoogleTokenResponse = resp
-        .json()
-        .await
-        .context("Failed to parse token response")?;
-
-    Ok(token)
 }

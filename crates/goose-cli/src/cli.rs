@@ -884,17 +884,17 @@ enum IntegrationsCommand {
     #[command(about = "Show connected integrations and status")]
     List {},
 
-    /// Connect a new integration (Gmail or Slack)
-    #[command(about = "Connect an integration (opens OAuth flow or prompts for token)")]
+    /// Connect Slack with a bot token
+    #[command(about = "Connect Slack by validating and storing a bot token")]
     Connect {
-        /// Provider name: gmail or slack
+        /// Provider name: slack
         provider: String,
     },
 
-    /// Disconnect an integration
-    #[command(about = "Disconnect an integration and remove tokens")]
+    /// Disconnect Slack or remove previously stored Gmail credentials
+    #[command(about = "Disconnect Slack, or revoke/remove existing Gmail credentials")]
     Disconnect {
-        /// Provider name: gmail or slack
+        /// Provider name: slack or gmail (Gmail is supported only for cleanup)
         provider: String,
     },
 }
@@ -1163,8 +1163,8 @@ enum Command {
         command: GatewayCommand,
     },
 
-    /// Integration management (Gmail, Slack)
-    #[command(about = "Manage integrations (Gmail, Slack)", visible_alias = "int")]
+    /// Integration management
+    #[command(about = "Manage integrations and remove legacy credentials", visible_alias = "int")]
     Integrations {
         #[command(subcommand)]
         command: IntegrationsCommand,

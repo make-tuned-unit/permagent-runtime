@@ -101,7 +101,7 @@ pub async fn handle_setup_interactive() -> Result<()> {
     println!();
     println!("Permagent is your personal AI agent that runs locally on your Mac.");
     println!("It learns your workflows, remembers context across sessions, and");
-    println!("connects to your tools (Gmail, Slack, and more) to act on your behalf.");
+    println!("lets you work with the sites and tools you choose to open or enable.");
     println!();
     println!("This wizard will configure your LLM provider, initialize the memory");
     println!("database, and start the background daemon.");
@@ -434,14 +434,6 @@ daemon:
 
 spectral:
   db_path: ~/.permagent/spectral/permagent.db
-
-integrations: {{}}
-  # gmail:
-  #   enabled: true
-  #   scopes: ["readonly"]
-  # slack:
-  #   enabled: true
-  #   scopes: ["chat:write", "channels:read"]
 
 skills:
   auto_detect: true

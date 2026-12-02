@@ -54,7 +54,6 @@ import { BackupsSection } from './BackupsSection';
 import { LocalModelsSection } from './LocalModelsSection';
 import { ExtensionEnableToggle } from './ExtensionEnableToggle';
 import { MessagingGatewaysSection } from './MessagingGatewaysSection';
-import { GmailConnectSection } from './GmailConnectSection';
 import { ProviderModelPicker } from './ProviderModelPicker';
 import { MemoryFeedPanel } from './MemoryFeedPanel';
 import { OnChainIdentitySection } from './OnChainIdentitySection';
@@ -1580,7 +1579,6 @@ function ServicesPanel() {
         <Block><FundamentalsKey /></Block>
       </Section>
       </Details>
-      <GmailConnectSection />
       <Details summary="Browse public data sources">
       <Section
         title="Data sources"

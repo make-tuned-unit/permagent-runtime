@@ -22,7 +22,7 @@ function route(path: string) {
 
 describe('Settings daemon routes in the normal development server', () => {
   it.each([
-    '/integrations', '/integrations/gmail/connect', '/integrations/gmail',
+    '/integrations', '/integrations/gmail',
     '/gateway/status', '/gateway/start', '/gateway/stop', '/gateway/pair',
     '/tunnel/status',
   ])('forwards %s to the existing daemon target', path => {

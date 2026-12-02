@@ -68,10 +68,6 @@ export function healthRoster(now: number): RosterResponse {
         paused_at: '2026-11-12T10:00:00Z',
         consecutive_failures: 3,
       }),
-      worker('concierge', 'Concierge', {
-        health_state: 'never_run',
-        gate: { config_key: 'concierge_enabled', enabled: true },
-      }),
       worker('watcher', 'Watcher', {}), // an older daemon: no health fields at all
     ],
     dispatch_roster: [],

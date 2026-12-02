@@ -63,8 +63,10 @@ const SEED_MEMORIES: &[SeedMemory] = &[
                   Dashboard is the customizable Home: Decision Inbox proposals wait there for \
                   approve or reject. Projects holds your codebases, Brain is what I remember, \
                   People is who we know, Automate is scheduled work. Optional workers (The Guard, \
-                  The Council, Concierge, Initiative) stay off until you flip them under \
-                  Settings → Agents. I will offer to walk you through unused features over time.",
+                  The Council, Initiative) stay off until you flip them under \
+                  Settings → Agents. Mail you want help with can be read in a browser tab you open; \
+                  unattended mailbox access is not part of this workflow. I will offer to walk you \
+                  through unused features over time.",
     },
 ];
 
@@ -79,7 +81,7 @@ const HOW_TO_USE_MEMORIES: &[SeedMemory] = &[SeedMemory {
                   your codebases; Brain is durable memory; People is the CRM; Build is the coding \
                   workspace; Automate is scheduled recipes; Grow and Finance are go-to-market and \
                   the Financier ledger. Settings → Agents is where optional workers live \
-                  (Initiative, Playbook, Concierge, Steward git-health, The Guard, The Council) — \
+                  (Initiative, Playbook, Steward git-health, The Guard, The Council) — \
                   they spend API credits and stay off until you flip them. After the first tour I \
                   offer unused features one at a time; say yes and I open the real surface. For \
                   The Council, council_status is the cheap live query; council_convene spends \
@@ -104,6 +106,7 @@ const RETIRED_PANE_PHRASES: &[&str] = &[
     "Settings → Features",
     "Settings → Data sources",
     "Settings → Spend",
+    "Concierge",
 ];
 
 /// Whether the corrective batch should rewrite a memory: it exists AND still

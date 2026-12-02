@@ -1,5 +1,7 @@
 # Gmail MCP Extension
 
+Legacy optional extension. The current product does not provide Gmail OAuth setup or unattended mailbox onboarding. Open Gmail in the Command Center browser for user-driven reading; this does not grant background access to a closed tab. Existing credentials are preserved across upgrades and can be removed with `permagent integrations disconnect gmail`.
+
 MCP stdio server providing Gmail tools for the Permagent daemon.
 
 ## Tools
@@ -12,11 +14,9 @@ MCP stdio server providing Gmail tools for the Permagent daemon.
 | `gmail__list_threads` | List recent threads with pagination |
 | `gmail__send` | Send an email (requires `gmail.send` scope) |
 
-## Setup
+## Existing credentials
 
-1. Install dependencies: `pip install -r requirements.txt`
-2. Connect Gmail via Command Center Settings or CLI: `permagent integrations connect gmail`
-3. Token is stored at `~/.permagent/secrets/gmail_token.json`
+This extension can only be used in a manually provisioned configuration with an already authorized token. No setup flow is provided in the current product.
 
 ## Running
 

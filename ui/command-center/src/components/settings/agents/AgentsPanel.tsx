@@ -432,9 +432,22 @@ function renderListUnavailable(reason: string, colors: ReturnType<typeof useThem
   );
 }
 
+function workGoalStateLabel(state: string): string {
+  if (state.trim().toLowerCase() === 'review') return 'Pending review';
+  return deJargonDaemonText(state.replace(/_/g, ' '));
+}
+
 function WorkReviewBlock({ work }: { work: WorkReview }) {
   const { colors } = useTheme();
+  const openGoalDetail = useCommandCenter(s => s.openGoalDetail);
+  const openDecisionInbox = useCommandCenter(s => s.openDecisionInbox);
+  const [linkNote, setLinkNote] = useState<string | null>(null);
   const activity = work.activity;
+
+  const openDecisionReview = () => {
+    setLinkNote(null);
+    if (!openDecisionInbox()) setLinkNote('Decision Review is on Home, and no workspace holds Home.');
+  };
 
   return (
     <div>
@@ -450,6 +463,27 @@ function WorkReviewBlock({ work }: { work: WorkReview }) {
                     <span style={{ color: colors.textDim, fontFamily: font.mono, marginRight: space.md }}>{item.ts}</span>
                     <strong>{deJargonDaemonText(item.title)}</strong>
                     {item.detail && <span style={{ color: colors.textMuted }}> — {deJargonDaemonText(item.detail)}</span>}
+                    {item.ref_kind === 'goal' && item.ref_id?.trim() && item.goal_project_id?.trim() && (
+                      <Button
+                        size="small"
+                        variant="bare"
+                        colors={colors}
+                        data-testid={`work-activity-goal-${item.id}`}
+                        onClick={() => openGoalDetail(item.goal_project_id!, item.ref_id!)}
+                        style={{ '--pa-btn-fg': colors.accentText, fontFamily: font.body } as CSSProperties}
+                      >Open goal</Button>
+                    )}
+                    {item.ref_kind === 'decision' && item.ref_id?.trim() && (
+                      <Button
+                        size="small"
+                        variant="bare"
+                        colors={colors}
+                        data-testid={`work-activity-decision-${item.id}`}
+                        title="Opens Decision Review; the activity reference does not select an individual decision."
+                        onClick={openDecisionReview}
+                        style={{ '--pa-btn-fg': colors.accentText, fontFamily: font.body } as CSSProperties}
+                      >Open Decision Review</Button>
+                    )}
                   </div>
                 ))}
                 {activity.truncated && (
@@ -465,7 +499,17 @@ function WorkReviewBlock({ work }: { work: WorkReview }) {
           return (
             <div key={goal.id} style={{ fontSize: textSize.caption, marginBottom: space.md }}>
               <div style={{ color: colors.text, fontWeight: 500 }}>{goal.title}</div>
-              <div style={{ color: colors.textDim }}>{goal.state} · {goal.updated_at}</div>
+              <div style={{ color: colors.textDim }}>{workGoalStateLabel(goal.state)} · {goal.updated_at}</div>
+              {goal.project_id.trim() && goal.id.trim() && (
+                <Button
+                  size="small"
+                  variant="bare"
+                  colors={colors}
+                  data-testid={`work-goal-open-${goal.id}`}
+                  onClick={() => openGoalDetail(goal.project_id, goal.id)}
+                  style={{ '--pa-btn-fg': colors.accentText, fontFamily: font.body } as CSSProperties}
+                >Open goal</Button>
+              )}
               {reviews.status === 'unavailable'
                 ? renderListUnavailable(reviews.reason, colors)
                 : reviews.items.length > 0 && (
@@ -486,6 +530,8 @@ function WorkReviewBlock({ work }: { work: WorkReview }) {
           );
         })}
       </WorkSection>
+
+      {linkNote && <div role="status" style={{ fontSize: textSize.micro, color: colors.textMuted }}>{linkNote}</div>}
 
       <WorkSection title="Spend">
         {renderGenericSection(work.spend, colors, EMPTY_SPEND_NOTE, item => (
@@ -823,8 +869,12 @@ export function AgentsPanel({ goto }: PanelProps) {
   const [selection, setSelection] = useState<{ id: string; kind: AgentDetail['kind'] } | null>(null);
   const selectedId = selection?.id;
   const selectedKind = selection?.kind;
-  const ambiguous = !!selectedId && !!roster?.workers.some(w => w.id === selectedId)
-    && roster.dispatch_roster.some(p => p.key === selectedId);
+  // Gmail mailbox triage is a legacy background capability, not a supported
+  // browser-reading workflow. Keep its runtime state out of the user roster.
+  const visibleWorkers = roster?.workers.filter(worker => worker.id !== 'concierge') ?? [];
+  const visibleDispatchRoster = roster?.dispatch_roster.filter(person => person.key !== 'concierge') ?? [];
+  const ambiguous = !!selectedId && !!roster && visibleWorkers.some(w => w.id === selectedId)
+    && visibleDispatchRoster.some(p => p.key === selectedId);
   const [detail, setDetail] = useState<AgentDetail | null>(null);
   const [detailError, setDetailError] = useState<{ id: string; kind: AgentDetail['kind']; message: string } | null>(null);
   const [unknownFocus, setUnknownFocus] = useState<string | null>(null);
@@ -872,7 +922,9 @@ export function AgentsPanel({ goto }: PanelProps) {
         setNow(Date.now());
         setError(null);
         setRecentActivity({});
-        if (r?.recent_activity === undefined) loadLegacyRecentActivity(workers, generation);
+        if (r?.recent_activity === undefined) {
+          loadLegacyRecentActivity(workers.filter(worker => worker.id !== 'concierge'), generation);
+        }
       })
       .catch(err => {
         if (generation === rosterGeneration.current) setError(`Could not load the agents roster — ${err instanceof Error ? err.message : 'the daemon did not answer'}.`);
@@ -899,8 +951,8 @@ export function AgentsPanel({ goto }: PanelProps) {
       return;
     }
     const known =
-      roster.workers.some(w => w.id === id) ||
-      roster.dispatch_roster.some(p => p.key === id);
+      visibleWorkers.some(w => w.id === id) ||
+      visibleDispatchRoster.some(p => p.key === id);
     if (!known) {
       setUnknownFocus(id);
       setSelection(null);
@@ -909,7 +961,7 @@ export function AgentsPanel({ goto }: PanelProps) {
     }
     setUnknownFocus(null);
     setFocusedPipeline(null);
-    setSelection({ id, kind: roster.workers.some(w => w.id === id) ? 'worker' : 'dispatch_persona' });
+    setSelection({ id, kind: visibleWorkers.some(w => w.id === id) ? 'worker' : 'dispatch_persona' });
   }, [pendingAgentFocus, roster, clearPendingAgentFocus]);
 
   const readDetail = useCallback(async () => {
@@ -955,7 +1007,7 @@ export function AgentsPanel({ goto }: PanelProps) {
     // The scheduled Steward and its dispatch profile use different IDs.
     const backgroundId = selectedId === 'steward' ? 'git_steward' : selectedId;
     const hasBackgroundWorker = detail.kind === 'dispatch_persona' && detail.engine === 'pending'
-      && roster.workers.some(worker => worker.id === backgroundId);
+      && visibleWorkers.some(worker => worker.id === backgroundId);
     const updateDetail = (next: AgentDetail) => {
       setDetail(current => current && detailId(current) === selectedId && current.kind === selectedKind ? next : current);
     };
@@ -1040,7 +1092,7 @@ export function AgentsPanel({ goto }: PanelProps) {
         sub="They run on their own — you don't send them a goal. Switched-off agents stay listed so you can turn them on."
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
-          {roster.workers.filter(worker => matches(worker.display_name ?? worker.id)).map(worker => (
+          {visibleWorkers.filter(worker => matches(worker.display_name ?? worker.id)).map(worker => (
             <WorkerRow
               key={worker.id}
               worker={worker}
@@ -1049,7 +1101,7 @@ export function AgentsPanel({ goto }: PanelProps) {
               now={now}
             />
           ))}
-          {roster.workers.length === 0 && (
+          {visibleWorkers.length === 0 && (
             <div style={{ fontSize: textSize.caption, color: colors.textDim }}>No background workers visible.</div>
           )}
         </div>

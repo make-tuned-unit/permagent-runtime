@@ -2350,21 +2350,10 @@ export const api = {
     apiFetch<{ config: { wizard_complete?: unknown } }>('/config/startup', signal ? { signal } : undefined),
 
   /** Read-only connection status per integration (`gmail`, `slack`). Reports
-   *  whether a token is stored — never the token. The daemon's Gmail connect
-   *  flow is CLI-only today (`permagent integrations connect gmail`); the app
-   *  only shows the precondition, it does not drive the OAuth dance. */
+   *  whether a token is stored — never the token. Gmail status remains available
+   *  for legacy cleanup and diagnostics; this UI does not offer Gmail setup. */
   getIntegrations: () =>
     apiFetch<Array<{ provider: string; connected: boolean; token_present: boolean }>>('/integrations'),
-
-  /** Start the Gmail OAuth flow: exchanges a Google OAuth client id/secret for
-   *  the URL to open in a browser. The daemon runs a short-lived local
-   *  callback listener (port 8095) that completes the exchange when the user
-   *  finishes consenting — this call only mints the URL. */
-  gmailConnect: (clientId: string, clientSecret: string) =>
-    apiFetch<{ auth_url: string; callback_port: number }>('/integrations/gmail/connect', {
-      method: 'POST',
-      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
-    }),
 
   /** Forget the stored Gmail token. */
   gmailDisconnect: () =>
