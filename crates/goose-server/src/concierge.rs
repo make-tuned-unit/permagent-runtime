@@ -323,7 +323,7 @@ async fn local_draft(msg: &InboxMessage) -> Option<String> {
 
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
-const GMAIL_RECONNECT: &str = "gmail returned 401 Unauthorized; reconnect Gmail in Settings";
+const GMAIL_ACCESS_EXPIRED: &str = "Gmail returned 401 Unauthorized. Open Gmail in the Command Center browser and ask the agent to read the visible message.";
 
 #[derive(Default)]
 struct GmailSession {
@@ -346,7 +346,7 @@ impl GmailSession {
             return Ok(None);
         };
         let Some(access_token) = access_token_from_token_json(stored) else {
-            return Err(GMAIL_RECONNECT.into());
+            return Err(GMAIL_ACCESS_EXPIRED.into());
         };
         let reader = self.reader.get_or_insert_with(|| GmailReader {
             access_token,
@@ -419,7 +419,7 @@ impl GmailReader {
         use reqwest::StatusCode;
 
         if self.reconnect {
-            return Err(GMAIL_RECONNECT.into());
+            return Err(GMAIL_ACCESS_EXPIRED.into());
         }
         match self.fetch_unread(client, api, max, filed_message_ids).await {
             Ok(messages) => return Ok(messages),
@@ -431,7 +431,7 @@ impl GmailReader {
             Ok(token) => token,
             Err(RefreshFailure::Reconnect) => {
                 self.reconnect = true;
-                return Err(GMAIL_RECONNECT.into());
+                return Err(GMAIL_ACCESS_EXPIRED.into());
             }
             Err(RefreshFailure::Temporary(error)) => return Err(error),
         };
@@ -441,7 +441,7 @@ impl GmailReader {
             Ok(messages) => Ok(messages),
             Err(GmailReadError::Http(StatusCode::UNAUTHORIZED)) => {
                 self.reconnect = true;
-                Err(GMAIL_RECONNECT.into())
+                Err(GMAIL_ACCESS_EXPIRED.into())
             }
             Err(error) => Err(error.to_string()),
         }
@@ -967,7 +967,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revoked_gmail_grant_reports_reconnect_without_repeat_requests() {
+    async fn revoked_gmail_grant_points_to_browser_reading_without_repeat_requests() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1006,7 +1006,7 @@ mod tests {
                     &VecDeque::new(),
                 )
                 .await;
-            assert!(matches!(error, Err(message) if message == GMAIL_RECONNECT));
+            assert!(matches!(error, Err(message) if message == GMAIL_ACCESS_EXPIRED && message.contains("Command Center browser")));
         }
         server.verify().await;
     }
