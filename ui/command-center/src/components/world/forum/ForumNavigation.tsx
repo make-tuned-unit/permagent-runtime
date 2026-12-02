@@ -58,7 +58,7 @@ export function ForumNavigation({ district, focusAgent }: { district: ForumDistr
     // A person is a close portrait, not a vista: the wide vista field would
     // put them at the far end of a 55-degree horizontal frame.
     setField(camera, FORUM_BASE_FOV);
-    const frame = agentFocusCamera([person.x, person.y, person.z], person.heading, 3.5, 1.2);
+    const frame = agentFocusCamera([person.x, person.y, person.z], person.heading, 3.5, 1.2, Math.sqrt(74));
     camera.position.set(...frame.position);
     controls.current?.target.set(...frame.target);
     controls.current?.update();

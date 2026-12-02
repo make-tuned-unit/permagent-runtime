@@ -116,3 +116,13 @@ it('travels to the selected agent from the front at the agent’s current headin
   scene.camera.position.toArray().forEach((value: number, i: number) => expect(value).toBeCloseTo(frame.position[i]));
   scene.controls.target.toArray().forEach((value: number, i: number) => expect(value).toBeCloseTo(frame.target[i]));
 });
+it.each([
+  ['no selected agent', null],
+  ['an unknown selected agent', { id: 'missing-agent', revision: 1 }],
+] as const)('keeps generic framing in an ordinary district with %s', (_label, focusAgent) => {
+  const district = DISTRICTS.find(item => item.id === 'build')!;
+  render(false, true, { district, focusAgent });
+  const [x, y, z] = district.position;
+  expect(scene.camera.position.toArray()).toEqual([x + 2.9, y + 2.05, z + 4.1]);
+  expect(scene.controls.target.toArray()).toEqual([x, y + 1, z]);
+});

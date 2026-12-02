@@ -89,14 +89,16 @@ export function HabitatNavigation({district,focusAgent,overview,overviewRevision
     if(!changed&&!finishTravel&&(!overview||manuallyFramed.current||previous.aspect===aspect))return;
     previousView.current={district,focusAgent,overview,overviewRevision,conversation,aspect};
     if(changed)manuallyFramed.current=false;
-    const p=focusAgent&&getForumMotion(focusAgent.id),at=p?[p.x,p.y,p.z]:district.position,arrival=district.id==='commons'&&!p;
+    const p=focusAgent&&getForumMotion(focusAgent.id),at:Point3=p?[p.x,p.y,p.z]:district.position,arrival=district.id==='commons'&&!p;
     // Approach the archive through its central bay. The generic side view puts
     // its near column directly between the camera and the furnished room.
     const archive=district.id==='gallery'&&!p;
     const framing=habitatOverviewCamera(aspect);
     const focusFrame=p?agentFocusCamera(at,p.heading,2.05,1.0):null;
-    const to=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.position:overview?framing.position:arrival?HABITAT_ARRIVAL.position:archive?[-10,5.7,-12.5]:focusFrame!.position) as Point3);
-    const lookTo=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.target:overview?framing.target:arrival?HABITAT_ARRIVAL.target:archive?[-10,4.65,-20.7]:focusFrame!.target) as Point3);
+    const genericPosition:Point3=focusFrame?.position??[at[0]+2.9,at[1]+2.05,at[2]+4.1];
+    const genericTarget:Point3=focusFrame?.target??[at[0],at[1]+1.0,at[2]];
+    const to=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.position:overview?framing.position:arrival?HABITAT_ARRIVAL.position:archive?[-10,5.7,-12.5]:genericPosition) as Point3);
+    const lookTo=new Vector3(...(conversation?TABLE_CONVERSATION_CAMERA.target:overview?framing.target:arrival?HABITAT_ARRIVAL.target:archive?[-10,4.65,-20.7]:genericTarget) as Point3);
     const fovTo=conversation?TABLE_CONVERSATION_CAMERA.fov:overview?framing.fov:arrival?HABITAT_ARRIVAL.fov:58;
     if(initialized.current&&!reducedMotion&&!keyboardInput.current){
       // A ResizeObserver update refits the destination of the same command.

@@ -35,13 +35,13 @@ it('finds the sovereign at its current walking position again on a repeated requ
   const m = ensureForumMotion('henry', { x: 0, y: 0, z: 0 });
   Object.assign(m, { x: 5, y: 0, z: 3, heading: Math.PI / 2 });
   act(() => root.render(<ForumNavigation district={DISTRICTS[0]} focusAgent={{ id: 'henry', revision: 1 }} />));
-  const first = agentFocusCamera([5, 0, 3], Math.PI / 2, 3.5, 1.2);
+  const first = agentFocusCamera([5, 0, 3], Math.PI / 2, 3.5, 1.2, Math.sqrt(74));
   expect(scene.camera.position.set).toHaveBeenLastCalledWith(...first.position);
   expect(scene.controls.target.set).toHaveBeenLastCalledWith(...first.target);
   Object.assign(live, { x: -99, y: 0, z: -99 });
   Object.assign(m, { x: -2, y: 4.32, z: 8, heading: -Math.PI / 2 });
   act(() => root.render(<ForumNavigation district={DISTRICTS[0]} focusAgent={{ id: 'henry', revision: 2 }} />));
-  const second = agentFocusCamera([-2, 4.32, 8], -Math.PI / 2, 3.5, 1.2);
+  const second = agentFocusCamera([-2, 4.32, 8], -Math.PI / 2, 3.5, 1.2, Math.sqrt(74));
   expect(scene.camera.position.set).toHaveBeenLastCalledWith(...second.position);
   expect(scene.controls.target.set).toHaveBeenLastCalledWith(...second.target);
   act(() => root.unmount());
@@ -71,6 +71,6 @@ it('drops back to the narrow lens to find a person, so a portrait is not shot on
   Object.assign(person, { x: 4, y: 0, z: -6, heading: 0 });
   act(() => root.render(<ForumNavigation district={DISTRICTS[0]} focusAgent={{ id: 'librarian', revision: 1 }} />));
   expect(scene.camera.fov).toBe(FORUM_BASE_FOV);
-  expect(scene.camera.position.set).toHaveBeenLastCalledWith(...agentFocusCamera([4, 0, -6], 0, 3.5, 1.2).position);
+  expect(scene.camera.position.set).toHaveBeenLastCalledWith(...agentFocusCamera([4, 0, -6], 0, 3.5, 1.2, Math.sqrt(74)).position);
   act(() => root.unmount());
 });
