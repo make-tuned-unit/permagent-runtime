@@ -10,9 +10,11 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import zlib
+import socket
 
 
 HERE = Path(__file__).resolve().parent
@@ -93,6 +95,7 @@ class CalendarMFluxAdapterTests(unittest.TestCase):
         cls.adapter_thread = threading.Thread(target=cls.adapter_server.serve_forever, daemon=True)
         cls.adapter_thread.start()
         cls.base = f"http://127.0.0.1:{cls.adapter_server.server_port}"
+        cls.adapter_server.inbound_idle_timeout = 0.25
         os.environ["MFLUX_ADAPTER_UPSTREAM_URL"] = f"http://127.0.0.1:{cls.upstream.server_port}"
 
     @classmethod
@@ -120,8 +123,10 @@ class CalendarMFluxAdapterTests(unittest.TestCase):
                 return error.code, error.headers, error.read()
 
     def post(self, path, body):
-        request = Request(self.base + path, data=json.dumps(body).encode(),
-                          headers={"Content-Type": "application/json"}, method="POST")
+        return self.post_bytes(path, json.dumps(body).encode(), {"Content-Type": "application/json"})
+
+    def post_bytes(self, path, body: bytes, headers: dict[str, str]):
+        request = Request(self.base + path, data=body, headers=headers, method="POST")
         try:
             with urlopen(request, timeout=15) as response:
                 return response.status, response.headers, response.read()
@@ -200,6 +205,59 @@ class CalendarMFluxAdapterTests(unittest.TestCase):
     def test_refuses_non_loopback_upstream(self):
         with self.assertRaises(adapter.AdapterError):
             adapter._parse_loopback_http_url("http://example.com:8420")
+
+    def test_rejects_simple_text_post_without_upstream_work(self):
+        status, _headers, body = self.post_bytes(
+            "/v1/images/generate",
+            b'{"prompt":"no simple request","width":1080,"height":1350}',
+            {"Content-Type": "text/plain"},
+        )
+        self.assertEqual(status, 415)
+        self.assertIn(b"application/json", body)
+        self.assertEqual(FixtureUpstream.calls, [])
+
+    def test_rejects_foreign_browser_origin(self):
+        status, _headers, body = self.post_bytes(
+            "/v1/images/generate",
+            b'{"prompt":"no foreign origin","width":1080,"height":1350}',
+            {"Content-Type": "application/json", "Origin": "http://evil.example"},
+        )
+        self.assertEqual(status, 403)
+        self.assertIn(b"Origin", body)
+        self.assertEqual(FixtureUpstream.calls, [])
+
+    def test_rejects_host_header_rebinding(self):
+        status, _headers, body = self.post_bytes(
+            "/v1/images/generate",
+            b'{"prompt":"no mismatched host","width":1080,"height":1350}',
+            {"Content-Type": "application/json", "Host": "127.0.0.1:1"},
+        )
+        self.assertEqual(status, 421)
+        self.assertIn(b"Host", body)
+        self.assertEqual(FixtureUpstream.calls, [])
+
+    def test_operator_can_select_an_installed_compatible_model_and_version(self):
+        FixtureUpstream.version = "0.9.2"
+        FixtureUpstream.model_name = "flux-schnell"
+        with patch.dict(os.environ, {
+            "MFLUX_ADAPTER_EXPECTED_VERSION": "0.9.2",
+            "MFLUX_ADAPTER_MODEL": "flux-schnell",
+        }):
+            status, _headers, body = self.get("/health")
+            self.assertEqual(status, 200, body)
+            status, _headers, image = self.post("/v1/images/generate", {
+                "prompt": "Synthetic fixture image", "width": 1080, "height": 1350,
+                "model": "http-client-cannot-override-this",
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(adapter._png_size(image), (1080, 1350))
+        self.assertEqual(FixtureUpstream.calls[-1]["model"], "flux-schnell")
+
+    def test_idle_inbound_request_is_closed(self):
+        with socket.create_connection(self.adapter_server.server_address, timeout=2) as client:
+            client.settimeout(2)
+            client.sendall(b"GET /health HTTP/1.1\r\n")
+            self.assertEqual(client.recv(1), b"")
 
 
 if __name__ == "__main__":

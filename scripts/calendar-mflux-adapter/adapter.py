@@ -15,6 +15,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -34,6 +35,9 @@ UPSTREAM_TIMEOUT_SECONDS = 108
 SIPS_TIMEOUT_SECONDS = 15
 PINNED_MFLUXIBLE_VERSION = "0.9.3"
 PINNED_MODEL_NAME = "z-image-turbo"
+VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+\Z")
+MODEL_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+INBOUND_IDLE_TIMEOUT_SECONDS = 5
 # These are the fixed native Calendar still dimensions. Keep this list aligned
 # with crates/goose/src/grow_media/still.rs::dimensions_for.
 CALENDAR_DIMENSIONS = frozenset({
@@ -70,6 +74,16 @@ def _parse_loopback_http_url(raw: str) -> tuple[str, int]:
         return address.compressed, port
     except (ValueError, TypeError) as exc:
         raise AdapterError("upstream must be an http URL with a numeric loopback address") from exc
+
+
+def _expected_upstream() -> tuple[str, str]:
+    model = os.environ.get("MFLUX_ADAPTER_MODEL", PINNED_MODEL_NAME)
+    version = os.environ.get("MFLUX_ADAPTER_EXPECTED_VERSION", PINNED_MFLUXIBLE_VERSION)
+    if not MODEL_PATTERN.fullmatch(model):
+        raise AdapterError("MFLUX_ADAPTER_MODEL must be a lowercase model key")
+    if not VERSION_PATTERN.fullmatch(version):
+        raise AdapterError("MFLUX_ADAPTER_EXPECTED_VERSION must be a semantic version")
+    return model, version
 
 
 def _http_request(method: str, path: str, body: bytes | None = None,
@@ -134,10 +148,11 @@ def _health() -> tuple[str, dict]:
         raise AdapterError("upstream health was not JSON") from exc
     model = health.get("model")
     name = model.get("name") if isinstance(model, dict) else None
-    if health.get("version") != PINNED_MFLUXIBLE_VERSION:
-        raise AdapterError(f"upstream must be mfluxible {PINNED_MFLUXIBLE_VERSION}")
-    if health.get("model_loaded") is not True or name != PINNED_MODEL_NAME:
-        raise AdapterError(f"upstream must have {PINNED_MODEL_NAME} loaded")
+    expected_model, expected_version = _expected_upstream()
+    if health.get("version") != expected_version:
+        raise AdapterError(f"upstream must be mfluxible {expected_version}")
+    if health.get("model_loaded") is not True or name != expected_model:
+        raise AdapterError(f"upstream must have {expected_model} loaded")
     return name, health
 
 
@@ -255,7 +270,20 @@ class AdapterHandler(BaseHTTPRequestHandler):
         print(f"Calendar MFlux adapter: HTTP {status}: {message}", file=sys.stderr, flush=True)
         self._reply(status, "application/json", json.dumps({"error": message}).encode())
 
+    def _check_local_request(self) -> bool:
+        expected_host = f"127.0.0.1:{self.server.server_port}"
+        if self.headers.get("Host") != expected_host:
+            self._error(421, "request Host must match the numeric loopback listener")
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != f"http://{expected_host}":
+            self._error(403, "browser Origin is not allowed")
+            return False
+        return True
+
     def do_GET(self):
+        if not self._check_local_request():
+            return
         if self.path != "/health":
             self._error(404, "not found")
             return
@@ -269,8 +297,13 @@ class AdapterHandler(BaseHTTPRequestHandler):
         }).encode())
 
     def do_POST(self):
+        if not self._check_local_request():
+            return
         if self.path != "/v1/images/generate":
             self._error(404, "not found")
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._error(415, "Content-Type must be application/json")
             return
         if not _generation_lock.acquire(blocking=False):
             self._error(429, "another image generation is in progress")
@@ -316,6 +349,16 @@ class AdapterHandler(BaseHTTPRequestHandler):
 class LoopbackServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    inbound_idle_timeout = INBOUND_IDLE_TIMEOUT_SECONDS
+
+    def get_request(self):
+        request, address = super().get_request()
+        request.settimeout(self.inbound_idle_timeout)
+        return request, address
+
+    def handle_error(self, _request, _client_address):
+        # Slow or abandoned local requests are closed without exposing a traceback.
+        pass
 
 
 def main() -> None:
@@ -323,6 +366,7 @@ def main() -> None:
         raise SystemExit("This adapter requires macOS /usr/bin/sips")
     _parse_loopback_http_url(os.environ.get(
         "MFLUX_ADAPTER_UPSTREAM_URL", "http://127.0.0.1:8420"))
+    _expected_upstream()
     try:
         port = int(os.environ.get("MFLUX_ADAPTER_PORT", "7861"))
     except ValueError as exc:

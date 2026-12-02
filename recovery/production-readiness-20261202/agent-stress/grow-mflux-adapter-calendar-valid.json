@@ -1,5 +1,5 @@
 {
-  "captured_at_utc": "2026-12-02T23:15:02.608813+00:00",
+  "captured_at_utc": "2026-12-02T23:22:08.543433+00:00",
   "fixture": "synthetic Calendar social_post, isolated daemon root, loopback mfluxible-shaped upstream",
   "mode": "valid",
   "launcher_sha256": "861f6bfdc997a43e00358882f69656c41da3c47638faf03a54f011c471318d57",
@@ -9,13 +9,13 @@
   "run_dir": "removed after receipt",
   "network": {
     "sandbox": "daemon and adapter are loopback-only; adapter can reach only the mock upstream",
-    "sidecar": "http://127.0.0.1:54499"
+    "sidecar": "http://127.0.0.1:55662"
   },
   "fixture_png_bytes": 1079350,
   "through_first_party_adapter": true,
-  "upstream_fixture": "http://127.0.0.1:54500",
-  "project_id": "01a2390a-4227-7990-a148-57178a9dc7bd",
-  "card_id": "01a2390a-422a-7ba0-ad6b-d117b4fd07ff",
+  "upstream_fixture": "http://127.0.0.1:55663",
+  "project_id": "01a23910-c213-7e91-85cd-9b18fc98c8c8",
+  "card_id": "01a23910-c217-7102-a0af-83304574d0cd",
   "created_metadata": {
     "format": "text",
     "channel": "linkedin",
@@ -46,7 +46,7 @@
     "bytes": 4375748,
     "png_signature": true,
     "sha256": "4cc96fcc64df4eb284b9ceedccaa57e70c1ed363a4187fa2fb8f357985ecf008",
-    "path": "/api/projects/01a2390a-4227-7990-a148-57178a9dc7bd/cards/01a2390a-422a-7ba0-ad6b-d117b4fd07ff/media/still.png"
+    "path": "/api/projects/01a23910-c213-7e91-85cd-9b18fc98c8c8/cards/01a23910-c217-7102-a0af-83304574d0cd/media/still.png"
   },
   "png_dimensions": [
     1080,

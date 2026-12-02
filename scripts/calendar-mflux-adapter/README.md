@@ -25,6 +25,14 @@ chosen a disk location and model. They are not part of the Permagent install.
 The bridge checks `/health` for that exact server version and model alias; it
 rejects other versions or model choices.
 
+These defaults are the documented recommendation. An operator with a different
+already-installed `mfluxible` release that has the same checked API shape can
+set `MFLUX_ADAPTER_EXPECTED_VERSION` and `MFLUX_ADAPTER_MODEL` in the adapter's
+environment. The model key must be lowercase alphanumeric/hyphen and is never
+accepted from an HTTP request. This retains an operator's compatible local
+server/model while preventing browser callers from selecting arbitrary GPU
+work.
+
 `z-image-turbo` is the pinned initial model choice. Upstream lists q4 weights at
 about 5.9 GB resident and a 33 GB fp32 transformer download, plus a separate
 quantized cache. Do not start provisioning on a machine without enough free
@@ -92,11 +100,18 @@ MFLUX_ADAPTER_PORT=7861 \
 python3 scripts/calendar-mflux-adapter/adapter.py
 ```
 
+For another reviewed compatible version/model, add values such as
+`MFLUX_ADAPTER_EXPECTED_VERSION=0.9.2 MFLUX_ADAPTER_MODEL=flux-schnell` to the
+environment.
+
 It binds only `127.0.0.1`; there is no host/bind-address option. Configure the
 candidate daemon's existing `mflux_url` setting to
 `http://127.0.0.1:7861`. If the service is unavailable, not loaded, times out,
 returns an invalid image, or has incompatible output dimensions, the daemon's
-existing compose fallback remains responsible for the card.
+existing compose fallback remains responsible for the card. Generation POSTs
+must use `application/json` and the exact numeric loopback Host. Browser
+requests with a foreign Origin are rejected; the daemon's server-side call
+does not send Origin. Idle inbound connections are closed after five seconds.
 
 ## Tests
 
