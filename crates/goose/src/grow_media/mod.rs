@@ -394,6 +394,111 @@ pub async fn retry_publish(
     attempt_publish(pool, &project, &card, card_id, project_id).await
 }
 
+/// Refresh a card's durable Postiz receipt on explicit user request. This is
+/// a bounded, read-only `GET /posts` lookup by the stored Postiz id; it never
+/// creates or retries a post.
+pub async fn refresh_publish_receipt(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    card_id: &str,
+) -> Result<Card, String> {
+    let card = cards::get_card(pool, card_id)
+        .await?
+        .ok_or_else(|| format!("Card '{card_id}' not found"))?;
+    if card.project_id != project_id {
+        return Err("Card does not belong to this project".into());
+    }
+    if card.card_type != "social_post" {
+        return Err("receipt refresh is only valid for social_post cards".into());
+    }
+    let post_id = card
+        .metadata_json
+        .get(cards::POST_PUBLISHER_POST_ID_KEY)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "This card has no Postiz receipt to refresh".to_string())?;
+    let scheduled_for = card
+        .metadata_json
+        .get(cards::POST_SCHEDULED_FOR_KEY)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "This card has no scheduled time for a Postiz status lookup".to_string())?;
+    let scheduled_for = chrono::DateTime::parse_from_rfc3339(scheduled_for)
+        .map_err(|_| {
+            "This card's scheduled time is invalid; edit it before refreshing".to_string()
+        })?
+        .with_timezone(&chrono::Utc);
+    let checked_at = chrono::Utc::now().to_rfc3339();
+    let result = async {
+        let client = postiz::PostizClient::from_user_secrets().ok_or_else(|| {
+            "Postiz is not connected. Save its API key and server URL in Grow first.".to_string()
+        })?;
+        // Postiz lists by publishDate. Keep the request bounded to the stored
+        // schedule day plus one day on each side (timezone/provider rounding).
+        let start = (scheduled_for - chrono::Duration::days(1)).to_rfc3339();
+        let end = (scheduled_for + chrono::Duration::days(2)).to_rfc3339();
+        let posts = client.list_posts(&start, &end).await?;
+        Ok::<_, String>(posts.into_iter().find(|p| p.id == post_id))
+    }
+    .await;
+
+    let patch = match result {
+        Ok(Some(remote)) => {
+            let normalized = remote.state.to_ascii_uppercase();
+            let mut patch = serde_json::json!({
+                "publisherState": remote.state,
+                "publisherError": remote.error,
+                "publisherPublishDate": remote.publish_date,
+                "publisherReleaseUrl": remote.release_url,
+                "publisherLastCheckedAt": checked_at,
+                "publisherRefreshError": serde_json::Value::Null,
+            });
+            // Keep the calendar's schedule state in sync only for definitive
+            // provider outcomes. ERROR remains a receipt state: the retry
+            // action would create a second Postiz post, so don't expose it as
+            // the local publish_failed/retry state.
+            if local_status_for_postiz_state(&normalized) == Some("posted") {
+                patch.as_object_mut().expect("literal").insert(
+                    cards::POST_STATUS_KEY.to_string(),
+                    serde_json::json!("posted"),
+                );
+            } else if local_status_for_postiz_state(&normalized) == Some("scheduled") {
+                patch.as_object_mut().expect("literal").insert(
+                    cards::POST_STATUS_KEY.to_string(),
+                    serde_json::json!("scheduled"),
+                );
+            }
+            patch
+        }
+        Ok(None) => serde_json::json!({
+            "publisherState": "not_found",
+            "publisherError": serde_json::Value::Null,
+            "publisherLastCheckedAt": checked_at,
+            "publisherRefreshError": "Postiz did not return this receipt in the scheduled date range. The calendar entry was left unchanged.",
+        }),
+        Err(error) => serde_json::json!({
+            "publisherLastCheckedAt": checked_at,
+            "publisherRefreshError": error,
+        }),
+    };
+    let updated = cards::merge_card_metadata(pool, card_id, patch, true)
+        .await?
+        .ok_or_else(|| "card vanished during Postiz receipt refresh".to_string())?;
+    events::emit(events::project_changed(project_id, "grow_media"));
+    Ok(updated)
+}
+
+/// Only states that unambiguously say whether a post remains queued or has
+/// published update the local schedule status. Provider errors are retained
+/// in the receipt and never mapped to `publish_failed`, whose retry action
+/// creates a new provider post.
+fn local_status_for_postiz_state(state: &str) -> Option<&'static str> {
+    match state {
+        "PUBLISHED" => Some("posted"),
+        "QUEUE" => Some("scheduled"),
+        _ => None,
+    }
+}
+
 /// Hand the post to the publisher and write the result onto the card either
 /// way — shared by [`approve_post`] and [`retry_publish`], the two states a
 /// publish attempt may legally start from.
@@ -778,6 +883,48 @@ mod tests {
         assert_eq!(patch[cards::POST_STATUS_KEY], "scheduled");
         assert_eq!(patch[cards::POST_PUBLISHER_POST_ID_KEY], "post-1");
         assert_eq!(patch[cards::POST_PUBLISHER_INTEGRATION_KEY], "int-1");
+    }
+
+    #[test]
+    fn postiz_receipt_state_maps_only_safe_calendar_statuses() {
+        assert_eq!(local_status_for_postiz_state("PUBLISHED"), Some("posted"));
+        assert_eq!(local_status_for_postiz_state("QUEUE"), Some("scheduled"));
+        assert_eq!(local_status_for_postiz_state("ERROR"), None);
+        assert_eq!(local_status_for_postiz_state("DRAFT"), None);
+        assert_eq!(local_status_for_postiz_state("unknown"), None);
+    }
+
+    #[tokio::test]
+    async fn still_generation_failure_is_saved_on_the_card_for_calendar_attention() {
+        let pool = pool().await;
+        let project = projects::create_project(
+            &pool,
+            CreateProject {
+                name: "Example App".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let card = social_post_card(
+            &pool,
+            &project.id,
+            serde_json::json!({ "postStatus": "draft", "mediaStatus": "generating" }),
+        )
+        .await;
+
+        mark_failed(&pool, &card.id, "local still composer failed")
+            .await
+            .unwrap();
+        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(
+            updated.metadata_json[cards::POST_MEDIA_STATUS_KEY],
+            "failed"
+        );
+        assert_eq!(
+            updated.metadata_json[cards::POST_MEDIA_ERROR_KEY],
+            "local still composer failed"
+        );
     }
 
     #[test]

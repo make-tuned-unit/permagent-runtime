@@ -244,6 +244,7 @@ function CalendarPostRow({
   const [status, setStatus] = useState<PostStatus>(meta.status);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState(media.mediaFeedback);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (editing) return;
@@ -291,14 +292,17 @@ function CalendarPostRow({
 
   const approve = async () => {
     setBusy(true);
+    setActionError(null);
     try {
       const updated = await apiFetch<{ metadataJson?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(post.id)}/approve`, {
         method: 'POST',
       });
       onReload();
       if (updated?.metadataJson?.postStatus === 'publish_failed') {
-        throw new Error(String(updated.metadataJson.lastPublishError || 'Publishing failed. Please retry.'));
+        setActionError(String(updated.metadataJson.lastPublishError || 'Publishing failed. Retry the post after checking its account connection.'));
       }
+    } catch (error) {
+      setActionError(`Couldn't approve this post: ${error instanceof Error ? error.message : String(error)}`);
     } finally { setBusy(false); }
   };
 
@@ -308,20 +312,25 @@ function CalendarPostRow({
    *  there is nothing to reconcile locally beyond refetching. */
   const retryPublish = async () => {
     setBusy(true);
+    setActionError(null);
     try {
       const updated = await apiFetch<{ metadataJson?: Record<string, unknown> }>(`/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(post.id)}/publish/retry`, {
         method: 'POST',
       });
       onReload();
       if (updated?.metadataJson?.postStatus === 'publish_failed') {
-        throw new Error(String(updated.metadataJson.lastPublishError || 'Publishing failed. Please retry.'));
+        setActionError(String(updated.metadataJson.lastPublishError || 'Publishing failed again. Check the account connection and retry.'));
       }
       return true;
+    } catch (error) {
+      setActionError(`Couldn't retry publishing: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     } finally { setBusy(false); }
   };
 
   const retryMedia = async () => {
     setBusy(true);
+    setActionError(null);
     try {
       await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(post.id)}/media/retry`, {
         method: 'POST',
@@ -330,8 +339,27 @@ function CalendarPostRow({
       });
       onReload();
       return true;
-    } catch { /* parent */ return false; }
+    } catch (error) {
+      setActionError(`Couldn't regenerate the still: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
     finally { setBusy(false); }
+  };
+
+  const refreshReceipt = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const updated = await apiFetch<{ metadataJson?: Record<string, unknown> }>(
+        `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(post.id)}/publish/refresh`,
+        { method: 'POST' },
+      );
+      onReload();
+      const receiptError = updated?.metadataJson?.publisherRefreshError;
+      if (typeof receiptError === 'string' && receiptError.trim()) setActionError(receiptError);
+    } catch (error) {
+      setActionError(`Couldn't refresh the Postiz receipt: ${error instanceof Error ? error.message : String(error)}`);
+    } finally { setBusy(false); }
   };
 
   const remove = async () => {
@@ -501,6 +529,49 @@ function CalendarPostRow({
           >Retry publish</Button>
         </div>
       )}
+      {meta.publisherPostId ? (
+        <div
+          data-testid="publisher-receipt"
+          style={{ marginTop: space.md, padding: `${space.sm}px ${space.md}px`, border: `1px solid ${colors.border}`, borderRadius: ROW_INNER_R, color: colors.textMuted, fontSize: textSize.micro }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md }}>
+            <span>
+              Postiz receipt · {meta.publisherState
+                ? meta.publisherState === 'not_found' ? 'Not found in the scheduled date range' : meta.publisherState
+                : 'Accepted; delivery not checked yet'}
+            </span>
+            <code>{meta.publisherPostId}</code>
+            {meta.publisherReleaseUrl && (
+              <a href={meta.publisherReleaseUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.cyan }}>Open published post</a>
+            )}
+            {meta.publisherPublishDate && <AsOf asOf={meta.publisherPublishDate} prefix="Provider time" />}
+            {meta.publisherLastCheckedAt && <AsOf asOf={meta.publisherLastCheckedAt} prefix="Checked" />}
+            <Button colors={colors} type="button" size="small" style={btn} disabled={busy} onClick={() => refreshReceipt()}>
+              Refresh status
+            </Button>
+          </div>
+          {meta.publisherError && (
+            <div role="status" style={{ marginTop: space.xs, color: colors.warning }}>
+              Postiz reports: {meta.publisherError}. Review the post in Postiz before submitting anything again.
+            </div>
+          )}
+          {meta.publisherRefreshError && <div role="alert" style={{ marginTop: space.xs, color: colors.warning }}>{meta.publisherRefreshError}</div>}
+          {meta.publisherState && meta.publisherState.toLowerCase() !== 'published' && meta.publisherState !== 'not_found' && (
+            <div style={{ marginTop: space.xs }}>Postiz has not confirmed publication. Refresh later to check again.</div>
+          )}
+        </div>
+      ) : status === 'scheduled' ? (
+        <div data-testid="calendar-only-receipt" role="note" style={{ marginTop: space.md, color: colors.textDim, fontSize: textSize.micro }}>
+          Calendar only · no Postiz receipt was saved for this post. It has not been confirmed as published.
+        </div>
+      ) : null}
+      {actionError && (
+        <div
+          role="alert"
+          data-testid="post-action-error"
+          style={{ fontSize: textSize.micro, color: colors.danger, marginTop: space.md }}
+        >{actionError}</div>
+      )}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginTop: space.lg, alignItems: 'center' }}>
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Schedule
@@ -522,7 +593,7 @@ function CalendarPostRow({
         </label>
         {status !== 'draft' && status !== 'publish_failed' && (
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
-          Status
+          Calendar status
           <Select
             size="regular"
             aria-label="Post status"

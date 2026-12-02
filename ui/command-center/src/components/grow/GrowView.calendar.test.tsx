@@ -23,7 +23,7 @@ vi.mock('../../lib/api', () => ({
 import { GrowView } from './GrowView';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
-import { filterByQueue, groupPostsByDay, queueBucket, queueCounts, type SocialCard } from './calendarPosts';
+import { filterByQueue, fromDatetimeLocalValue, groupPostsByDay, queueBucket, queueCounts, toDatetimeLocalValue, type SocialCard } from './calendarPosts';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -114,6 +114,14 @@ describe('groupPostsByDay', () => {
   });
 });
 
+describe('calendar local-time scheduling', () => {
+  it('round-trips the owner-entered wall time through the stored UTC instant', () => {
+    const instant = fromDatetimeLocalValue('2026-08-19T10:30');
+    expect(instant).toBe('2026-08-19T13:30:00.000Z');
+    expect(toDatetimeLocalValue(instant)).toBe('2026-08-19T10:30');
+  });
+});
+
 /**
  * UX_BENCHMARK_RESEARCH §9 (dagK 2026-09-25: Buffer's queue). `attention`
  * overrides the schedule status because a failed still needs a look
@@ -146,6 +154,24 @@ describe('queueBucket / queueCounts / filterByQueue', () => {
   // failed still, but the same bucket — either needs the user's eyes.
   it('puts a failed-publish card in attention too', () => {
     expect(queueBucket(publishFailed)).toBe('attention');
+  });
+
+  it('puts provider-reported failures and unresolved receipt lookups in attention', () => {
+    const providerFailed: SocialCard = {
+      id: '6', title: 'External failure', description: '',
+      metadataJson: { postStatus: 'scheduled', publisherState: 'ERROR', publisherError: 'channel token expired' },
+    };
+    const receiptMissing: SocialCard = {
+      id: '7', title: 'Missing receipt', description: '',
+      metadataJson: { postStatus: 'scheduled', publisherState: 'not_found' },
+    };
+    const receiptUnavailable: SocialCard = {
+      id: '8', title: 'Unavailable status', description: '',
+      metadataJson: { postStatus: 'scheduled', publisherRefreshError: 'Postiz timed out' },
+    };
+    expect(queueBucket(providerFailed)).toBe('attention');
+    expect(queueBucket(receiptMissing)).toBe('attention');
+    expect(queueBucket(receiptUnavailable)).toBe('attention');
   });
 
   it('counts every bucket', () => {
@@ -292,6 +318,69 @@ describe('Grow calendar lens', () => {
     )).toBe(true);
   });
 
+  it('shows an actionable row error when approval cannot reach the publisher', async () => {
+    const card = {
+      id: 'post-approve-fail', title: 'Offline draft', description: 'fixture copy',
+      metadataJson: {
+        postStatus: 'draft', scheduledFor: '2026-08-18T12:00:00.000Z', channel: 'ig',
+        mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
+      },
+    };
+    apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
+      if (url === '/api/projects/p1/cards/post-approve-fail/approve' && init?.method === 'POST') {
+        return Promise.reject(new Error('publisher fixture unavailable'));
+      }
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+
+    await renderGrow();
+    await openCalendar();
+    const approve = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.startsWith('Approve'))!;
+    await act(async () => { approve.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="post-action-error"]')?.textContent)
+      .toContain("Couldn't approve this post: publisher fixture unavailable");
+  });
+
+  it('surfaces the persisted Postiz failure returned by approval', async () => {
+    const draft = {
+      id: 'post-approve-rejected', title: 'Rejected fixture', description: 'fixture copy',
+      metadataJson: {
+        postStatus: 'draft', scheduledFor: '2026-08-18T12:00:00.000Z', channel: 'ig',
+        mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
+      },
+    };
+    const failed = {
+      ...draft,
+      metadataJson: {
+        ...draft.metadataJson, postStatus: 'publish_failed',
+        lastPublishError: 'Postiz returned HTTP 503',
+      },
+    };
+    let listed = draft;
+    apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([listed]);
+      if (url === '/api/projects/p1/cards/post-approve-rejected/approve' && init?.method === 'POST') {
+        listed = failed;
+        return Promise.resolve(failed);
+      }
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+
+    await renderGrow();
+    await openCalendar();
+    const approve = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.startsWith('Approve'))!;
+    await act(async () => { approve.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="post-action-error"]')?.textContent)
+      .toContain('Postiz returned HTTP 503');
+  });
+
   // Approve on a network the project hasn't connected still marks the post
   // scheduled, but nothing publishes. The card used to say READY + Approve.
   it('says Approve will not publish when the post\'s network is not connected', async () => {
@@ -399,6 +488,32 @@ describe('Grow calendar lens', () => {
     expect(container.textContent).toContain('Keep this body.');
   });
 
+  it('shows a row error when a still regeneration request fails', async () => {
+    const card = {
+      id: 'post-media-fail', title: 'Fixture post', description: 'copy stays',
+      metadataJson: {
+        postStatus: 'draft', mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
+      },
+    };
+    apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
+      if (url === '/api/projects/p1/cards/post-media-fail/media/retry' && init?.method === 'POST') {
+        return Promise.reject(new Error('local media worker unavailable'));
+      }
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+
+    await renderGrow();
+    await openCalendar();
+    const retry = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Regenerate still')!;
+    await act(async () => { retry.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="post-action-error"]')?.textContent)
+      .toContain("Couldn't regenerate the still: local media worker unavailable");
+  });
+
   it('filters the visible posts by the status tab, and counts every bucket', async () => {
     const cards = [
       { id: 'd1', title: 'A draft', description: '', metadataJson: { postStatus: 'draft' } },
@@ -490,5 +605,102 @@ describe('Grow calendar lens', () => {
     )).toBe(true);
     // Reload picked up the new, successful state — the error is gone.
     expect(container.querySelector('[data-testid="publish-error"]')).toBeNull();
+  });
+
+  it('shows an actionable row error when Retry publish cannot reach the publisher', async () => {
+    const card = {
+      id: 'post-retry-fail', title: 'Retry fixture', description: 'fixture body',
+      metadataJson: {
+        postStatus: 'publish_failed', scheduledFor: '2026-08-18T12:00:00.000Z',
+        mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
+        lastPublishError: 'Postiz returned HTTP 500',
+      },
+    };
+    apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
+      if (url === '/api/projects/p1/cards/post-retry-fail/publish/retry' && init?.method === 'POST') {
+        return Promise.reject(new Error('publisher fixture offline'));
+      }
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+
+    await renderGrow();
+    await openCalendar();
+    const retry = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Retry publish')!;
+    await act(async () => { retry.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="post-action-error"]')?.textContent)
+      .toContain("Couldn't retry publishing: publisher fixture offline");
+  });
+
+  it('shows the durable Postiz acceptance receipt and refreshes delivery state on demand', async () => {
+    const card: { id: string; title: string; description: string; metadataJson: Record<string, unknown> } = {
+      id: 'post-receipt', title: 'Receipt fixture', description: 'fixture body',
+      metadataJson: {
+        postStatus: 'scheduled', scheduledFor: '2026-08-18T12:00:00.000Z',
+        mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
+        publisherPostId: 'postiz-123', publisherIntegrationId: 'channel-1',
+      },
+    };
+    let refreshCalls = 0;
+    apiFetchMock.mockImplementation(((url: string, init?: RequestInit) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
+      if (url === '/api/projects/p1/cards/post-receipt/publish/refresh' && init?.method === 'POST') {
+        refreshCalls += 1;
+        card.metadataJson = {
+          ...card.metadataJson,
+          publisherState: 'PUBLISHED',
+          publisherPublishDate: '2026-08-18T12:05:00.000Z',
+          publisherReleaseUrl: 'https://example.invalid/post/123',
+          publisherLastCheckedAt: '2026-08-18T12:06:00.000Z',
+          publisherRefreshError: null,
+        };
+        return Promise.resolve(card);
+      }
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+
+    await renderGrow();
+    await openCalendar();
+    expect(container.querySelector('[data-testid="publisher-receipt"]')?.textContent)
+      .toContain('Accepted; delivery not checked yet');
+
+    const refresh = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Refresh status')!;
+    await act(async () => { refresh.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(refreshCalls).toBe(1);
+    expect(apiFetchMock.mock.calls.some(
+      (call) => String(call[0]) === '/api/projects/p1/cards/post-receipt/publish/refresh' && (call[1] as RequestInit)?.method === 'POST',
+    )).toBe(true);
+    expect(container.querySelector('[data-testid="publisher-receipt"]')?.textContent).toContain('PUBLISHED');
+    expect(container.querySelector('[data-testid="publisher-receipt"] a')?.getAttribute('href'))
+      .toBe('https://example.invalid/post/123');
+    expect(container.textContent).not.toContain('Calendar only · no Postiz receipt');
+  });
+
+  it('does not call a calendar-only approval a published delivery', async () => {
+    const card = {
+      id: 'post-calendar-only', title: 'Calendar only fixture', description: 'fixture body',
+      metadataJson: {
+        postStatus: 'scheduled', scheduledFor: '2026-08-18T12:00:00.000Z',
+        mediaStatus: 'ready', media: [{ kind: 'still', file: 'still.png' }],
+      },
+    };
+    apiFetchMock.mockImplementation(((url: string) => {
+      if (url === '/api/projects') return Promise.resolve([project('p1', 'First')]);
+      if (url.includes('/cards?card_type=social_post')) return Promise.resolve([card]);
+      return Promise.resolve(growExtras(url) ?? []);
+    }) as typeof apiFetch);
+
+    await renderGrow();
+    await openCalendar();
+    expect(container.querySelector('[data-testid="calendar-only-receipt"]')?.textContent)
+      .toContain('has not been confirmed as published');
+    expect(Array.from(container.querySelectorAll('button')).some((b) => b.textContent === 'Refresh status'))
+      .toBe(false);
   });
 });

@@ -1,6 +1,8 @@
 /** Pure helpers for Grow content-calendar grouping. Kept out of GrowView so
  *  the lens can stay honest about schedule/status without growing the view. */
 
+import { isSafeHttpUrl } from '../../lib/url';
+
 export type PostStatus = 'draft' | 'scheduled' | 'posted' | 'publish_failed';
 export type MediaStatus = 'queued' | 'generating' | 'ready' | 'failed';
 
@@ -33,6 +35,14 @@ export function readPostMeta(card: SocialCard): {
    *  failure. Pairs with `lastPublishError` so Calendar can say WHEN, not
    *  just that it failed. */
   lastPublishAttemptAt: string | null;
+  /** Postiz submission receipt and latest explicitly refreshed delivery state. */
+  publisherPostId: string | null;
+  publisherState: string | null;
+  publisherError: string | null;
+  publisherPublishDate: string | null;
+  publisherReleaseUrl: string | null;
+  publisherLastCheckedAt: string | null;
+  publisherRefreshError: string | null;
 } {
   const meta = card.metadataJson;
   const rawStatus = meta && typeof meta.postStatus === 'string' ? meta.postStatus : null;
@@ -48,7 +58,26 @@ export function readPostMeta(card: SocialCard): {
   const rawAttemptAt = meta && typeof meta.lastPublishAttemptAt === 'string' ? meta.lastPublishAttemptAt : null;
   const lastPublishAttemptAt =
     rawAttemptAt && !Number.isNaN(Date.parse(rawAttemptAt)) ? rawAttemptAt : null;
-  return { scheduledFor, status, lastPublishError, lastPublishAttemptAt };
+  const stringMeta = (key: string) =>
+    meta && typeof meta[key] === 'string' && (meta[key] as string).trim() ? (meta[key] as string) : null;
+  const rawPublishDate = stringMeta('publisherPublishDate');
+  const publisherPublishDate = rawPublishDate && !Number.isNaN(Date.parse(rawPublishDate)) ? rawPublishDate : null;
+  const releaseUrl = stringMeta('publisherReleaseUrl');
+  const rawCheckedAt = stringMeta('publisherLastCheckedAt');
+  const publisherLastCheckedAt = rawCheckedAt && !Number.isNaN(Date.parse(rawCheckedAt)) ? rawCheckedAt : null;
+  return {
+    scheduledFor,
+    status,
+    lastPublishError,
+    lastPublishAttemptAt,
+    publisherPostId: stringMeta('publisherPostId'),
+    publisherState: stringMeta('publisherState'),
+    publisherError: stringMeta('publisherError'),
+    publisherPublishDate,
+    publisherReleaseUrl: releaseUrl && isSafeHttpUrl(releaseUrl) ? releaseUrl : null,
+    publisherLastCheckedAt,
+    publisherRefreshError: stringMeta('publisherRefreshError'),
+  };
 }
 
 export function readMediaMeta(card: SocialCard): {
@@ -174,17 +203,19 @@ export const QUEUE_FILTERS: { id: QueueFilter; label: string }[] = [
   { id: 'attention', label: 'Needs attention' },
 ];
 
-/** Whether a card needs the user's eyes: its still failed to generate, or its
- *  most recent publish attempt itself failed (Postiz down, the channel
- *  disconnected, a bad upload — a different failure mode than media
- *  generation, and one the schedule status now records directly). */
+/** Whether a card needs the user's eyes: media generation, Postiz submission,
+ *  or a refreshed external delivery receipt needs review. */
 export function needsAttention(card: SocialCard): boolean {
-  return readMediaMeta(card).mediaStatus === 'failed' || readPostMeta(card).status === 'publish_failed';
+  const post = readPostMeta(card);
+  return readMediaMeta(card).mediaStatus === 'failed'
+    || post.status === 'publish_failed'
+    || post.publisherState?.toUpperCase() === 'ERROR'
+    || post.publisherState === 'not_found'
+    || post.publisherRefreshError !== null;
 }
 
 /** One bucket per card — `attention` takes priority over its schedule status,
- *  since a card whose still failed (or whose publish attempt failed) needs a
- *  look whatever its schedule state. */
+ *  since media and provider receipts need a look whatever the schedule says. */
 export function queueBucket(card: SocialCard): Exclude<QueueFilter, 'all'> {
   if (needsAttention(card)) return 'attention';
   const status = readPostMeta(card).status;

@@ -42,6 +42,16 @@ pub struct CreatedPost {
     pub integration: String,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedPost {
+    pub id: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub publish_date: Option<String>,
+    pub release_url: Option<String>,
+}
+
 /// Usable only when BOTH the key and the endpoint it was saved for are present.
 ///
 /// 2026-11-06 (QA Area 7 G1, P0 #3): the key lives in the secret store and the
@@ -283,6 +293,64 @@ impl PostizClient {
             })
             .collect())
     }
+
+    /// Read Postiz's delivery state for a bounded date interval. Public API
+    /// exposes `GET /posts?startDate&endDate`; Grow calls this only after the
+    /// user asks to refresh a card's receipt.
+    pub async fn list_posts(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<Vec<ListedPost>, String> {
+        let mut url = url::Url::parse(&self.url("/posts")).map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("startDate", start_date)
+            .append_pair("endDate", end_date);
+        let resp = self
+            .http
+            .get(url)
+            .header("Authorization", &self.api_key)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(Self::json_error(resp).await);
+        }
+        let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let items = value
+            .as_array()
+            .or_else(|| value.get("posts").and_then(|v| v.as_array()))
+            .ok_or_else(|| "Postiz posts response did not contain a posts array".to_string())?;
+        Ok(items
+            .iter()
+            .filter_map(|v| {
+                let id = v
+                    .get("id")
+                    .or_else(|| v.get("postId"))
+                    .and_then(|x| x.as_str())?
+                    .to_string();
+                Some(ListedPost {
+                    id,
+                    state: v
+                        .get("state")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    error: v.get("error").and_then(|x| x.as_str()).map(str::to_string),
+                    publish_date: v
+                        .get("publishDate")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                    release_url: v
+                        .get("releaseURL")
+                        .or_else(|| v.get("releaseUrl"))
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                })
+            })
+            .collect::<Vec<_>>())
+    }
 }
 
 fn mime_for(name: &str) -> &'static str {
@@ -334,7 +402,7 @@ pub fn channel_label(channel: &str) -> &'static str {
 mod tests {
     use super::*;
     use tempfile::TempDir;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
@@ -389,6 +457,56 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "int-1");
         assert_eq!(list[0].identifier, "instagram-standalone");
+    }
+
+    #[tokio::test]
+    async fn lists_posts_in_a_bounded_window_and_reads_delivery_receipt() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/posts"))
+            .and(header("Authorization", "test-key"))
+            .and(query_param("startDate", "2026-08-20T00:00:00+00:00"))
+            .and(query_param("endDate", "2026-08-22T00:00:00+00:00"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "posts": [{
+                    "id": "post-9",
+                    "state": "PUBLISHED",
+                    "error": null,
+                    "publishDate": "2026-08-21T15:00:00.000Z",
+                    "releaseURL": "https://example.invalid/p/9"
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let client = PostizClient::new(server.uri(), "test-key".into());
+        let posts = client
+            .list_posts("2026-08-20T00:00:00+00:00", "2026-08-22T00:00:00+00:00")
+            .await
+            .unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].id, "post-9");
+        assert_eq!(posts[0].state, "PUBLISHED");
+        assert_eq!(
+            posts[0].release_url.as_deref(),
+            Some("https://example.invalid/p/9")
+        );
+    }
+
+    #[tokio::test]
+    async fn surfaces_provider_errors_for_status_refresh() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/posts"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("maintenance"))
+            .mount(&server)
+            .await;
+        let client = PostizClient::new(server.uri(), "test-key".into());
+        let error = client
+            .list_posts("2026-08-20T00:00:00Z", "2026-08-22T00:00:00Z")
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("Postiz HTTP 503"), "{error}");
+        assert!(error.ends_with(": maintenance"), "{error}");
     }
 
     #[tokio::test]

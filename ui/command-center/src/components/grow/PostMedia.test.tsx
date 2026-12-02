@@ -173,6 +173,7 @@ describe('PostStill', () => {
 
   it('opens the still full size on click and closes on Escape', async () => {
     await renderStill();
+    expect(fetchBlob).toHaveBeenCalledWith('p1', 'c1', 'still.png');
     const thumb = container.querySelector('img');
     expect(thumb?.getAttribute('alt')).toBe('Freya Fest is the Winnipeg event');
     expect(dialog()).toBeNull();
