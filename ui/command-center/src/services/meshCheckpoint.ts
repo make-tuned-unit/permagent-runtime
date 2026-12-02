@@ -176,7 +176,14 @@ export function createViemMeshCheckpointReader(pins: MeshCheckpointPins): MeshCh
     nativeCurrency: { name: 'Local test unit', symbol: 'loc', decimals: 18 },
     rpcUrls: { default: { http: [pins.rpcUrl] } },
   });
-  const client = createPublicClient({ chain, transport: http(pins.rpcUrl, { retryCount: 0, timeout: 3000 }) });
+  const client = createPublicClient({
+    chain,
+    transport: http(pins.rpcUrl, {
+      retryCount: 0,
+      timeout: 3000,
+      fetchOptions: { redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' },
+    }),
+  });
   return {
     getChainId: () => client.getChainId(),
     getFinalizedBlock: async () => {

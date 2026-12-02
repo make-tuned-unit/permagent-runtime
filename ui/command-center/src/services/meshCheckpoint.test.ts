@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parseMeshPolicyWitness, validateMeshCheckpointPins, verifyMeshPolicyCheckpoint, meshPolicyLeaf, meshPolicyManifest, meshPolicyRoot,
+import { describe, expect, it, vi } from 'vitest';
+import { createViemMeshCheckpointReader, parseMeshPolicyWitness, validateMeshCheckpointPins, verifyMeshPolicyCheckpoint, meshPolicyLeaf, meshPolicyManifest, meshPolicyRoot,
   type MeshCheckpointReadClient, type MeshCheckpointPins, type MeshPolicyWitness } from './meshCheckpoint';
 import type { VerifiedGroupRecord } from './verifiedAgentEnrollment';
 
@@ -63,6 +63,20 @@ describe('private Mesh EVM policy checkpoint reader', () => {
       reader: baseReader({ getFinalizedBlock: async () => (++finalizedReads === 1
         ? { number: 12n, hash: `0x${'ab'.repeat(32)}` }
         : { number: 11n, hash: `0x${'9a'.repeat(32)}` }) }) })).rejects.toThrow(/height moved backwards/);
+  });
+
+  it('keeps the RPC request on the pinned endpoint without ambient credentials', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x7a69' })),
+    );
+    try {
+      expect(await createViemMeshCheckpointReader(pins).getChainId()).toBe(31337);
+      expect(fetch).toHaveBeenCalledWith(new URL(pins.rpcUrl).href, expect.objectContaining({
+        redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer',
+      }));
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it('does not accept RPC or pin values from witness JSON and only allows loopback HTTP', () => {
