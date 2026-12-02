@@ -46,6 +46,8 @@ export function retryDictationReadiness(): Promise<void> {
       }
       if (result.status === 'available' && result.reason === 'model_available' && typeof result.model === 'string' && result.model.length > 0 && result.inference_verified === false) {
         publish({ status: 'ready', message: 'Local transcription model is available. Transcription is checked when audio is processed.' });
+      } else if (result.status === 'unavailable' && result.reason === 'feature_disabled') {
+        publish({ status: 'unavailable', message: 'To record audio, install a desktop build with local transcription on the connected computer.' });
       } else if (result.status === 'unavailable' && reasons[result.reason]) {
         publish({ status: 'unavailable', message: `${reasons[result.reason]} ${native ? 'Retry setup. If it still fails, reinstall the current desktop app with its bundled model.' : 'Open the desktop app on the connected computer to finish model setup, then retry.'}` });
       } else {

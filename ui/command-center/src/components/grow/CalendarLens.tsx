@@ -606,7 +606,7 @@ function CalendarPostRow({
             type="datetime-local"
             aria-label="Reschedule post"
             value={when}
-            disabled={busy || status === 'publish_unconfirmed' || status === 'publish_failed' || Boolean(meta.publisherPostId)}
+            disabled={busy || status === 'publish_failed'}
             onChange={(e) => setWhen(e.target.value)}
             onBlur={() => {
               if (when === toDatetimeLocalValue(meta.scheduledFor)) return;

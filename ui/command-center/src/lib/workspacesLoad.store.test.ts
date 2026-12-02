@@ -12,7 +12,7 @@ const { getWorkspaces, getActiveWorkspace } = vi.hoisted(() => ({
 }));
 
 vi.mock('./api', () => ({
-  api: { getWorkspaces, getActiveWorkspace },
+  api: { getWorkspaces, getActiveWorkspace, setActiveWorkspace: vi.fn().mockResolvedValue(undefined) },
   apiFetch: vi.fn(),
   extractText: vi.fn(() => ''),
   extractSystemNotice: vi.fn(() => null),
@@ -108,5 +108,16 @@ describe('which workspace a relaunch lands on', () => {
     getActiveWorkspace.mockResolvedValue({ workspaceId: null });
     await useCommandCenter.getState().loadWorkspaces();
     expect(useCommandCenter.getState().activeWorkspaceId).toBe('home');
+  });
+
+  it('keeps a workspace opened while an earlier active-workspace read is in flight', async () => {
+    getWorkspaces.mockResolvedValue([home, build]);
+    let resolveActive!: (value: { workspaceId: string }) => void;
+    getActiveWorkspace.mockReturnValue(new Promise(resolve => { resolveActive = resolve; }));
+    const load = useCommandCenter.getState().loadWorkspaces();
+    useCommandCenter.getState().switchWorkspace('build');
+    resolveActive({ workspaceId: 'home' });
+    await load;
+    expect(useCommandCenter.getState().activeWorkspaceId).toBe('build');
   });
 });

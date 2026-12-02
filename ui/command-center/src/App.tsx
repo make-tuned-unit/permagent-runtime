@@ -6,6 +6,8 @@ import { useCommandCenter, navigateToTool } from './lib/store';
 import { useTheme } from './styles/useTheme';
 import { space, textSize } from './styles/tokens';
 import { Sidebar } from './components/sidebar/Sidebar';
+import { FiMenu } from 'react-icons/fi';
+import './components/sidebar/browserNavigation.css';
 import { SettingsView } from './components/settings/SettingsView';
 import { MeetingsView } from './components/meetings/MeetingsView';
 import { HistoryView, isHistoryTab, type HistoryTabKey } from './components/history/HistoryView';
@@ -145,6 +147,41 @@ export function MainContent() {
         </div>
       ))}
     </div>
+  );
+}
+
+function BrowserNavigation() {
+  const { colors } = useTheme();
+  const workspace = useCommandCenter(s => s.workspaces.find(ws => ws.id === s.activeWorkspaceId)?.name);
+  const panel = useCommandCenter(s => s.activePanel);
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => {
+    setExpanded(false);
+    if (trigger.current?.offsetParent) trigger.current.focus();
+  }, []);
+  useEffect(() => {
+    // Panels opened through a nested control (for example the meeting library)
+    // use the same navigation as workspace buttons.
+    setExpanded(false);
+  }, [workspace, panel]);
+  const section = panel === 'settings' ? 'Settings' : panel === 'history' ? 'History'
+    : panel === 'meetings' ? 'Meetings' : panel === 'skills' ? 'Skills' : workspace;
+  return (
+    <nav aria-label="Workspace navigation" className="pa-browser-navigation"
+      data-expanded={expanded}
+      onKeyDown={event => { if (expanded && event.key === 'Escape' && !event.defaultPrevented) close(); }}>
+      <div className="pa-browser-nav-bar" style={{ color: colors.text, background: colors.surface, borderColor: colors.border }}>
+        <Button ref={trigger} colors={colors} size="regular" variant="bare" aria-expanded={expanded}
+          aria-controls="browser-workspace-list" onClick={() => setExpanded(value => !value)}>
+          <FiMenu aria-hidden="true" /> Navigation
+        </Button>
+        <span>{section}</span>
+      </div>
+      <div id="browser-workspace-list" className="pa-browser-nav-list">
+        <Sidebar expandedNavigation={expanded} onNavigate={close} />
+      </div>
+    </nav>
   );
 }
 
@@ -314,7 +351,7 @@ function App() {
   }
 
   return (
-    <div ref={shellRef} className={`flex h-screen density-${density}`} style={{ background: NATIVE_WINDOW_IS_OPAQUE ? gradient.shell : 'transparent' }}>
+    <div ref={shellRef} className={`flex h-screen density-${density} ${'__TAURI_INTERNALS__' in window ? '' : 'pa-browser-shell'}`} style={{ background: NATIVE_WINDOW_IS_OPAQUE ? gradient.shell : 'transparent' }}>
       {/* THE SILHOUETTE. The rail is the outer flex child and runs the FULL
           height of the window — from under the traffic lights to the bottom
           edge — which is what makes the window read as a Tahoe app rather than
@@ -335,7 +372,7 @@ function App() {
           width and down by the titlebar's height is subtraction they already
           do — the rect they publish simply arrives correct. That is why this
           change does not touch the bounds pump, which lane R14 is restyling. */}
-      <Sidebar />
+      {'__TAURI_INTERNALS__' in window ? <Sidebar /> : <BrowserNavigation />}
       {/* THE INSET CANVAS (Liquid Glass facelift, phase 1). Over the native
           material the column is TRANSPARENT and the content sits as a rounded
           plane inset `GLASS_INSET` from the right, top and bottom window edges
@@ -350,8 +387,8 @@ function App() {
         <div className="pa-canvas flex flex-col flex-1 min-h-0">
         <VersionSkewBanner skew={versionSkew} />
         {(dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
-          <div role="status" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
-            <span style={{ flex: 1 }}>{dictationReadiness.message} Recording is available after this check succeeds.</span>
+          <div role="status" className="pa-transcription-notice" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
+            <span style={{ flex: 1 }}>{dictationReadiness.message}</span>
             <Button colors={colors} size="regular" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
             <Button colors={colors} size="regular" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
           </div>

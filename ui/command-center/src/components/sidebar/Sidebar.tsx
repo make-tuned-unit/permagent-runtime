@@ -246,6 +246,8 @@ function SidebarRow({
 }
 
 export interface SidebarProps {
+  expandedNavigation?: boolean;
+  onNavigate?: () => void;
   /** Count pills by row label ("Home", "Settings", ...). TODO(wire): feed real
    *  counts (decisions waiting, unread); nothing is passed in the shipped app yet. */
   counts?: Record<string, number>;
@@ -254,7 +256,7 @@ export interface SidebarProps {
   status?: Omit<RailStatusProps, 'open'>;
 }
 
-export function Sidebar({ counts, status }: SidebarProps = {}) {
+export function Sidebar({ counts, status, expandedNavigation = false, onNavigate }: SidebarProps = {}) {
   // THE RAIL'S MATERIAL. "There is no liquid glass anywhere" was the report:
   // the rail painted `gradient.sidebar`, a hand-picked tint that no other
   // surface shared, ignored Reduce Transparency, and had nothing to be
@@ -284,7 +286,8 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
   const railFill = NATIVE_WINDOW_IS_OPAQUE || reduceTransparency
     ? railGlass.background
     : RAIL_FILL_OVER_VIBRANCY[theme];
-  const [open, setOpen] = useState(true);
+  const [desktopOpen, setOpen] = useState(true);
+  const open = expandedNavigation || desktopOpen;
   const workspaces = useCommandCenter(s => s.workspaces);
   const activeWorkspaceId = useCommandCenter(s => s.activeWorkspaceId);
   const activePanel = useCommandCenter(s => s.activePanel);
@@ -329,7 +332,8 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
     if (overlayOpen) {
       setActivePanel('chat');
     }
-  }, [switchWorkspace, setActivePanel, overlayOpen]);
+    onNavigate?.();
+  }, [switchWorkspace, setActivePanel, overlayOpen, onNavigate]);
 
   // Keyboard shortcuts: Cmd+1..5
   useEffect(() => {
@@ -382,7 +386,7 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
       <div data-tauri-drag-region style={{ height: shell.titlebar, flexShrink: 0 }} />
 
       {/* Brand row */}
-      <div style={{
+      <div className="pa-rail-brand" style={{
         display: 'flex', alignItems: 'center',
         padding: open ? '0 14px 14px' : '0 0 14px',
         justifyContent: open ? 'flex-start' : 'center',
@@ -476,7 +480,7 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
       <HistoryRow
         open={open}
         active={isHistoryOpen}
-        onOpen={() => setActivePanel(isHistoryOpen ? 'chat' : 'history')}
+        onOpen={() => { setActivePanel(isHistoryOpen ? 'chat' : 'history'); onNavigate?.(); }}
         onHover={showTooltip}
         onLeave={hideTooltip}
       />
@@ -490,7 +494,7 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
         label="Settings"
         active={isSettingsOpen}
         open={open}
-        onClick={() => setActivePanel(isSettingsOpen ? 'chat' : 'settings')}
+        onClick={() => { setActivePanel(isSettingsOpen ? 'chat' : 'settings'); onNavigate?.(); }}
         onHover={showTooltip}
         onLeave={hideTooltip}
       />
@@ -504,6 +508,7 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
           <Button size="legacy"
             colors={colors}
             variant="bare"
+            data-rail-size-control
             onClick={() => setOpen(false)}
             style={{
               // M4: textMuted, not textDim — the rail is translucent over the
@@ -528,6 +533,7 @@ export function Sidebar({ counts, status }: SidebarProps = {}) {
           <Button size="legacy"
             colors={colors}
             variant="bare"
+            data-rail-size-control
             onClick={() => setOpen(true)}
             aria-label="Expand"
             style={{

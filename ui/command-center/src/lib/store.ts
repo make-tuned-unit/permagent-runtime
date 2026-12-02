@@ -1227,12 +1227,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   workspacesError: false,
 
   loadWorkspaces: async () => {
+    const selectionAtStart = _activeWorkspaceSaveGeneration;
     try {
       const [workspaces, active] = await Promise.all([
         api.getWorkspaces(),
         api.getActiveWorkspace(),
       ]);
-      set({
+      set(s => ({
         workspaces: workspaces.map(w => ({
           id: w.id,
           name: w.name,
@@ -1241,10 +1242,13 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           layoutJson: w.layoutJson as LayoutNode,
           isDefault: w.isDefault,
         })),
-        activeWorkspaceId: active.workspaceId || (workspaces.length > 0 ? workspaces[0].id : null),
+        activeWorkspaceId: selectionAtStart !== _activeWorkspaceSaveGeneration
+          && workspaces.some(w => w.id === s.activeWorkspaceId)
+          ? s.activeWorkspaceId
+          : workspaces.find(w => w.id === active.workspaceId)?.id ?? workspaces[0]?.id ?? null,
         workspacesLoaded: true,
         workspacesError: false,
-      });
+      }));
     } catch {
       // Keep any last-known list and active workspace. A transient daemon
       // failure is not evidence that the user has no workspaces; the shell
@@ -3525,7 +3529,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       set({ connectionStatus: 'connected', _reconnectAttempts: 0 });
       get().loadSkills();
       get().loadProposals();
-      get().loadWorkspaces();
+      if (get().workspacesLoaded && !get().workspacesError) {
+        void get().refreshWorkspaces();
+      } else {
+        void get().loadWorkspaces();
+      }
     };
 
     es.onmessage = (ev) => {
