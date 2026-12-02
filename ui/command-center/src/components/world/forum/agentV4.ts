@@ -1,9 +1,11 @@
 import {
+  Box3,
   BufferGeometry,
   CanvasTexture,
   Color,
   Group,
   Material,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshPhysicalMaterial,
@@ -223,6 +225,24 @@ function pivotForWardrobeNode(object: Object3D, nodeName: string) {
   return null;
 }
 
+function faceplateBoundsInHeadSpace(head: Object3D | undefined): Box3 | null {
+  if (!head) return null;
+  const faceplates: Mesh[] = [];
+  head.traverse(node => {
+    if (!(node instanceof Mesh)) return;
+    const source = Array.isArray(node.material) ? node.material[0] : node.material;
+    if (source?.name?.startsWith('Faceplate')) faceplates.push(node);
+  });
+  const faceplateMesh = faceplates[0];
+  if (!faceplateMesh || !faceplateMesh.geometry) return null;
+  faceplateMesh.geometry.computeBoundingBox();
+  if (!faceplateMesh.geometry.boundingBox) return null;
+  head.updateWorldMatrix(true, true);
+  faceplateMesh.updateWorldMatrix(true, false);
+  const toHead = new Matrix4().copy(head.matrixWorld).invert().multiply(faceplateMesh.matrixWorld);
+  return faceplateMesh.geometry.boundingBox.clone().applyMatrix4(toHead);
+}
+
 export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
   const object = cloneHeroAsset(scene, 'robot');
   const materials: Material[] = [];
@@ -304,8 +324,23 @@ export function assembleAgentV4(scene: Object3D, id: string): HeroRobotParts {
   const head = heroNode(object, 'Head');
   const mouth = new Mesh(new SphereGeometry(1, 24, 12), new MeshBasicMaterial({ color: '#b3e4d5' }));
   mouth.name = 'Voice-synchronized mouth';
-  mouth.position.set(0, -0.085, 0.307);
-  mouth.scale.set(0.055, 0.004, 0.013);
+  const faceplateBounds = faceplateBoundsInHeadSpace(head);
+  if (faceplateBounds) {
+    const width = Math.max(0.02, faceplateBounds.max.x - faceplateBounds.min.x);
+    const height = Math.max(0.02, faceplateBounds.max.y - faceplateBounds.min.y);
+    const restWidth = width * 0.35;
+    mouth.position.set(
+      (faceplateBounds.min.x + faceplateBounds.max.x) * 0.5,
+      faceplateBounds.min.y + height * 0.28,
+      faceplateBounds.max.z + 0.003,
+    );
+    mouth.scale.set(restWidth, restWidth * (0.004 / 0.055), restWidth * (0.013 / 0.055));
+    object.userData.mouthBaseScale = { x: restWidth, y: restWidth * (0.004 / 0.055), z: restWidth * (0.013 / 0.055) };
+  } else {
+    mouth.position.set(0, -0.085, 0.307);
+    mouth.scale.set(0.055, 0.004, 0.013);
+    object.userData.mouthBaseScale = { x: 0.055, y: 0.004, z: 0.013 };
+  }
   head?.add(mouth);
 
   const seatedBody = new Group();

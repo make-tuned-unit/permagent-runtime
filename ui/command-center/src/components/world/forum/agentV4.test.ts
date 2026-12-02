@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Mesh, MeshPhysicalMaterial, Object3D } from 'three';
+import { Box3, Mesh, MeshPhysicalMaterial, Object3D, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { AGENT_LOOK_IDS } from '../shared/agentLook';
 import { assembleAgentV4 } from './agentV4';
@@ -99,6 +99,54 @@ describe('assembleAgentV4', () => {
     } finally {
       disposeHeroRobot(henry);
       disposeHeroRobot(strix);
+    }
+  });
+
+  it('anchors every mouth to the faceplate in head-local space', () => {
+    const worldMouth = new Vector3();
+    const worldFaceCenter = new Vector3();
+    for (const id of AGENT_LOOK_IDS) {
+      const robot = assembleAgentV4(v4Kit, id);
+      try {
+        expect(robot.head).toBeTruthy();
+        const head = robot.head!;
+        let faceplate: Mesh | null = null;
+        head.traverse(node => {
+          if (faceplate || !(node instanceof Mesh)) return;
+          const mat = Array.isArray(node.material) ? node.material[0] : node.material;
+          if (mat?.name?.startsWith('Faceplate')) faceplate = node;
+        });
+        expect(faceplate, `${id} missing faceplate`).toBeTruthy();
+        const face = faceplate!;
+        robot.object.updateMatrixWorld(true);
+        face.geometry.computeBoundingBox();
+        expect(face.geometry.boundingBox, `${id} missing face bbox`).toBeTruthy();
+        const toHead = head.matrixWorld.clone().invert().multiply(face.matrixWorld);
+        const headLocalFace = face.geometry.boundingBox!.clone().applyMatrix4(toHead);
+        const mouth = robot.mouth.position;
+        expect(mouth.x).toBeGreaterThanOrEqual(headLocalFace.min.x - 1e-6);
+        expect(mouth.x).toBeLessThanOrEqual(headLocalFace.max.x + 1e-6);
+        expect(mouth.y).toBeGreaterThanOrEqual(headLocalFace.min.y - 1e-6);
+        expect(mouth.y).toBeLessThanOrEqual(headLocalFace.max.y + 1e-6);
+        expect(Math.abs(mouth.z - (headLocalFace.max.z + 0.003))).toBeLessThanOrEqual(0.01);
+
+        let ancestor: Object3D | null = robot.mouth;
+        let attachedToHead = false;
+        while (ancestor) {
+          if (ancestor === head) {
+            attachedToHead = true;
+            break;
+          }
+          ancestor = ancestor.parent;
+        }
+        expect(attachedToHead, `${id} mouth not under head`).toBe(true);
+
+        robot.mouth.getWorldPosition(worldMouth);
+        new Box3().setFromObject(face).getCenter(worldFaceCenter);
+        expect(worldMouth.distanceTo(worldFaceCenter)).toBeLessThanOrEqual(0.25);
+      } finally {
+        disposeHeroRobot(robot);
+      }
     }
   });
 });

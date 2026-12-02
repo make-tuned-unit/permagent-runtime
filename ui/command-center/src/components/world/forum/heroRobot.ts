@@ -203,5 +203,9 @@ export function applyPoseToPivots(robot: HeroRobotParts, pose: AgentPose) {
   }
   if (head) { head.rotation.y = pose.head.yaw; head.rotation.x = pose.head.pitch; head.rotation.z = pose.head.roll; }
   if (eyes) for (const eye of eyes) { eye.scale.y = pose.eyesY; eye.position.x = pose.eyesX; }
-  if (mouth) mouth.scale.set(pose.mouth.w, pose.mouth.h, .013);
+  if (mouth) {
+    const base = object.userData.mouthBaseScale as { x?: number } | undefined;
+    const scale = base?.x && base.x > 0 ? base.x / .055 : 1;
+    mouth.scale.set(pose.mouth.w * scale, pose.mouth.h * scale, .013);
+  }
 }
