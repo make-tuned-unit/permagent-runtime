@@ -959,6 +959,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn simultaneous_approval_and_stale_edits_cannot_reopen_a_submission() {
+        let pool = pool().await;
+        let project = projects::create_project(
+            &pool,
+            CreateProject {
+                name: "Calendar".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let draft = serde_json::json!({"postStatus": "draft", "mediaStatus":"ready", "scheduledFor":"2026-12-02T15:00:00Z"});
+        let card = social_post_card(&pool, &project.id, draft.clone()).await;
+        let claim = || {
+            cards::claim_social_publish(
+                &pool,
+                &project.id,
+                &card.id,
+                "draft",
+                "2026-12-02T14:00:00Z",
+            )
+        };
+        let (first, second) = tokio::join!(claim(), claim());
+        assert_ne!(first.is_ok(), second.is_ok());
+        let edited = cards::update_card(
+            &pool,
+            &card.id,
+            cards::UpdateCard {
+                metadata_json: Some(draft),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            edited.metadata_json[cards::POST_STATUS_KEY],
+            "publish_unconfirmed"
+        );
+        assert!(claim().await.is_err());
+        let receipt = serde_json::json!({"postStatus":"scheduled","publisherPostId":"existing-id"});
+        cards::finish_social_publish(&pool, &card.id, receipt)
+            .await
+            .unwrap();
+        let late_error =
+            serde_json::json!({"postStatus":"publish_unconfirmed","lastPublishError":"timeout"});
+        assert!(cards::finish_social_publish(&pool, &card.id, late_error)
+            .await
+            .is_err());
+        let saved = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(
+            saved.metadata_json[cards::POST_PUBLISHER_POST_ID_KEY],
+            "existing-id"
+        );
+    }
+
+    #[tokio::test]
+    async fn earlier_failures_without_a_known_outcome_require_review() {
+        let pool = pool().await;
+        let project = projects::create_project(
+            &pool,
+            CreateProject {
+                name: "Legacy calendar".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let card = social_post_card(
+            &pool,
+            &project.id,
+            serde_json::json!({
+                "postStatus":"publish_failed", "mediaStatus":"ready", "lastPublishError":"timeout",
+                "scheduledFor":"2026-12-02T15:00:00Z"
+            }),
+        )
+        .await;
+        assert!(retry_publish(&pool, &project.id, &card.id)
+            .await
+            .unwrap_err()
+            .contains("Check the scheduled"));
+    }
+
+    #[tokio::test]
     async fn retry_publish_refuses_a_card_that_never_failed() {
         let pool = pool().await;
         let project = projects::create_project(
