@@ -1,0 +1,123 @@
+# Calendar MFlux adapter
+
+This macOS-only, loopback HTTP bridge adapts the candidate Calendar daemon's
+still endpoint to the upstream `mfluxible` server. It does not download models,
+install packages, start MFlux, or access a remote host. Calendar keeps its
+existing `mflux_url` setting; point it at `http://127.0.0.1:7861` while this
+bridge is running.
+
+The adapter accepts only the three fixed Calendar canvases (1080×1350,
+1080×1920, and 1200×627), limits prompts and response bytes, permits one
+generation at a time, refuses redirects and non-loopback upstreams, and has a
+108-second upstream timeout. It rounds each requested dimension **up** to a
+multiple of 16, because MFlux floors nonmultiples down; then macOS `sips`
+center-crops the generated PNG to the exact Calendar dimensions. The decoded
+source canvas is limited to 2.2 megapixels and the final PNG to 16 MiB. Crop
+files live in a mode-0700 temporary directory and are removed after response.
+
+## Model server
+
+Use a separate Python 3.11+ Apple Silicon environment. The reviewed upstream
+release is `mfluxible==0.9.3` (PyPI wheel SHA-256
+`2ea655331a7f7522e76e0439f50bd779d8047c1a92bc7b814de4bc3c4d01e7e4`) with
+`mflux==0.24.0` pinned explicitly. Install these only after the operator has
+chosen a disk location and model. They are not part of the Permagent install.
+The bridge checks `/health` for that exact server version and model alias; it
+rejects other versions or model choices.
+
+`z-image-turbo` is the pinned initial model choice. Upstream lists q4 weights at
+about 5.9 GB resident and a 33 GB fp32 transformer download, plus a separate
+quantized cache. Do not start provisioning on a machine without enough free
+disk for both copies and adequate unified-memory headroom for 1088×1920
+generation. The current M4/16 GB test host had no cached MFlux model and less
+than 5 GB free scratch, so no model was downloaded or run. Existing Media
+Research also reports Schnell q4 generation at 512×512 but says 1024×1024 was
+not feasible on a 16 GB M4. Neural output quality and large-canvas feasibility
+remain unverified here.
+
+An explicit installation step, when the model server is appropriate for the
+machine, is:
+
+```sh
+python3 -m venv "$MODEL_ROOT/venv"
+"$MODEL_ROOT/venv/bin/python" -m pip install 'mfluxible==0.9.3' 'mflux==0.24.0'
+```
+
+Provision the checkpoint into the selected local Hugging Face cache in a
+separate deliberate step. Record the resolved checkpoint revision and hashes
+with the operator's model receipt. The adapter itself never invokes pip or
+Hugging Face and cannot fetch missing weights.
+
+The server resolves its named checkpoint through the local Hugging Face cache;
+`MFLUXIBLE_MODEL_DIR` contains its separate quantized cache. Put both caches on
+the operator-selected disk. Pre-provision them intentionally, then use the
+offline flags below so a missing file fails at startup rather than triggering
+a download. A server that reports `model_loaded: true` is required before
+Calendar will use this adapter.
+
+Example with an existing offline model cache at `$MODEL_ROOT`:
+
+```sh
+export HF_HOME="$MODEL_ROOT/huggingface"
+export XDG_CACHE_HOME="$MODEL_ROOT/cache"
+export MFLUXIBLE_MODEL_DIR="$MODEL_ROOT/cache/mfluxible"
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export MFLUXIBLE_CONFIG=none
+export MFLUXIBLE_MODEL=z-image-turbo
+export MFLUXIBLE_QUANTIZE=4
+export MFLUXIBLE_MLX_CACHE_LIMIT_MB=1024
+export MFLUXIBLE_HOST=127.0.0.1
+export MFLUXIBLE_PORT=8420
+mfluxible-server
+```
+
+In a separate terminal, inspect the server before starting the bridge:
+
+```sh
+curl --fail --silent http://127.0.0.1:8420/health
+```
+
+Confirm the response reports version `0.9.3`, names `z-image-turbo`, and has
+`model_loaded: true`. The bridge uses only that numeric loopback upstream and
+refuses otherwise.
+
+## Start the bridge
+
+With the operator's Python environment active:
+
+```sh
+MFLUX_ADAPTER_UPSTREAM_URL=http://127.0.0.1:8420 \
+MFLUX_ADAPTER_PORT=7861 \
+python3 scripts/calendar-mflux-adapter/adapter.py
+```
+
+It binds only `127.0.0.1`; there is no host/bind-address option. Configure the
+candidate daemon's existing `mflux_url` setting to
+`http://127.0.0.1:7861`. If the service is unavailable, not loaded, times out,
+returns an invalid image, or has incompatible output dimensions, the daemon's
+existing compose fallback remains responsible for the card.
+
+## Tests
+
+These tests need only the Python standard library and macOS `sips`; their fake
+upstream is deterministic synthetic PNG data, not generated media:
+
+```sh
+python3 -B -m unittest -v scripts/calendar-mflux-adapter/test_adapter.py
+```
+
+The Calendar end-to-end harness also supports `--through-adapter`. It exercises
+an ordinary candidate `social_post` card through the bridge and production
+media readback, while its loopback upstream fixture mimics mfluxible's
+`/health` and `/v1/images/generations` contract. This checks API compatibility,
+not an actual neural model run.
+
+## Upstream references
+
+- [mflux 0.24.0 release](https://github.com/mflux-community/mflux/releases)
+- [mfluxible 0.9.3 on PyPI](https://pypi.org/project/mfluxible/0.9.3/)
+- [mfluxible API docs](https://github.com/wesbiggs/mfluxible/blob/897fa9838fb1be839af1f324c97ebaac72b97dc0/docs/api.md)
+- [mfluxible model cache and hardware requirements](https://github.com/wesbiggs/mfluxible/blob/897fa9838fb1be839af1f324c97ebaac72b97dc0/docs/server.md)
+- [MFlux dimension handling](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/common/config/config.py)
+- [Candidate media-generation research](../../docs/design/MEDIA_GENERATION_RESEARCH.md)

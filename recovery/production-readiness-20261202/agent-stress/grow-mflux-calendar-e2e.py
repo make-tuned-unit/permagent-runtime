@@ -8,6 +8,7 @@ network, real provider, model runtime, or user profile is used.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -85,6 +87,8 @@ def main():
     parser.add_argument("--mode", choices=("valid", "invalid"), required=True)
     parser.add_argument("--require-fallback", action="store_true",
                          help="return failure unless invalid MFlux output used compose fallback")
+    parser.add_argument("--through-adapter", action="store_true",
+                        help="exercise the first-party bridge against an mfluxible-shaped fixture")
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--keep-run-dir", action="store_true")
     args = parser.parse_args()
@@ -98,8 +102,10 @@ def main():
     daemon_port = free_port()
     sidecar_port = free_port()
     sidecar_base = f"http://127.0.0.1:{sidecar_port}"
-    valid_png = png_rgb(1080, 1350)
+    valid_png = png_rgb(1080, 1350) if not args.through_adapter else None
     sidecar_calls: list[dict] = []
+    upstream_calls: list[dict] = []
+    generated_png_sizes: list[int] = []
 
     class SidecarHandler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -107,9 +113,16 @@ def main():
 
         def do_GET(self):
             if self.path == "/health":
-                body = b"ok"
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain")
+                if args.through_adapter:
+                    body = json.dumps({"status": "ok", "version": "0.9.3",
+                                       "model_loaded": True,
+                                       "model": {"name": "z-image-turbo"}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                else:
+                    body = b"ok"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
             else:
                 body = b"not found"
                 self.send_response(404)
@@ -126,19 +139,87 @@ def main():
             except Exception:
                 payload = None
             sidecar_calls.append({"path": self.path, "request": payload})
-            if self.path != "/v1/images/generate":
+            expected_path = "/v1/images/generations" if args.through_adapter else "/v1/images/generate"
+            if self.path != expected_path:
                 self.send_error(404)
                 return
-            body = valid_png if args.mode == "valid" else b"not a decoded PNG"
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
+            if args.through_adapter:
+                upstream_calls.append(payload)
+                if args.mode == "valid":
+                    canvas_width, canvas_height = map(int, payload["size"].split("x"))
+                    generated = png_rgb(canvas_width, canvas_height)
+                else:
+                    generated = b"not a decoded PNG"
+                generated_png_sizes.append(len(generated))
+                body = json.dumps({"created": 1, "data": [{
+                    "b64_json": base64.b64encode(generated).decode("ascii")
+                }]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+            else:
+                body = valid_png if args.mode == "valid" else b"not a decoded PNG"
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
-    sidecar = ThreadingHTTPServer(("127.0.0.1", sidecar_port), SidecarHandler)
-    sidecar_thread = threading.Thread(target=sidecar.serve_forever, daemon=True)
-    sidecar_thread.start()
+    upstream_port = free_port() if args.through_adapter else sidecar_port
+    upstream = ThreadingHTTPServer(("127.0.0.1", upstream_port), SidecarHandler)
+    upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    upstream_thread.start()
+    adapter_process = None
+    adapter_log = None
+    if args.through_adapter:
+        darwin_temp = subprocess.check_output(
+            ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True
+        ).strip().rstrip("/")
+        darwin_temp = str(Path(darwin_temp).resolve())
+        if not darwin_temp.startswith("/private/var/folders/") or not darwin_temp.endswith("/T"):
+            raise RuntimeError("unexpected Darwin user temp directory for sips sandbox")
+        adapter_sandbox = run / "adapter-loopback-only.sb"
+        adapter_sandbox.write_text(f'''(version 1)
+(deny default)
+(allow file-read*)
+(deny file-read* (subpath "/Users/j"))
+(allow file-write* (subpath "{run}"))
+(allow file-write* (subpath "{darwin_temp}"))
+(allow process-fork)
+(allow process-exec*)
+(allow signal)
+(allow sysctl-read)
+(allow mach-lookup)
+(allow network-bind (local ip "localhost:{sidecar_port}"))
+(allow network-inbound (local ip "localhost:{sidecar_port}"))
+(allow network-outbound (remote ip "localhost:{upstream_port}"))
+''')
+        adapter_log = (run / "adapter.log").open("wb")
+        adapter_env = {"HOME": str(profile), "TMPDIR": str(run),
+                       "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                       "MFLUX_ADAPTER_PORT": str(sidecar_port),
+                       "MFLUX_ADAPTER_UPSTREAM_URL": f"http://127.0.0.1:{upstream_port}"}
+        adapter_script = run / "adapter.py"
+        adapter_script.write_bytes((Path(__file__).resolve().parents[3] / "scripts" /
+                                    "calendar-mflux-adapter" / "adapter.py").read_bytes())
+        adapter_process = subprocess.Popen(
+            ["/usr/bin/sandbox-exec", "-f", str(adapter_sandbox), sys.executable, str(adapter_script)],
+            cwd=run, env=adapter_env, stdout=adapter_log, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        adapter_base = f"http://127.0.0.1:{sidecar_port}"
+        ready_deadline = time.monotonic() + 15
+        while time.monotonic() < ready_deadline:
+            if adapter_process.poll() is not None:
+                raise RuntimeError(f"adapter exited {adapter_process.returncode}; see {run / 'adapter.log'}")
+            try:
+                status, _, _ = request(adapter_base, None, "/health")
+                if status == 200:
+                    break
+            except (OSError, URLError):
+                pass
+            time.sleep(0.1)
+        else:
+            raise TimeoutError(f"adapter did not become ready; see {run / 'adapter.log'}")
     (profile / "config.yaml").write_text(
         "strix_enabled: false\n" + f"mflux_url: {sidecar_base}\n"
     )
@@ -183,16 +264,22 @@ def main():
     )
     result = {
         "captured_at_utc": datetime.now(timezone.utc).isoformat(),
-        "fixture": "synthetic Calendar social_post, isolated daemon root, loopback-only mock MFlux",
+        "fixture": ("synthetic Calendar social_post, isolated daemon root, loopback mfluxible-shaped upstream"
+                    if args.through_adapter else
+                    "synthetic Calendar social_post, isolated daemon root, loopback-only mock MFlux"),
         "mode": args.mode,
         "launcher_sha256": sha(args.launcher),
         "daemon_path": "/private/tmp/permagent-agent-qa-target/debug/permagentd",
         "daemon_sha256": sha(Path("/private/tmp/permagent-agent-qa-target/debug/permagentd")),
         "expected_daemon_sha256": args.expected_daemon_sha256,
         "run_dir": str(run),
-        "network": {"sandbox": "daemon outbound only to its loopback port and fixture MFlux port",
+        "network": {"sandbox": ("daemon and adapter are loopback-only; adapter can reach only the mock upstream"
+                                  if args.through_adapter else
+                                  "daemon outbound only to its loopback port and fixture MFlux port"),
                     "sidecar": sidecar_base},
-        "fixture_png_bytes": len(valid_png),
+        "fixture_png_bytes": len(valid_png) if valid_png is not None else None,
+        "through_first_party_adapter": args.through_adapter,
+        "upstream_fixture": f"http://127.0.0.1:{upstream_port}" if args.through_adapter else None,
     }
     try:
         if args.expected_daemon_sha256 and result["daemon_sha256"] != args.expected_daemon_sha256:
@@ -204,7 +291,10 @@ def main():
             if process.poll() is not None:
                 raise RuntimeError(f"daemon exited {process.returncode}; see {log_path}")
             if token_path.exists():
-                status, _, _ = request(base, None, "/status")
+                try:
+                    status, _, _ = request(base, None, "/status")
+                except URLError:
+                    status = None
                 if status == 200:
                     token = json.loads(token_path.read_text())["token"]
                     break
@@ -283,8 +373,16 @@ def main():
             else:
                 raise RuntimeError("invalid MFlux payload produced an unexpected card image result")
         result["sidecar_calls"] = sidecar_calls
-        if len(sidecar_calls) != 1 or sidecar_calls[0].get("path") != "/v1/images/generate":
+        result["upstream_calls"] = upstream_calls
+        if generated_png_sizes:
+            result["fixture_png_bytes"] = generated_png_sizes[0]
+        expected_path = "/v1/images/generations" if args.through_adapter else "/v1/images/generate"
+        if len(sidecar_calls) != 1 or sidecar_calls[0].get("path") != expected_path:
             raise RuntimeError(f"unexpected mock sidecar request log: {sidecar_calls!r}")
+        if args.through_adapter and len(upstream_calls) != 1:
+            raise RuntimeError(f"unexpected mfluxible-shaped upstream request log: {upstream_calls!r}")
+        if args.through_adapter and upstream_calls[0].get("model") != "z-image-turbo":
+            raise RuntimeError(f"adapter did not use the pinned model: {upstream_calls!r}")
         if args.mode == "valid":
             result["result"] = "passed_valid_sidecar_image"
             result["passed"] = True
@@ -300,11 +398,21 @@ def main():
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
+        if adapter_process is not None and adapter_process.poll() is None:
+            os.killpg(adapter_process.pid, signal.SIGTERM)
+            try:
+                adapter_process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(adapter_process.pid, signal.SIGKILL)
+                adapter_process.wait(timeout=5)
+        if adapter_log is not None:
+            adapter_log.flush()
+            adapter_log.close()
         log.flush()
         log.close()
-        sidecar.shutdown()
-        sidecar.server_close()
-        sidecar_thread.join(timeout=2)
+        upstream.shutdown()
+        upstream.server_close()
+        upstream_thread.join(timeout=2)
     args.receipt.write_text(json.dumps(result, indent=2) + "\n")
     failed = not result.get("passed", True)
     if not args.keep_run_dir:

@@ -9,7 +9,28 @@ This addendum verifies the optional neural still path through an ordinary Calend
 - Calendar `Add post` creates a normal `social_post` card. The API enriches it with draft status, format, channel, scheduled time, and `mediaStatus=queued`, then queues generation: [cards.rs](../../crates/goose-server/src/routes/cards.rs#L333) and [grow_media/mod.rs](../../crates/goose/src/grow_media/mod.rs#L260).
 - The media worker tries the configured `mflux_url` (default `http://127.0.0.1:7861`) and requests dimensions from the selected format. `text`/`carousel`/`compose` use 1080×1350; `reel` uses 1080×1920. A valid result records `source=mflux`; any generation error composes a project-branded PNG and records `source=compose`: [still.rs](../../crates/goose/src/grow_media/still.rs#L17) and [grow_media/mod.rs](../../crates/goose/src/grow_media/mod.rs#L646).
 - The UI loads the generated still through `PostStill`, shows it on the Calendar card, and lets a draft regenerate the still: [CalendarLens.tsx](../../ui/command-center/src/components/grow/CalendarLens.tsx#L343) and [cards.rs](../../crates/goose-server/src/routes/cards.rs#L1055). The file route checks the project/card relationship before returning media bytes.
-- `mflux_url` is a daemon config setting; no first-party MFlux settings panel or sidecar/runtime is shipped in this tree. Read-only local checks found no MFlux command/package, no listener on the default port, and no matching locally cached MFlux model. No model was loaded or downloaded.
+- `mflux_url` is a daemon config setting; no first-party MFlux settings panel or model runtime is shipped. The source tree now includes the optional loopback bridge described below. Read-only local checks found no installed MFlux command/package, no listener on the default port, and no matching locally cached MFlux model. No model was loaded or downloaded.
+
+## Local MFlux adapter
+
+The upstream compatibility check found a maintained community server, [mfluxible](https://github.com/wesbiggs/mfluxible), also listed by the [official mflux release notes](https://github.com/mflux-community/mflux/releases). It provides `/health` and OpenAI-compatible `POST /v1/images/generations`, but not Calendar's `/v1/images/generate`; its image response is JSON base64, and MFlux rounds dimensions down to multiples of 16. The first-party bridge at [adapter.py](../../scripts/calendar-mflux-adapter/adapter.py) maps the request/response contracts. It rounds target dimensions up to a 16px canvas and center-crops the returned PNG with macOS `sips`, then checks exact dimensions/size before returning bytes. It is numeric-loopback-only, one generation at a time, bounds prompts/bodies/images and timeouts, rejects redirects, and uses private temporary crop files. Setup and requirements are in [the adapter README](../../scripts/calendar-mflux-adapter/README.md).
+
+The adapter and ordinary Calendar harness were exercised against an mfluxible-shaped synthetic upstream fixture, not a neural model. The fixture returned a deterministic PNG at 1088×1360; adapter output was 1080×1350, stored on an ordinary `social_post` card as `source=mflux`, and read back from Calendar's media route. A malformed upstream image instead produced `source=compose`. Receipts: [valid adapter path](agent-stress/grow-mflux-adapter-calendar-valid.json) and [invalid adapter fallback](agent-stress/grow-mflux-adapter-calendar-invalid.json). To reproduce either:
+
+```sh
+python3 -B recovery/production-readiness-20261202/agent-stress/grow-mflux-calendar-e2e.py \
+  --launcher /private/tmp/permagent-20261202-run-candidate \
+  --expected-daemon-sha256 f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a \
+  --mode valid --through-adapter --receipt /tmp/grow-mflux-adapter-valid.json
+
+python3 -B recovery/production-readiness-20261202/agent-stress/grow-mflux-calendar-e2e.py \
+  --launcher /private/tmp/permagent-20261202-run-candidate \
+  --expected-daemon-sha256 f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a \
+  --mode invalid --require-fallback --through-adapter \
+  --receipt /tmp/grow-mflux-adapter-invalid.json
+```
+
+No MFlux software or weights were installed and no neural image was generated. The available host had an M4 with 16 GiB memory, about 4.8 GiB scratch at inspection, no cached model, and no installed `mflux`/`mfluxible`. Upstream's server documentation says Z-Image-Turbo q4 requires about 5.9 GB resident weights, first downloads a 33 GB fp32 transformer and creates a separate quantized cache; provisioning therefore needs substantially more disk than the remaining scratch. Existing [media research](../../docs/design/MEDIA_GENERATION_RESEARCH.md) reports an M4 Schnell q4 run at 512×512 and says 1024×1024 was infeasible on 16 GB; it does not substantiate Calendar's larger canvases. Real inference, output quality, and latency at Calendar dimensions remain unverified. The adapter requires an operator-provisioned offline model/server, verified loaded before creating a card; it never starts the model service or triggers downloads.
 
 ## Product-path evidence
 
