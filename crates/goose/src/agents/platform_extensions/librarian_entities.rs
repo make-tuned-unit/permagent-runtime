@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::librarian::call_ollama_streaming_pooled;
+use super::librarian::call_ollama_streaming_pooled_with_preference;
 use super::librarian_state;
 use crate::brain_handle::{GraphEntitySnapshot, OntologyEntityResolution, SafeBrain};
 
@@ -762,6 +762,9 @@ pub async fn run_entity_sweep(brain: &SafeBrain, model: &str) -> Result<SweepSum
     use crate::identity::canonical::graph_canonical;
 
     let mut summary = SweepSummary::default();
+    // Resolve model-vs-Apple precedence once for the entire entity pass rather
+    // than rereading schedule configuration for each entity completion.
+    let backend_preference = super::librarian::backend_preference_for_model(model);
 
     // 1. Enumeration inputs (read-only SQLite off the executor).
     let app_rows = tokio::task::spawn_blocking(load_app_rows_blocking)
@@ -945,13 +948,14 @@ pub async fn run_entity_sweep(brain: &SafeBrain, model: &str) -> Result<SweepSum
                 item.project_row.as_ref(),
                 active,
             );
-            match call_ollama_streaming_pooled(
+            match call_ollama_streaming_pooled_with_preference(
                 ENTITY_SYSTEM_PROMPT,
                 &prompt,
                 model,
                 false,
                 &item.snapshot.canonical,
                 None,
+                backend_preference,
             )
             .await
             {

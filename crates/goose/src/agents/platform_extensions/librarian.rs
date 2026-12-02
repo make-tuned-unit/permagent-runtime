@@ -98,17 +98,87 @@ const LIBRARIAN_TEMPERATURE: f32 = 0.2;
 /// Resolve the Librarian model: read from the schedule config file,
 /// fall back to the local default model if empty or unreadable.
 pub(crate) fn resolve_model() -> String {
-    let path = crate::config::paths::Paths::in_data_dir("librarian_schedule.json");
-    if let Ok(contents) = std::fs::read_to_string(&path) {
-        if let Ok(schedule) = serde_json::from_str::<serde_json::Value>(&contents) {
-            if let Some(model) = schedule.get("model").and_then(|v| v.as_str()) {
-                if !model.is_empty() {
-                    return model.to_string();
-                }
-            }
-        }
+    resolve_model_selection().0
+}
+
+pub(crate) fn resolve_model_and_backend_preference() -> (String, LocalBackendPreference) {
+    let (model, model_is_explicit) = resolve_model_selection();
+    let preference = local_backend_preference(
+        &model,
+        model_is_explicit.then_some(model.as_str()),
+        has_trusted_batch_placement(),
+    );
+    (model, preference)
+}
+
+/// Return the resolved model and whether the schedule contains a non-empty
+/// model selection. A missing schedule/model is automatic mode: Apple
+/// Foundation Models may answer first, with the local default Ollama model as
+/// fallback. A persisted model is an explicit operator choice and must be the
+/// model that generates the description.
+fn resolve_model_selection() -> (String, bool) {
+    if let Some(model) = read_scheduled_model_override() {
+        return (model, true);
     }
-    crate::config::local_default_model()
+    (crate::config::local_default_model(), false)
+}
+
+fn scheduled_model_from_json(contents: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(contents)
+        .ok()?
+        .get("model")?
+        .as_str()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn read_scheduled_model_override() -> Option<String> {
+    let path = crate::config::paths::Paths::in_data_dir("librarian_schedule.json");
+    let contents = std::fs::read_to_string(path).ok()?;
+    scheduled_model_from_json(&contents)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalBackendPreference {
+    Automatic,
+    PreferOllama,
+}
+
+/// A named schedule choice or a trusted batch route is explicit placement and
+/// must not be silently replaced by Apple Foundation Models.
+fn local_backend_preference(
+    model: &str,
+    scheduled_model: Option<&str>,
+    trusted_batch_placement: bool,
+) -> LocalBackendPreference {
+    if scheduled_model == Some(model) || trusted_batch_placement {
+        LocalBackendPreference::PreferOllama
+    } else {
+        LocalBackendPreference::Automatic
+    }
+}
+
+fn should_try_apple_first(preference: LocalBackendPreference) -> bool {
+    preference == LocalBackendPreference::Automatic
+}
+
+fn has_trusted_batch_placement() -> bool {
+    matches!(
+        crate::mesh::resolve_route(crate::mesh::Workload::Batch).approach,
+        crate::mesh::PrivacyApproach::TrustedPool
+    )
+}
+
+/// Resolve the local backend order for an explicitly supplied Librarian model.
+/// Call once per batch and thread the result through its per-item work.
+pub(crate) fn backend_preference_for_model(model: &str) -> LocalBackendPreference {
+    let scheduled_model = read_scheduled_model_override();
+    local_backend_preference(
+        model,
+        scheduled_model.as_deref(),
+        has_trusted_batch_placement(),
+    )
 }
 
 fn librarian_native_response_schema() -> serde_json::Value {
@@ -255,13 +325,14 @@ impl LibrarianClient {
             .map_err(|e| format!("Invalid parameters: {}", e))?;
 
         let brain = self.get_brain()?;
-        let model = resolve_model();
+        let (model, backend_preference) = resolve_model_and_backend_preference();
         let result = describe_one_with_context(
             &brain,
             &params.memory_id,
             params.force,
             &model,
             false,
+            backend_preference,
             Some(session_id),
         )
         .await?;
@@ -508,7 +579,22 @@ pub async fn describe_one(
     model: &str,
     emit_events: bool,
 ) -> Result<DescribeResult, String> {
-    describe_one_with_context(brain, memory_id, force, model, emit_events, None).await
+    let scheduled_model = read_scheduled_model_override();
+    let backend_preference = local_backend_preference(
+        model,
+        scheduled_model.as_deref(),
+        has_trusted_batch_placement(),
+    );
+    describe_one_with_context(
+        brain,
+        memory_id,
+        force,
+        model,
+        emit_events,
+        backend_preference,
+        None,
+    )
+    .await
 }
 
 async fn describe_one_with_context(
@@ -517,6 +603,7 @@ async fn describe_one_with_context(
     force: bool,
     model: &str,
     emit_events: bool,
+    backend_preference: LocalBackendPreference,
     session_id: Option<&str>,
 ) -> Result<DescribeResult, String> {
     use super::librarian_state;
@@ -594,6 +681,7 @@ async fn describe_one_with_context(
             emit_events,
             &memory_key,
             session_id,
+            backend_preference,
         )
         .await?;
         let raw = raw.trim().to_string();
@@ -976,6 +1064,7 @@ trait BatchOps: Send + Sync {
 struct BrainBatchOps<'a> {
     brain: &'a crate::brain_handle::SafeBrain,
     model: &'a str,
+    backend_preference: LocalBackendPreference,
 }
 
 #[async_trait]
@@ -1000,7 +1089,15 @@ impl BatchOps for BrainBatchOps<'_> {
     }
 
     async fn describe(&self, id: &str) -> Result<bool, String> {
-        describe_one(self.brain, id, false, self.model, true)
+        describe_one_with_context(
+            self.brain,
+            id,
+            false,
+            self.model,
+            true,
+            self.backend_preference,
+            None,
+        )
             .await
             .map(|r| !r.cached)
     }
@@ -1044,7 +1141,20 @@ pub async fn run_batch(
     brain: &crate::brain_handle::SafeBrain,
     model: &str,
 ) -> Result<BatchOutcome, String> {
-    let ops = BrainBatchOps { brain, model };
+    // Resolve the schedule's explicit-choice bit and batch placement once per
+    // batch, then carry it through every memory description. Do not reread the
+    // schedule file or reselect the backend for each memory.
+    let scheduled_model = read_scheduled_model_override();
+    let backend_preference = local_backend_preference(
+        model,
+        scheduled_model.as_deref(),
+        has_trusted_batch_placement(),
+    );
+    let ops = BrainBatchOps {
+        brain,
+        model,
+        backend_preference,
+    };
     run_batch_core(
         &ops,
         BatchConfig::from_env(),
@@ -1782,13 +1892,14 @@ fn clean_index_list(raw: &str, cap: usize) -> Vec<String> {
 /// (`PERMAGENT_MESH_ENGINE` unset) the lease is exactly
 /// `resolve_route(Batch).endpoint` and there is no retry: legacy behavior,
 /// unchanged.
-pub(crate) async fn call_ollama_streaming_pooled(
+pub(crate) async fn call_ollama_streaming_pooled_with_preference(
     system: &str,
     prompt: &str,
     model: &str,
     emit_events: bool,
     memory_key: &str,
     session_id: Option<&str>,
+    backend_preference: LocalBackendPreference,
 ) -> Result<String, String> {
     call_ollama_streaming_pooled_with_native_controls(
         system,
@@ -1798,6 +1909,7 @@ pub(crate) async fn call_ollama_streaming_pooled(
         memory_key,
         session_id,
         None,
+        backend_preference,
     )
     .await
 }
@@ -1809,6 +1921,7 @@ async fn call_ollama_streaming_pooled_describe(
     emit_events: bool,
     memory_key: &str,
     session_id: Option<&str>,
+    backend_preference: LocalBackendPreference,
 ) -> Result<String, String> {
     call_ollama_streaming_pooled_with_native_controls(
         system,
@@ -1818,6 +1931,7 @@ async fn call_ollama_streaming_pooled_describe(
         memory_key,
         session_id,
         Some(librarian_native_response_schema()),
+        backend_preference,
     )
     .await
 }
@@ -1830,6 +1944,7 @@ async fn call_ollama_streaming_pooled_with_native_controls(
     memory_key: &str,
     session_id: Option<&str>,
     native_format: Option<serde_json::Value>,
+    backend_preference: LocalBackendPreference,
 ) -> Result<String, String> {
     // A dedicated Librarian endpoint (`PERMAGENT_LIBRARIAN_ENDPOINT`) wins over
     // the mesh pool. If it is unreachable — the two-machine split only runs in
@@ -1847,6 +1962,7 @@ async fn call_ollama_streaming_pooled_with_native_controls(
                 memory_key,
                 session_id,
                 native_format,
+                LocalBackendPreference::Automatic,
             )
             .await;
         }
@@ -1958,6 +2074,7 @@ async fn call_ollama_streaming_pooled_with_native_controls(
                     memory_key,
                     session_id,
                     native_format,
+                    LocalBackendPreference::Automatic,
                 )
                 .await;
             }
@@ -1972,20 +2089,15 @@ async fn call_ollama_streaming_pooled_with_native_controls(
         memory_key,
         session_id,
         native_format,
+        backend_preference,
     )
     .await
 }
 
-/// The backends that need no operator configuration, in preference order:
-/// Apple's on-device model, then the Ollama pool.
-///
-/// On-device goes first because it is the cheapest thing available — no dollars
-/// per call, no server to keep running, no multi-gigabyte model to have pulled
-/// — and because the prompt never leaves the machine. It sits *behind*
-/// `PERMAGENT_LIBRARIAN_ENDPOINT` rather than in front of it: that endpoint is
-/// an explicit choice of a larger local model for description quality, it is
-/// already free, and silently overriding it would trade quality away for
-/// nothing.
+/// Local backend order after the dedicated endpoint is absent or unavailable.
+/// Automatic mode tries Apple's on-device model, then the Ollama pool; an
+/// explicit schedule model or trusted batch placement goes straight to Ollama.
+/// The dedicated endpoint remains first and keeps its local-default fallback.
 async fn call_local_backends(
     system: &str,
     prompt: &str,
@@ -1994,11 +2106,14 @@ async fn call_local_backends(
     memory_key: &str,
     session_id: Option<&str>,
     native_format: Option<serde_json::Value>,
+    backend_preference: LocalBackendPreference,
 ) -> Result<String, String> {
-    if let Some(text) = try_apple_on_device(system, prompt, emit_events, memory_key).await {
-        return Ok(text);
+    if should_try_apple_first(backend_preference) {
+        if let Some(text) = try_apple_on_device(system, prompt, emit_events, memory_key).await {
+            return Ok(text);
+        }
     }
-    call_ollama_streaming_pooled_inner(
+    let text = call_ollama_streaming_pooled_inner(
         system,
         prompt,
         ollama_model,
@@ -2007,7 +2122,17 @@ async fn call_local_backends(
         session_id,
         native_format,
     )
-    .await
+    .await?;
+    if backend_preference == LocalBackendPreference::PreferOllama {
+        tracing::info!(
+            target: "permagent::librarian",
+            memory_key = %memory_key,
+            backend = "ollama",
+            model_label = %ollama_model,
+            "description generated on explicitly selected Ollama backend"
+        );
+    }
+    Ok(text)
 }
 
 /// Attempt one description on Apple's on-device model.
@@ -3562,6 +3687,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn explicit_choice_and_trusted_batch_route_bypass_apple_but_auto_mode_does_not() {
+        let selected = scheduled_model_from_json(r#"{"model":" gemma4:e4b-it-qat "}"#);
+        assert_eq!(selected.as_deref(), Some("gemma4:e4b-it-qat"));
+
+        let explicit =
+            local_backend_preference("gemma4:e4b-it-qat", selected.as_deref(), false);
+        assert_eq!(explicit, LocalBackendPreference::PreferOllama);
+        assert!(!should_try_apple_first(explicit));
+
+        let trusted_batch = local_backend_preference("default-model", None, true);
+        assert_eq!(trusted_batch, LocalBackendPreference::PreferOllama);
+        assert!(!should_try_apple_first(trusted_batch));
+
+        let automatic = local_backend_preference("default-model", None, false);
+        assert_eq!(automatic, LocalBackendPreference::Automatic);
+        assert!(should_try_apple_first(automatic));
+    }
+
+    #[test]
+    fn absent_or_blank_schedule_model_keeps_automatic_resolution() {
+        assert_eq!(scheduled_model_from_json("{}"), None);
+        assert_eq!(scheduled_model_from_json(r#"{"model":"  "}"#), None);
+        assert_eq!(scheduled_model_from_json("not json"), None);
+    }
 
     #[test]
     fn openai_sse_line_parses_delta_done_and_error() {
