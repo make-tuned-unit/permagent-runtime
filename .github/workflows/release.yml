@@ -46,6 +46,11 @@ on:
         type: boolean
         default: false
 
+      signed_candidate:
+        description: 'Verify a signed and notarized candidate without publishing'
+        type: boolean
+        default: false
+
 permissions:
   contents: write # create the GitHub Release + upload assets
 
@@ -67,7 +72,8 @@ jobs:
     env:
       # True only when this run should publish a GitHub Release: a tag push, or
       # a workflow_dispatch re-run ON a tag without dry_run.
-      PUBLISH: ${{ github.ref_type == 'tag' && !inputs.dry_run }}
+      SIGNED_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_candidate }}
+      PUBLISH: ${{ github.ref_type == 'tag' && !inputs.dry_run && !inputs.signed_candidate }}
     steps:
       - uses: actions/checkout@v7
 
@@ -112,15 +118,19 @@ jobs:
 
             # Only resume a draft. Rebuilding a public tag would make assets
             # visible before this run's verification gates complete.
-            set +e
-            existing_draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null)"
-            existing_status=$?
-            set -e
-            if [ "$existing_status" -eq 0 ] && [ "$existing_draft" != "true" ]; then
-              echo "::error::Release $GITHUB_REF_NAME is already public; cut a new version tag instead of replacing its assets."
+            error_file="$RUNNER_TEMP/release-lookup.err"
+            if existing_draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq .draft 2>"$error_file")"; then
+              if [[ "$existing_draft" != true ]]; then
+                echo "::error::This release is already public. Choose a new version tag."
+                exit 1
+              fi
+            elif ! grep -q 'HTTP 404' "$error_file"; then
+              echo "::error::Could not verify whether this tag already has a release."
               exit 1
             fi
+          fi
 
+          if [[ "$PUBLISH" == true || "$SIGNED_CANDIDATE" == true ]]; then
             missing=()
             for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
               if [ -z "${!name}" ]; then missing+=("$name"); fi
@@ -305,15 +315,36 @@ jobs:
           # runner is arm64; see the APPLE SILICON ONLY note above).
           args: --target aarch64-apple-darwin
 
+      # Tauri notarizes the .app. Staple the distribution image itself and
+      # replace its draft asset before validating the bytes customers receive.
+      - name: Notarize and staple the versioned DMG
+        if: env.PUBLISH == 'true' || (github.event_name == 'workflow_dispatch' && inputs.signed_candidate)
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          dmg_dir=ui/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+          dmg="$(find "$dmg_dir" -maxdepth 1 -name 'Permagent_*_aarch64.dmg' -type f -print -quit)"
+          test -f "$dmg"
+          if ! xcrun stapler validate "$dmg"; then
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+            xcrun stapler staple "$dmg"
+          fi
+          xcrun stapler validate "$dmg"
+          if [[ "$PUBLISH" == true ]]; then gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber; fi
+
       - name: Install updater signature verifier
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' || env.SIGNED_CANDIDATE == 'true'
         run: brew install minisign
 
       # Tauri has uploaded into a draft only. Nothing becomes public until the
       # signed app/DMG, notarization ticket, bundled UI/helper, and updater
       # manifest are verified.
       - name: Verify signed, notarized app and updater draft
-        if: env.PUBLISH == 'true'
+        if: env.PUBLISH == 'true' || env.SIGNED_CANDIDATE == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -324,12 +355,22 @@ jobs:
           dmg="$(find "$dmg_dir" -maxdepth 1 -type f -name 'Permagent_*.dmg' -print -quit)"
           test -d "$app" || { echo "::error::signed app bundle missing"; exit 1; }
           test -n "$dmg" && test -f "$dmg" || { echo "::error::signed DMG missing"; exit 1; }
+          if [[ "$SIGNED_CANDIDATE" == true ]]; then
+            version="$(jq -r .version ui/desktop/src-tauri/tauri.conf.json)"
+            ui/desktop/scripts/verify-macos-release.sh "$app" "$dmg" "v$version" "$APPLE_TEAM_ID"
+            exit 0
+          fi
           gh release view "$GITHUB_REF_NAME" --json isDraft,assets > "$RUNNER_TEMP/release-assets.json"
           mkdir -p "$RUNNER_TEMP/release-latest"
-          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir "$RUNNER_TEMP/release-latest"
+          archive="Permagent_${GITHUB_REF_NAME#v}_aarch64.app.tar.gz"
+          staged="$RUNNER_TEMP/release-latest"
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --pattern "$archive" --pattern "$archive.sig" --pattern "$(basename "$dmg")" --dir "$staged"
+          cmp "$(dirname "$app")/Permagent.app.tar.gz" "$staged/$archive"
+          cmp "$(dirname "$app")/Permagent.app.tar.gz.sig" "$staged/$archive.sig"
+          cmp "$dmg" "$staged/$(basename "$dmg")"
           ui/desktop/scripts/verify-macos-release.sh \
-            "$app" "$dmg" "$GITHUB_REF_NAME" \
-            "$RUNNER_TEMP/release-assets.json" "$RUNNER_TEMP/release-latest/latest.json" "$APPLE_TEAM_ID"
+            "$app" "$dmg" "$GITHUB_REF_NAME" "$APPLE_TEAM_ID" \
+            "$RUNNER_TEMP/release-assets.json" "$RUNNER_TEMP/release-latest/latest.json"
 
       # The website's "Download for macOS" button needs an evergreen URL, but
       # the dmg asset name embeds the version. Re-upload a stable-named copy:

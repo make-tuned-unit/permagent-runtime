@@ -2,17 +2,15 @@
 # Final publishing gate for a macOS release candidate. All checks are read-only.
 set -euo pipefail
 
-if [[ $# -ne 6 ]]; then
-  echo "usage: verify-macos-release.sh APP.app VERSIONED.dmg TAG RELEASE_ASSETS.json latest.json APPLE_TEAM_ID" >&2
+if [[ $# -ne 4 && $# -ne 6 ]]; then
+  echo "usage: verify-macos-release.sh APP.app VERSIONED.dmg TAG APPLE_TEAM_ID [RELEASE_ASSETS.json latest.json]" >&2
   exit 2
 fi
 
 APP="$1"
 DMG="$2"
 TAG="$3"
-ASSETS_JSON="$4"
-LATEST_JSON="$5"
-TEAM_ID="$6"
+TEAM_ID="$4"
 VERSION="${TAG#v}"
 BUNDLE_DIR="$(dirname "$APP")"
 ARCHIVE="$BUNDLE_DIR/Permagent.app.tar.gz"
@@ -21,7 +19,7 @@ PUBKEY_B64="$(/usr/bin/plutil -extract plugins.updater.pubkey raw -o - "$(dirnam
 WORK="$(mktemp -d)"
 trap 'python3 -c '\''from pathlib import Path; import sys; p=Path(sys.argv[1]); [x.unlink() for x in p.iterdir() if x.is_file()]; p.rmdir()'\'' "$WORK"' EXIT
 
-for path in "$APP" "$DMG" "$ARCHIVE" "$SIGNATURE" "$LATEST_JSON" "$ASSETS_JSON"; do
+for path in "$APP" "$DMG" "$ARCHIVE" "$SIGNATURE"; do
   test -e "$path" || { echo "release verification failed: required artifact missing: $path" >&2; exit 1; }
 done
 test -x "$APP/Contents/Resources/permagent-audiocap" || {
@@ -60,9 +58,15 @@ printf '%s\n' "$HELPER_PROTOCOL" | jq -e '.helper == "permagent-audiocap" and .p
 }
 
 printf '%s' "$PUBKEY_B64" | base64 -D > "$WORK/updater.pub"
-minisign -V -m "$ARCHIVE" -x "$SIGNATURE" -p "$WORK/updater.pub"
-python3 "$(dirname "${BASH_SOURCE[0]}")/verify_release_metadata.py" \
-  --release-info "$ASSETS_JSON" --manifest "$LATEST_JSON" --signature "$SIGNATURE" \
-  --tag "$TAG" --version "$VERSION"
+# The updater transports both key and signature as base64-encoded minisign documents.
+base64 -D -i "$SIGNATURE" -o "$WORK/updater.sig"
+minisign -V -m "$ARCHIVE" -x "$WORK/updater.sig" -p "$WORK/updater.pub"
+"$APP/Contents/Resources/permagent-audiocap" --self-test
+python3 "$(dirname "${BASH_SOURCE[0]}")/verify_bundle_pairing.py" "$APP"
+if [[ $# -eq 6 ]]; then
+  python3 "$(dirname "${BASH_SOURCE[0]}")/verify_release_metadata.py" \
+    --release-info "$5" --manifest "$6" --signature "$SIGNATURE" \
+    --tag "$TAG" --version "$VERSION" --repository "${GITHUB_REPOSITORY:?missing release repository}"
+fi
 
-echo "macOS app signature, notarization, bundled UI/helper, and updater signature verified. Release remains draft until caller publishes it."
+echo "macOS app signature, notarization, bundled UI/helper, and updater signature verified."

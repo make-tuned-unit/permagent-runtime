@@ -58,6 +58,7 @@ updates (they'd have to re-download once from a new keypair).
 ### 2. Dry run — prove the pipeline before touching Apple
 
 - [ ] Actions → Release → Run workflow (from `main`) with **dry_run** checked.
+- [ ] For the signed candidate gate, select the reviewed branch and check **signed_candidate**. The job notarizes and staples the DMG, runs the recorder self-test, pairs a browser credential from an empty profile, verifies the updater signature and attaches the artifacts to the workflow run.
 - [ ] It builds everything and publishes nothing; the `.dmg` + updater bundle
       are attached as a workflow artifact.
 - [ ] Download the artifact and smoke-test it on a Mac. Dry-run artifacts may
