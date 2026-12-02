@@ -29,3 +29,9 @@ The hub's `/api/goals/active` endpoint means `Ready` plus `InProgress` (Rust `cr
 ## Limits
 
 This pass verifies compile-time integration only. Chat/voice, pairing, WatchConnectivity, microphone permission, background delivery, and actual visual layout still need a safe simulator or reachable hardware session before release.
+
+## Disposable iPhone 17e attempt (2026-12-02)
+
+A fresh iPhone 17e simulator (iOS 27.2, UDID `7C9F0411-9D81-49A4-8BF8-B82B75DC1126`) completed first boot. A device-specific, unsigned Debug build was started with one Xcode job and DerivedData under `/private/tmp/permagent-20261202-iphone17e-derived`. Free disk fell from 4.0 GiB after boot to 1.0 GiB during compilation, below the 1.5 GiB floor; the build was interrupted before an app was produced or installed. The exact disposable simulator was shut down and deleted, and only that attempt's DerivedData was removed. The existing iPhone 18 Pro remains the sole booted simulator. No UI screenshot or device-specific Goals-flow result was obtained; this attempt is recorded in `iphone-simulator-attempt.md`.
+
+A read-only search found no existing iOS-simulator-compatible Permagent `.app` to install: the only Permagent bundle under `/private/tmp` was a macOS `Contents/MacOS` application from release-layout staging. Other simulator `.app` bundles found there belong to Evntally and are unrelated. No existing app was installed or simulator state changed during this search.
