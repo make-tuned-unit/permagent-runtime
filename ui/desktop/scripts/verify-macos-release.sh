@@ -61,8 +61,8 @@ printf '%s' "$PUBKEY_B64" | base64 -D > "$WORK/updater.pub"
 # The updater transports both key and signature as base64-encoded minisign documents.
 base64 -D -i "$SIGNATURE" -o "$WORK/updater.sig"
 minisign -V -m "$ARCHIVE" -x "$WORK/updater.sig" -p "$WORK/updater.pub"
-"$APP/Contents/Resources/permagent-audiocap" --self-test
-python3 "$(dirname "${BASH_SOURCE[0]}")/verify_bundle_pairing.py" "$APP"
+python3 "$(dirname "${BASH_SOURCE[0]}")/verify_distribution_payloads.py" \
+  "$APP" "$DMG" "$ARCHIVE"
 if [[ $# -eq 6 ]]; then
   python3 "$(dirname "${BASH_SOURCE[0]}")/verify_release_metadata.py" \
     --release-info "$5" --manifest "$6" --signature "$SIGNATURE" \

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Smoke-test a bundled daemon in an empty, localhost-only macOS profile."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,6 @@ from html.parser import HTMLParser
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -26,10 +26,8 @@ class AppAssets(HTMLParser):
             self.scripts.append(attrs["src"])
 
 
-def verify(bundle):
-    binary = bundle.resolve() / "Contents/MacOS/permagentd"
-    if not binary.is_file():
-        raise RuntimeError("Bundled daemon is missing")
+def verify(bundle, previous=None):
+    bundle = bundle.resolve()
     with tempfile.TemporaryDirectory(prefix="permagent-release-") as directory:
         root = Path(directory).resolve()
         env = {"HOME": str(root), "TMPDIR": str(root), "PERMAGENT_PATH_ROOT": str(root),
@@ -55,7 +53,11 @@ def verify(bundle):
                 return response.read()
 
         paired_token = None
-        for launch in range(2):
+        project_id = None
+        for launch, source in enumerate([previous or bundle, bundle]):
+            binary = source.resolve() / "Contents/MacOS/permagentd"
+            if not binary.is_file():
+                raise RuntimeError("Bundled daemon is missing")
             command = ["/usr/bin/sandbox-exec", "-f", str(policy), str(binary),
                        "agent", "--host", "127.0.0.1", "--port", str(port)]
             with (root / "daemon.log").open("ab") as log:
@@ -73,7 +75,7 @@ def verify(bundle):
                             time.sleep(.2)
                     else:
                         raise RuntimeError("Packaged daemon did not become ready")
-                    if launch == 0:
+                    if source.resolve() == bundle:
                         assets = AppAssets()
                         assets.feed(request("/ui/").decode())
                         if not assets.scripts:
@@ -85,6 +87,7 @@ def verify(bundle):
                             content = request(target.path)
                             if not content or content.lstrip().startswith(b"<"):
                                 raise RuntimeError("Browser script is missing or resolved to HTML")
+                    if launch == 0:
                         master = json.loads((root / "secrets/daemon_token.json").read_text())["token"]
                         claim = json.loads(request("/api/devices/pair", master, {"name": "Release smoke"}))["claim_code"]
                         paired_token = json.loads(request("/pair/claim", body={"code": claim}))["token"]
@@ -95,8 +98,12 @@ def verify(bundle):
                                 raise
                         else:
                             raise RuntimeError("Claim was accepted twice")
-                    if not isinstance(json.loads(request("/api/projects", paired_token)), list):
-                        raise RuntimeError("Paired browser could not read the workspace")
+                        project_id = json.loads(request("/api/projects", paired_token, {
+                            "name": "Release smoke workspace",
+                        }))["id"]
+                    project = json.loads(request("/api/projects/" + project_id, paired_token))
+                    if project["name"] != "Release smoke workspace":
+                        raise RuntimeError("Paired browser could not recover its saved project")
                 finally:
                     if daemon.poll() is None:
                         os.killpg(daemon.pid, signal.SIGTERM)
@@ -105,8 +112,13 @@ def verify(bundle):
                         except subprocess.TimeoutExpired:
                             os.killpg(daemon.pid, signal.SIGKILL)
                             daemon.wait()
-        print("Bundled page and scripts loaded. One-time pairing and authenticated restart passed.")
+        print("Bundled browser assets loaded. One-time pairing and saved project survived relaunch.")
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--previous-app", type=Path,
+                        help="Seed the disposable profile using an earlier application bundle.")
+    options = parser.parse_args()
+    verify(options.bundle, options.previous_app)

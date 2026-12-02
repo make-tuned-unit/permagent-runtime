@@ -248,10 +248,9 @@ fn start_main_thread_heartbeat(app: &tauri::AppHandle) {
     });
 }
 
-/// Check the hosted updater manifest for a newer signed build and, if the user
-/// confirms, download + install + relaunch. Spawned detached so it never
-/// blocks startup; all failures are logged and swallowed (offline, no
-/// manifest, signature mismatch → the app just runs the current version).
+/// Check for a signed update in the background on launch. A verified update
+/// installs automatically and relaunches the app. A failed check or install
+/// leaves the current process running.
 fn check_for_updates(handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         use tauri_plugin_updater::UpdaterExt;

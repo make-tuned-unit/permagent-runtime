@@ -58,7 +58,8 @@ updates (they'd have to re-download once from a new keypair).
 ### 2. Dry run — prove the pipeline before touching Apple
 
 - [ ] Actions → Release → Run workflow (from `main`) with **dry_run** checked.
-- [ ] For the signed candidate gate, select the reviewed branch and check **signed_candidate**. The job notarizes and staples the DMG, runs the recorder self-test, pairs a browser credential from an empty profile, verifies the updater signature and attaches the artifacts to the workflow run.
+- [ ] For the signed candidate gate, select the reviewed branch and check **signed_candidate**. The job notarizes and staples the DMG, mounts it read-only, and tests pairing and project recovery from an empty profile. It verifies the updater signature, checks that the extracted app and the installer contain the same signed code, runs the extracted recorder's self-test, and attaches the artifacts to the workflow run.
+- [ ] To check persisted credentials and project data from an earlier release, run `python3 ui/desktop/scripts/verify_bundle_pairing.py /path/to/candidate/Permagent.app --previous-app /path/to/previous/Permagent.app`. Both daemons run against one disposable profile.
 - [ ] It builds everything and publishes nothing; the `.dmg` + updater bundle
       are attached as a workflow artifact.
 - [ ] Download the artifact and smoke-test it on a Mac. Dry-run artifacts may
