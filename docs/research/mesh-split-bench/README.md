@@ -4,6 +4,8 @@ This is a bounded research fixture for proving that two separate MLX processes
 execute different decoder layers and exchange activations. It is not a product
 dispatcher, a general-purpose worker, or a multi-device performance result.
 
+See the separate [pinned SmolLM2 pipeline proof](pretrained/README.md) for a cached local production-model layer-split comparison against upstream MLX-LM.
+
 ## Fixed entry point
 
 On the configured Apple Silicon research Mac, run:
