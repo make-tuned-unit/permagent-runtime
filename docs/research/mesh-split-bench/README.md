@@ -56,12 +56,13 @@ Expected fields include:
   elapsed times, and activation/logit transfer bytes;
 - process RSS and MLX active/peak memory for both ranks.
 
-The fixture itself has no group identity or lease. An integration test should
-first admit the fixed `synthetic-split-transformer-v1` job using the local
-verified-group/compute-scope fixture, then attach its group ID, membership
-epoch, verified device IDs, bound room/session, lease ID and lease expiry to
-this receipt. Keep that authorization decision in the local test harness; do
-not treat this benchmark JSON as proof of identity or dispatch authority.
+The [verified-group integration test](../../../ui/command-center/src/services/verifiedAgentGroup.fixture.integration.test.ts) authorizes the fixed `synthetic-split-transformer-v1` job before launching the ranks. It rechecks the lease when collecting their result. The combined receipt records the group epoch, bound room and session, synthetic peer IDs and lease lifetime. The MLX child reports computation and transfer measurements.
+
+To repeat the authorized run from `ui/command-center`, use the command below. It regenerates the local benchmark receipt.
+
+```sh
+RUN_MLX_LOCAL_FIXTURE=1 ./node_modules/.bin/vitest run src/services/verifiedAgentGroup.fixture.integration.test.ts --maxWorkers=1 --minWorkers=1
+```
 
 Two local processes on one M4 exercise real rank partitioning and activation
 transfer, but not device-to-device networking, independent resource ceilings,
