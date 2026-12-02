@@ -68,8 +68,6 @@ export function HomeBanner({
             display: 'flex',
             gap: space.lg,
             alignItems: 'center',
-            letterSpacing: '0.06em',
-            textTransform: 'uppercase',
           }}
         >
           <span>{kicker}</span>

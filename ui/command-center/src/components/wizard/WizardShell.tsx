@@ -172,6 +172,7 @@ export function WizardShell({ onComplete }: Props) {
       data-testid="wizard-shell"
       className="pa-setup"
       style={{
+        position: 'fixed', inset: 0,
         '--setup-rule': colors.border, '--setup-muted': colors.textMuted,
         '--setup-current': colors.accentText,
       } as CSSProperties}
