@@ -56,7 +56,7 @@ Expected fields include:
   elapsed times, and activation/logit transfer bytes;
 - process RSS and MLX active/peak memory for both ranks.
 
-The [verified-group integration test](../../../ui/command-center/src/services/verifiedAgentGroup.fixture.integration.test.ts) authorizes the fixed `synthetic-split-transformer-v1` job before launching the ranks. It rechecks the lease when collecting their result. The combined receipt records the group epoch, bound room and session, synthetic peer IDs and lease lifetime. The MLX child reports computation and transfer measurements.
+The [verified-group integration test](../../../ui/command-center/src/services/verifiedAgentGroup.fixture.integration.test.ts) authorizes the fixed `synthetic-split-transformer-v1` job before launching the ranks. It requires both owner-issued compute eligibility and a challenge-bound signature from each device holder opting into participation. It rechecks the lease when collecting their result. The combined receipt records the group epoch, bound room and session, synthetic peer IDs, signed participant opt-ins, and lease lifetime. The MLX child reports computation and transfer measurements. This test-only fixture does not exercise product dispatch or user-data sharing.
 
 To repeat the authorized run from `ui/command-center`, use the command below. It regenerates the local benchmark receipt.
 

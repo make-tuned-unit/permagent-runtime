@@ -13,6 +13,8 @@ import {
   importPinnedPublicJwk,
   createMembershipArtifacts,
   createOwnerRosterAttestation,
+  deviceComputeConsentPayload,
+  signGroupPayload,
   verifyMembershipArtifacts,
   VerifiedAgentGroupService,
   type AgentGroupClaims,
@@ -22,6 +24,7 @@ import {
   type PinnedGroupMember,
   type VerifiedScope,
   type VerificationChallenge,
+  type DeviceComputeConsentProof,
 } from './verifiedAgentGroup';
 
 const DB_NAME = 'permagent-verified-groups-v1';
@@ -58,6 +61,8 @@ export interface VerifiedGroupRecord {
   invitation: OwnerInvitation;
   grant: IssuerGrant;
   localScopes: VerifiedScope[];
+  /** Human opt-in local to this browser profile; old epoch consent is ignored. */
+  localComputeParticipation?: { membershipEpoch: number; expiresAt: number } | null;
   pinAssurance: 'founder-created' | 'out-of-band-confirmed';
   createdAt: number;
   updatedAt: number;
@@ -314,6 +319,7 @@ export async function createVerifiedGroup(agentId: string, now = Date.now()): Pr
     invitation,
     grant,
     localScopes: ['presence'],
+    localComputeParticipation: null,
     pinAssurance: 'founder-created',
     createdAt: now,
     updatedAt: now,
@@ -378,6 +384,7 @@ export async function approveDeviceEnrollment(
   record: VerifiedGroupRecord,
   requestText: string,
   now = Date.now(),
+  computeEligible = false,
 ): Promise<{ record: VerifiedGroupRecord; packageText: string }> {
   if (!record.ownerPrivateKey || !record.issuerPrivateKey) throw new Error('Only this group’s owner device can approve enrollment requests.');
   const request = parsePackage<DeviceEnrollmentRequest>(requestText, 'Device request');
@@ -392,6 +399,7 @@ export async function approveDeviceEnrollment(
   const deviceKeyId = await fingerprintPublicJwk(request.devicePublicJwk);
   if (deviceKeyId !== request.deviceKeyId || request.devicePublicJwk.d) throw new Error('The device public key does not match its fingerprint.');
   if (record.members.some(member => member.deviceKeyId === deviceKeyId)) throw new Error('This device is already in the group.');
+  const approvedScopes: VerifiedScope[] = computeEligible ? ['presence', 'compute'] : ['presence'];
 
   const membershipEpoch = record.membershipEpoch + 1;
   const expiresAt = now + MEMBERSHIP_TTL_MS;
@@ -426,7 +434,7 @@ export async function approveDeviceEnrollment(
     membershipEpoch,
     expiresAt,
     deviceKeyId,
-    scopes: ['presence'],
+    scopes: approvedScopes,
   };
   const { invitation, grant } = await createMembershipArtifacts({
     claims, ownerPrivateKey: record.ownerPrivateKey, issuerPrivateKey: record.issuerPrivateKey,
@@ -439,6 +447,7 @@ export async function approveDeviceEnrollment(
     ...record,
     membershipEpoch,
     members,
+    localComputeParticipation: null,
     invitation: localInvitation,
     grant: localGrant,
     updatedAt: now,
@@ -455,6 +464,99 @@ export async function approveDeviceEnrollment(
   packet.ownerFingerprint = await fingerprintPublicJwk(updated.ownerPublicJwk);
   packet.issuerFingerprint = await fingerprintPublicJwk(updated.issuerPublicJwk);
   return { record: updated, packageText: JSON.stringify(packet) };
+}
+
+/** Owner grants/withdraws compute eligibility; all members get fresh signed epoch claims. */
+export async function setDeviceComputeScope(
+  record: VerifiedGroupRecord,
+  deviceKeyId: string,
+  enabled: boolean,
+  now = Date.now(),
+): Promise<VerifiedGroupRecord> {
+  if (!record.ownerPrivateKey || !record.issuerPrivateKey) throw new Error('Only this group’s owner device can change compute eligibility.');
+  if (!record.members.some(member => member.deviceKeyId === deviceKeyId && !member.revoked)) {
+    throw new Error('That device is not an active member of this group.');
+  }
+  const current = record.members.find(member => member.deviceKeyId === deviceKeyId)!;
+  const currentEligibility = current.scopes.includes('compute');
+  if (currentEligibility === enabled) return record;
+  const membershipEpoch = record.membershipEpoch + 1;
+  const expiresAt = now + MEMBERSHIP_TTL_MS;
+  const members: StoredMember[] = [];
+  let localArtifacts: { invitation: OwnerInvitation; grant: IssuerGrant } | null = null;
+  for (const member of record.members) {
+    if (member.revoked) continue;
+    const scopes: VerifiedScope[] = member.deviceKeyId === deviceKeyId
+      ? enabled ? ['presence', 'compute'] : ['presence']
+      : [...member.scopes];
+    const claims: AgentGroupClaims = {
+      ...member.invitation, membershipEpoch, expiresAt, scopes,
+    };
+    const artifacts = await createMembershipArtifacts({
+      claims, ownerPrivateKey: record.ownerPrivateKey, issuerPrivateKey: record.issuerPrivateKey,
+    });
+    members.push({ ...member, scopes, invitation: artifacts.invitation, grant: artifacts.grant });
+    if (member.deviceKeyId === record.localDeviceKeyId) localArtifacts = artifacts;
+  }
+  if (!localArtifacts) throw new Error('The owner device is missing from its own trusted roster.');
+  const localMember = members.find(member => member.deviceKeyId === record.localDeviceKeyId)!;
+  const updated: VerifiedGroupRecord = {
+    ...record,
+    membershipEpoch,
+    members,
+    invitation: localArtifacts.invitation,
+    grant: localArtifacts.grant,
+    localScopes: [...localMember.scopes],
+    localComputeParticipation: null,
+    updatedAt: now,
+  };
+  await storeGroupAtEpoch(updated, record.membershipEpoch);
+  return updated;
+}
+
+/** Device-owner consent is local, expires within 24 hours, and is reset by every membership epoch change. */
+export async function setLocalComputeParticipation(
+  groupId: string,
+  enabled: boolean,
+  now = Date.now(),
+): Promise<VerifiedGroupRecord> {
+  const record = await loadVerifiedGroup(groupId);
+  if (!record) throw new Error('This group is not stored in this browser profile.');
+  const localMember = record.members.find(member => member.deviceKeyId === record.localDeviceKeyId && !member.revoked);
+  if (enabled && (!localMember || !localMember.scopes.includes('compute'))) {
+    throw new Error('The group owner has not granted compute eligibility to this device.');
+  }
+  const consent = enabled ? {
+    membershipEpoch: record.membershipEpoch,
+    expiresAt: Math.min(now + 24 * 60 * 60 * 1000, record.invitation.expiresAt),
+  } : null;
+  if (enabled && (!Number.isFinite(now) || consent!.expiresAt <= now)) throw new Error('The membership has expired; import a current owner-signed update first.');
+  const updated = { ...record, localComputeParticipation: consent, updatedAt: now };
+  await storeGroupAtEpoch(updated, record.membershipEpoch);
+  return updated;
+}
+
+/** Return a one-room device signature only when the local human opted in and eligibility is current. */
+export async function createCurrentDeviceComputeConsent(
+  groupId: string,
+  challenge: VerificationChallenge,
+  now = Date.now(),
+): Promise<DeviceComputeConsentProof | undefined> {
+  const record = await loadVerifiedGroup(groupId);
+  if (!record || challenge.groupId !== groupId || challenge.deviceKeyId !== record.localDeviceKeyId) return undefined;
+  const member = record.members.find(item => item.deviceKeyId === record.localDeviceKeyId && !item.revoked);
+  const consent = record.localComputeParticipation;
+  if (!member?.scopes.includes('compute') || !consent
+    || consent.membershipEpoch !== record.membershipEpoch
+    || !Number.isFinite(now) || consent.expiresAt <= now) return undefined;
+  const expiresAt = Math.min(consent.expiresAt, record.invitation.expiresAt);
+  return {
+    challengeId: challenge.challengeId,
+    membershipEpoch: record.membershipEpoch,
+    expiresAt,
+    signature: await signGroupPayload(record.localDevicePrivateKey,
+      deviceComputeConsentPayload(record.invitation, challenge, expiresAt)),
+  };
 }
 
 /** Remove a device and advance the signed membership epoch for every remaining device. */
@@ -485,6 +587,7 @@ export async function revokeDeviceEnrollment(
   const updated: VerifiedGroupRecord = {
     ...record, membershipEpoch, members,
     invitation: localArtifacts.invitation, grant: localArtifacts.grant, updatedAt: now,
+    localComputeParticipation: null,
   };
   await storeGroupAtEpoch(updated, record.membershipEpoch);
   return updated;
@@ -578,6 +681,7 @@ export async function importMemberEnrollment(
     invitation: packet.invitation,
     grant: packet.grant,
     localScopes: packet.invitation.scopes,
+    localComputeParticipation: null,
     pinAssurance: existingDevice?.pinAssurance ?? 'out-of-band-confirmed',
     createdAt,
     updatedAt: now,

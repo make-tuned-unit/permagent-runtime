@@ -44,6 +44,14 @@ export interface DeviceProof {
   /** The received challenge is included for portable diagnostics; verifier still checks its local issued copy. */
   challenge: VerificationChallenge;
   signature: string;
+  computeConsent?: DeviceComputeConsentProof;
+}
+
+export interface DeviceComputeConsentProof {
+  challengeId: string;
+  membershipEpoch: number;
+  expiresAt: number;
+  signature: string;
 }
 
 export interface VerifiedPeerEvidence {
@@ -70,6 +78,8 @@ export interface VerifiedAgentPresence extends AgentGroupClaims {
   remoteDtlsFingerprint: string;
   evidence: VerifiedPeerEvidence;
   proofOfPossession: string;
+  /** Local device opt-in signed for this room; eligibility alone is not participation. */
+  computeConsentExpiresAt: number | null;
   assurance: {
     ownerKeyControl: 'verified';
     deviceKeyControl: 'verified';
@@ -192,6 +202,11 @@ export const deviceChallengePayload = (c: AgentGroupClaims, ch: VerificationChal
   remoteDtlsFingerprint: ch.remoteDtlsFingerprint,
   challengeExpiresAt: ch.expiresAt,
 });
+export const deviceComputeConsentPayload = (c: AgentGroupClaims, ch: VerificationChallenge, expiresAt: number) => ({
+  ...deviceChallengePayload(c, ch),
+  type: 'permagent-device-compute-consent-v1',
+  participationExpiresAt: expiresAt,
+});
 
 async function verify(key: CryptoKey, payload: Record<string, unknown>, sig: string): Promise<boolean> {
   try {
@@ -293,6 +308,7 @@ export class VerifiedAgentGroupService {
     agentId: string; groupId: string; ownerKeyId: string; issuerKeyId: string; deviceKeyId: string;
     membershipEpoch: number; expiresAt: number; scopes: string; proof: string;
     audience: string; roomId: string; sessionId: string; localFingerprint: string; remoteFingerprint: string;
+    computeConsentExpiresAt: number | null;
   }>();
 
   constructor(
@@ -378,6 +394,19 @@ export class VerifiedAgentGroupService {
     return { ok: true };
   }
 
+  async verifyDeviceComputeConsent(
+    proof: DeviceComputeConsentProof | undefined,
+    claims: AgentGroupClaims,
+    challenge: VerificationChallenge,
+    deviceKey: CryptoKey,
+    now = Date.now(),
+  ): Promise<boolean> {
+    return !!proof && proof.challengeId === challenge.challengeId
+      && proof.membershipEpoch === claims.membershipEpoch
+      && Number.isFinite(proof.expiresAt) && proof.expiresAt > now && proof.expiresAt <= claims.expiresAt
+      && await verify(deviceKey, deviceComputeConsentPayload(claims, challenge, proof.expiresAt), proof.signature);
+  }
+
   async verifyPeer(input: {
     challengeId: string; expectedAudience: string; expectedRoomId: string; expectedSessionId: string;
     expectedGroupId: string;
@@ -450,6 +479,12 @@ export class VerifiedAgentGroupService {
     if (member.agentId !== inv.agentId || member.ownerKeyId !== inv.ownerKeyId) return fail('group_mismatch');
     if (!inv.scopes.every((scope) => member.scopes.includes(scope))) return fail('scope_not_granted');
     if (!(await verify(device, deviceChallengePayload(inv, ch), input.deviceProof.signature))) return fail('signature_invalid');
+    let computeConsentExpiresAt: number | null = null;
+    if (input.deviceProof.computeConsent) {
+      const consentValid = await this.verifyDeviceComputeConsent(input.deviceProof.computeConsent, inv, ch, device, now);
+      if (!consentValid) return fail('signature_invalid');
+      computeConsentExpiresAt = input.deviceProof.computeConsent.expiresAt;
+    }
     // Membership and pins may have changed while the WebCrypto operations were
     // pending. Recheck after the last await before minting the result.
     if (this.pinnedOwners.get(inv.ownerKeyId) !== owner) return fail('owner_untrusted');
@@ -473,6 +508,7 @@ export class VerifiedAgentGroupService {
       localDtlsFingerprint: ch.localDtlsFingerprint,
       remoteDtlsFingerprint: ch.remoteDtlsFingerprint,
       proofOfPossession: input.deviceProof.signature,
+      computeConsentExpiresAt,
       evidence: Object.freeze({
         challenge: Object.freeze({ ...ch }),
         invitation: Object.freeze({ ...inv, scopes: Object.freeze([...inv.scopes]) as unknown as VerifiedScope[] }),
@@ -489,6 +525,7 @@ export class VerifiedAgentGroupService {
       scopes: [...presence.scopes].sort().join(','), proof: presence.proofOfPossession,
       audience: presence.boundAudience, roomId: presence.boundRoomId, sessionId: presence.boundSessionId,
       localFingerprint: presence.localDtlsFingerprint, remoteFingerprint: presence.remoteDtlsFingerprint,
+      computeConsentExpiresAt: presence.computeConsentExpiresAt,
     });
     return {
       ok: true,
@@ -508,6 +545,7 @@ export class VerifiedAgentGroupService {
       || presence.deviceKeyId !== snapshot.deviceKeyId || presence.membershipEpoch !== snapshot.membershipEpoch
       || presence.expiresAt !== snapshot.expiresAt || [...presence.scopes].sort().join(',') !== snapshot.scopes
       || presence.proofOfPossession !== snapshot.proof) return false;
+    if (presence.computeConsentExpiresAt !== snapshot.computeConsentExpiresAt) return false;
     if (this.pinnedOwners.get(snapshot.ownerKeyId) !== snapshot.ownerKey
       || this.pinnedIssuers.get(snapshot.issuerKeyId) !== snapshot.issuerKey
       || this.pinnedDevices.get(snapshot.deviceKeyId) !== snapshot.deviceKey) return false;
@@ -529,8 +567,11 @@ export class VerifiedAgentGroupService {
     audience: string; groupId: string; roomId: string; sessionId: string;
     localDtlsFingerprint: string; remoteDtlsFingerprint: string; now?: number;
   }): boolean {
+    const now = input.now ?? Date.now();
     return this.isPresenceAuthorized(presence, input)
+      && Number.isFinite(now)
       && presence.scopes.includes('compute')
+      && presence.computeConsentExpiresAt !== null && presence.computeConsentExpiresAt > now
       && this.groups.get(presence.groupId)?.members
         .find((m) => m.deviceKeyId === presence.deviceKeyId)?.scopes.includes('compute') === true;
   }

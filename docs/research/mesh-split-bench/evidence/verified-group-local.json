@@ -10,8 +10,8 @@
     "roomId": "[redacted]",
     "sessionIds": "[redacted]",
     "leaseId": "[redacted]",
-    "issuedAt": 1796234374815,
-    "expiresAt": 1796234404815,
+    "issuedAt": 1796244295709,
+    "expiresAt": 1796244325709,
     "leaseDurationMs": 30000,
     "dataScope": "synthetic-only",
     "dataScopeSource": "local fixed-workload policy; the verifier grant only authorizes compute",
@@ -19,6 +19,9 @@
       "presence",
       "compute"
     ],
+    "signedParticipantOptInCount": 2,
+    "participantOptInChallengeBound": true,
+    "participantOptInExpiresAt": 1796244415708,
     "jobDecision": "approved before dispatch; authorization checked again at receipt collection"
   },
   "launch": {
@@ -29,7 +32,7 @@
     "processGroupCleanup": "SIGTERM then SIGKILL after 3 seconds on timeout/output overflow",
     "invocationCount": 1,
     "exitCode": 0,
-    "stdoutSha256": "f254d34493144793ac052bdb3a15c9920928a385baeeceb514e22f2108cf842f",
+    "stdoutSha256": "391fb8651468afb3f572206ee2cb82dc08a36c7f5e2ec849b79e4c4c472807b2",
     "stderrBytes": 0
   },
   "receiptCounts": {
@@ -58,7 +61,7 @@
       "active_memory_delta_mb_after_reference": 0,
       "mlx_active_memory_mb": 0.41,
       "mlx_peak_memory_mb": 1.35,
-      "process_peak_rss_mb": 77.7
+      "process_peak_rss_mb": 77.33
     },
     "mlx_version": "0.32.4",
     "model": {
@@ -76,70 +79,70 @@
           "greedy_match_full_prefix_reference": true,
           "greedy_match_serial_kv_reference": true,
           "ring_activation_and_return_bytes_per_request": 25600,
-          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 1451.565,
-          "serial_full_prefix_elapsed_p50_ms": 5.511,
-          "serial_kv_batch_throughput_tokens_per_second_p50": 2003.966,
-          "serial_kv_elapsed_p50_ms": 3.992,
+          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 1610.117,
+          "serial_full_prefix_elapsed_p50_ms": 4.969,
+          "serial_kv_batch_throughput_tokens_per_second_p50": 2212.542,
+          "serial_kv_elapsed_p50_ms": 3.616,
           "serial_kv_inter_token": {
             "count": 35,
-            "mean_ms": 0.51,
-            "p50_ms": 0.463,
-            "p95_ms": 0.878
+            "mean_ms": 0.435,
+            "p50_ms": 0.428,
+            "p95_ms": 0.484
           },
           "serial_kv_ttft": {
             "count": 5,
-            "mean_ms": 0.542,
-            "p50_ms": 0.515,
-            "p95_ms": 0.602
+            "mean_ms": 0.51,
+            "p50_ms": 0.513,
+            "p95_ms": 0.52
           },
-          "split_batch_throughput_tokens_per_second_p50": 763.107,
+          "split_batch_throughput_tokens_per_second_p50": 956.623,
           "split_inter_token": {
             "count": 35,
-            "mean_ms": 1.342,
-            "p50_ms": 1.198,
-            "p95_ms": 1.971
+            "mean_ms": 1.049,
+            "p50_ms": 1.037,
+            "p95_ms": 1.165
           },
-          "split_request_elapsed_p50_ms": 10.483,
+          "split_request_elapsed_p50_ms": 8.363,
           "split_ttft": {
             "count": 5,
-            "mean_ms": 1.508,
-            "p50_ms": 1.56,
-            "p95_ms": 1.814
+            "mean_ms": 1.026,
+            "p50_ms": 1.039,
+            "p95_ms": 1.061
           }
         },
         "4": {
           "greedy_match_full_prefix_reference": true,
           "greedy_match_serial_kv_reference": true,
           "ring_activation_and_return_bytes_per_request": 102400,
-          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 5783.612,
-          "serial_full_prefix_elapsed_p50_ms": 5.533,
-          "serial_kv_batch_throughput_tokens_per_second_p50": 7161.24,
-          "serial_kv_elapsed_p50_ms": 4.469,
+          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 6089.969,
+          "serial_full_prefix_elapsed_p50_ms": 5.255,
+          "serial_kv_batch_throughput_tokens_per_second_p50": 7740.532,
+          "serial_kv_elapsed_p50_ms": 4.134,
           "serial_kv_inter_token": {
             "count": 35,
-            "mean_ms": 0.563,
-            "p50_ms": 0.533,
-            "p95_ms": 0.721
+            "mean_ms": 0.506,
+            "p50_ms": 0.498,
+            "p95_ms": 0.552
           },
           "serial_kv_ttft": {
             "count": 5,
-            "mean_ms": 0.589,
-            "p50_ms": 0.579,
-            "p95_ms": 0.621
+            "mean_ms": 0.546,
+            "p50_ms": 0.534,
+            "p95_ms": 0.582
           },
-          "split_batch_throughput_tokens_per_second_p50": 3432.019,
+          "split_batch_throughput_tokens_per_second_p50": 3707.44,
           "split_inter_token": {
             "count": 35,
-            "mean_ms": 1.238,
-            "p50_ms": 1.17,
-            "p95_ms": 1.582
+            "mean_ms": 1.075,
+            "p50_ms": 1.064,
+            "p95_ms": 1.178
           },
-          "split_request_elapsed_p50_ms": 9.324,
+          "split_request_elapsed_p50_ms": 8.631,
           "split_ttft": {
             "count": 5,
-            "mean_ms": 1.44,
-            "p50_ms": 1.179,
-            "p95_ms": 2.303
+            "mean_ms": 1.043,
+            "p50_ms": 1.032,
+            "p95_ms": 1.08
           }
         }
       },
@@ -148,70 +151,70 @@
           "greedy_match_full_prefix_reference": true,
           "greedy_match_serial_kv_reference": true,
           "ring_activation_and_return_bytes_per_request": 5888,
-          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 1513.73,
-          "serial_full_prefix_elapsed_p50_ms": 5.285,
-          "serial_kv_batch_throughput_tokens_per_second_p50": 2130.233,
-          "serial_kv_elapsed_p50_ms": 3.755,
+          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 1596.74,
+          "serial_full_prefix_elapsed_p50_ms": 5.01,
+          "serial_kv_batch_throughput_tokens_per_second_p50": 2189.856,
+          "serial_kv_elapsed_p50_ms": 3.653,
           "serial_kv_inter_token": {
             "count": 35,
-            "mean_ms": 0.502,
-            "p50_ms": 0.435,
-            "p95_ms": 0.836
+            "mean_ms": 0.44,
+            "p50_ms": 0.431,
+            "p95_ms": 0.51
           },
           "serial_kv_ttft": {
             "count": 5,
-            "mean_ms": 0.527,
-            "p50_ms": 0.514,
-            "p95_ms": 0.577
+            "mean_ms": 0.51,
+            "p50_ms": 0.51,
+            "p95_ms": 0.519
           },
-          "split_batch_throughput_tokens_per_second_p50": 938.439,
+          "split_batch_throughput_tokens_per_second_p50": 1044.682,
           "split_inter_token": {
             "count": 35,
-            "mean_ms": 1.114,
-            "p50_ms": 1.025,
-            "p95_ms": 1.577
+            "mean_ms": 0.942,
+            "p50_ms": 0.929,
+            "p95_ms": 1.037
           },
-          "split_request_elapsed_p50_ms": 8.525,
+          "split_request_elapsed_p50_ms": 7.658,
           "split_ttft": {
             "count": 5,
-            "mean_ms": 1.151,
-            "p50_ms": 1.157,
-            "p95_ms": 1.247
+            "mean_ms": 1.036,
+            "p50_ms": 1.015,
+            "p95_ms": 1.091
           }
         },
         "4": {
           "greedy_match_full_prefix_reference": true,
           "greedy_match_serial_kv_reference": true,
           "ring_activation_and_return_bytes_per_request": 23552,
-          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 5345.398,
-          "serial_full_prefix_elapsed_p50_ms": 5.986,
-          "serial_kv_batch_throughput_tokens_per_second_p50": 7522.774,
-          "serial_kv_elapsed_p50_ms": 4.254,
+          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 5886.681,
+          "serial_full_prefix_elapsed_p50_ms": 5.436,
+          "serial_kv_batch_throughput_tokens_per_second_p50": 7493.926,
+          "serial_kv_elapsed_p50_ms": 4.27,
           "serial_kv_inter_token": {
             "count": 35,
-            "mean_ms": 0.528,
-            "p50_ms": 0.508,
-            "p95_ms": 0.593
+            "mean_ms": 0.526,
+            "p50_ms": 0.512,
+            "p95_ms": 0.58
           },
           "serial_kv_ttft": {
             "count": 5,
-            "mean_ms": 0.574,
-            "p50_ms": 0.534,
-            "p95_ms": 0.708
+            "mean_ms": 0.539,
+            "p50_ms": 0.535,
+            "p95_ms": 0.568
           },
-          "split_batch_throughput_tokens_per_second_p50": 3292.35,
+          "split_batch_throughput_tokens_per_second_p50": 3910.288,
           "split_inter_token": {
             "count": 35,
-            "mean_ms": 1.233,
-            "p50_ms": 1.124,
-            "p95_ms": 1.811
+            "mean_ms": 1.016,
+            "p50_ms": 1.005,
+            "p95_ms": 1.127
           },
-          "split_request_elapsed_p50_ms": 9.72,
+          "split_request_elapsed_p50_ms": 8.184,
           "split_ttft": {
             "count": 5,
-            "mean_ms": 1.285,
-            "p50_ms": 1.15,
-            "p95_ms": 1.84
+            "mean_ms": 1.053,
+            "p50_ms": 1.052,
+            "p95_ms": 1.068
           }
         }
       },
@@ -220,70 +223,70 @@
           "greedy_match_full_prefix_reference": true,
           "greedy_match_serial_kv_reference": true,
           "ring_activation_and_return_bytes_per_request": 3872,
-          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 1466.444,
-          "serial_full_prefix_elapsed_p50_ms": 5.455,
-          "serial_kv_batch_throughput_tokens_per_second_p50": 2151.815,
-          "serial_kv_elapsed_p50_ms": 3.718,
+          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 1603.113,
+          "serial_full_prefix_elapsed_p50_ms": 4.99,
+          "serial_kv_batch_throughput_tokens_per_second_p50": 2233.987,
+          "serial_kv_elapsed_p50_ms": 3.581,
           "serial_kv_inter_token": {
             "count": 35,
-            "mean_ms": 0.487,
-            "p50_ms": 0.436,
-            "p95_ms": 0.549
+            "mean_ms": 0.433,
+            "p50_ms": 0.428,
+            "p95_ms": 0.463
           },
           "serial_kv_ttft": {
             "count": 5,
-            "mean_ms": 0.529,
-            "p50_ms": 0.531,
-            "p95_ms": 0.563
+            "mean_ms": 0.513,
+            "p50_ms": 0.506,
+            "p95_ms": 0.555
           },
-          "split_batch_throughput_tokens_per_second_p50": 1127.667,
+          "split_batch_throughput_tokens_per_second_p50": 1269.992,
           "split_inter_token": {
             "count": 35,
-            "mean_ms": 0.906,
-            "p50_ms": 0.869,
-            "p95_ms": 1.204
+            "mean_ms": 0.792,
+            "p50_ms": 0.784,
+            "p95_ms": 0.907
           },
-          "split_request_elapsed_p50_ms": 7.094,
+          "split_request_elapsed_p50_ms": 6.299,
           "split_ttft": {
             "count": 5,
-            "mean_ms": 0.948,
-            "p50_ms": 0.951,
-            "p95_ms": 0.983
+            "mean_ms": 0.846,
+            "p50_ms": 0.834,
+            "p95_ms": 0.923
           }
         },
         "4": {
           "greedy_match_full_prefix_reference": true,
           "greedy_match_serial_kv_reference": true,
           "ring_activation_and_return_bytes_per_request": 15488,
-          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 5666.392,
-          "serial_full_prefix_elapsed_p50_ms": 5.647,
-          "serial_kv_batch_throughput_tokens_per_second_p50": 7494.071,
-          "serial_kv_elapsed_p50_ms": 4.27,
+          "serial_full_prefix_batch_throughput_tokens_per_second_p50": 5915.382,
+          "serial_full_prefix_elapsed_p50_ms": 5.41,
+          "serial_kv_batch_throughput_tokens_per_second_p50": 7742.015,
+          "serial_kv_elapsed_p50_ms": 4.133,
           "serial_kv_inter_token": {
             "count": 35,
-            "mean_ms": 0.559,
-            "p50_ms": 0.518,
-            "p95_ms": 0.783
+            "mean_ms": 0.508,
+            "p50_ms": 0.501,
+            "p95_ms": 0.544
           },
           "serial_kv_ttft": {
             "count": 5,
-            "mean_ms": 0.557,
-            "p50_ms": 0.552,
-            "p95_ms": 0.576
+            "mean_ms": 0.547,
+            "p50_ms": 0.537,
+            "p95_ms": 0.588
           },
-          "split_batch_throughput_tokens_per_second_p50": 3707.619,
+          "split_batch_throughput_tokens_per_second_p50": 4560.922,
           "split_inter_token": {
             "count": 35,
-            "mean_ms": 1.066,
-            "p50_ms": 1.008,
-            "p95_ms": 1.443
+            "mean_ms": 0.868,
+            "p50_ms": 0.864,
+            "p95_ms": 0.967
           },
-          "split_request_elapsed_p50_ms": 8.631,
+          "split_request_elapsed_p50_ms": 7.016,
           "split_ttft": {
             "count": 5,
-            "mean_ms": 1.234,
-            "p50_ms": 1.046,
-            "p95_ms": 2.146
+            "mean_ms": 0.9,
+            "p50_ms": 0.871,
+            "p95_ms": 0.971
           }
         }
       }
@@ -311,7 +314,7 @@
     "split_memory_before_reference": {
       "mlx_active_memory_mb": 0.41,
       "mlx_peak_memory_mb": 1.35,
-      "process_peak_rss_mb": 76.78
+      "process_peak_rss_mb": 76.92
     },
     "topology": "one Apple M4; two local MLX processes; two decoder blocks partitioned rank0/rank1; ring TCP loopback activation/logit transfer",
     "verified_serial_greedy_parity": true,
@@ -326,7 +329,7 @@
       "split_memory_before_reference": {
         "mlx_active_memory_mb": 0.22,
         "mlx_peak_memory_mb": 0.67,
-        "process_peak_rss_mb": 74.7
+        "process_peak_rss_mb": 74.64
       }
     }
   },

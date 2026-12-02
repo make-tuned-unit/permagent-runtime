@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '../../common/Button';
 import { Select, TextArea, TextField } from '../../common/Field';
+import { Toggle } from '../../common/Toggle';
 import { useTheme } from '../../../styles/useTheme';
 import {
   approveDeviceEnrollment, createDeviceEnrollmentRequest, createVerifiedGroup,
-  createCurrentOwnerRosterAttestation,
+  createCurrentDeviceComputeConsent, createCurrentOwnerRosterAttestation,
   deleteVerifiedGroup, exportGroupSetup, exportMemberUpdate, importMemberEnrollment,
-  loadVerifiedGroups, revokeDeviceEnrollment, serviceForGroup, storedTrustAssurance,
+  loadVerifiedGroups, revokeDeviceEnrollment, serviceForGroup, setDeviceComputeScope,
+  setLocalComputeParticipation, storedTrustAssurance,
   type VerifiedGroupRecord,
 } from '../../../services/verifiedAgentEnrollment';
 import type { MeshRoomController } from './meshRoom';
@@ -26,12 +28,19 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
   const [memberPackageInput, setMemberPackageInput] = useState('');
   const [peerDeviceKeyId, setPeerDeviceKeyId] = useState('');
   const [updateDeviceId, setUpdateDeviceId] = useState('');
+  const [computeOnApproval, setComputeOnApproval] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const storageSupported = typeof indexedDB !== 'undefined';
   const selected = useMemo(() => groups.find(group => group.groupId === selectedId) ?? null, [groups, selectedId]);
   const selectablePeers = selected?.members.filter(member => !member.revoked && member.deviceKeyId !== selected.localDeviceKeyId) ?? [];
+  const localMember = selected?.members.find(member => member.deviceKeyId === selected.localDeviceKeyId && !member.revoked) ?? null;
+  const localComputeEligible = !!localMember?.scopes.includes('compute');
+  const localComputeConsent = selected?.localComputeParticipation;
+  const localComputeOptedIn = !!selected && !!localComputeConsent
+    && localComputeConsent.membershipEpoch === selected.membershipEpoch
+    && localComputeConsent.expiresAt > Date.now();
 
   const refresh = async (preferredId?: string) => {
     const next = await loadVerifiedGroups();
@@ -59,7 +68,7 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
 
   return <details className="forum-verified-enrollment">
     <summary>Optional: verified group admission</summary>
-    <p>Group-admin-approved device presence. Owner and issuer fingerprints must be compared out of band. The founding administrator controls both signing keys in this milestone; they are not independent identity providers. Each verified reconnect requires a fresh owner signature over this room challenge and the owner’s current local roster. A non-owner profile cannot verify a new session with another non-owner; reconnect with the owner device or import the latest signed member update. If the owner is unavailable, you can continue as an unverified guest for presence only; verified text stays disabled. There is no central revocation lookup. Hardware is not attested, and this grants no compute access.</p>
+    <p>Group-admin-approved device presence. Owner and issuer fingerprints must be compared out of band. The founding administrator controls both signing keys in this milestone; they are not independent identity providers. Each verified reconnect requires a fresh owner signature over this room challenge and the owner’s current local roster. A non-owner profile cannot verify a new session with another non-owner; reconnect with the owner device or import the latest signed member update. If the owner is unavailable, you can continue as an unverified guest for presence only; verified text stays disabled. There is no central revocation lookup. Hardware is not attested. Presence verification itself grants no compute access; compute eligibility and local participation require separate consent.</p>
     {!storageSupported && <p role="status">This browser cannot persist nonextractable device keys in IndexedDB, so verified admission is unavailable here. The unverified guest path remains available.</p>}
 
     <div className="forum-mesh-actions">
@@ -117,12 +126,14 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
 
       {selected.ownerPrivateKey && <>
         <TextArea label="Approve a device request" value={requestInput} onChange={event => setRequestInput(event.target.value)} rows={3} spellCheck={false} />
+        <Toggle on={computeOnApproval} onChange={setComputeOnApproval} label="Also grant compute eligibility to this device" />
         <Button size="small" colors={colors} flashSuccess={false} disabled={busy || !requestInput} onClick={() => void run(async () => {
-          const result = await approveDeviceEnrollment(selected, requestInput);
+          const result = await approveDeviceEnrollment(selected, requestInput, Date.now(), computeOnApproval);
           room.refreshVerifiedState();
           await refresh(result.record.groupId);
           setMemberPackage(result.packageText); setRequestInput('');
-          setStatus('Approved a presence-only member and advanced the signed group epoch. Existing members must import an updated package before reconnecting.');
+          setStatus(`${computeOnApproval ? 'Approved a compute-eligible member' : 'Approved a presence-only member'} and advanced the signed group epoch. Compute eligibility does not start work or send data; the member must import the package and opt in locally. Existing members must import an updated package before reconnecting.`);
+          setComputeOnApproval(false);
         })}>Approve and export member package</Button>
         <label>Existing member to send the current epoch
           <Select aria-label="Member to update" value={updateDeviceId} onChange={event => setUpdateDeviceId(event.target.value)}>
@@ -135,7 +146,15 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           })}>Export member update</Button>
         </label>
         <div>{selected.members.filter(member => member.deviceKeyId !== selected.localDeviceKeyId && !member.revoked).map(member => <div key={member.deviceKeyId}>
-          <span>{member.agentId} · {member.deviceKeyId}</span>
+          <span>{member.agentId} · {member.deviceKeyId} · compute eligibility: {member.scopes.includes('compute') ? 'granted' : 'not granted'}</span>
+          <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
+            const enabled = !member.scopes.includes('compute');
+            const updated = await setDeviceComputeScope(selected, member.deviceKeyId, enabled);
+            room.refreshVerifiedState();
+            setMemberPackage(await exportMemberUpdate(updated, member.deviceKeyId));
+            await refresh(updated.groupId);
+            setStatus(`${enabled ? 'Granted' : 'Withdrew'} compute eligibility for ${member.agentId}. Share the signed update; they must import it and separately opt in locally. Eligibility alone starts no job, sends no user data, and does not mean the device is contributing.`);
+          })}>{member.scopes.includes('compute') ? 'Withdraw compute eligibility' : 'Grant compute eligibility'}</Button>
           <Button size="small" colors={colors} flashSuccess={false} disabled={busy} onClick={() => void run(async () => {
             const updated = await revokeDeviceEnrollment(selected, member.deviceKeyId);
             room.refreshVerifiedState();
@@ -145,6 +164,23 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
         </div>)}</div>
       </>}
       {memberPackage && <TextArea label="Signed member package (share privately)" value={memberPackage} onChange={event => setMemberPackage(event.target.value)} rows={4} spellCheck={false} />}
+
+      <section aria-label="Local compute participation">
+        <strong>Local compute eligibility: {localComputeEligible ? 'granted by the group owner' : 'not granted'}</strong>
+        <p>Local participation consent: {localComputeOptedIn && localComputeConsent
+          ? `opted in until ${new Date(localComputeConsent.expiresAt).toLocaleString()}` : 'off'}.</p>
+        <Button size="small" colors={colors} flashSuccess={false} disabled={busy || (!localComputeEligible && !localComputeOptedIn)} onClick={() => void run(async () => {
+          const withdrawing = localComputeOptedIn;
+          const updated = await setLocalComputeParticipation(selected.groupId, !withdrawing);
+          if (withdrawing) room.leave();
+          await refresh(updated.groupId);
+          room.refreshVerifiedState();
+          setStatus(withdrawing
+            ? 'Local compute consent withdrawn and the current room disconnected so its session-bound consent proof cannot remain active. No compute work is running or dispatched by this feature.'
+            : 'Local compute consent saved for up to 24 hours. This profile is eligible and opted in, but is not contributing: no worker or task dispatcher is connected.');
+        })}>{localComputeOptedIn ? 'Withdraw local compute consent' : 'Opt in to local compute participation'}</Button>
+        <p>Owner eligibility and local opt-in are separate. Withdrawing consent disconnects the current verified room so its session-bound opt-in proof cannot remain active. No compute job runs or user data leaves this device through this setting; this build has no Mesh compute worker or dispatch path.</p>
+      </section>
 
       {selected.members.filter(member => !member.revoked).length > 1 && <label>Peer device to verify
         <Select aria-label="Peer device to verify" value={peerDeviceKeyId} onChange={event => setPeerDeviceKeyId(event.target.value)}>
@@ -156,6 +192,7 @@ export function VerifiedGroupEnrollment({ room }: { room: MeshRoomController }) 
           room.configureVerifiedIdentity({ service, groupId: selected.groupId, invitation: selected.invitation,
             grant: selected.grant, devicePrivateKey: selected.localDevicePrivateKey, peerDeviceKeyId,
             pinAssurance: selected.pinAssurance,
+            computeConsentProvider: challenge => createCurrentDeviceComputeConsent(selected.groupId, challenge),
             ...(selected.ownerPrivateKey ? {
               ownerRosterProvider: challenge => createCurrentOwnerRosterAttestation(selected.groupId, challenge),
             } : {}),

@@ -30,6 +30,33 @@ No listener or compute service is added here.
    epoch, active membership, scope, and exact audience/group/room/session/DTLS
    fingerprint binding. Presence and compute are separate decisions.
 
+## Compute consent boundary (opt-in UI; no dispatcher)
+
+Compute has two independent consent gates. The group owner may grant or
+withdraw the `compute` eligibility scope for a member. This advances the
+membership epoch and requires the member to import the newly signed package.
+Separately, the holder of that member device must locally opt in. The device
+signs that choice into each fresh room challenge; the proof is bound to the
+group epoch and expires within 24 hours (or at membership expiry, whichever is
+sooner). Local withdrawal disconnects the current verified room so its
+session-bound proof is no longer accepted. Membership updates reset local
+consent. Both gates are required by `isComputeAuthorized()`.
+
+The UI labels owner eligibility, local opt-in, and actual contribution
+separately. It currently reports that a device is not contributing because
+there is no product worker or dispatcher. These controls do not enqueue work,
+send user data, or authorize general execution. The MLX integration test is a
+separate fixed, synthetic-only local fixture, not a production dispatch path.
+There is still no remote compute endpoint or worker.
+
+Validation included the generated-key verifier tests, the opt-in local MLX
+fixture, and an isolated Chromium owner/member flow covering owner grant,
+member package import, local opt-in, local withdrawal, and owner withdrawal.
+The browser receipt is
+[`evidence/compute-consent-browser.json`](evidence/compute-consent-browser.json).
+The native WebKit path and complete expiry/revocation visual matrix are not
+covered here.
+
 The verifier API lives in
 [`ui/command-center/src/services/verifiedAgentGroup.ts`](../../../ui/command-center/src/services/verifiedAgentGroup.ts).
 The opt-in IndexedDB enrollment/trust store and explicit owner/issuer

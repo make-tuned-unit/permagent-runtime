@@ -13,6 +13,7 @@ import {
   type OwnerInvitation,
   type IssuerGrant,
   type OwnerRosterAttestation,
+  type DeviceComputeConsentProof,
 } from '../../../services/verifiedAgentGroup';
 
 export const MESH_SIGNAL_PROTOCOL = 'permagent-mesh-presence';
@@ -64,6 +65,7 @@ export interface MeshVerifiedIdentity {
     grant: IssuerGrant;
     attestation: OwnerRosterAttestation;
   }>;
+  computeConsentProvider?: (challenge: VerificationChallenge) => Promise<DeviceComputeConsentProof | undefined>;
 }
 
 export interface VerifiedRoomBinding {
@@ -576,10 +578,14 @@ export class MeshRoomController {
       identity.grant = current.grant;
       ownerRosterAttestation = current.attestation;
     }
+    const computeConsent = await identity.computeConsentProvider?.(challenge);
     const signature = await signGroupPayload(identity.devicePrivateKey, deviceChallengePayload(identity.invitation, challenge));
     const evidence: VerifiedPeerEvidence = {
       challenge, invitation: identity.invitation, grant: identity.grant,
-      deviceProof: { challengeId: challenge.challengeId, challenge, signature },
+      deviceProof: {
+        challengeId: challenge.challengeId, challenge, signature,
+        ...(computeConsent ? { computeConsent } : {}),
+      },
       ...(ownerRosterAttestation ? { ownerRosterAttestation } : {}),
     };
     if (this.channel === channel && channel.readyState === 'open') {

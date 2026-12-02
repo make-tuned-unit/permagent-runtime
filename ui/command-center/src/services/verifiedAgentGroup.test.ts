@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   deviceChallengePayload,
+  deviceComputeConsentPayload,
   createMembershipArtifacts,
   exportPublicJwk,
   fingerprintPublicJwk,
@@ -87,11 +88,17 @@ describe('verified agent group proof (offline WebCrypto slice)', () => {
         sessionId: `session-${i}`, localDtlsFingerprint: fpA, remoteDtlsFingerprint: fpB, now: 1000,
       });
       const signature = await signGroupPayload(devices[i].privateKey, deviceChallengePayload(claims, challenge));
+      const computeConsent = i === 0 ? {
+        challengeId: challenge.challengeId,
+        membershipEpoch: claims.membershipEpoch,
+        expiresAt: 40_000,
+        signature: await signGroupPayload(devices[i].privateKey, deviceComputeConsentPayload(claims, challenge, 40_000)),
+      } : undefined;
       const result = await service.verifyPeer({
         challengeId: challenge.challengeId, expectedAudience: 'permagent-room-v1',
         expectedRoomId: 'room-123', expectedGroupId: claims.groupId, expectedSessionId: `session-${i}`,
         expectedLocalDtlsFingerprint: fpA, expectedRemoteDtlsFingerprint: fpB,
-        invitation, grant, deviceProof: { challengeId: challenge.challengeId, challenge, signature }, now: 2000,
+        invitation, grant, deviceProof: { challengeId: challenge.challengeId, challenge, signature, ...(computeConsent ? { computeConsent } : {}) }, now: 2000,
       });
       expect(result.ok).toBe(true);
       if (result.ok) {
@@ -104,6 +111,11 @@ describe('verified agent group proof (offline WebCrypto slice)', () => {
           audience: 'permagent-room-v1', groupId: 'group-test', roomId: 'room-123', sessionId: `session-${i}`,
           localDtlsFingerprint: fpA, remoteDtlsFingerprint: fpB, now: 3000,
         })).toBe(i === 0);
+        expect(result.presence.computeConsentExpiresAt).toBe(i === 0 ? 40_000 : null);
+        expect(service.isComputeAuthorized(result.presence, {
+          audience: 'permagent-room-v1', groupId: 'group-test', roomId: 'room-123', sessionId: `session-${i}`,
+          localDtlsFingerprint: fpA, remoteDtlsFingerprint: fpB, now: 40_000,
+        })).toBe(false);
         expect(service.isComputeAuthorized(result.presence, {
           audience: 'permagent-room-v1', groupId: 'group-test', roomId: 'room-other', sessionId: `session-${i}`,
           localDtlsFingerprint: fpA, remoteDtlsFingerprint: fpB, now: 3000,
@@ -130,6 +142,28 @@ describe('verified agent group proof (offline WebCrypto slice)', () => {
         }
       }
     }
+
+    const noOptInClaims: AgentGroupClaims = {
+      agentId: 'agent-a', ownerKeyId: ownerIds[0], issuerKeyId: issuerId,
+      deviceKeyId: deviceIds[0], groupId: 'group-test', membershipEpoch: 7,
+      expiresAt: 50_000, scopes: ['presence', 'compute'],
+    };
+    const ownerSignature = await signGroupPayload(owners[0].privateKey, ownerInvitationPayload(noOptInClaims));
+    const invitation: OwnerInvitation = { ...noOptInClaims, ownerSignature };
+    const issuerSignature = await signGroupPayload(issuer.privateKey, issuerGrantPayload(noOptInClaims, ownerSignature));
+    const grant: IssuerGrant = { ...noOptInClaims, invitationSignature: ownerSignature, issuerSignature };
+    const challenge = service.createChallenge({ audience: 'permagent-room-v1', roomId: 'room-no-opt-in', groupId: 'group-test',
+      deviceKeyId: deviceIds[0], sessionId: 'session-no-opt-in', localDtlsFingerprint: fpA, remoteDtlsFingerprint: fpB, now: 1000 });
+    const signature = await signGroupPayload(devices[0].privateKey, deviceChallengePayload(noOptInClaims, challenge));
+    const noOptIn = await service.verifyPeer({ challengeId: challenge.challengeId, expectedAudience: 'permagent-room-v1',
+      expectedRoomId: 'room-no-opt-in', expectedGroupId: 'group-test', expectedSessionId: 'session-no-opt-in',
+      expectedLocalDtlsFingerprint: fpA, expectedRemoteDtlsFingerprint: fpB,
+      invitation, grant, deviceProof: { challengeId: challenge.challengeId, challenge, signature }, now: 2000 });
+    expect(noOptIn.ok).toBe(true);
+    if (noOptIn.ok) expect(service.isComputeAuthorized(noOptIn.presence, {
+      audience: 'permagent-room-v1', groupId: 'group-test', roomId: 'room-no-opt-in', sessionId: 'session-no-opt-in',
+      localDtlsFingerprint: fpA, remoteDtlsFingerprint: fpB, now: 3000,
+    })).toBe(false);
   });
 
   it('rejects stale, revoked, wrong-room, wrong-peer, expired, and replayed evidence', async () => {

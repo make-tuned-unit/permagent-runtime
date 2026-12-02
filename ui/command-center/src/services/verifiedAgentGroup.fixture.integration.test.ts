@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createMembershipArtifacts,
   deviceChallengePayload,
+  deviceComputeConsentPayload,
   exportPublicJwk,
   fingerprintPublicJwk,
   generateDeviceKeyPair,
@@ -116,7 +117,11 @@ class LocalFixtureLeaseBook {
   }
 }
 
-async function createVerifiedPeers(now: number, scopes: readonly ('presence' | 'compute')[] = ['presence', 'compute']) {
+async function createVerifiedPeers(
+  now: number,
+  scopes: readonly ('presence' | 'compute')[] = ['presence', 'compute'],
+  localOptIn: readonly [boolean, boolean] = [true, true],
+) {
   const issuer = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const owners = await Promise.all([0, 1].map(() => crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'],
@@ -155,13 +160,21 @@ async function createVerifiedPeers(now: number, scopes: readonly ('presence' | '
     };
     const challenge = verifier.createChallenge({ ...context, deviceKeyId: deviceIds[i], now });
     const signature = await signGroupPayload(devices[i].privateKey, deviceChallengePayload(claims, challenge));
+    const computeConsent = scopes.includes('compute') && localOptIn[i] ? {
+      challengeId: challenge.challengeId,
+      membershipEpoch: claims.membershipEpoch,
+      expiresAt: now + 120_000,
+      signature: await signGroupPayload(devices[i].privateKey,
+        deviceComputeConsentPayload(claims, challenge, now + 120_000)),
+    } : undefined;
     const result = await verifier.verifyPeer({
       challengeId: challenge.challengeId, expectedAudience: AUDIENCE, expectedRoomId: ROOM_ID,
       expectedGroupId: GROUP_ID, expectedSessionId: context.sessionId,
       expectedLocalDtlsFingerprint: context.localDtlsFingerprint,
       expectedRemoteDtlsFingerprint: context.remoteDtlsFingerprint,
       invitation: artifacts.invitation, grant: artifacts.grant,
-      deviceProof: { challengeId: challenge.challengeId, challenge, signature }, now: now + 1,
+      deviceProof: { challengeId: challenge.challengeId, challenge, signature,
+        ...(computeConsent ? { computeConsent } : {}) }, now: now + 1,
     });
     if (!result.ok) throw new Error(`synthetic proof rejected: ${result.reason}`);
     peers.push({ presence: result.presence, deviceId: deviceIds[i], context });
@@ -285,6 +298,8 @@ localOnly('verified group → one local synthetic split fixture (harness only)',
 
     const noCompute = await createVerifiedPeers(now, ['presence']);
     expect(new LocalFixtureLeaseBook(noCompute.verifier).issue(noCompute.peers, now + 2)).toBeNull();
+    const noLocalConsent = await createVerifiedPeers(now, ['presence', 'compute'], [false, true]);
+    expect(new LocalFixtureLeaseBook(noLocalConsent.verifier).issue(noLocalConsent.peers, now + 2)).toBeNull();
     // No child-process call exists on this path; the fixed launcher is invoked
     // only by the separate authorized case below.
   });
@@ -318,6 +333,7 @@ localOnly('verified group → one local synthetic split fixture (harness only)',
   it('runs exactly one bounded child process after verified admission and collects redacted evidence', async () => {
     const issuedAt = Date.now();
     const h = await createVerifiedPeers(issuedAt);
+    expect(h.peers.every(peer => peer.presence.computeConsentExpiresAt !== null)).toBe(true);
     const book = new LocalFixtureLeaseBook(h.verifier);
     const lease = book.issue(h.peers, Date.now());
     expect(lease).not.toBeNull();
@@ -350,6 +366,9 @@ localOnly('verified group → one local synthetic split fixture (harness only)',
           dataScope: lease!.dataScope,
           dataScopeSource: 'local fixed-workload policy; the verifier grant only authorizes compute',
           signedGrantScopes: ['presence', 'compute'],
+          signedParticipantOptInCount: h.peers.filter(peer => peer.presence.computeConsentExpiresAt !== null).length,
+          participantOptInChallengeBound: true,
+          participantOptInExpiresAt: Math.min(...h.peers.map(peer => peer.presence.computeConsentExpiresAt ?? 0)),
           jobDecision: 'approved before dispatch; authorization checked again at receipt collection',
         },
         launch: {
