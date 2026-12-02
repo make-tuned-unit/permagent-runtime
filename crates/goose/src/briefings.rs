@@ -131,11 +131,21 @@ pub struct NewBriefing {
 /// File a briefing. Best-effort by contract — see the module docs. Returns the
 /// briefing id on success so a caller can correlate its own logs.
 pub async fn file_briefing(pool: &Pool<Sqlite>, briefing: NewBriefing) -> Option<String> {
-    let id = Uuid::now_v7().to_string();
+    file_briefing_with_id(pool, Uuid::now_v7().to_string(), briefing).await
+}
+
+/// File a briefing under a caller-supplied stable ID. Replaying the same ID
+/// with identical contents is idempotent and does not append a second brain
+/// feed event. A collision with different contents is rejected.
+pub async fn file_briefing_with_id(
+    pool: &Pool<Sqlite>,
+    id: String,
+    briefing: NewBriefing,
+) -> Option<String> {
     let now = chrono::Utc::now().to_rfc3339();
 
     let result = sqlx::query(
-        "INSERT INTO agent_briefings
+        "INSERT OR IGNORE INTO agent_briefings
             (id, from_agent, kind, severity, summary, detail, ref_kind, ref_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -152,7 +162,7 @@ pub async fn file_briefing(pool: &Pool<Sqlite>, briefing: NewBriefing) -> Option
     .await;
 
     match result {
-        Ok(_) => {
+        Ok(result) if result.rows_affected() == 1 => {
             crate::brain_feed::feed(
                 pool,
                 crate::brain_feed::FeedSource::Briefing,
@@ -165,6 +175,34 @@ pub async fn file_briefing(pool: &Pool<Sqlite>, briefing: NewBriefing) -> Option
             )
             .await;
             Some(id)
+        }
+        Ok(_) => {
+            let existing_matches: Result<i64, sqlx::Error> = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent_briefings
+                  WHERE id=? AND from_agent=? AND kind=? AND severity=? AND summary=?
+                    AND detail IS ? AND ref_kind IS ? AND ref_id IS ?",
+            )
+            .bind(&id)
+            .bind(&briefing.from_agent)
+            .bind(&briefing.kind)
+            .bind(briefing.severity.as_str())
+            .bind(&briefing.summary)
+            .bind(&briefing.detail)
+            .bind(&briefing.ref_kind)
+            .bind(&briefing.ref_id)
+            .fetch_one(pool)
+            .await;
+            match existing_matches {
+                Ok(1) => Some(id),
+                Ok(_) => {
+                    warn!(target: "permagent::briefings", "Stable briefing id collision for {}", id);
+                    None
+                }
+                Err(error) => {
+                    warn!(target: "permagent::briefings", "Failed to verify existing briefing {}: {}", id, error);
+                    None
+                }
+            }
         }
         Err(e) => {
             warn!(

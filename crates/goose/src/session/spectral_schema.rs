@@ -882,6 +882,12 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // the version ladder, and a DB already past v51 still needs the tables.
     apply_council_schema(pool).await?;
 
+    // Agent briefings are the durable reporting line into the owner's normal
+    // briefing view. They must exist on the very first profile initialization
+    // too; otherwise agents can mark notifications delivered while their
+    // writes fail with "no such table" until a later boot repair.
+    apply_briefings_schema(pool).await?;
+
     // Failure-learning incident capture. Version-independent, additive, and
     // idempotent so the pinned fresh-init base stamp remains unchanged.
     apply_incidents_schema(pool).await?;

@@ -525,7 +525,7 @@ async fn set_stage(
     card_id: &str,
     st: &mut sa::SecurityFixState,
     stage: sa::Stage,
-) {
+) -> bool {
     if st.stage != stage {
         st.stage = stage;
         st.stage_at = chrono::Utc::now().to_rfc3339();
@@ -533,17 +533,21 @@ async fn set_stage(
     }
     if let Err(e) = sa::write_state(pool, card_id, st).await {
         tracing::warn!(target: "permagentd::security_autopatch", card_id, "stage not recorded: {e}");
+        return false;
     }
+    true
 }
 
 async fn tell_owner(
     pool: &Pool<Sqlite>,
     card: &permagent::cards::Card,
+    event_id: String,
     summary: String,
     detail: String,
-) {
-    permagent::briefings::file_briefing(
+) -> bool {
+    permagent::briefings::file_briefing_with_id(
         pool,
+        event_id,
         permagent::briefings::NewBriefing {
             from_agent: permagent::strix::STRIX_FEATURE_ID.to_string(),
             kind: "security_fix_stopped".to_string(),
@@ -554,7 +558,19 @@ async fn tell_owner(
             ref_id: Some(card.project_id.clone()),
         },
     )
-    .await;
+    .await
+    .is_some()
+}
+
+fn notice_event_id(
+    card: &permagent::cards::Card,
+    event: &str,
+    stage_at: &str,
+) -> String {
+    // Each stage occurrence gets its own notice identity. This lets retries
+    // survive a failed card-state write without suppressing another finding
+    // or a later waiting/stuck episode with the same human-readable summary.
+    format!("guard:{}:{}:{}", card.id, event, stage_at)
 }
 
 /// Stop, once: stage, ledger, briefing and a failed health outcome on the Guard.
@@ -566,35 +582,43 @@ async fn stop(
 ) {
     st.stopped_reason = Some(reason.clone());
     let first = st.stage != sa::Stage::Failed;
-    set_stage(pool, &card.id, st, sa::Stage::Failed).await;
-    if !first {
-        return;
+    if first {
+        let stage_persisted = set_stage(pool, &card.id, st, sa::Stage::Failed).await;
+        if stage_persisted {
+            let _ = sa::record_ledger(
+                pool,
+                &card.project_id,
+                &st.short_id,
+                &sa::LedgerEntry {
+                    finding_id: st.finding_id.clone(),
+                    state: sa::LedgerState::Failed,
+                    goal_id: Some(card.id.clone()),
+                    at: chrono::Utc::now().to_rfc3339(),
+                },
+            )
+            .await;
+            permagent::agent_health::record(
+                pool,
+                permagent::strix::STRIX_FEATURE_ID,
+                permagent::agent_health::Outcome::failed_from(&format!("security fix stopped: {reason}")),
+            )
+            .await;
+        }
     }
-    let _ = sa::record_ledger(
-        pool,
-        &card.project_id,
-        &st.short_id,
-        &sa::LedgerEntry {
-            finding_id: st.finding_id.clone(),
-            state: sa::LedgerState::Failed,
-            goal_id: Some(card.id.clone()),
-            at: chrono::Utc::now().to_rfc3339(),
-        },
-    )
-    .await;
-    permagent::agent_health::record(
-        pool,
-        permagent::strix::STRIX_FEATURE_ID,
-        permagent::agent_health::Outcome::failed_from(&format!("security fix stopped: {reason}")),
-    )
-    .await;
-    tell_owner(
-        pool,
-        card,
-        format!("Security fix stopped: {}", st.title),
-        format!("{reason} Nothing was merged or pushed. The finding is still open on the project's Overview."),
-    )
-    .await;
+    if !st.notified {
+        let delivered = tell_owner(
+            pool,
+            card,
+            notice_event_id(card, "stopped", "terminal"),
+            format!("Security fix stopped: {}", st.title),
+            format!("{reason} Nothing was merged or pushed. The finding is still open on the project's Overview."),
+        )
+        .await;
+        if delivered {
+            st.notified = true;
+            set_stage(pool, &card.id, st, sa::Stage::Failed).await;
+        }
+    }
 }
 
 /// One pass over one security goal. Idempotent: every branch checks the stage.
@@ -627,17 +651,26 @@ pub async fn advance(pool: &Pool<Sqlite>, runner: &dyn GateRunner, card_id: &str
                 && !st.notified
                 && minutes_since(&st.stage_at) > STUCK_AFTER_HOURS * 60
             {
-                st.notified = true;
-                set_stage(pool, &card.id, &mut st, sa::Stage::Working).await;
-                permagent::agent_health::record(
+                let delivered = tell_owner(
                     pool,
-                    permagent::strix::STRIX_FEATURE_ID,
-                    permagent::agent_health::Outcome::failed_from(
-                        "security fix is stuck: the worker has run for hours without finishing",
-                    ),
-                )
-                .await;
-                tell_owner(pool, &card, format!("Security fix looks stuck: {}", st.title), "The coding agent has been working for hours without finishing. Nothing was merged.".into()).await;
+                    &card,
+                    notice_event_id(&card, "stuck", &st.stage_at),
+                    format!("Security fix looks stuck: {}", st.title),
+                    "The coding agent has been working for hours without finishing. Nothing was merged. Check the worker session, then resume this project's roadmap if it was paused.".into(),
+                ).await;
+                if delivered {
+                    st.notified = true;
+                    if set_stage(pool, &card.id, &mut st, sa::Stage::Working).await {
+                        permagent::agent_health::record(
+                            pool,
+                            permagent::strix::STRIX_FEATURE_ID,
+                            permagent::agent_health::Outcome::failed_from(
+                                "security fix is stuck: the worker has run for hours without finishing",
+                            ),
+                        )
+                        .await;
+                    }
+                }
             }
         }
         "review" => review(pool, runner, &card, &mut st).await,
@@ -709,27 +742,37 @@ async fn waiting(
         .await
         .map(|t| t.iter().any(|x| x == "roadmap_paused"))
         .unwrap_or(false);
-    let why = if paused {
-        "waiting: this project's roadmap is paused"
+    let (why, action) = if paused {
+        (
+            "waiting: this project's roadmap is paused",
+            "Resume this project's roadmap from its project settings; Guard will retry automatically.",
+        )
     } else {
-        "waiting: no coding agent (Claude Code or Codex) has been able to start it"
+        (
+            "waiting: no coding agent (Claude Code or Codex) has been able to start it",
+            "Install or configure Codex or Claude Code for the daemon and make its executable available on the worker PATH; Guard will retry automatically.",
+        )
     };
-    st.notified = true;
-    let stage = st.stage;
-    set_stage(pool, &card.id, st, stage).await;
-    permagent::agent_health::record(
-        pool,
-        permagent::strix::STRIX_FEATURE_ID,
-        permagent::agent_health::Outcome::failed_from(why),
-    )
-    .await;
-    tell_owner(
+    let delivered = tell_owner(
         pool,
         card,
+        notice_event_id(card, "waiting", &st.stage_at),
         format!("Security fix is waiting: {}", st.title),
-        format!("{why}. It will start by itself as soon as it can."),
+        format!("{why}. {action}"),
     )
     .await;
+    if delivered {
+        st.notified = true;
+        let stage = st.stage;
+        if set_stage(pool, &card.id, st, stage).await {
+            permagent::agent_health::record(
+                pool,
+                permagent::strix::STRIX_FEATURE_ID,
+                permagent::agent_health::Outcome::failed_from(why),
+            )
+            .await;
+        }
+    }
 }
 
 /// A verdict counts only for the head it was produced for. A verdict that
@@ -1118,9 +1161,80 @@ mod tests {
             .await
             .unwrap();
         permagent::session::spectral_schema::init_spectral_db(&pool).await.unwrap();
-        permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
         permagent::agent_health::apply_schema(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn owner_briefing_retry_is_idempotent_per_goal_not_per_summary() {
+        let pool = pool().await;
+        sqlx::query("DROP TABLE agent_briefings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = permagent::cards::Card {
+            id: "synthetic-guard-goal".into(),
+            project_id: "synthetic-project".into(),
+            card_type: "goal".into(),
+            title: "Synthetic advisory fix".into(),
+            description: String::new(),
+            column_id: "ready".into(),
+            position: 0,
+            created_by: "test".into(),
+            assigned_to: None,
+            metadata_json: Value::Null,
+            created_at: String::new(),
+            updated_at: String::new(),
+            archived_at: None,
+        };
+
+        let summary = "Security fix is waiting: Synthetic advisory fix";
+        let detail = "Install or configure a local worker.";
+        let first_event = "guard:synthetic-guard-goal:Created:stage-1";
+        assert!(
+            !tell_owner(&pool, &card, first_event.into(), summary.into(), detail.into()).await,
+            "a missing briefing table must not count as a delivered notice"
+        );
+
+        permagent::session::spectral_schema::apply_briefings_schema(&pool)
+            .await
+            .unwrap();
+        assert!(tell_owner(&pool, &card, first_event.into(), summary.into(), detail.into()).await);
+        assert!(tell_owner(&pool, &card, first_event.into(), summary.into(), detail.into()).await);
+
+        let mut second_card = card.clone();
+        second_card.id = "synthetic-guard-goal-2".into();
+        assert!(
+            tell_owner(
+                &pool,
+                &second_card,
+                "guard:synthetic-guard-goal-2:Created:stage-1".into(),
+                summary.into(),
+                detail.into(),
+            )
+            .await
+        );
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_briefings
+             WHERE from_agent=? AND summary=? AND detail=? AND ref_id=?",
+        )
+        .bind(permagent::strix::STRIX_FEATURE_ID)
+        .bind(summary)
+        .bind(detail)
+        .bind(&card.project_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 2, "same-title goals each need an owner briefing");
+        assert_eq!(
+            crate::briefings::try_unacknowledged(&pool, 20)
+                .await
+                .unwrap()
+                .len(),
+            2,
+            "both durable notifications must appear in the ordinary owner read path"
+        );
     }
 
     async fn project(pool: &Pool<Sqlite>, name: &str, meta: Value) -> permagent::projects::Project {

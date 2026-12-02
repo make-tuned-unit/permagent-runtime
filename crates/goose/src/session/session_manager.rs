@@ -13212,3 +13212,62 @@ mod call_provenance_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fresh_profile_briefings_tests {
+    use super::SessionStorage;
+
+    #[tokio::test]
+    async fn cold_start_can_write_and_read_an_owner_briefing() {
+        let profile = tempfile::tempdir().unwrap();
+        let db_path = profile.path().join("permagent.db");
+        assert!(
+            !db_path.exists(),
+            "fixture must start with an empty profile"
+        );
+
+        // This is the same SessionStorage initialization path used by the
+        // daemon, not a direct call to the schema helper under test.
+        let storage = SessionStorage::new(profile.path().to_path_buf());
+        let pool = storage.pool_clone().await.unwrap();
+        let table: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_briefings'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            table, 1,
+            "cold-start schema must install the briefing table"
+        );
+
+        let id = crate::briefings::file_briefing(
+            &pool,
+            crate::briefings::NewBriefing {
+                from_agent: "strix".into(),
+                kind: "security_fix_stopped".into(),
+                severity: crate::briefings::Severity::Attention,
+                summary: "Security fix is waiting: synthetic fixture".into(),
+                detail: Some("No coding worker is available; enable one and it will retry.".into()),
+                ref_kind: Some("project".into()),
+                ref_id: Some("synthetic-project".into()),
+            },
+        )
+        .await
+        .expect("briefing write must succeed on a cold profile");
+
+        let rows = crate::briefings::try_unacknowledged(&pool, 20)
+            .await
+            .unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.id == id)
+            .expect("ordinary owner read path must return the written briefing");
+        assert_eq!(row.summary, "Security fix is waiting: synthetic fixture");
+        assert_eq!(
+            row.detail.as_deref(),
+            Some("No coding worker is available; enable one and it will retry.")
+        );
+        assert_eq!(row.ref_id.as_deref(), Some("synthetic-project"));
+    }
+}
