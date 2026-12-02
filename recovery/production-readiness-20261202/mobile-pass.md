@@ -2,7 +2,7 @@
 
 ## Latest native acceptance
 
-The disposable iPhone 17e run is documented in [agent-stress/iphone-17e-acceptance.md](agent-stress/iphone-17e-acceptance.md). It proves normal pairing UI entry, device registration, and paired Home readback. In Flight navigation was observed, but the Goals card and post-restart Keychain readback remain unverified because the isolated daemon had stopped. The disposable simulator was deleted after evidence capture; no owner device was touched.
+The complete disposable iPhone 17e acceptance is documented in [agent-stress/iphone-17e-acceptance.md](agent-stress/iphone-17e-acceptance.md). It proves native first-run Pairing UI, normal pasted claim submission and device registration, Home readback, navigation to the exact In Flight goal with `READY` state, and the same Goals readback after process relaunch with no pairing environment while the hub remained online. The receipt and screenshots are linked there. Candidate daemon SHA-256: `41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15`. The fresh disposable simulator was deleted after capture; the owner’s iPhone 18 Pro remained booted and was not operated.
 
 ## Scope and launch path
 
