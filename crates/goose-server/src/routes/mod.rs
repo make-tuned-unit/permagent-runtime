@@ -360,7 +360,7 @@ mod packaged_ui_tests {
         let ui = contents.join("Resources/ui");
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&ui).unwrap();
-        std::fs::write(executable, b"fixture daemon").unwrap();
+        std::fs::write(&executable, b"fixture daemon").unwrap();
         std::fs::write(ui.join("index.html"), b"<html>fixture</html>").unwrap();
 
         assert_eq!(packaged_ui_dir(&executable), Some(ui));
