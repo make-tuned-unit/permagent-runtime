@@ -97718,19 +97718,19 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     /// N2(a): two independent attempts that made the same change corroborate
-    /// each other. The plain landing order would land the later, reviewer-scored
-    /// attempt 2; the selector lands the EARLIER attempt (`selector=agreement`)
-    /// and logs the rule on the card, on the entry, and in the run's receipt.
+    /// each other. The selector chooses the EARLIER attempt (`selector=agreement`)
+    /// and logs the rule, but a filter score without a native Approved review
+    /// binding does not authorize an unattended commit to the project checkout.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n2_two_unverified_attempts_with_the_same_diff_land_the_earlier_by_agreement() {
+    async fn n2_two_unverified_attempts_select_the_earlier_by_agreement_but_require_native_review() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         // Astra review 2026-10-07: agreement requires genuinely identical
         // patches; inline whitespace differences must not be collapsed.
-        let (repo, _base, tips, pool, card) = n_goal_with_two_attempts(
+        let (repo, base, tips, pool, card) = n_goal_with_two_attempts(
             "agree",
             [("fix.txt", "the fix\n"), ("fix.txt", "the fix\n")],
         )
@@ -97741,17 +97741,20 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .unwrap();
 
         assert!(held.is_some(), "the filter took the goal over: {held:?}");
-        assert_eq!(
-            git_v1(repo.path(), &["rev-parse", "HEAD"]),
-            tips[0],
-            "the earlier of two agreeing attempts lands, not the later scored one"
-        );
         let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
         assert_eq!(
             after["acceptance_landing"]["selector"], "agreement",
             "{after}"
         );
         assert_eq!(after["acceptance_landing"]["tip"], tips[0]);
+        assert!(
+            after["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("native Approved review binding"),
+            "{after}"
+        );
         assert_eq!(x4_entry(&after, &tips[0])["selector"], "agreement");
         let signature = |tip: &str| x4_entry(&after, tip)["diff_signature"].clone();
         assert!(signature(&tips[0]).is_string(), "{after}");
@@ -97769,10 +97772,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     /// N2(c): different diffs, and the pairwise reviewer prefers attempt 1 in
-    /// BOTH orders. The consistent winner lands over the scored attempt 2.
+    /// BOTH orders. The selector chooses that winner, but the synthetic fixture
+    /// has no native Approved review binding, so no commit is made.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n2_a_consistent_pairwise_verdict_lands_the_winner() {
+    async fn n2_a_consistent_pairwise_verdict_selects_the_winner_but_requires_native_review() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
@@ -97783,7 +97787,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             n_reply(Side::A, "handles the empty case"),
             n_reply(Side::B, "handles the empty case"),
         ]);
-        let (repo, _base, tips, pool, card) = n_goal_with_two_attempts(
+        let (repo, base, tips, pool, card) = n_goal_with_two_attempts(
             "pair",
             [
                 ("fix.txt", "guard the empty case\n"),
@@ -97796,8 +97800,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .unwrap();
 
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), tips[0]);
         let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
+        assert_eq!(after["acceptance_landing"]["tip"], tips[0], "{after}");
+        assert!(
+            after["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("native Approved review binding"),
+            "{after}"
+        );
         assert_eq!(
             after["acceptance_landing"]["selector"], "pairwise_review",
             "{after}"
@@ -97811,11 +97823,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     /// N2(c): the reviewer picks the first-shown diff in both orders — a
-    /// position preference, not a verdict. No selection: the unchanged landing
-    /// order lands the scored attempt 2, and the two verdicts are logged.
+    /// position preference, not a verdict. No selector is recorded; the
+    /// ordinary candidate order picks attempt 2, but this fixture lacks the
+    /// native Approved binding needed to commit it unattended.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n2_an_inconsistent_pairwise_verdict_falls_through_to_the_old_rule() {
+    async fn n2_an_inconsistent_pairwise_verdict_falls_through_but_requires_native_review() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
@@ -97824,7 +97837,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             n_reply(Side::A, "the first one"),
             n_reply(Side::A, "the first one"),
         ]);
-        let (repo, _base, tips, pool, card) = n_goal_with_two_attempts(
+        let (repo, base, tips, pool, card) = n_goal_with_two_attempts(
             "bias",
             [
                 ("fix.txt", "guard the empty case\n"),
@@ -97837,12 +97850,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .unwrap();
 
-        assert_eq!(
-            git_v1(repo.path(), &["rev-parse", "HEAD"]),
-            tips[1],
-            "no consistent winner: the existing rule (the reviewer-scored attempt) decides"
-        );
         let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
+        assert_eq!(after["acceptance_landing"]["tip"], tips[1], "{after}");
+        assert!(
+            after["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("native Approved review binding"),
+            "{after}"
+        );
         assert!(after["acceptance_landing"]["selector"].is_null(), "{after}");
         let pairwise = &x4_entry(&after, &tips[0])["pairwise"];
         assert_eq!(pairwise["first"], "A", "{after}");
@@ -97856,7 +97873,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// of a second reviewer call, and the record says where the score came from.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
-    async fn n2_agreement_hands_the_scored_siblings_score_to_the_winner() {
+    async fn n2_agreement_hands_the_scored_siblings_score_to_the_winner_but_requires_native_review() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
@@ -97864,7 +97881,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             Some(1.0),
             vec!["the guard reads right".to_string()],
         );
-        let (repo, _base, tips, pool, card) = n_goal_with_two_attempts(
+        let (repo, base, tips, pool, card) = n_goal_with_two_attempts(
             "agree-score",
             [("fix.txt", "the fix\n"), ("fix.txt", "the fix\n")],
         )
@@ -97874,8 +97891,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .unwrap();
 
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), tips[0]);
         let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base);
+        assert_eq!(after["acceptance_landing"]["tip"], tips[0], "{after}");
+        assert!(
+            after["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("native Approved review binding"),
+            "{after}"
+        );
         assert_eq!(
             after["acceptance_landing"]["selector"], "agreement",
             "{after}"
@@ -97922,7 +97947,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             n_reply(Side::A, "handles the empty case"),
             n_reply(Side::B, "handles the empty case"),
         ]);
-        let (repo, _base, tips, pool, card) = n_goal_with_two_attempts(
+        let (repo, base, tips, pool, card) = n_goal_with_two_attempts(
             "pair-own",
             [
                 ("fix.txt", "guard the empty case\n"),
@@ -97935,8 +97960,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .unwrap();
 
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), tips[0]);
         let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), base, "{after}");
+        assert_eq!(after["acceptance_landing"]["tip"], tips[0], "{after}");
+        assert!(
+            after["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("native Approved review binding"),
+            "{after}"
+        );
         assert_eq!(
             after["acceptance_landing"]["selector"], "pairwise_review",
             "{after}"
