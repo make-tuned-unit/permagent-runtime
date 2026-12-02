@@ -100,7 +100,7 @@ export function createAgentMotionDriver(id: string, index: number, props: { curr
       s.cue = cued ? avatarCue(cued.state, f.t, reduced) : NO_CUE;
       if (accenting && !reduced) sampleAccents(nowMs, s.accent); else { s.accent.left = 0; s.accent.right = 0; s.accent.pitch = 0; }
       // Ambient: blink, glance, work bursts, breath. Frozen under Reduce Motion or when switched off.
-      ctx.enabled = !reduced && getWorldAmbientCached() === 'calm'; s.ambientOn = ctx.enabled; ctx.agentCount = rosterSize; ctx.working = s.atDeskWorking; ctx.continuous = p.selected || p.following;
+      ctx.enabled = !reduced && getWorldAmbientCached() !== 'off'; s.ambientOn = ctx.enabled; ctx.agentCount = rosterSize; ctx.working = s.atDeskWorking; ctx.continuous = p.selected || p.following;
       ctx.cameraDistance = Math.hypot(f.camera.x - f.sim.x, f.camera.y - f.sim.y, f.camera.z - f.sim.z);
       ctx.glanceEligible = !attended && !s.atDeskWorking && !f.seated && heardVoice === 'idle' && !f.sim.walking;
       getAmbientScheduler().sample(index, f.t, ctx, s.ambient);

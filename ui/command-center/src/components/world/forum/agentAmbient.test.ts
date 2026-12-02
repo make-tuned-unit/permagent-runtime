@@ -193,18 +193,28 @@ describe('work bursts against the shadow governor (simulation)', () => {
 });
 
 describe('cached ambient switch', () => {
-  afterEach(() => { localStorage.removeItem('permagent.world.ambient'); window.history.replaceState(null, '', '/'); invalidateWorldAmbient(); vi.restoreAllMocks(); });
+  afterEach(() => {
+    localStorage.removeItem('permagent.world.ambient');
+    localStorage.removeItem('permagent.world.ambientLevel');
+    window.history.replaceState(null, '', '/');
+    invalidateWorldAmbient();
+    vi.restoreAllMocks();
+  });
   it('does not touch storage every frame, and refreshes on a storage event, an invalidate and a URL change', () => {
     localStorage.removeItem('permagent.world.ambient'); invalidateWorldAmbient();
     const get = vi.spyOn(Storage.prototype, 'getItem');
-    expect(getWorldAmbientCached()).toBe('calm');
+    expect(getWorldAmbientCached()).toBe('lively');
     for (let i = 0; i < 100; i++) getWorldAmbientCached();
-    expect(get.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(get.mock.calls.length).toBeLessThanOrEqual(2);
     localStorage.setItem('permagent.world.ambient', 'off');
-    expect(getWorldAmbientCached()).toBe('calm');
+    expect(getWorldAmbientCached()).toBe('lively');
     window.dispatchEvent(new StorageEvent('storage', { key: 'permagent.world.ambient' }));
     expect(getWorldAmbientCached()).toBe('off');
     localStorage.setItem('permagent.world.ambient', 'calm'); invalidateWorldAmbient();
+    expect(getWorldAmbientCached()).toBe('calm');
+    localStorage.removeItem('permagent.world.ambient');
+    localStorage.setItem('permagent.world.ambientLevel', 'calm');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'permagent.world.ambientLevel' }));
     expect(getWorldAmbientCached()).toBe('calm');
     window.history.replaceState(null, '', '/?worldAmbient=off');
     expect(getWorldAmbientCached()).toBe('off');

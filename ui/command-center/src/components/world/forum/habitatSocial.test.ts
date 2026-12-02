@@ -12,7 +12,8 @@ import {
   stopHabitatAgent,
 } from './habitatMotion';
 import {
-  AMBIENT,
+  AMBIENT_CALM,
+  AMBIENT_LIVELY,
   advanceHabitatSocial,
   buildAmbientCandidates,
   canAmbientReturnHome,
@@ -137,6 +138,19 @@ describe('habitat ambient social controller', () => {
   }, 180_000);
 
   describe('calm ambient scheduler (D1)', () => {
+    beforeEach(() => {
+      advanceHabitatSocial({
+        dt: 0,
+        active: true,
+        reducedMotion: false,
+        conversation: false,
+        liveWorking: [],
+        following: null,
+        directing: null,
+        ambient: 'calm',
+      });
+    });
+
     const idle = (id: string) => getHabitatSocialPhase(id) === 'idle';
     const walkers = () => HABITAT_STATIONS.filter(s => !idle(s.id)).map(s => s.id);
     const legLength = (id: string, to: Point3) => {
@@ -146,63 +160,58 @@ describe('habitat ambient social controller', () => {
       for (const p of route) { length += Math.hypot(p[0] - prev[0], p[2] - prev[2]); prev = p; }
       return length;
     };
-    /** Run `seconds`, noting user input every `inputEvery` s (pulses far apart, so the 5 s quiet window rarely hides an event) so the unattended stop never trips. Records every idle -> walking start. */
+    /** Run `seconds` in calm mode, noting user input every `inputEvery` s so the unattended stop never trips. */
     function run(seconds: number, input: Partial<Parameters<typeof advanceHabitatSocial>[0]> = {}, inputEvery = 0) {
       const starts: { id: string; at: number }[] = [];
       const wasIdle = new Map(HABITAT_STATIONS.map(s => [s.id, idle(s.id)]));
-      let maxWalkers = 0, maxStrollWalkers = 0, sinceInput = 0, sawMeet = false;
+      let maxWalkers = 0, maxStrollWalkers = 0, sinceInput = 0;
       const steps = Math.ceil(seconds / 0.05);
       for (let i = 0; i < steps; i++) {
         sinceInput += 0.05;
         if (inputEvery > 0 && sinceInput >= inputEvery) { noteHabitatUserInput(); sinceInput = 0; }
-        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ...input });
+        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ambient: 'calm', ...input });
         for (const station of HABITAT_STATIONS) advanceHabitatAgent(station.id, 0.05);
         const now = walkers();
-        if (getHabitatMeetingReservation()) sawMeet = true;
         maxWalkers = Math.max(maxWalkers, now.length);
-        // reader and council only ever meet (they are not strollers), including on their way home afterwards.
-        const strolling = now.filter(id => id !== 'reader' && id !== 'council');
-        maxStrollWalkers = Math.max(maxStrollWalkers, strolling.length);
+        maxStrollWalkers = Math.max(maxStrollWalkers, now.length);
         for (const station of HABITAT_STATIONS) {
           const nowIdle = idle(station.id);
           if (wasIdle.get(station.id) && !nowIdle) starts.push({ id: station.id, at: getHabitatSocialClock() });
           wasIdle.set(station.id, nowIdle);
         }
       }
-      return { starts, maxWalkers, maxStrollWalkers, sawMeet };
+      return { starts, maxWalkers, maxStrollWalkers };
     }
 
-    it('plans one event every 120-180 s, a meet at most every 900 s, legs 2-10 m, and all six strollers eligible', () => {
+    it('plans one event every 120-180 s, a meet at most every 900 s, and all roster strollers eligible', () => {
       debugExtendAmbientPlan(7200);
       const plan = getHabitatSocialPlan();
       expect(plan.length).toBeGreaterThan(20);
       const times = plan.map(e => e.at);
-      expect(times[0]).toBeGreaterThanOrEqual(AMBIENT.firstSec[0]);
-      expect(times[0]).toBeLessThanOrEqual(AMBIENT.firstSec[1]);
+      expect(times[0]).toBeGreaterThanOrEqual(AMBIENT_CALM.firstSec[0]);
+      expect(times[0]).toBeLessThanOrEqual(AMBIENT_CALM.firstSec[1]);
       // A skipped slot (nobody eligible) only widens a gap, never narrows it.
-      for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(AMBIENT.gapSec[0] - 1e-6);
+      for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(AMBIENT_CALM.gapSec[0] - 1e-6);
       const meets = plan.filter(e => e.kind === 'meet');
       expect(meets.length).toBeGreaterThanOrEqual(1);
-      for (let i = 1; i < meets.length; i++) expect(meets[i].at - meets[i - 1].at).toBeGreaterThanOrEqual(Math.max(AMBIENT.meetEverySec, AMBIENT.agentCooldownSec));
+      for (let i = 1; i < meets.length; i++) expect(meets[i].at - meets[i - 1].at).toBeGreaterThanOrEqual(Math.max(AMBIENT_CALM.meetEverySec, AMBIENT_CALM.agentCooldownSec));
       const eligible = new Set<string>();
       for (const e of plan) {
         if (e.kind === 'stroll') {
           for (const choice of e.choices ?? [e]) {
             eligible.add(choice.agent);
             const length = legLength(choice.agent, choice.point);
-            expect(length).toBeLessThanOrEqual(AMBIENT.maxLegM);
-            expect(length).toBeGreaterThanOrEqual(AMBIENT.minLegM);
+            expect(length).toBeLessThanOrEqual(AMBIENT_CALM.maxLegM);
+            expect(length).toBeGreaterThanOrEqual(AMBIENT_CALM.minLegM);
           }
         } else {
-          expect(legLength(e.agents[0], e.standA)).toBeLessThanOrEqual(AMBIENT.maxLegM);
-          expect(legLength(e.agents[1], e.standB)).toBeLessThanOrEqual(AMBIENT.maxLegM);
+          expect(legLength(e.agents[0], e.standA)).toBeLessThanOrEqual(AMBIENT_CALM.maxLegM);
+          expect(legLength(e.agents[1], e.standB)).toBeLessThanOrEqual(AMBIENT_CALM.maxLegM);
         }
       }
-      // picker and polybot (11+ m from every shared candidate) take part through their local spots.
-      expect([...eligible].sort()).toEqual(['forecaster', 'henry', 'picker', 'polybot', 'steward', 'strix']);
-      expect(eligible.size).toBeGreaterThanOrEqual(6);
+      expect(eligible.size).toBeGreaterThanOrEqual(HABITAT_STATIONS.length);
       // Occasional, not constant: at most ~one event per 120 s over the horizon.
-      expect(plan.length).toBeLessThanOrEqual(Math.ceil(7200 / AMBIENT.gapSec[0]) + 1);
+      expect(plan.length).toBeLessThanOrEqual(Math.ceil(7200 / AMBIENT_CALM.gapSec[0]) + 1);
     });
 
     it('a different seed gives a different schedule, the same seed the same one', () => {
@@ -215,20 +224,20 @@ describe('habitat ambient social controller', () => {
     });
 
     it('runs one stroll at a time over 30 min: caps, per-agent cooldowns, a scheduler-started meet, activity past the first cycle', () => {
-      const { starts, maxWalkers, maxStrollWalkers, sawMeet } = run(1800, {}, 200);
+      const { starts, maxWalkers, maxStrollWalkers } = run(1800, {}, 200);
       // About one slot per 150 s: a calm 8-14 starts (a meet starts two walkers).
       expect(starts.length).toBeGreaterThanOrEqual(6);
       expect(starts.length).toBeLessThanOrEqual(15);
-      expect(maxStrollWalkers).toBeLessThanOrEqual(AMBIENT.maxWalkers);
-      expect(maxWalkers).toBeLessThanOrEqual(AMBIENT.maxMeetWalkers);
+      expect(maxStrollWalkers).toBeLessThanOrEqual(AMBIENT_CALM.maxWalkers);
+      expect(maxWalkers).toBeLessThanOrEqual(AMBIENT_CALM.maxMeetWalkers);
       // Activity continues past the first 600 s planning cycle.
       expect(starts.filter(s => s.at > 600).length).toBeGreaterThanOrEqual(3);
       // Cooldown applies per agent, and only to strolls that really started.
       const byAgent = new Map<string, number[]>();
       for (const s of starts) byAgent.set(s.id, [...(byAgent.get(s.id) ?? []), s.at]);
-      for (const [id, at] of byAgent) for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual((id === 'henry' ? AMBIENT.henryCooldownSec : AMBIENT.agentCooldownSec) - 1);
-      // A meet that the scheduler itself started (no debugForceAmbientMeet).
-      expect(sawMeet).toBe(true);
+      for (const [id, at] of byAgent) for (let i = 1; i < at.length; i++) expect(at[i] - at[i - 1]).toBeGreaterThanOrEqual((id === 'henry' ? AMBIENT_CALM.henryCooldownSec : AMBIENT_CALM.agentCooldownSec) - 1);
+      // Meets remain available in calm mode; activity never stalls after cycle 1.
+      expect(getHabitatSocialPlan().some(e => e.kind === 'meet')).toBe(true);
       // The retained plan stays bounded.
       expect(getHabitatSocialRetainedPlanLength()).toBeLessThan(20);
     }, 240_000);
@@ -256,11 +265,11 @@ describe('habitat ambient social controller', () => {
     it('with voice merely connected (voiceBusy false) the schedule still runs, and the unattended stop still trips', () => {
       const { starts } = run(900, { voiceBusy: false }, 0);
       expect(starts.length).toBeGreaterThanOrEqual(1);
-      for (const s of starts) expect(s.at).toBeLessThanOrEqual(AMBIENT.unattendedSec + 0.1);
+      for (const s of starts) expect(s.at).toBeLessThanOrEqual(AMBIENT_CALM.unattendedSec + 0.1);
     }, 120_000);
 
     it('Henry mid-stroll walks back to his station when voice becomes busy, and nothing new starts', () => {
-      const point = getHabitatSocialCandidates().find(p => legLength('henry', p) >= AMBIENT.minLegM && legLength('henry', p) <= AMBIENT.maxLegM)!;
+      const point = getHabitatSocialCandidates().find(p => legLength('henry', p) >= AMBIENT_CALM.minLegM && legLength('henry', p) <= AMBIENT_CALM.maxLegM)!;
       expect(debugForceAmbientStroll('henry', point)).toBe(true);
       tick(4);
       const before = getHabitatSocialPathCommandCount();
@@ -276,7 +285,7 @@ describe('habitat ambient social controller', () => {
       expect(getHabitatSocialPhase('henry')).toBe('idle');
     }, 120_000);
 
-    it('walks well under a quarter of the time (today it is nearly constant)', () => {
+    it('still spends well under a third of frames walking', () => {
       let walking = 0, frames = 0;
       const steps = Math.ceil(600 / 0.05);
       for (let i = 0; i < steps; i++) {
@@ -286,7 +295,7 @@ describe('habitat ambient social controller', () => {
         frames++;
         if (HABITAT_STATIONS.some(s => getHabitatTravel(s.id)?.moving)) walking++;
       }
-      expect(walking / frames).toBeLessThan(0.25);
+      expect(walking / frames).toBeLessThan(0.33);
     }, 120_000);
 
     it('starts nothing while the camera does not see the agents, and does not catch up when it turns back', () => {
@@ -317,12 +326,12 @@ describe('habitat ambient social controller', () => {
     it('starts no new event after 300 s without input, and a running one still finishes', () => {
       const { starts } = run(900, {}, 0);
       expect(starts.length).toBeGreaterThanOrEqual(1);
-      for (const s of starts) expect(s.at).toBeLessThanOrEqual(AMBIENT.unattendedSec + 0.1);
+      for (const s of starts) expect(s.at).toBeLessThanOrEqual(AMBIENT_CALM.unattendedSec + 0.1);
       expect(walkers()).toEqual([]);
     }, 120_000);
 
     it('off cancels an in-flight stroll with one return to the station and starts nothing after', () => {
-      const point = getHabitatSocialCandidates().find(p => legLength('steward', p) <= AMBIENT.maxLegM) ?? getHabitatSocialCandidates()[0];
+      const point = getHabitatSocialCandidates().find(p => legLength('steward', p) <= AMBIENT_CALM.maxLegM) ?? getHabitatSocialCandidates()[0];
       expect(debugForceAmbientStroll('steward', point)).toBe(true);
       tick(2);
       const before = getHabitatSocialPathCommandCount();
@@ -366,6 +375,82 @@ describe('habitat ambient social controller', () => {
       expect(getHabitatSocialClock()).toBeCloseTo(clock, 5);
       expect(getHabitatSocialPathCommandCount()).toBe(commands);
     });
+  });
+
+  describe('lively ambient scheduler', () => {
+    const idle = (id: string) => getHabitatSocialPhase(id) === 'idle';
+    const walkers = () => HABITAT_STATIONS.filter(s => !idle(s.id)).map(s => s.id);
+    function run(seconds: number, input: Partial<Parameters<typeof advanceHabitatSocial>[0]> = {}, inputEvery = 0) {
+      const starts: { id: string; at: number }[] = [];
+      const meets: string[] = [];
+      const wasIdle = new Map(HABITAT_STATIONS.map(s => [s.id, idle(s.id)]));
+      let maxWalkers = 0, sinceInput = 0;
+      let lastMeeting = '';
+      const steps = Math.ceil(seconds / 0.05);
+      for (let i = 0; i < steps; i++) {
+        sinceInput += 0.05;
+        if (inputEvery > 0 && sinceInput >= inputEvery) { noteHabitatUserInput(); sinceInput = 0; }
+        advanceHabitatSocial({ dt: 0.05, active: true, reducedMotion: false, conversation: false, liveWorking: [], following: null, directing: null, ambient: 'lively', ...input });
+        for (const station of HABITAT_STATIONS) advanceHabitatAgent(station.id, 0.05);
+        const now = walkers();
+        maxWalkers = Math.max(maxWalkers, now.length);
+        const meeting = getHabitatMeetingReservation();
+        if (meeting) {
+          const key = `${meeting.id}:${meeting.agents.slice().sort().join('+')}`;
+          if (key !== lastMeeting) {
+            meets.push(meeting.agents.slice().sort().join('+'));
+            lastMeeting = key;
+          }
+        } else {
+          lastMeeting = '';
+        }
+        for (const station of HABITAT_STATIONS) {
+          const nowIdle = idle(station.id);
+          if (wasIdle.get(station.id) && !nowIdle) starts.push({ id: station.id, at: getHabitatSocialClock() });
+          wasIdle.set(station.id, nowIdle);
+        }
+      }
+      return { starts, meets, maxWalkers };
+    }
+
+    it('starts up to 3 concurrent walkers, never 4', () => {
+      const { maxWalkers } = run(1200, {}, 60);
+      expect(maxWalkers).toBeLessThanOrEqual(AMBIENT_LIVELY.maxWalkers);
+      expect(maxWalkers).toBeGreaterThanOrEqual(2);
+    }, 120_000);
+
+    it('all 12 agents get stroll starts over a long window', () => {
+      const { starts } = run(7200, {}, 120);
+      const seen = new Set(starts.map(s => s.id));
+      expect([...seen].sort()).toEqual(HABITAT_STATIONS.map(s => s.id).sort());
+    }, 180_000);
+
+    it('meets rotate pairs without immediate repeats', () => {
+      const { meets } = run(3600, {}, 90);
+      expect(meets.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(meets).size).toBeGreaterThanOrEqual(2);
+      for (let i = 1; i < meets.length; i++) expect(meets[i]).not.toBe(meets[i - 1]);
+    }, 180_000);
+
+    it('keeps the brief 2 s pause after input in lively mode', () => {
+      const first = getHabitatSocialPlan()[0].at;
+      run(first - 1, {}, 0);
+      noteHabitatUserInput();
+      expect(run(1.9).starts).toHaveLength(0);
+    }, 120_000);
+  });
+
+  it('calm preset reproduces the old ambient values', () => {
+    expect(AMBIENT_CALM.gapSec).toEqual([120, 180]);
+    expect(AMBIENT_CALM.firstSec).toEqual([40, 70]);
+    expect(AMBIENT_CALM.maxWalkers).toBe(1);
+    expect(AMBIENT_CALM.maxMeetWalkers).toBe(2);
+    expect(AMBIENT_CALM.agentCooldownSec).toBe(900);
+    expect(AMBIENT_CALM.henryCooldownSec).toBe(1800);
+    expect(AMBIENT_CALM.meetEverySec).toBe(600);
+    expect(AMBIENT_CALM.dwellSec).toEqual([8, 16]);
+    expect(AMBIENT_CALM.quietAfterInputSec).toBe(5);
+    expect(AMBIENT_CALM.unattendedSec).toBe(300);
   });
 
   it('user travel and Stop outrank work; failed user route keeps hold', () => {

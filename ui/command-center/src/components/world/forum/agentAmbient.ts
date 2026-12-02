@@ -15,23 +15,26 @@
  */
 import { AMBIENT } from './agentMotionTokens';
 
-export type WorldAmbient = 'calm' | 'off';
+export type WorldAmbient = 'lively' | 'calm' | 'off';
 const STORAGE_KEY = 'permagent.world.ambient';
+const LEVEL_STORAGE_KEY = 'permagent.world.ambientLevel';
 
 function readWorldAmbient(): WorldAmbient {
   try {
     const q = new URLSearchParams(window.location.search).get('worldAmbient');
-    if (q === 'off' || q === 'calm') return q;
+    if (q === 'off' || q === 'calm' || q === 'lively') return q;
     const s = window.localStorage.getItem(STORAGE_KEY);
-    if (s === 'off' || s === 'calm') return s;
+    if (s === 'off' || s === 'calm' || s === 'lively') return s;
+    const level = window.localStorage.getItem(LEVEL_STORAGE_KEY);
+    if (level === 'calm' || level === 'lively') return level;
   } catch { /* storage unavailable */ }
-  return 'calm';
+  return 'lively';
 }
 
-/** The ambient switch, uncached: `?worldAmbient=off|calm`, then localStorage, default calm. */
+/** The ambient switch, uncached: `?worldAmbient=off|calm|lively`, then localStorage, default lively. */
 export function getWorldAmbient(): WorldAmbient { return readWorldAmbient(); }
 
-let cachedAmbient: WorldAmbient = 'calm', cachedSearch: string | null = null, ambientDirty = true, listening = false;
+let cachedAmbient: WorldAmbient = 'lively', cachedSearch: string | null = null, ambientDirty = true, listening = false;
 /** Drop the cached switch value (a same-tab write does not fire `storage`; tests and a future settings toggle call this). */
 export function invalidateWorldAmbient(): void { ambientDirty = true; }
 function currentSearch(): string { try { return window.location.search; } catch { return ''; } }
@@ -43,7 +46,11 @@ function currentSearch(): string { try { return window.location.search; } catch 
 export function getWorldAmbientCached(): WorldAmbient {
   if (!listening && typeof window !== 'undefined') {
     listening = true;
-    try { window.addEventListener('storage', e => { if (e.key === null || e.key === STORAGE_KEY) ambientDirty = true; }); } catch { /* no window */ }
+    try {
+      window.addEventListener('storage', e => {
+        if (e.key === null || e.key === STORAGE_KEY || e.key === LEVEL_STORAGE_KEY) ambientDirty = true;
+      });
+    } catch { /* no window */ }
   }
   const search = currentSearch();
   if (ambientDirty || search !== cachedSearch) { cachedSearch = search; ambientDirty = false; cachedAmbient = readWorldAmbient(); }

@@ -26,8 +26,8 @@ export type SocialInput = {
   directing: string | null;
   /** The voice engine is recording, processing or playing (not merely connected/'ready'): Henry returns to his station, and it counts as attention. */
   voiceBusy?: boolean;
-  /** `calm` (default) runs occasional strolls; `off` starts none and cancels in-flight ones with one return to station. */
-  ambient?: 'calm' | 'off';
+  /** `lively` (default) runs frequent ambient motion, `calm` keeps the old capped cadence, `off` cancels in-flight events. */
+  ambient?: 'lively' | 'calm' | 'off';
   /** The viewing camera, for the view-only rule. Absent (headless, tests) means every point counts as in view. */
   camera?: ViewCamera;
 };
@@ -35,11 +35,25 @@ export type SocialInput = {
 /** What the view test needs from a camera (a three Camera satisfies it). */
 export type ViewCamera = { projectionMatrix: Matrix4; matrixWorldInverse: Matrix4 };
 
-/**
- * Calm ambient tokens (World Phase 1 S1, owner decision D1 "calm ambient, capped"). Strolls are occasional, not
- * constant: one event at a time (a meet is the only event, so two walkers), a new one every 120-180 s.
- */
-export const AMBIENT = {
+type AmbientTuning = {
+  gapSec: readonly [number, number];
+  firstSec: readonly [number, number];
+  maxWalkers: number;
+  maxMeetWalkers: number;
+  agentCooldownSec: number;
+  henryCooldownSec: number;
+  meetEverySec: number;
+  maxLegM: number;
+  minLegM: number;
+  dwellSec: readonly [number, number];
+  viewMarginM: number;
+  quietAfterInputSec: number;
+  unattendedSec: number;
+  staleSec: number;
+};
+
+/** Old "calm ambient, capped" profile kept for compatibility/testing. */
+export const AMBIENT_CALM: AmbientTuning = {
   /** Gap between event starts (s), jittered with hashUnit. */
   gapSec: [120, 180],
   /** Delay before the first event (s). Not in the design; a calm opening rather than 2+ minutes of nothing. */
@@ -67,6 +81,27 @@ export const AMBIENT = {
   /** A planned event this late (s) is dropped, never caught up. */
   staleSec: 10,
 } as const;
+
+/** Lively default profile: more concurrent movement, shorter gaps, and longer unattended allowance. */
+export const AMBIENT_LIVELY: AmbientTuning = {
+  gapSec: [30, 60],
+  firstSec: [8, 20],
+  maxWalkers: 3,
+  maxMeetWalkers: 2,
+  agentCooldownSec: 240,
+  henryCooldownSec: 420,
+  meetEverySec: 180,
+  maxLegM: 10,
+  minLegM: 2,
+  dwellSec: [6, 14],
+  viewMarginM: 3,
+  quietAfterInputSec: 2,
+  unattendedSec: 1800,
+  staleSec: 10,
+} as const;
+
+/** Default ambient profile for this World pass. */
+export const AMBIENT = AMBIENT_LIVELY;
 
 type AgentSocial = {
   id: string;
@@ -104,12 +139,23 @@ const STAND_SEPARATION = 0.84;
 const RETURN_LABEL = 'Returning to station';
 const STROLL_LABEL = 'Strolling';
 const MEET_LABEL = 'Meeting briefly';
-/** Strollers never include meet participants in the same cycle window. */
-const STROLLERS = ['steward', 'strix', 'forecaster', 'picker', 'polybot', 'henry'] as const;
-const MEET_PAIR: [string, string] = ['reader', 'council'];
+/** Every roster agent can stroll (rotation enforces fairness). */
+const STROLLERS = HABITAT_STATIONS.map(station => station.id);
+const MEET_PAIRS: [string, string][] = [
+  ['reader', 'council'],
+  ['librarian', 'reader'],
+  ['steward', 'polybot'],
+  ['forecaster', 'financier'],
+  ['strix', 'watcher'],
+  ['picker', 'growth_measurement'],
+  ['henry', 'reader'],
+  ['henry', 'librarian'],
+  ['henry', 'steward'],
+];
 /** Extra proven spots within a short walk of a station, for agents whose station is far from every shared candidate
  *  (picker and polybot are 11+ m from the nearest one). Each is path-proven against the leg limits at plan time. */
 const LOCAL_SPOTS: Record<string, [number, number][]> = {
+  financier: [[-9, -2], [-12, -5]],
   picker: [[-6, 6], [-12, 3]],
   polybot: [[7, 4], [8, 2]],
 };
@@ -131,13 +177,18 @@ let slotCursor = 0;
 let slotCount = 0;
 let rotation = 0;
 let lastPlannedMeet = 0;
+let meetRotation = 0;
+let lastMeetPairIndex = -1;
+let lastStartedMeetPair = '';
+let ambientLevel: 'lively' | 'calm' = 'lively';
+let ambient: AmbientTuning = AMBIENT_LIVELY;
 /** Per-mount seed: a rendered World draws one at mount so the schedule differs between loads. Tests pin it. */
 let seed = 0;
 let seedPinned = false;
 /** The World panel is on screen (HeroGardenAgents `socialActive`). False pauses planning like a hidden page. */
 let appActive = true;
 function resetPlanChain() {
-  slotCursor = 0; slotCount = 0; rotation = 0; lastPlannedMeet = 0;
+  slotCursor = 0; slotCount = 0; rotation = 0; lastPlannedMeet = 0; meetRotation = 0; lastMeetPairIndex = -1;
 }
 /** Pin the schedule seed (tests, receipts). Without it a rendered World picks a random one per mount. */
 export function setHabitatSocialSeed(value: number): void {
@@ -289,29 +340,42 @@ function pathLength(from: Point3, route: readonly Point3[]): number {
 function* legWithinLimit(from: Point3, to: Point3, minM = 0): Steps<boolean> {
   const straight = Math.hypot(to[0] - from[0], to[2] - from[2]);
   // A path is never shorter than the straight line, so far points need no search.
-  if (straight > AMBIENT.maxLegM || straight < minM) return false;
+  if (straight > ambient.maxLegM || straight < minM) return false;
   const key = `${from[0].toFixed(2)},${from[2].toFixed(2)}>${to[0].toFixed(2)},${to[2].toFixed(2)}`;
   if (!legCache.has(key)) {
     const route = yield* proveAmbientRouteSteps(from, to);
     legCache.set(key, route ? pathLength(from, route) : null);
   }
   const length = legCache.get(key);
-  return length != null && length <= AMBIENT.maxLegM && length >= minM;
+  return length != null && length <= ambient.maxLegM && length >= minM;
 }
 
 function cooldownSec(id: string): number {
-  return id === 'henry' ? AMBIENT.henryCooldownSec : AMBIENT.agentCooldownSec;
+  return id === 'henry' ? ambient.henryCooldownSec : ambient.agentCooldownSec;
 }
 
-/** The first meeting slot whose two stands are both within the leg limit of their agents' stations. */
+/** The first rotating meeting pair/slot whose two stands are both within the leg limit of their agents' stations. */
 function* findMeetSteps(points: readonly Point3[], at: number): Steps<PlannedMeet | null> {
-  for (const point of points) {
-    const stands = meetingStands(point);
-    if (!stands) continue;
-    const [sa, sb] = stands;
-    if (!(yield* legWithinLimit(stationFor(MEET_PAIR[0]).position, sa))) continue;
-    if (!(yield* legWithinLimit(stationFor(MEET_PAIR[1]).position, sb))) continue;
-    return { kind: 'meet', agents: MEET_PAIR, at, slot: point, standA: sa, standB: sb };
+  for (let offset = 0; offset < MEET_PAIRS.length; offset++) {
+    const pairIndex = (meetRotation + offset) % MEET_PAIRS.length;
+    if (MEET_PAIRS.length > 1 && pairIndex === lastMeetPairIndex) continue;
+    const pair = MEET_PAIRS[pairIndex];
+    for (const point of points) {
+      const stands = meetingStands(point);
+      if (!stands) continue;
+      const [sa, sb] = stands;
+      const assignments: [[string, string], Point3, Point3][] = [
+        [pair, sa, sb],
+        [[pair[1], pair[0]], sb, sa],
+      ];
+      for (const [agentsPair, standA, standB] of assignments) {
+        if (!(yield* legWithinLimit(stationFor(agentsPair[0]).position, standA))) continue;
+        if (!(yield* legWithinLimit(stationFor(agentsPair[1]).position, standB))) continue;
+        meetRotation = (pairIndex + 1) % MEET_PAIRS.length;
+        lastMeetPairIndex = pairIndex;
+        return { kind: 'meet', agents: agentsPair, at, slot: point, standA, standB };
+      }
+    }
   }
   return null;
 }
@@ -330,12 +394,12 @@ function* appendCycleSteps(points: Point3[], index: number): Steps<Planned[]> {
   const end = (index + 1) * CYCLE_SEC;
   const events: Planned[] = [];
   for (;;) {
-    if (slotCount === 0) slotCursor = AMBIENT.firstSec[0] + hashUnit('first', 3) * (AMBIENT.firstSec[1] - AMBIENT.firstSec[0]);
+    if (slotCount === 0) slotCursor = ambient.firstSec[0] + hashUnit('first', 3) * (ambient.firstSec[1] - ambient.firstSec[0]);
     if (slotCursor >= end) break;
     const at = slotCursor, n = slotCount++;
-    slotCursor += AMBIENT.gapSec[0] + hashUnit('gap', 17 + n) * (AMBIENT.gapSec[1] - AMBIENT.gapSec[0]);
+    slotCursor += ambient.gapSec[0] + hashUnit('gap', 17 + n) * (ambient.gapSec[1] - ambient.gapSec[0]);
     // The meet pair obey the per-agent cooldown too, so a meet is never closer than max(meetEvery, cooldown).
-    if (at - lastPlannedMeet >= Math.max(AMBIENT.meetEverySec, AMBIENT.agentCooldownSec)) {
+    if (at - lastPlannedMeet >= Math.max(ambient.meetEverySec, ambient.agentCooldownSec)) {
       const meet = yield* findMeetSteps(points, at);
       if (meet) {
         events.push(meet);
@@ -355,7 +419,7 @@ function* appendCycleSteps(points: Point3[], index: number): Steps<Planned[]> {
       for (let j = 0; j < pool.length; j++) {
         const point = pool[(first + j) % pool.length];
         if (!isAmbientSafePoint(point[0], point[2])) continue;
-        if (!(yield* legWithinLimit(home, point, AMBIENT.minLegM))) continue;
+        if (!(yield* legWithinLimit(home, point, ambient.minLegM))) continue;
         if (firstK < 0) firstK = k;
         choices.push({ agent: id, point });
         break;
@@ -749,7 +813,7 @@ function advanceAgent(social: AgentSocial, input: SocialInput, working: Set<stri
     if (arrivedOrIdle(social.id)) {
       if (social.target && near(social.id, social.target, 0.55)) {
         social.phase = 'dwell';
-        social.phaseUntil = clock + AMBIENT.dwellSec[0] + hashUnit(social.id, 53 + Math.floor(clock)) * (AMBIENT.dwellSec[1] - AMBIENT.dwellSec[0]);
+        social.phaseUntil = clock + ambient.dwellSec[0] + hashUnit(social.id, 53 + Math.floor(clock)) * (ambient.dwellSec[1] - ambient.dwellSec[0]);
       } else if (social.replans < 1 && social.target) {
         social.replans++;
         if (!issueAmbient(social.id, social.target, STROLL_LABEL)) beginReturn(social);
@@ -889,7 +953,7 @@ function inView(camera: ViewCamera | undefined, points: readonly Point3[]): bool
   viewFrustum ??= new Frustum();
   viewFrustum.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
   for (const p of points) {
-    viewSphere.set(viewCentre.set(p[0], p[1] + 1, p[2]), AMBIENT.viewMarginM);
+    viewSphere.set(viewCentre.set(p[0], p[1] + 1, p[2]), ambient.viewMarginM);
     if (!viewFrustum.intersectsSphere(viewSphere)) return false;
   }
   return true;
@@ -906,15 +970,36 @@ function walkerCount(): number {
   return n;
 }
 
+function pointsNear(a: Point3, b: Point3, eps = 0.5): boolean {
+  return Math.hypot(a[0] - b[0], a[2] - b[2]) < eps;
+}
+
+/** Prevent two concurrent walkers from targeting the same destination. */
+function targetOccupied(point: Point3, ignore: readonly string[] = []): boolean {
+  const ignored = new Set(ignore);
+  for (const social of agents.values()) {
+    if (ignored.has(social.id)) continue;
+    if (social.phase === 'idle' || !social.target) continue;
+    if (pointsNear(social.target, point)) return true;
+  }
+  if (reservation) {
+    if (!ignored.has(reservation.agents[0]) && pointsNear(reservation.standA, point)) return true;
+    if (!ignored.has(reservation.agents[1]) && pointsNear(reservation.standB, point)) return true;
+    if (pointsNear(reservation.slot, point)) return true;
+  }
+  return false;
+}
+
 /** Skip means skip: a slot that fails any gate is dropped, never caught up. */
 function tryStartEvent(event: Planned, input: SocialInput, working: Set<string>) {
-  if (clock - event.at > AMBIENT.staleSec) return;
+  if (clock - event.at > ambient.staleSec) return;
   if (event.kind === 'stroll') {
-    if (walkerCount() + 1 > AMBIENT.maxWalkers) return;
+    if (walkerCount() + 1 > ambient.maxWalkers) return;
     for (const choice of event.choices ?? [{ agent: event.agent, point: event.point }]) {
       if (isPreempted(choice.agent, input, working)) continue;
       const last = lastStrollStart.get(choice.agent);
       if (last != null && clock - last < cooldownSec(choice.agent)) continue;
+      if (targetOccupied(choice.point, [choice.agent])) continue;
       if (!inView(input.camera, [agentPoint(choice.agent), choice.point])) continue;
       startStroll(choice.agent, choice.point);
       if (agents.get(choice.agent)?.phase === 'stroll') {
@@ -925,17 +1010,37 @@ function tryStartEvent(event: Planned, input: SocialInput, working: Set<string>)
     return;
   }
   const [a, b] = event.agents;
-  if (walkerCount() + 2 > AMBIENT.maxMeetWalkers) return;
+  const meetPairKey = [...event.agents].sort().join('+');
+  if (meetPairKey === lastStartedMeetPair) return;
+  if (2 > ambient.maxMeetWalkers) return;
+  if (walkerCount() + 2 > Math.max(ambient.maxWalkers, ambient.maxMeetWalkers)) return;
   if (isPreempted(a, input, working) || isPreempted(b, input, working)) return;
+  if (targetOccupied(event.standA, event.agents) || targetOccupied(event.standB, event.agents) || targetOccupied(event.slot, event.agents)) return;
   for (const id of event.agents) {
     const last = lastStrollStart.get(id);
     if (last != null && clock - last < cooldownSec(id)) return;
   }
   if (!inView(input.camera, [agentPoint(a), agentPoint(b), event.slot])) return;
-  if (startMeet(event)) for (const id of event.agents) lastStrollStart.set(id, clock);
+  if (startMeet(event)) {
+    lastStartedMeetPair = meetPairKey;
+    for (const id of event.agents) lastStrollStart.set(id, clock);
+  }
 }
 
 export function advanceHabitatSocial(input: SocialInput): void {
+  const nextLevel = input.ambient === 'calm' ? 'calm' : 'lively';
+  if (nextLevel !== ambientLevel) {
+    ambientLevel = nextLevel;
+    ambient = ambientLevel === 'calm' ? AMBIENT_CALM : AMBIENT_LIVELY;
+    ready = false;
+    plan = [];
+    planCursor = 0;
+    candidates = [];
+    cycleIndex = 0;
+    planIdle = false;
+    resetPlanChain();
+    cancelPlanningJob();
+  }
   if (!ready) {
     // A rendered World never proves routes inside a frame: agents stay idle at
     // their stations until the background plan lands.
@@ -967,7 +1072,7 @@ export function advanceHabitatSocial(input: SocialInput): void {
     lastInputAt = clock;
     inputSeen = false;
   }
-  const mayStart = !off && clock - lastInputAt >= AMBIENT.quietAfterInputSec && clock - lastInputAt < AMBIENT.unattendedSec;
+  const mayStart = !off && clock - lastInputAt >= ambient.quietAfterInputSec && clock - lastInputAt < ambient.unattendedSec;
 
   while (planCursor < plan.length && plan[planCursor].at <= clock) {
     const event = plan[planCursor++];
@@ -983,6 +1088,9 @@ export function resetHabitatSocial(): void {
   jobPaused = false;
   sliced = false;
   resetPlanChain();
+  ambientLevel = 'lively';
+  ambient = AMBIENT_LIVELY;
+  lastStartedMeetPair = '';
   legCache.clear(); lastStrollStart.clear();
   seed = 0; seedPinned = false; appActive = true;
   lastInputAt = 0; inputSeen = false; offApplied = false;
