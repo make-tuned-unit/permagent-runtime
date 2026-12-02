@@ -1580,12 +1580,21 @@ mod tests {
 
     #[tokio::test]
     async fn gates_run_with_a_scrubbed_environment() {
-        std::env::set_var("PERMAGENT_GATE_TEST_SECRET", "leak");
+        let marker = "PERMAGENT_GATE_TEST_SECRET";
+        let previous = std::env::var_os(marker);
         let dir = tempfile::tempdir().unwrap();
-        let (ok, out) = sh(dir.path(), "env", Duration::from_secs(20)).await.unwrap();
-        assert!(ok);
-        assert!(!out.contains("PERMAGENT_GATE_TEST_SECRET") && !out.contains("leak"));
-        assert!(out.contains("PATH="));
+        std::env::set_var(marker, "fixture-value");
+        let result = sh(
+            dir.path(),
+            r#"test -n "$PATH" && test -z "${PERMAGENT_GATE_TEST_SECRET+x}" && printf scrubbed"#,
+            Duration::from_secs(20),
+        )
+        .await;
+        match previous {
+            Some(value) => std::env::set_var(marker, value),
+            None => std::env::remove_var(marker),
+        }
+        assert_eq!(result, Some((true, "scrubbed".to_string())));
     }
 
     #[test]
