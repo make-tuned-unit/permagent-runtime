@@ -1,5 +1,5 @@
 {
-  "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "candidateDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
   "calendar": {
     "result": "passed",
     "phases": [
@@ -150,8 +150,8 @@
       "Bundled browser assets loaded. One-time pairing and saved project survived relaunch.",
       "Bundled browser assets loaded. One-time pairing and saved project survived relaunch."
     ],
-    "sourceDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
-    "stagedDaemonSha256": "4236de5e071182596aa7311a6b6c27f642f35f24310df29cd42735b8e4cdd75b",
+    "sourceDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+    "stagedDaemonSha256": "799cc3a99ae71242ef47ce7895b4de88c6bde4b15056172607213862e8d8aacc",
     "webIndexSha256": "027dc7ed932683e70f9a3aa8213f2af02e97cca4d73181c4444f389df128171d"
   },
   "commandCenterTests": {
@@ -190,6 +190,10 @@
     "receipts": [
       "agent-stress/grow-mflux-final-f90db5-valid.json",
       "agent-stress/grow-mflux-final-f90db5-invalid.json"
+    ],
+    "adapterReceipts": [
+      "agent-stress/grow-mflux-adapter-calendar-valid.json",
+      "agent-stress/grow-mflux-adapter-calendar-invalid.json"
     ]
   },
   "agoraRelay": {
@@ -204,8 +208,10 @@
   "iphone": {
     "onScreenClaim": "accepted",
     "homeActiveGoalCount": 1,
-    "individualGoalAfterRelaunch": "unverified",
-    "receipt": "agent-stress/iphone-17e-pairing-ui-attempt.receipt.json"
+    "individualGoalAfterRelaunch": "READY",
+    "receipt": "agent-stress/iphone-17e-pairing-goals.receipt.json",
+    "pairingEnvironmentAfterRelaunch": false,
+    "sameHubOnlineAfterRelaunch": true
   },
   "targetedRustTests": {
     "profile": "test, rustls-tls, no default features",
@@ -223,5 +229,26 @@
     "distinctPassed": 125,
     "failed": 0,
     "execution": "Fresh core and daemon test binaries, local native runtime libraries; isolated defensive repair fixtures."
+  },
+  "previousAcceptanceDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "standaloneWorkers": {
+    "candidateDaemonSha256": "41de1a4c7f273d14032fd332e1cf5cc2b91acadca6c21659e1e08f7347053a15",
+    "triggers": [
+      "roadmap goal insertion",
+      "passive Guard source enrollment"
+    ],
+    "actualCLI": "Claude Code 2.1.334",
+    "model": "scripted local provider",
+    "boardReceipt": "agent-stress/claude-board-candidate.json",
+    "guardReceipt": "agent-stress/claude-guard-candidate.json",
+    "workerCommitAndSummaryPersisted": true,
+    "independentModelReviewedRepair": "open"
+  },
+  "playbook": {
+    "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+    "provider": "loopback Ollama-compatible fixture",
+    "groundedDecisions": 2,
+    "duplicateAfterRestart": false,
+    "receipt": "agent-stress/decision-playbook-loopback.receipt.json"
   }
 }
