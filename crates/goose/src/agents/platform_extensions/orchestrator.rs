@@ -11488,12 +11488,21 @@ pub(crate) async fn dispatch_goal_fn(
         .and_then(|w| w.timeout_secs)
         .unwrap_or(goal_engine::DEFAULT_EXTERNAL_CLI_TIMEOUT_SECS);
     let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel();
+    let caller_session_id = context.session.as_ref().map(|session| session.id.as_str());
     let durable_task_id = durable_dispatch_budget_task_id(
         &context.session_manager,
         &card.metadata_json,
-        context.session.as_ref().map(|session| session.id.as_str()),
+        caller_session_id,
     )
-    .await?;
+    .await?
+    .or_else(|| {
+        // A standalone goal from the board or Guard has no parent turn. Its
+        // stored card ID gives every attempt the same accounting boundary.
+        let has_creator = card.metadata_json["created_by_session_id"]
+            .as_str()
+            .is_some_and(|id| !id.trim().is_empty());
+        (caller_session_id.is_none() && !has_creator).then(|| card.id.clone())
+    });
     let mut task = goal_engine::GoalTask {
         start_permit: None,
         card_title: card.title.clone(),
@@ -11885,6 +11894,9 @@ pub(crate) async fn dispatch_goal_fn(
         serde_json::json!(dispatch_claim_id),
     );
     claim_patch.insert("worker_key".to_string(), serde_json::json!(worker_key));
+    if let Some(task_id) = &task.budget_task_id {
+        claim_patch.insert("budget_task_id".to_string(), serde_json::json!(task_id));
+    }
     claim_patch.insert(
         "capability_snapshot".to_string(),
         capability_snapshot.clone(),
