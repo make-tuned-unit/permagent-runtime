@@ -1,0 +1,227 @@
+{
+  "candidateDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "calendar": {
+    "result": "passed",
+    "phases": [
+      "isolated daemon started; bearer token read only from fresh profile",
+      "draft created via ordinary project-card route",
+      "generated local compose PNG and read it back through ordinary media route",
+      "approved through ordinary route; mock received one upload and one POST /posts",
+      "explicit receipt refresh performed GET /posts and mapped PUBLISHED to posted",
+      "daemon restarted on same isolated profile; GET read back durable receipt",
+      "paired Chromium and actual Grow UI rejected mismatched receipt and linked correct Postiz ID",
+      "Lost receipt: simultaneous approval and stale edit blocked, restart retained reservation, three invalid lookups refused, correct receipt linked with GET, exactly one provider create",
+      "Daemon interrupted: simultaneous approval and stale edit blocked, restart retained reservation, three invalid lookups refused, correct receipt linked with GET, exactly one provider create",
+      "failed media upload safely retried; exactly one provider create",
+      "Downloads attachment routed to Calendar; the user's original PNG and filename reached the approved upload"
+    ],
+    "mock_counts": {
+      "upload": 6,
+      "create_post": 5,
+      "list_posts": 10,
+      "unexpected": 0
+    },
+    "synthetic_png_bytes": 27046,
+    "restart_persistence": true
+  },
+  "browserPhoneWorkspaces": {
+    "screens": [
+      {
+        "label": "Home",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Projects",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "People",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Build",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Grow",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Finance",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Automate",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "World",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Brain",
+        "viewport": 390,
+        "width": 390,
+        "pageWidth": 390
+      },
+      {
+        "label": "Home",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Projects",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "People",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Build",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Grow",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Finance",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Automate",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "World",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      },
+      {
+        "label": "Brain",
+        "viewport": 320,
+        "width": 320,
+        "pageWidth": 320
+      }
+    ],
+    "errors": []
+  },
+  "librarianScheduled": {
+    "model": "gemma4:e4b-it-qat",
+    "source": "synthetic local coding turn",
+    "seeded": true,
+    "persisted_after_restart": true,
+    "source_revision_for_routing": "b99abc3fc"
+  },
+  "packaging": {
+    "type": "local bundle layout; not a signed installer",
+    "pairingRelaunches": [
+      "Bundled browser assets loaded. One-time pairing and saved project survived relaunch.",
+      "Bundled browser assets loaded. One-time pairing and saved project survived relaunch."
+    ],
+    "sourceDaemonSha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+    "stagedDaemonSha256": "4236de5e071182596aa7311a6b6c27f642f35f24310df29cd42735b8e4cdd75b",
+    "webIndexSha256": "027dc7ed932683e70f9a3aa8213f2af02e97cca4d73181c4444f389df128171d"
+  },
+  "commandCenterTests": {
+    "testFiles": 724,
+    "assertions": {
+      "passed": 7119,
+      "skipped": 4,
+      "failed": 0
+    },
+    "runnerSuccess": true,
+    "defaultSkipped": [
+      "reads a private roster proof through the product verifier on a disposable loopback Anvil chain",
+      "verified group \u2192 one local synthetic split fixture (harness only) denies revoked, expired, stale-epoch, or non-compute membership before any fixture launch",
+      "verified group \u2192 one local synthetic split fixture (harness only) rechecks both peers at collection and rejects an expired or revoked lease",
+      "verified group \u2192 one local synthetic split fixture (harness only) runs exactly one bounded child process after verified admission and collects redacted evidence"
+    ],
+    "runtime": "Node 22.23.5, CI major, 2 workers, NODE_OPTIONS=--no-experimental-webstorage",
+    "typecheck": "passed",
+    "viteModules": 3419
+  },
+  "guardWithWorkerUnavailable": {
+    "newProject": true,
+    "goalState": "ready",
+    "workerAttempts": 0,
+    "morningBriefingVisible": true,
+    "receipt": "agent-stress/guard-unpaused-unavailable-worker-postfix.json"
+  },
+  "calendarImageService": {
+    "service": "loopback HTTP fixture",
+    "validImageSource": "mflux",
+    "invalidImageSource": "compose",
+    "validImageDimensions": [
+      1080,
+      1350
+    ],
+    "receipts": [
+      "agent-stress/grow-mflux-final-f90db5-valid.json",
+      "agent-stress/grow-mflux-final-f90db5-invalid.json"
+    ]
+  },
+  "agoraRelay": {
+    "verifiedText": "delivered",
+    "network": "loopback",
+    "selectedCandidateTypes": [
+      "relay",
+      "relay"
+    ],
+    "receipt": "agent-stress/mesh-turn-loopback-e2e.receipt.json"
+  },
+  "iphone": {
+    "onScreenClaim": "accepted",
+    "homeActiveGoalCount": 1,
+    "individualGoalAfterRelaunch": "unverified",
+    "receipt": "agent-stress/iphone-17e-pairing-ui-attempt.receipt.json"
+  },
+  "targetedRustTests": {
+    "profile": "test, rustls-tls, no default features",
+    "core": {
+      "grow media": 40,
+      "briefings": 8,
+      "worker identity and config": 40,
+      "fresh profile owner briefing": 1
+    },
+    "daemon": {
+      "Guard": 13,
+      "device registry": 21,
+      "package resources": 2
+    },
+    "distinctPassed": 125,
+    "failed": 0,
+    "execution": "Fresh core and daemon test binaries, local native runtime libraries; isolated defensive repair fixtures."
+  }
+}
