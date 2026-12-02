@@ -1,0 +1,65 @@
+{
+  "captured_at_utc": "2026-12-02T22:21:17.263951+00:00",
+  "fixture": "synthetic Calendar social_post, isolated daemon root, loopback-only mock MFlux",
+  "mode": "valid",
+  "launcher_sha256": "861f6bfdc997a43e00358882f69656c41da3c47638faf03a54f011c471318d57",
+  "daemon_path": "/private/tmp/permagent-agent-qa-target/debug/permagentd",
+  "daemon_sha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "expected_daemon_sha256": "f90db5af061c6e6b16aff38e85489cb417d899f855daf6d9e1dbbc1e6de4221a",
+  "run_dir": "removed after receipt",
+  "network": {
+    "sandbox": "daemon outbound only to its loopback port and fixture MFlux port",
+    "sidecar": "http://127.0.0.1:64335"
+  },
+  "fixture_png_bytes": 1071412,
+  "project_id": "01a238d9-0b21-7fd2-8315-9fa5f52f0623",
+  "card_id": "01a238d9-0b30-7ad3-96b3-a041ba2c9eb1",
+  "created_metadata": {
+    "format": "text",
+    "channel": "linkedin",
+    "postStatus": "draft",
+    "scheduledFor": "2026-12-03T13:00:00+00:00",
+    "mediaStatus": "queued"
+  },
+  "ready_metadata": {
+    "format": "text",
+    "channel": "linkedin",
+    "postStatus": "draft",
+    "scheduledFor": "2026-12-03T13:00:00+00:00",
+    "mediaStatus": "ready",
+    "media": [
+      {
+        "kind": "still",
+        "file": "still.png",
+        "source": "mflux",
+        "prompt": "Synthetic MFlux image fixture\nA controlled local sidecar image. No campaign or external post.\nSquare-to-portrait graphic for Synthetic MFlux Calendar Fixture, no fake product UI, no watermark."
+      }
+    ],
+    "brandRev": null,
+    "mediaError": null
+  },
+  "media_readback": {
+    "status": 200,
+    "content_type": "image/png",
+    "bytes": 4375748,
+    "png_signature": true,
+    "sha256": "32bb6034c93e8ef53b1078a515c051fb77baee900d501dcb25eeba131de831db",
+    "path": "/api/projects/01a238d9-0b21-7fd2-8315-9fa5f52f0623/cards/01a238d9-0b30-7ad3-96b3-a041ba2c9eb1/media/still.png"
+  },
+  "png_dimensions": [
+    1080,
+    1350
+  ],
+  "sidecar_calls": [
+    {
+      "path": "/v1/images/generate",
+      "request": {
+        "prompt": "Synthetic MFlux image fixture\nA controlled local sidecar image. No campaign or external post.\nSquare-to-portrait graphic for Synthetic MFlux Calendar Fixture, no fake product UI, no watermark.",
+        "width": 1080,
+        "height": 1350
+      }
+    }
+  ],
+  "result": "passed_valid_sidecar_image",
+  "passed": true
+}
