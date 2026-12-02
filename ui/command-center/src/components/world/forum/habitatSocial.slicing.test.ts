@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { findHabitatPath, findHabitatPathSteps } from './habitatMotion';
 import {
   advanceHabitatSocial,
+  debugInstallAmbientCandidates,
+  AMBIENT_CALM,
   getHabitatSocialCandidates,
   getHabitatSocialClock,
   getHabitatSocialPlan,
@@ -45,6 +47,31 @@ describe('habitat social planning stays off the input path', () => {
   afterEach(() => {
     resetHabitatSocial();
     vi.useRealTimers();
+  });
+
+  it('switching calm to off does not defer cancellation behind a new planning job', () => {
+    scheduleHabitatSocialPreparation();
+    advanceHabitatSocial({ ...frame, ambient: 'calm' });
+    finishBackgroundPlanning();
+    advanceHabitatSocial({ ...frame, ambient: 'calm' });
+    const before = getHabitatSocialClock();
+    advanceHabitatSocial({ ...frame, ambient: 'off' });
+    expect(isHabitatSocialPlanning()).toBe(false);
+    expect(getHabitatSocialClock()).toBeGreaterThan(before);
+  });
+
+  it('a profile change schedules from the current clock, not the original mount', () => {
+    // Advance without route work or agent activity, past the first planning window.
+    debugInstallAmbientCandidates([]);
+    for (let i = 0; i < 14_000; i++) advanceHabitatSocial({ ...frame, ambient: 'off' });
+    const changedAt = getHabitatSocialClock();
+    scheduleHabitatSocialPreparation();
+    advanceHabitatSocial({ ...frame, ambient: 'calm' });
+    finishBackgroundPlanning();
+    const plan = getHabitatSocialPlan();
+    expect(plan.length).toBeGreaterThan(0);
+    expect(plan[0].at).toBeGreaterThanOrEqual(changedAt + AMBIENT_CALM.firstSec[0]);
+    expect(plan[0].at).toBeLessThanOrEqual(changedAt + AMBIENT_CALM.firstSec[1]);
   });
 
   it('scheduling returns before any route is proven, and frames do not prove routes while it runs', () => {

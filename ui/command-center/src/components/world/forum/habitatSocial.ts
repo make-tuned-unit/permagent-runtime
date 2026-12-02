@@ -173,6 +173,7 @@ const agents = new Map<string, AgentSocial>();
 let reservation: MeetingReservation | null = null;
 let ready = false;
 /** Plan-time chain: event times run on across planning cycles. */
+let planOrigin = 0;
 let slotCursor = 0;
 let slotCount = 0;
 let rotation = 0;
@@ -188,7 +189,8 @@ let seedPinned = false;
 /** The World panel is on screen (HeroGardenAgents `socialActive`). False pauses planning like a hidden page. */
 let appActive = true;
 function resetPlanChain() {
-  slotCursor = 0; slotCount = 0; rotation = 0; lastPlannedMeet = 0; meetRotation = 0; lastMeetPairIndex = -1;
+  planOrigin = clock;
+  slotCursor = planOrigin; slotCount = 0; rotation = 0; lastPlannedMeet = planOrigin; meetRotation = 0; lastMeetPairIndex = -1;
 }
 /** Pin the schedule seed (tests, receipts). Without it a rendered World picks a random one per mount. */
 export function setHabitatSocialSeed(value: number): void {
@@ -391,10 +393,10 @@ function appendCycle(points: Point3[], index: number): Planned[] {
  */
 function* appendCycleSteps(points: Point3[], index: number): Steps<Planned[]> {
   if (points.length === 0) return [];
-  const end = (index + 1) * CYCLE_SEC;
+  const end = planOrigin + (index + 1) * CYCLE_SEC;
   const events: Planned[] = [];
   for (;;) {
-    if (slotCount === 0) slotCursor = ambient.firstSec[0] + hashUnit('first', 3) * (ambient.firstSec[1] - ambient.firstSec[0]);
+    if (slotCount === 0) slotCursor = planOrigin + ambient.firstSec[0] + hashUnit('first', 3) * (ambient.firstSec[1] - ambient.firstSec[0]);
     if (slotCursor >= end) break;
     const at = slotCursor, n = slotCount++;
     slotCursor += ambient.gapSec[0] + hashUnit('gap', 17 + n) * (ambient.gapSec[1] - ambient.gapSec[0]);
@@ -1028,7 +1030,8 @@ function tryStartEvent(event: Planned, input: SocialInput, working: Set<string>)
 }
 
 export function advanceHabitatSocial(input: SocialInput): void {
-  const nextLevel = input.ambient === 'calm' ? 'calm' : 'lively';
+  // Off suppresses motion without selecting a different cadence.
+  const nextLevel = input.ambient === 'off' ? ambientLevel : input.ambient === 'calm' ? 'calm' : 'lively';
   if (nextLevel !== ambientLevel) {
     ambientLevel = nextLevel;
     ambient = ambientLevel === 'calm' ? AMBIENT_CALM : AMBIENT_LIVELY;
@@ -1176,7 +1179,7 @@ export function debugInstallAmbientCandidates(points: Point3[]): void {
 /** Test helper: plan whole cycles ahead until events cover `untilSec` (synchronous, uses the installed candidates). */
 export function debugExtendAmbientPlan(untilSec: number): void {
   if (!ready) prepareHabitatSocial();
-  while (cycleIndex * CYCLE_SEC < untilSec) {
+  while (planOrigin + cycleIndex * CYCLE_SEC < untilSec) {
     plan.push(...appendCycle(candidates, cycleIndex++));
   }
   plan.sort((x, y) => x.at - y.at);
