@@ -305,6 +305,7 @@ describe('Guard local SARIF import', () => {
     });
     await click(btn('Watch this file'));
     expect(configureGuardPassiveSource).toHaveBeenCalledWith('p1', 'reports/guard.sarif');
+    expect(container.textContent).toContain('1 repair queued');
     expect(container.textContent).toContain('Future file changes are checked at startup and every five minutes.');
   });
 
@@ -319,7 +320,7 @@ describe('Guard local SARIF import', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await click(btn('Watch this file'));
-    expect(container.textContent).toContain('Saved. The daemon checks this local file at startup');
+    expect(container.textContent).toContain('Saved. Future file changes are checked at startup');
     expect(container.textContent).not.toContain('Imported 0 new findings');
   });
 

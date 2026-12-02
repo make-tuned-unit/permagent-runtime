@@ -283,16 +283,19 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
       const hasCounts = typeof result.imported === 'number'
         && typeof result.goals_created === 'number'
         && typeof result.failed === 'number';
-      setPassiveSourceNote(result.enabled
-        ? `${hasCounts ? importSummary({
+      let note = 'Fixed report source removed.';
+      if (result.enabled) {
+        const firstCheck = hasCounts ? importSummary({
           imported: result.imported ?? 0,
           eligible: result.eligible ?? 0,
           goals_created: result.goals_created ?? 0,
           skipped: result.skipped ?? 0,
           failed: result.failed ?? 0,
           scanner_started: result.scanner_started ?? false,
-        }) : 'Saved. The daemon checks this local file at startup and at most every five minutes; no scanner runs.'}`
-        : 'Fixed report source removed.');
+        }) : 'Saved.';
+        note = `${firstCheck} Future file changes are checked at startup and every five minutes.`;
+      }
+      setPassiveSourceNote(note);
       await load();
     } catch (error) {
       setPassiveSourceNote(`Could not save the fixed report source. ${error instanceof Error ? error.message : ''}`.trim());
