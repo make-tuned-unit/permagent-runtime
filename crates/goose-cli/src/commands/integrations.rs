@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use comfy_table::{presets, ContentArrangement, Table};
-use std::io::Write;
+use dialoguer::Password;
 use std::path::PathBuf;
 
 fn secrets_dir() -> PathBuf {
@@ -26,6 +26,31 @@ fn ensure_secrets_dir() -> Result<()> {
             .context("Failed to write secrets .gitignore")?;
     }
     Ok(())
+}
+
+const SLACK_VALIDATION_NOTICE: &str = "This checks the token with Slack auth.test and stores it locally. No message is sent, so successful validation does not prove delivery.";
+
+fn slack_token_record(token: &str, team: &str, user: &str) -> serde_json::Value {
+    serde_json::json!({
+        "access_token": token,
+        "team": team,
+        "user": user,
+    })
+}
+
+fn integration_status_label(provider: &str, enabled: bool, token_exists: bool) -> &'static str {
+    if provider == "slack" {
+        return match (enabled, token_exists) {
+            (true, true) => "token stored; delivery untested",
+            (true, false) => "no token",
+            (false, _) => "disconnected",
+        };
+    }
+    match (enabled, token_exists) {
+        (true, true) => "connected",
+        (true, false) => "no token",
+        (false, _) => "disconnected",
+    }
 }
 
 /// Read the config.yaml integrations section
@@ -173,13 +198,7 @@ pub async fn handle_integrations_list() -> Result<()> {
             token_path.as_ref().map(|p| p.exists()).unwrap_or(false)
         };
 
-        let status = if enabled && token_exists {
-            "connected"
-        } else if enabled && !token_exists {
-            "no token"
-        } else {
-            "disconnected"
-        };
+        let status = integration_status_label(provider, enabled, token_exists);
 
         table.add_row(vec![
             provider.to_string(),
@@ -210,7 +229,29 @@ pub async fn handle_integrations_connect(provider: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::handle_integrations_connect;
+    use super::{
+        handle_integrations_connect, integration_status_label, slack_token_record,
+        SLACK_VALIDATION_NOTICE,
+    };
+
+    #[test]
+    fn slack_cli_copy_and_metadata_do_not_claim_delivery_or_unrequested_scopes() {
+        assert!(SLACK_VALIDATION_NOTICE.contains("auth.test"));
+        assert!(SLACK_VALIDATION_NOTICE.contains("does not send messages"));
+        assert!(SLACK_VALIDATION_NOTICE.contains("does not prove delivery"));
+
+        let stored = slack_token_record("xoxb-fixture-secret", "Fixture Team", "fixture-user");
+        assert_eq!(stored["access_token"], "xoxb-fixture-secret");
+        assert_eq!(stored["team"], "Fixture Team");
+        assert_eq!(stored["user"], "fixture-user");
+        assert!(stored.get("scopes").is_none());
+
+        assert_eq!(
+            integration_status_label("slack", true, true),
+            "token stored; delivery untested"
+        );
+        assert_eq!(integration_status_label("gmail", true, true), "connected");
+    }
 
     #[tokio::test]
     async fn gmail_setup_is_refused_without_touching_legacy_credentials() {
@@ -257,18 +298,19 @@ pub async fn handle_integrations_disconnect(provider: &str) -> Result<()> {
 async fn connect_slack() -> Result<()> {
     ensure_secrets_dir()?;
 
-    println!("Connecting Slack...");
+    println!("Slack token validation...");
     println!();
+    println!("{SLACK_VALIDATION_NOTICE}");
     println!("You need a Slack Bot User OAuth Token (xoxb-...).");
     println!("Create a Slack app at: https://api.slack.com/apps");
-    println!("Required scopes: chat:write, channels:read, search:read, reminders:write");
     println!();
 
-    print!("Slack Bot Token: ");
-    std::io::stdout().flush()?;
-    let mut token = String::new();
-    std::io::stdin().read_line(&mut token)?;
-    let token = token.trim().to_string();
+    let token = Password::new()
+        .with_prompt("Slack Bot Token")
+        .interact()
+        .context("Failed to read Slack bot token")?
+        .trim()
+        .to_string();
     if token.is_empty() {
         anyhow::bail!("Slack token is required");
     }
@@ -308,12 +350,7 @@ async fn connect_slack() -> Result<()> {
 
     // Save token — atomic write, 0600 from the first byte.
     let token_path = secrets_dir().join("slack_token.json");
-    let token_json = serde_json::json!({
-        "access_token": token,
-        "team": team,
-        "user": user,
-        "scopes": "chat:write,channels:read,search:read,reminders:write",
-    });
+    let token_json = slack_token_record(&token, team, user);
     permagent::config::secure_fs::write_private_file(
         &token_path,
         serde_json::to_string_pretty(&token_json)?.as_bytes(),
@@ -323,7 +360,7 @@ async fn connect_slack() -> Result<()> {
     // Update config.yaml
     upsert_config_integration("slack", true)?;
 
-    println!("Slack connected successfully!");
+    println!("Slack token validated and stored. No message was sent, so delivery was not tested.");
     println!("  Team: {}", team);
     println!("  User: {}", user);
     println!("Token stored at: {}", token_path.display());

@@ -881,11 +881,15 @@ enum RecipeCommand {
 #[derive(Subcommand)]
 enum IntegrationsCommand {
     /// List connected integrations and their status
-    #[command(about = "Show connected integrations and status")]
+    #[command(
+        about = "Show configured integration and token status; token presence does not prove delivery"
+    )]
     List {},
 
-    /// Connect Slack with a bot token
-    #[command(about = "Connect Slack by validating and storing a bot token")]
+    /// Validate and store a Slack bot token
+    #[command(
+        about = "Validate a Slack bot token with auth.test and store it; message delivery is not tested"
+    )]
     Connect {
         /// Provider name: slack
         provider: String,
@@ -1164,7 +1168,10 @@ enum Command {
     },
 
     /// Integration management
-    #[command(about = "Manage integrations and remove legacy credentials", visible_alias = "int")]
+    #[command(
+        about = "Manage integrations and remove legacy credentials",
+        visible_alias = "int"
+    )]
     Integrations {
         #[command(subcommand)]
         command: IntegrationsCommand,
