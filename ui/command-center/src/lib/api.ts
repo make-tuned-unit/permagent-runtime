@@ -20,6 +20,8 @@ const API_BASE_URL = (
 ).replace(/\/$/, '');
 
 export function getApiBaseUrl(): string { return API_BASE_URL; }
+/** Owner-only Guard import is available from the native desktop app. */
+export function isNativeDesktop(): boolean { return isTauri; }
 
 /** The daemon masks a secret as its first (up to) 8 characters plus asterisks —
  * 8 characters of a random key is a real disclosure on a shared screen. Show at
@@ -1959,6 +1961,16 @@ export interface GuardFinding {
   fix_verified_at?: string | null;
   verify_detail?: string | null;
   dismissed_reason?: string | null;
+  source?: string | null;
+}
+
+export interface GuardSarifImportResult {
+  imported: number;
+  eligible: number;
+  goals_created: number;
+  skipped: number;
+  failed: number;
+  scanner_started: boolean;
 }
 
 export interface GuardCounts {
@@ -2854,6 +2866,11 @@ export const api = {
     apiFetch<{ preflight: GuardPreflight; service: GuardServiceStatus }>('/api/guard/preflight'),
   getGuard: (projectId: string) =>
     apiFetch<GuardSummary>(guardPath(projectId)),
+
+  importGuardSarif: (projectId: string, sarif: string) =>
+    apiFetch<GuardSarifImportResult>(`${guardPath(projectId)}/import-sarif`, {
+      method: 'POST', body: sarif,
+    }),
 
   markGuardFindingSent: (projectId: string, findingId: string, agent: string) =>
     apiFetch<{ finding: GuardFinding }>(guardPath(projectId, findingId, 'sent'), {

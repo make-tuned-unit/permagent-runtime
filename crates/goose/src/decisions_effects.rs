@@ -4556,6 +4556,7 @@ mod tests {
             .unwrap();
         let state = sa::SecurityFixState {
             finding_id: "CWE-79:src/a.rs".into(),
+            source: None,
             short_id: "abcd1234".into(),
             fingerprint: "CWE-79|src/a.rs".into(),
             severity: "high".into(),

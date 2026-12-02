@@ -17,11 +17,13 @@ use crate::routes::growth_verify::{fail, git, parse_commits, pass};
 use crate::state::AppState;
 use crate::strix::{self as guard, Finding, StoreError};
 use axum::{
-    extract::{Path, State},
+    body::Bytes,
+    extract::{DefaultBodyLimit, Extension, Path, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
+use crate::middleware::auth::AuthPrincipal;
 use permagent::projects::{self, Project};
 use serde::Deserialize;
 use sqlx::{Pool, Sqlite};
@@ -39,6 +41,36 @@ fn store_error(e: StoreError) -> ApiError {
         StoreError::Rejected(message) => ApiError(StatusCode::BAD_REQUEST, message),
         StoreError::Failed(message) => internal(message),
     }
+}
+
+fn require_master(principal: &AuthPrincipal) -> Result<(), ApiError> {
+    if *principal == AuthPrincipal::Master {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "static advisory import requires the owner's app credential".into(),
+        ))
+    }
+}
+
+fn validate_local_manifests(root: &std::path::Path, findings: &[Finding]) -> Result<(), ApiError> {
+    for finding in findings {
+        let relative = finding.location.as_deref().ok_or_else(|| {
+            ApiError(StatusCode::BAD_REQUEST, "SARIF finding has no manifest path".into())
+        })?;
+        let path = root.join(relative);
+        let canonical = path.canonicalize().map_err(|_| {
+            ApiError(StatusCode::BAD_REQUEST, "SARIF manifest is not present locally".into())
+        })?;
+        if !canonical.starts_with(root) || !canonical.is_file() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "SARIF manifest resolves outside the selected project".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn load(
@@ -194,6 +226,48 @@ async fn rescan(
         "queued": outcome.queued,
         "requested_at": outcome.requested_at,
         "reason": outcome.reason,
+    })))
+}
+
+/// Import a locally generated SARIF advisory report. Master-owner only; the
+/// bearer middleware also admits paired devices for ordinary Guard routes.
+async fn import_passive_sarif(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(project_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_master(&principal)?;
+    let raw = std::str::from_utf8(&body)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "SARIF must be UTF-8 JSON".into()))?;
+    let mut findings = guard::parse_passive_sarif(raw)
+        .map_err(|message| ApiError(StatusCode::BAD_REQUEST, message))?;
+    let (pool, project) = load(&state, &project_id).await?;
+    let root = project
+        .root_path
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "project has no local root".into()))?;
+    let root = std::path::Path::new(root)
+        .canonicalize()
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "project root is unavailable".into()))?;
+    validate_local_manifests(&root, &findings)?;
+    let merged = guard::merge_passive_findings(&pool, &project, findings)
+        .await
+        .map_err(store_error)?;
+    let eligible_inputs: Vec<_> = merged
+        .eligible
+        .iter()
+        .map(crate::security_autopatch::finding_input)
+        .collect();
+    let pitched = crate::security_autopatch::pitch(&pool, &project, &eligible_inputs).await;
+    Ok(Json(serde_json::json!({
+        "imported": merged.imported,
+        "eligible": merged.eligible.len(),
+        "goals_created": pitched.created.len(),
+        "skipped": pitched.skipped,
+        "failed": pitched.failed,
+        "scanner_started": false,
     })))
 }
 
@@ -465,6 +539,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/projects/{project_id}/guard", get(get_guard))
         .route("/api/projects/{project_id}/guard/rescan", post(rescan))
         .route(
+            "/api/projects/{project_id}/guard/import-sarif",
+            post(import_passive_sarif),
+        )
+        .route(
             "/api/projects/{project_id}/guard/findings/{finding_id}/sent",
             post(mark_sent),
         )
@@ -476,12 +554,51 @@ pub fn routes(state: Arc<AppState>) -> Router {
             "/api/projects/{project_id}/guard/findings/{finding_id}/status",
             post(set_status),
         )
+        .route_layer(DefaultBodyLimit::max(512 * 1024))
         .with_state(state)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_import_requires_the_master_owner_principal() {
+        assert!(require_master(&AuthPrincipal::Master).is_ok());
+        let denied = require_master(&AuthPrincipal::Device("paired-phone".into())).unwrap_err();
+        assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn imported_manifest_must_exist_inside_the_selected_project() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Cargo.lock"), "fixture").unwrap();
+        let finding = Finding {
+            id: "static-osv-OSV-1-123".into(),
+            source: Some("local-sarif:osv-scanner".into()),
+            location: Some("Cargo.lock".into()),
+            ..Default::default()
+        };
+        assert!(validate_local_manifests(root.path(), &[finding.clone()]).is_ok());
+        let outside = Finding { location: Some("../outside/Cargo.lock".into()), ..finding };
+        assert!(validate_local_manifests(root.path(), &[outside]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn imported_manifest_symlink_cannot_escape_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let external_manifest = outside.path().join("Cargo.lock");
+        std::fs::write(&external_manifest, "fixture").unwrap();
+        std::os::unix::fs::symlink(&external_manifest, root.path().join("Cargo.lock")).unwrap();
+        let finding = Finding {
+            id: "static-osv-OSV-1-123".into(),
+            location: Some("Cargo.lock".into()),
+            ..Default::default()
+        };
+        assert!(validate_local_manifests(root.path(), &[finding]).is_err());
+    }
 
     #[test]
     fn locations_are_normalised_to_repo_relative_paths() {

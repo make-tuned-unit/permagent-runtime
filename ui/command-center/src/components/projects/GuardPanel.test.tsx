@@ -21,7 +21,10 @@ const markGuardFindingSent = vi.fn();
 const verifyGuardFinding = vi.fn();
 const setGuardFindingStatus = vi.fn();
 const requestGuardRescan = vi.fn();
+const importGuardSarif = vi.fn();
+const isNativeDesktop = vi.fn(() => true);
 vi.mock('../../lib/api', () => ({
+  isNativeDesktop: () => isNativeDesktop(),
   api: {
     getGuard: (...a: unknown[]) => getGuard(...a),
     probeGuardDependencies: (...a: unknown[]) => probeGuardDependencies(...a),
@@ -29,6 +32,7 @@ vi.mock('../../lib/api', () => ({
     verifyGuardFinding: (...a: unknown[]) => verifyGuardFinding(...a),
     setGuardFindingStatus: (...a: unknown[]) => setGuardFindingStatus(...a),
     requestGuardRescan: (...a: unknown[]) => requestGuardRescan(...a),
+    importGuardSarif: (...a: unknown[]) => importGuardSarif(...a),
   },
 }));
 
@@ -75,6 +79,7 @@ const click = async (el: HTMLElement | undefined) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  isNativeDesktop.mockReturnValue(true);
   navigateToTool.mockReturnValue(true);
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -217,6 +222,67 @@ describe('GuardPanel rescan', () => {
   it('disables Rescan now when the Guard is off', async () => {
     await mount(summary([], { enabled: false }));
     expect(btn('Rescan now')!.disabled).toBe(true);
+  });
+});
+
+describe('Guard local SARIF import', () => {
+  const report = JSON.stringify({ version: '2.1.0', runs: [] });
+
+  async function choose(file: File) {
+    const input = container.querySelector('input[aria-label="Choose local SARIF report"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    if (!file.text) Object.defineProperty(file, 'text', { configurable: true, value: async () => await new Promise<string>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(file);
+    }) });
+    await act(async () => {
+      Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+  }
+
+  it('imports the selected local file and reports findings, queueing and scanner state', async () => {
+    importGuardSarif.mockResolvedValue({ imported: 2, eligible: 2, goals_created: 1, skipped: 1, failed: 0, scanner_started: false });
+    await mount(summary([]));
+    expect(container.textContent).toContain('owner desktop only');
+    await choose(new File([report], 'advisories.sarif', { type: 'application/sarif+json' }));
+    expect(importGuardSarif).toHaveBeenCalledWith('p1', report);
+    expect(container.querySelector('[data-testid="guard-sarif-import-note"]')?.textContent)
+      .toContain('Imported 2 new findings · 2 eligible for local repair · 1 repair queued · 1 skipped by Guard settings or limits · No scanner was run.');
+  });
+
+  it('rejects oversized reports before sending them and leaves an actionable retry path', async () => {
+    await mount(summary([]));
+    await choose(new File(['x'.repeat(512 * 1024 + 1)], 'large.sarif'));
+    expect(importGuardSarif).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('over 512 KB');
+  });
+
+  it('reports daemon failures and offers a retry without claiming the report was imported', async () => {
+    importGuardSarif.mockRejectedValue(new Error('HTTP 503'));
+    await mount(summary([]));
+    await choose(new File([report], 'advisories.sarif'));
+    expect(container.textContent).toContain('Check that the daemon is online, then retry this file');
+    expect(container.textContent).toContain('HTTP 503');
+  });
+
+  it('keeps the owner-only boundary clear outside the native desktop app', async () => {
+    isNativeDesktop.mockReturnValue(false);
+    await mount(summary([]));
+    expect(container.textContent).toContain('available from the owner desktop app');
+    expect(container.querySelector('input[aria-label="Choose local SARIF report"]')).toBeNull();
+    isNativeDesktop.mockReturnValue(true);
+  });
+
+  it('makes scanner outage explicit while keeping passive import available', async () => {
+    await mount(summary([], { service: { target: 'local', dependency_preflight: {
+      checked_at: '2026-12-02T00:00:00Z', target: 'local', dependencies_ready: false, error: 'Scanner service stopped',
+    } } }));
+    expect(container.textContent).toContain('The scanner is unavailable; local report import remains available.');
+    expect(container.querySelector('input[aria-label="Choose local SARIF report"]')).toBeTruthy();
   });
 });
 

@@ -8,7 +8,9 @@ import {
   type GuardFinding,
   type GuardStatus,
   type GuardSummary,
+  type GuardSarifImportResult,
   type GuardVerifyResult,
+  isNativeDesktop,
 } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { plainText } from '../../lib/plainText';
@@ -32,6 +34,7 @@ const SEVERITY_LABEL: Record<string, string> = { critical: 'Critical', high: 'Hi
 
 export const DISMISS_MAX = 280;
 const SHOWN = 8;
+const SARIF_MAX_BYTES = 512 * 1024;
 
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -87,6 +90,8 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
   const [rescanNote, setRescanNote] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [importingSarif, setImportingSarif] = useState(false);
+  const [sarifImportNote, setSarifImportNote] = useState<string | null>(null);
   const probeDependencies = async () => {
     setProbing(true); setProbeError(null);
     try {
@@ -213,6 +218,26 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     }
     await load();
     setBusy(null);
+  };
+
+  const importSarif = async (file?: File) => {
+    if (!file) return;
+    setSarifImportNote(null);
+    if (file.size > SARIF_MAX_BYTES) {
+      setSarifImportNote('This report is over 512 KB. Choose a smaller SARIF file.');
+      return;
+    }
+    setImportingSarif(true);
+    try {
+      const contents = await file.text();
+      const result: GuardSarifImportResult = await api.importGuardSarif(project.id, contents);
+      setSarifImportNote(importSummary(result));
+      await load();
+    } catch (error) {
+      setSarifImportNote(`Import failed. Check that the daemon is online, then retry this file. ${error instanceof Error ? error.message : ''}`.trim());
+    } finally {
+      setImportingSarif(false);
+    }
   };
 
   // The panel's controls are the small size (20px, 11px label) — C4: was an
@@ -420,9 +445,51 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     </div>
   );
 
+  const sarifImport = isNativeDesktop() ? (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs, padding: `${space.sm}px 0` }}>
+      <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
+        <label htmlFor={`guard-sarif-${project.id}`} style={{ fontSize: textSize.micro, color: colors.textDim }}>
+          Local advisory report · owner desktop only
+        </label>
+        <Button colors={colors} size="small" style={small} disabled={importingSarif} onClick={() => {
+          document.getElementById(`guard-sarif-${project.id}`)?.click();
+        }}>
+          {importingSarif ? 'Importing…' : 'Import SARIF'}
+        </Button>
+        <input
+          id={`guard-sarif-${project.id}`}
+          aria-label="Choose local SARIF report"
+          type="file"
+          accept=".sarif,.json,application/sarif+json,application/json"
+          hidden
+          disabled={importingSarif}
+          onChange={event => {
+            const selected = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            void importSarif(selected);
+          }}
+        />
+        <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>
+          Passive import; no scanner runs. Reports are treated as untrusted data.
+        </span>
+      </div>
+      {dependencyCheck && !dependencyCheck.dependencies_ready && <div style={{ fontSize: textSize.micro, color: colors.warning }}>
+        The scanner is unavailable; local report import remains available.
+      </div>}
+      {sarifImportNote && <div role="status" data-testid="guard-sarif-import-note" style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
+        {sarifImportNote}
+      </div>}
+    </div>
+  ) : (
+    <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>
+      Local SARIF import is available from the owner desktop app.
+    </div>
+  );
+
   const fullPanel = (
     <Panel title="Security — from the Guard" action={rescanButton}>
       {dependencyStatus}
+      {sarifImport}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
         <div data-testid="guard-summary" style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
           {summary}
@@ -504,4 +571,14 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
       {expanded && <DetailModal title="Project security" width={820} onClose={() => setExpanded(false)}>{fullPanel}</DetailModal>}
     </>
   );
+}
+
+function importSummary(result: GuardSarifImportResult): string {
+  const parts = [`Imported ${result.imported} new finding${result.imported === 1 ? '' : 's'}`];
+  if (result.eligible) parts.push(`${result.eligible} eligible for local repair`);
+  if (result.goals_created) parts.push(`${result.goals_created} repair${result.goals_created === 1 ? '' : 's'} queued`);
+  if (result.skipped) parts.push(`${result.skipped} skipped by Guard settings or limits`);
+  if (result.failed) parts.push(`${result.failed} could not be queued; retry by importing this file again`);
+  parts.push(result.scanner_started ? 'A scan was started' : 'No scanner was run');
+  return `${parts.join(' · ')}.`;
 }

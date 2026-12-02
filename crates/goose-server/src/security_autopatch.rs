@@ -46,7 +46,13 @@ pub trait GateRunner: Send + Sync {
     ) -> Option<bool>;
     async fn changed_files(&self, worktree: &Path, base: &str, head: &str) -> Option<Vec<String>>;
     async fn diff_stats(&self, worktree: &Path, base: &str, head: &str) -> Option<DiffStats>;
-    async fn recheck(&self, project_name: &str, worktree: &Path, fingerprint: &str) -> Recheck;
+    async fn recheck(
+        &self,
+        project_name: &str,
+        worktree: &Path,
+        fingerprint: &str,
+        source: Option<&str>,
+    ) -> Recheck;
     /// A local branch name for the fix. Never pushed.
     async fn alias_branch(&self, worktree: &Path, alias: &str, head: &str) -> Result<(), String>;
 }
@@ -198,7 +204,20 @@ impl GateRunner for LiveRunner {
         Some(s)
     }
 
-    async fn recheck(&self, project_name: &str, worktree: &Path, fingerprint: &str) -> Recheck {
+    async fn recheck(
+        &self,
+        project_name: &str,
+        worktree: &Path,
+        fingerprint: &str,
+        source: Option<&str>,
+    ) -> Recheck {
+        if source.is_some_and(|s| s.starts_with("local-sarif:")) {
+            return Recheck {
+                ran: false,
+                still_reported: true,
+                detail: "passive SARIF has no local advisory database".into(),
+            };
+        }
         crate::strix::recheck_clear(project_name, worktree, fingerprint).await
     }
 
@@ -215,6 +234,7 @@ impl GateRunner for LiveRunner {
 pub fn finding_input(f: &crate::strix::Finding) -> FindingInput {
     FindingInput {
         id: f.id.clone(),
+        source: f.source.clone(),
         title: f.title.clone(),
         severity: f.severity.clone(),
         cwe: f.cwe.clone(),
@@ -240,6 +260,7 @@ fn initial_state(f: &FindingInput) -> sa::SecurityFixState {
     let short = sa::short_id(f);
     sa::SecurityFixState {
         finding_id: f.id.clone(),
+        source: f.source.clone(),
         short_id: short.clone(),
         fingerprint: sa::fingerprint(f),
         severity: f.severity.clone(),
@@ -420,7 +441,15 @@ async fn create_goal(
         &project.id,
         permagent::goal_transition::NewRoadmapGoal {
             title: sa::goal_title(f),
-            description: Some(sa::task_description(f, settings)),
+            description: Some(if f
+                .source
+                .as_deref()
+                .is_some_and(|s| s.starts_with("local-sarif:"))
+            {
+                sa::passive_advisory_task_description(f, settings)
+            } else {
+                sa::task_description(f, settings)
+            }),
             acceptance_criteria: sa::acceptance_criteria(),
             tags: vec![sa::GOAL_TAG.to_string()],
             depends_on: vec![],
@@ -819,10 +848,15 @@ async fn review(
         .unwrap_or(Value::Null);
     let pname = project.as_ref().map(|p| p.name.clone()).unwrap_or_default();
     let settings = sa::Settings::from_project_meta(&pmeta);
+    let passive_advisory = st
+        .source
+        .as_deref()
+        .is_some_and(|source| source.starts_with("local-sarif:"));
     let wt = PathBuf::from(wt);
 
     let mut inputs = GateInputs {
         review: review_input(&verdict),
+        passive_advisory,
         ..Default::default()
     };
     inputs.tests = runner.run_tests(&pmeta, &wt).await;
@@ -847,7 +881,11 @@ async fn review(
             passes_on_branch: on_branch,
         });
     }
-    inputs.recheck = Some(runner.recheck(&pname, &wt, &st.fingerprint).await);
+    inputs.recheck = Some(
+        runner
+            .recheck(&pname, &wt, &st.fingerprint, st.source.as_deref())
+            .await,
+    );
 
     let report = sa::evaluate_gates(&settings, &inputs);
     let record = sa::GateRecord {
@@ -1015,7 +1053,7 @@ mod tests {
         async fn diff_stats(&self, path: &Path, base: &str, head: &str) -> Option<DiffStats> {
             LiveRunner.diff_stats(path, base, head).await
         }
-        async fn recheck(&self, _: &str, _: &Path, _: &str) -> Recheck {
+        async fn recheck(&self, _: &str, _: &Path, _: &str, _: Option<&str>) -> Recheck {
             Recheck { ran: true, still_reported: false, detail: "synthetic benign fixture; live Guard scanner not run".into() }
         }
         async fn alias_branch(&self, path: &Path, alias: &str, head: &str) -> Result<(), String> {
@@ -1050,13 +1088,27 @@ mod tests {
         async fn diff_stats(&self, _: &Path, _: &str, _: &str) -> Option<DiffStats> {
             self.stats
         }
-        async fn recheck(&self, _: &str, _: &Path, _: &str) -> Recheck {
+        async fn recheck(&self, _: &str, _: &Path, _: &str, source: Option<&str>) -> Recheck {
+            if source.is_some_and(|s| s.starts_with("local-sarif:")) {
+                return LiveRunner
+                    .recheck("", Path::new(""), "", source)
+                    .await;
+            }
             Recheck { ran: true, still_reported: !self.recheck_clear, detail: String::new() }
         }
         async fn alias_branch(&self, _: &Path, _: &str, _: &str) -> Result<(), String> {
             self.aliased.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn passive_advisory_gate_never_starts_strix_recheck() {
+        let recheck = LiveRunner
+            .recheck("synthetic", Path::new("/does/not/exist"), "fingerprint", Some("local-sarif:osv"))
+            .await;
+        assert!(!recheck.ran);
+        assert!(recheck.detail.contains("no local advisory database"));
     }
 
     async fn pool() -> Pool<Sqlite> {
@@ -1098,6 +1150,7 @@ mod tests {
     fn finding(id: &str, sev: &str, loc: &str) -> FindingInput {
         FindingInput {
             id: id.into(),
+            source: None,
             title: "Unescaped value in a template".into(),
             severity: sev.into(),
             cwe: Some("CWE-79".into()),
@@ -1197,7 +1250,9 @@ mod tests {
             &pool, &stale.id,
             permagent::projects::UpdateProject { metadata_json: Some(json!({"security_autopatch":{"enabled":false}})), ..Default::default() },
         ).await.unwrap();
-        assert!(pitch(&pool, &stale, &[finding("CWE-1:live", "critical", "live")]).await.created.is_empty(),
+        let mut imported = finding("static-osv-OSV-1-live", "critical", "Cargo.lock");
+        imported.source = Some("local-sarif:osv-scanner".into());
+        assert!(pitch(&pool, &stale, &[imported]).await.created.is_empty(),
             "authorization must use current settings rather than a stale scan object");
         let ex = project(&pool, "Excluded", json!({"security_autopatch": {"excluded": true}})).await;
         assert!(pitch(&pool, &ex, &[finding("CWE-1:a", "critical", "a")]).await.created.is_empty());
